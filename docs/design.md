@@ -1,7 +1,7 @@
 # unrot design
 
-Status: accepted, Dec 20, 2026. Sections marked **Proposed** are not decided
-yet; everything else is decided.
+Status: accepted, Dec 20, 2026. Only the study sandbox (section 7) is still
+open.
 
 ## 1. What unrot is
 
@@ -183,7 +183,7 @@ Decided:
   The README's shown output must appear in order in the real output; extra
   real lines are allowed (progress bars, warnings).
 
-**Proposed (Q1):** when exit code is 0 but shown output doesn't match, the verdict
+Decided: when exit code is 0 but shown output doesn't match, the verdict
 is `fail: output differs`, with a small diff. That is the most likely false
 positive in the study, so those failures get extra manual review.
 
@@ -194,7 +194,7 @@ positive in the study, so those failures get extra manual review.
 - `--json`: the full plan and results, which the study consumes.
 - GitHub Action: a Docker container action that runs `unrot run` and emits
   `::error file=README.md,line=42::` annotations, so failures show up on the
-  exact README line in the PR diff. **Proposed (Q2):** annotations only for the
+  exact README line in the PR diff. Decided: annotations only for the
   MVP; a sticky PR comment can come later.
 
 ## 4. Verdicts
@@ -257,7 +257,7 @@ DATABASE_URL = "postgres://localhost/test"
 
 Tradeoff: the hash keeps the README clean but goes stale when the block is
 edited; `plan` prints stale hashes as warnings. The HTML comment survives edits
-but is visible in the raw README. **Proposed (Q3):** file name `.unrot.toml` (TOML,
+but is visible in the raw README. Decided: file name `.unrot.toml` (TOML,
 since `tomllib` is in the standard library since Python 3.11).
 
 ## 7. The study
@@ -318,18 +318,12 @@ Docker SDK, which keeps the install small; tradeoff: parsing CLI output).
 
 ## 10. Open questions
 
-Q1. **Output mismatch with exit code 0.** Count it as `fail: output differs`
-(with extra manual review in the study), or as `couldn't-verify`? Lean: `fail`.
-
-Q2. **Action output.** GitHub annotations only for the MVP, sticky PR comment
-later? Lean: yes.
-
-Q3. **Config file name.** `.unrot.toml`? Lean: yes.
-
-Q4. **Study sandbox.** Deferred. Lean: rented VM, Docker on gVisor, limits,
-no secrets. Settle before week 4.
+**Study sandbox.** Deferred until before week 4. Lean: rented VM, Docker on
+gVisor, resource limits, no secrets.
 
 Settled on Dec 20, 2026: Python without the PEP 668 lock and `python` ->
 `python3`; normal user with passwordless `sudo`; stop at the first failure;
 minimal port-based background servers in week 2; 50 hand-checked failures,
-10 min per block and 30 min per README.
+10 min per block and 30 min per README; exit 0 with mismatched shown output
+is `fail: output differs`; the Action emits annotations only; the config file
+is `.unrot.toml`.
