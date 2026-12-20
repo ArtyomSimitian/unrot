@@ -1,0 +1,335 @@
+# unrot design
+
+Status: accepted, Dec 20, 2026. Sections marked **Proposed** are not decided
+yet; everything else is decided.
+
+## 1. What unrot is
+
+unrot runs a project's README the way a brand-new user would, with no
+annotations, and tells you which steps are broken.
+
+```
+uvx unrot run .            # run the README in a fresh container
+uvx unrot plan .           # show what would run, what would be skipped, and why
+```
+
+It reads the README's shell blocks, decides which ones are meant to be run,
+runs them in order in one persistent shell inside a fresh Docker container,
+and reports a verdict for each block, pointing at the exact README line.
+
+The launch is not the tool alone. It is a study: unrot run on the READMEs of
+the top 500 Python repos on GitHub, published as "X% of popular READMEs fail
+on a fresh machine", plus a public leaderboard and a few hand-checked fix PRs.
+
+### Why this and not an existing tool
+
+From the teardown (Dec 20, 2026):
+
+- **Docci** runs every `bash`/`sh` block blindly on the host. No
+  classification, no container, no comparison against shown output.
+- **Doc Detective** detects shell blocks but skips them as unsafe by default,
+  runs each in a fresh process (state is lost), and needs authored specs for
+  anything serious.
+- **docrot** is zero-config but static only. It never executes anything.
+
+Nobody runs an unannotated README in one persistent shell, safely, and
+explains every block it skipped. That is the gap unrot fills.
+
+## 2. Goals and non-goals
+
+Goals for the MVP:
+
+1. **Zero-config.** Works on a README nobody prepared for it.
+2. **Explainable.** Every block gets a verdict and a reason. `plan` shows the
+   decisions before anything runs.
+3. **Credible at scale.** Deterministic, cheap and reproducible enough to run on
+   500 repos and publish the numbers without embarrassing false positives.
+4. **Lightweight.** Small codebase, one Docker image, no LLM needed.
+
+Non-goals for the MVP:
+
+- Screenshots (wedge C). Doc Detective already does it; cut until after launch.
+- Docs other than the README (`docs/*.md`). The parser will accept any
+  markdown file, but the study and defaults only look at the README.
+- Non-shell blocks (Python snippets, config files). Treated as illustrative.
+- A "docs look wrong vs code looks wrong" hint. Deferred until after the study
+  shows which failure types are common.
+- Windows or macOS instructions. Linux only, inside the container.
+
+## 3. Pipeline
+
+```
+README.md
+  -> Parser    markdown -> code blocks (text, fence info, line numbers, nearby prose)
+  -> Planner   each block -> run / background / skip, with a reason
+  -> Runner    one container, one persistent bash, block by block, with timeouts
+  -> Checker   exit code always; shown output when the README shows it
+  -> Reporter  terminal table, JSON, GitHub annotations on README lines
+```
+
+Each stage is a plain function over plain data (dataclasses), so each can be
+tested alone and the study can cache stage outputs.
+
+### 3.1 Parser
+
+Input: a markdown file. Output: a list of `Block(index, lang, info, text,
+start_line, end_line, prose_before)`.
+
+- Use a real CommonMark parser (`markdown-it-py`), not regexes. Fences inside
+  lists, indented fences, `~~~` fences and HTML comments all break regex
+  parsers, and line numbers must be exact.
+- Keep the fence info string (`bash`, `console`, `sh {.copy}`) and the
+  paragraph just before the block. The planner uses both.
+- Parse HTML comments right before a block (`<!-- unrot: skip -->`) and attach
+  them to that block as overrides.
+
+Likely source of bugs: line numbers for fences nested in list items, and
+blocks with Windows line endings. Both need fixture tests.
+
+### 3.2 Planner (block classifier)
+
+Decided: **deterministic rules first**. An LLM is optional and only for blocks
+the rules can't decide, with answers cached by block hash. With no API key,
+those blocks are reported as `couldn't-verify: ambiguous`. The MVP ships with
+rules only.
+
+Each block gets one action and one reason:
+
+| Action | Meaning |
+|---|---|
+| `run` | Run it in the shell and check it |
+| `background` | Start it, wait until ready, keep going (dev servers) |
+| `skip` | Don't run; reason says why (illustrative, output, placeholder, needs secret, other OS, ...) |
+
+Rules run in order; the first match wins, and the match is the reason:
+
+1. Override from config or HTML comment.
+2. Language: `bash`, `sh`, `shell`, `zsh`, `console`, `shell-session` are
+   candidates. Untagged blocks are candidates only if every line looks like a
+   command (see 5). Everything else is skipped as `not shell`.
+3. Prompt style: in `console` blocks or blocks where lines start with `$ ` or
+   `% `, only prompt lines are commands; the other lines are the expected
+   output shown in the README.
+4. Other OS: `brew`, `choco`, `winget`, PowerShell syntax, or prose right
+   before like "On macOS" / "Windows" -> `skip: other OS`.
+5. Placeholders: `<your-...>`, `YOUR_API_KEY`, `$TOKEN` that is never set
+   earlier, `your-project-name`, `...` -> `couldn't-verify: placeholder`.
+6. Secrets and services: `export OPENAI_API_KEY=`, `aws configure`, `docker
+   login`, `gh auth login` -> `couldn't-verify: secret`.
+7. GPU: `nvidia-smi`, `--gpus`, `cuda` packages -> `couldn't-verify: GPU`.
+8. Server patterns: `uvicorn`, `flask run`, `python -m http.server`, `npm run
+   dev`, `docker compose up` (no `-d`) -> `background`.
+9. Otherwise -> `run`.
+
+The rule list is the part that needs real engineering and real measurement.
+Plan: hand-label about 300 blocks from about 50 repos (not in the study set's
+tuning data), and report the classifier's precision and recall on them. That
+number goes in the launch post.
+
+### 3.3 Runner
+
+One Docker container per README, one `bash` process inside it that lives for
+the whole run, so `cd`, `export`, `source .venv/bin/activate` and `alias`
+carry over between blocks, as they do for a human in one terminal.
+
+How a block runs (my proposal; check my reasoning):
+
+1. Write the block's commands into the container as `/tmp/unrot/block_N.sh`.
+2. Send the shell `source /tmp/unrot/block_N.sh </dev/null` followed by a
+   sentinel line `echo "__UNROT_<nonce>_DONE $?"`, and read output until the
+   sentinel appears.
+3. `source` (not `bash block_N.sh`) is what keeps state. Redirecting stdin
+   from `/dev/null` stops a command like `pip` or `apt` from reading the next
+   commands out of our control channel, and makes prompts get EOF instead of
+   hanging.
+4. A bash `ERR` trap records the failing line number inside the block, which
+   maps back to the exact README line. The trap follows the same rules as
+   `set -e`, so `cmd || true` and `if cmd` don't count as failures.
+5. Timeout per block (default 10 min) and per README (default 30 min). On
+   timeout, kill the process group, mark the block, and stop.
+6. If a block runs `exit`, the shell dies; that block fails with
+   `shell exited` and the run stops.
+
+Alternatives I rejected:
+
+- **One `subprocess` per block** (Doc Detective's default): loses state, which
+  is the core feature.
+- **Concatenate everything into one `bash -c`** (Docci): keeps state, but you
+  can't time out, report or stop per block, and one bad block poisons the rest.
+- **pexpect on a pty**: closest to a real terminal, but prompt detection and
+  terminal escape codes make it flaky. Worth revisiting only if many READMEs
+  need a TTY.
+
+Likely sources of bugs: the sentinel appearing inside command output (hence a
+random nonce), output buffering when reading stdout and stderr, and killing a
+background server's child processes on timeout.
+
+**Background blocks:** started with `nohup ... &` inside the same shell, so
+they see the same env. Readiness = a new port starts listening (polled with
+`ss -ltn`) or a timeout of 60 s. Later blocks like `curl localhost:8000` then
+work. Decided: ship this minimal port-based version in week 2 and grow it
+only if the study shows many READMEs need more.
+
+### 3.4 Checker
+
+Decided:
+
+- **Exit code always.** Non-zero = `fail`, with the README line of the failing
+  command.
+- **Output only when the README shows it** right after the command (prompt
+  style blocks, or an untagged/`text` block immediately following). Before
+  comparing, mask versions (`1.2.3`), paths, hex ids, timestamps and
+  durations on both sides, normalize whitespace, then compare line by line.
+  The README's shown output must appear in order in the real output; extra
+  real lines are allowed (progress bars, warnings).
+
+**Proposed (Q1):** when exit code is 0 but shown output doesn't match, the verdict
+is `fail: output differs`, with a small diff. That is the most likely false
+positive in the study, so those failures get extra manual review.
+
+### 3.5 Reporter
+
+- Terminal: one table, one line per block: README line, action, verdict,
+  reason.
+- `--json`: the full plan and results, which the study consumes.
+- GitHub Action: a Docker container action that runs `unrot run` and emits
+  `::error file=README.md,line=42::` annotations, so failures show up on the
+  exact README line in the PR diff. **Proposed (Q2):** annotations only for the
+  MVP; a sticky PR comment can come later.
+
+## 4. Verdicts
+
+Decided: three verdicts, always with a reason.
+
+| Verdict | Example reasons |
+|---|---|
+| `pass` | exit 0, shown output matched |
+| `fail` | exit 1 at README line 42; output differs; timed out; shell exited |
+| `couldn't-verify` | secret, external service, GPU, interactive prompt, placeholder, ambiguous |
+
+Skipped blocks (`not shell`, `other OS`, `illustrative`) are listed in `plan`
+but don't get a verdict. A README's verdict is `fail` if any block fails,
+otherwise `couldn't-verify` if any block couldn't be verified, otherwise
+`pass`.
+
+Decided: after the first failure, stop and mark later blocks `not reached`.
+A real new user stops there too, and later blocks almost always depend on
+earlier ones.
+
+## 5. The "brand-new user" environment
+
+Decided: one Docker image, `ghcr.io/artyomsimitian/unrot-base`. Ubuntu LTS
+plus git, curl, build-essential, Python, Node, Go and Rust.
+
+Decided details, because they change the study's numbers:
+
+- **Python without the PEP 668 lock.** On Ubuntu 24.04 the system Python is
+  marked "externally managed", so a plain `pip install foo` fails. Many
+  READMEs say exactly that, and it works on most developers' machines (pyenv,
+  conda, python.org installers, the official `python` Docker image). So the
+  image puts a Python without the lock (for example a uv-managed build) first
+  on `PATH`, and `python` points to `python3`. The study's method section
+  states this choice.
+- **User.** A normal user with passwordless `sudo`, the way a new developer's
+  laptop works, not root.
+- **Network** is on (installs need it). No credentials of any kind are in the
+  image or the environment.
+
+## 6. Overrides and config
+
+Decided: `plan` shows every decision; overrides live in a small config file
+keyed by a hash of the block's content, plus optional HTML comments for
+blocks that change often.
+
+```toml
+# .unrot.toml
+[blocks.3f9a1c2e]      # first 8 hex chars of sha256(normalized block text)
+action = "skip"
+reason = "needs a running Postgres"
+
+[env]
+DATABASE_URL = "postgres://localhost/test"
+```
+
+```markdown
+<!-- unrot: skip "needs a running Postgres" -->
+```
+
+Tradeoff: the hash keeps the README clean but goes stale when the block is
+edited; `plan` prints stale hashes as warnings. The HTML comment survives edits
+but is visible in the raw README. **Proposed (Q3):** file name `.unrot.toml` (TOML,
+since `tomllib` is in the standard library since Python 3.11).
+
+## 7. The study
+
+Decided: the top 500 Python repos by stars first; other languages in week 4
+if time allows. Fix PRs only for failures reproduced by hand, at most one per
+repo, written and opened by Artyom over a few weeks.
+
+How it runs:
+
+1. Select repos with the GitHub search API (`language:python`, sorted by
+   stars), dropping archived repos, forks and repos whose README has no shell
+   blocks (counted separately, since "no install instructions" is a finding
+   too).
+2. Pin each repo to a commit SHA and record it, so every result can be
+   reproduced.
+3. Run `unrot run --json` per repo with the default timeouts (10 min per
+   block, 30 min per README), and keep the raw
+   JSON and logs.
+4. Hand-check a random sample of 50 `fail` results before publishing any percentage, and publish the measured false-positive
+   rate with the number.
+5. Publish the leaderboard as static JSON plus a small page.
+
+**Open: where the study runs and how it is sandboxed.** Running strangers'
+commands needs network access, so it can't be offline. Current lean: a rented
+VM, Docker on the gVisor runtime, CPU/memory/disk/time limits, no secrets on
+the machine. GitHub's Actions terms restrict workloads unrelated to the repo,
+so free runners are probably out. To be settled before week 4.
+
+## 8. Repo layout (planned)
+
+```
+src/unrot/
+  parser.py      # markdown -> Block
+  planner.py     # Block -> PlannedBlock (action + reason)
+  runner.py      # container + persistent shell
+  checker.py     # exit code + output matching
+  report.py      # table, JSON, annotations
+  cli.py         # `unrot plan`, `unrot run`
+docker/Dockerfile  # the unrot-base image
+tests/fixtures/    # small READMEs with known expected plans
+study/             # repo selection + batch runs (not shipped)
+```
+
+Python 3.11+, packaged with `pyproject.toml` for `uvx unrot`. Dependencies kept
+to `markdown-it-py` and the Docker CLI (called via `subprocess`, not the
+Docker SDK, which keeps the install small; tradeoff: parsing CLI output).
+
+## 9. Week plan
+
+- **Week 1:** this doc; parser with fixture tests; runner that runs 3 to 5
+  real READMEs in the container.
+- **Week 2:** state across blocks, timeouts, output checks, minimal background
+  servers; GitHub Action with annotations.
+- **Week 3:** the classifier rules and the hand-labeled block set.
+- **Week 4:** study on 500 Python repos; hand checks; fix PRs start.
+- **Week 5:** README GIF, unrot passes its own README, launch post.
+
+## 10. Open questions
+
+Q1. **Output mismatch with exit code 0.** Count it as `fail: output differs`
+(with extra manual review in the study), or as `couldn't-verify`? Lean: `fail`.
+
+Q2. **Action output.** GitHub annotations only for the MVP, sticky PR comment
+later? Lean: yes.
+
+Q3. **Config file name.** `.unrot.toml`? Lean: yes.
+
+Q4. **Study sandbox.** Deferred. Lean: rented VM, Docker on gVisor, limits,
+no secrets. Settle before week 4.
+
+Settled on Dec 20, 2026: Python without the PEP 668 lock and `python` ->
+`python3`; normal user with passwordless `sudo`; stop at the first failure;
+minimal port-based background servers in week 2; 50 hand-checked failures,
+10 min per block and 30 min per README.
