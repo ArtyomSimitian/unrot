@@ -1,7 +1,7 @@
 # unrot design
 
-Status: **draft**, Dec 2026. Sections marked **Proposed** are not decided yet.
-Everything else was settled during the competitor teardown.
+Status: accepted, Dec 20, 2026. Sections marked **Proposed** are not decided
+yet; everything else is decided.
 
 ## 1. What unrot is
 
@@ -167,8 +167,8 @@ background server's child processes on timeout.
 **Background blocks:** started with `nohup ... &` inside the same shell, so
 they see the same env. Readiness = a new port starts listening (polled with
 `ss -ltn`) or a timeout of 60 s. Later blocks like `curl localhost:8000` then
-work. **Proposed:** keep background support minimal in week 2 and grow it only
-if the study shows many READMEs need it (see Q4).
+work. Decided: ship this minimal port-based version in week 2 and grow it
+only if the study shows many READMEs need more.
 
 ### 3.4 Checker
 
@@ -183,7 +183,7 @@ Decided:
   The README's shown output must appear in order in the real output; extra
   real lines are allowed (progress bars, warnings).
 
-**Proposed:** when exit code is 0 but shown output doesn't match, the verdict
+**Proposed (Q1):** when exit code is 0 but shown output doesn't match, the verdict
 is `fail: output differs`, with a small diff. That is the most likely false
 positive in the study, so those failures get extra manual review.
 
@@ -194,7 +194,7 @@ positive in the study, so those failures get extra manual review.
 - `--json`: the full plan and results, which the study consumes.
 - GitHub Action: a Docker container action that runs `unrot run` and emits
   `::error file=README.md,line=42::` annotations, so failures show up on the
-  exact README line in the PR diff. **Proposed:** annotations only for the
+  exact README line in the PR diff. **Proposed (Q2):** annotations only for the
   MVP; a sticky PR comment can come later.
 
 ## 4. Verdicts
@@ -212,25 +212,26 @@ but don't get a verdict. A README's verdict is `fail` if any block fails,
 otherwise `couldn't-verify` if any block couldn't be verified, otherwise
 `pass`.
 
-**Proposed:** after the first failure, stop and mark later blocks
-`not reached`. A real new user stops there too, and later blocks almost always
-depend on earlier ones (see Q3).
+Decided: after the first failure, stop and mark later blocks `not reached`.
+A real new user stops there too, and later blocks almost always depend on
+earlier ones.
 
 ## 5. The "brand-new user" environment
 
 Decided: one Docker image, `ghcr.io/artyomsimitian/unrot-base`. Ubuntu LTS
 plus git, curl, build-essential, Python, Node, Go and Rust.
 
-Details that change the study's numbers and need a decision (see Q1, Q2):
+Decided details, because they change the study's numbers:
 
-- **Python and PEP 668.** On Ubuntu 24.04 the system Python is marked
-  "externally managed", so a plain `pip install foo` fails. Many READMEs say
-  exactly that. If we use the system Python, a large share of the study fails
-  on a line that works on most developers' machines (pyenv, conda, python.org
-  installers, the official `python` Docker image). Ubuntu also has no
-  `python` command, only `python3`.
-- **User.** Run as root, or as a normal user with passwordless `sudo`, the way
-  a new developer's laptop works.
+- **Python without the PEP 668 lock.** On Ubuntu 24.04 the system Python is
+  marked "externally managed", so a plain `pip install foo` fails. Many
+  READMEs say exactly that, and it works on most developers' machines (pyenv,
+  conda, python.org installers, the official `python` Docker image). So the
+  image puts a Python without the lock (for example a uv-managed build) first
+  on `PATH`, and `python` points to `python3`. The study's method section
+  states this choice.
+- **User.** A normal user with passwordless `sudo`, the way a new developer's
+  laptop works, not root.
 - **Network** is on (installs need it). No credentials of any kind are in the
   image or the environment.
 
@@ -256,7 +257,7 @@ DATABASE_URL = "postgres://localhost/test"
 
 Tradeoff: the hash keeps the README clean but goes stale when the block is
 edited; `plan` prints stale hashes as warnings. The HTML comment survives edits
-but is visible in the raw README. **Proposed:** file name `.unrot.toml` (TOML,
+but is visible in the raw README. **Proposed (Q3):** file name `.unrot.toml` (TOML,
 since `tomllib` is in the standard library since Python 3.11).
 
 ## 7. The study
@@ -273,10 +274,10 @@ How it runs:
    too).
 2. Pin each repo to a commit SHA and record it, so every result can be
    reproduced.
-3. Run `unrot run --json` per repo with the default timeouts, and keep the raw
+3. Run `unrot run --json` per repo with the default timeouts (10 min per
+   block, 30 min per README), and keep the raw
    JSON and logs.
-4. Hand-check a random sample of `fail` results (**Proposed:** 50, see Q5)
-   before publishing any percentage, and publish the measured false-positive
+4. Hand-check a random sample of 50 `fail` results before publishing any percentage, and publish the measured false-positive
    rate with the number.
 5. Publish the leaderboard as static JSON plus a small page.
 
@@ -317,24 +318,18 @@ Docker SDK, which keeps the install small; tradeoff: parsing CLI output).
 
 ## 10. Open questions
 
-Q1. **Python in the base image.** Use a Python without the PEP 668 lock (for
-example a uv-managed or python.org build on `PATH`, with `python` pointing to
-`python3`), or the stock Ubuntu Python that fails plain `pip install`?
-Lean: no lock, plus `python` -> `python3`, and record the choice in the
-study's method section.
+Q1. **Output mismatch with exit code 0.** Count it as `fail: output differs`
+(with extra manual review in the study), or as `couldn't-verify`? Lean: `fail`.
 
-Q2. **User in the container.** Root, or a normal user with passwordless
-`sudo`? Lean: normal user with `sudo`, closest to a laptop.
+Q2. **Action output.** GitHub annotations only for the MVP, sticky PR comment
+later? Lean: yes.
 
-Q3. **After the first failure.** Stop and mark the rest `not reached`, or keep
-going? Lean: stop.
+Q3. **Config file name.** `.unrot.toml`? Lean: yes.
 
-Q4. **Background servers in the MVP.** Ship minimal port-based readiness in
-week 2, or skip server blocks as `couldn't-verify: server` until the study
-shows they matter? Lean: minimal version in week 2.
+Q4. **Study sandbox.** Deferred. Lean: rented VM, Docker on gVisor, limits,
+no secrets. Settle before week 4.
 
-Q5. **Hand-check sample and timeouts for the study.** 50 hand-checked
-failures; 10 min per block, 30 min per README? Lean: yes.
-
-Q6. **Study sandbox.** Deferred. Lean: rented VM, Docker on gVisor, limits,
-no secrets.
+Settled on Dec 20, 2026: Python without the PEP 668 lock and `python` ->
+`python3`; normal user with passwordless `sudo`; stop at the first failure;
+minimal port-based background servers in week 2; 50 hand-checked failures,
+10 min per block and 30 min per README.
