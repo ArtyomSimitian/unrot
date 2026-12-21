@@ -52,39 +52,127 @@ class Block:
     """True for 4-space indented code blocks, False for fenced ones."""
 
 
-_COMMENT = re.compile(r"<!--(.*?)-->", re.DOTALL)
-_DIRECTIVE = re.compile(r"\s*unrot\s*:\s*(.*?)\s*", re.DOTALL | re.IGNORECASE)
+_DIRECTIVE = re.compile(r"unrot\s*:(.*)", re.DOTALL | re.IGNORECASE)
 
 # "commonmark" rather than the default preset, so what counts as a code block
 # matches the spec GitHub builds on, plus GitHub's tables: without them a
 # table above a block (an OS support matrix, say) would read as its prose.
 _md = MarkdownIt("commonmark").enable("table")
 
-_SUMMARY = re.compile(r"<summary\b[^>]*>(.*?)</summary\s*>", re.DOTALL | re.IGNORECASE)
-_TAG = re.compile(r"<[^>]*>")
-_OPENING_TAG = re.compile(r"<(?!/)(?!(?:hr|img|br|input|picture|source)\b)[a-z][^>]*(?<!/)>", re.IGNORECASE)
-_BREAK = re.compile(r"<br\s*/?>", re.IGNORECASE)
+# Elements that are, or contain, content of their own: they end a section
+# like a closing tag does, rather than wrap the block below.
+_ENDS_SECTION = {"hr", "img", "br", "input", "picture", "source", "video", "embed", "link",
+                 "meta", "wbr", "iframe", "pre", "audio", "object", "svg"}
+_BREAK = re.compile(r"<br\b[^<>]*>", re.IGNORECASE)
+_TAG_NAME = re.compile(r"</?([a-zA-Z][\w-]*)")
+
+# All HTML scanning below is linear: README HTML is untrusted input, and
+# backtracking regexes over it took seconds on a few dozen KB.
 
 
-def _comments_only(html: str) -> list[str] | None:
-    """The comments' texts if the HTML block is only comments, else None."""
-    if _COMMENT.sub("", html).strip():
+def _split_comments(html: str) -> tuple[str, list[str]]:
+    """(the HTML with comments removed, the comments' bodies). Handles the
+    short forms <!--> and <!---> and an unclosed comment running to the end."""
+    rest: list[str] = []
+    bodies: list[str] = []
+    pos = 0
+    while (start := html.find("<!--", pos)) != -1:
+        rest.append(html[pos:start])
+        if html.startswith("<!-->", start):
+            pos = start + 5
+            bodies.append("")
+            continue
+        if html.startswith("<!--->", start):
+            pos = start + 6
+            bodies.append("")
+            continue
+        end = html.find("-->", start + 4)
+        if end == -1:
+            bodies.append(html[start + 4 :])
+            pos = len(html)
+            break
+        bodies.append(html[start + 4 : end])
+        pos = end + 3
+    rest.append(html[pos:])
+    return "".join(rest), bodies
+
+
+def _directive(body: str) -> str | None:
+    """Text after "unrot:" in a comment body; None if it isn't one or is empty."""
+    m = _DIRECTIVE.match(body.strip())
+    if not m:
         return None
-    return _COMMENT.findall(html)
+    return m.group(1).strip() or None
 
 
-def _summary_text(html: str) -> str | None:
-    found = [" ".join(_TAG.sub(" ", m).split()) for m in _SUMMARY.findall(html)]
-    return found[-1] if found and found[-1] else None
+def _tags(html: str) -> list[tuple[str, str, bool, bool]]:
+    """Split HTML into ("text", text, _, _) and ("tag", name, closing,
+    self_closing) pieces. Quoted attribute values may contain ">"."""
+    out: list[tuple[str, str, bool, bool]] = []
+    pos, n = 0, len(html)
+    while pos < n:
+        lt = html.find("<", pos)
+        if lt == -1:
+            out.append(("text", html[pos:], False, False))
+            break
+        m = _TAG_NAME.match(html, lt)
+        if not m:  # a "<" that doesn't start a tag
+            out.append(("text", html[pos : lt + 1], False, False))
+            pos = lt + 1
+            continue
+        out.append(("text", html[pos:lt], False, False))
+        i, quote = m.end(), ""
+        while i < n:
+            ch = html[i]
+            if quote:
+                if ch == quote:
+                    quote = ""
+            elif ch in "\"'":
+                quote = ch
+            elif ch == ">":
+                break
+            i += 1
+        out.append(("tag", m.group(1).lower(), html[lt + 1] == "/", html[i - 1 : i] == "/"))
+        pos = i + 1
+    return out
 
 
-def _only_opens(html: str) -> bool:
-    """True for HTML blocks that only open elements, such as
-    <div class="termy"> or <details><summary>...</summary>. These wrap a
-    code block without being prose themselves. Closing tags, <hr>, images
-    and any other text end the section they're in (D5)."""
-    body = _SUMMARY.sub("", html)
-    return _OPENING_TAG.sub("", body).strip() == ""
+def _html_shape(html: str) -> tuple[bool, str | None, bool]:
+    """(only opens elements, text of a trailing <summary>, opens <details>).
+
+    "Only opens" is true for <div class="termy"> or <details><summary>On
+    macOS</summary>: wrappers around a code block, not prose themselves.
+    Closing tags, <hr>, images and any other text end the section they're
+    in. The summary counts only if nothing but whitespace follows it."""
+    only_opens = True
+    summary: list[str] | None = None  # text of the open <summary>, if inside one
+    last_summary: str | None = None
+    after_summary = False  # anything but whitespace since the last </summary>
+    details = False
+    for kind, value, closing, self_closing in _tags(html):
+        if kind == "text":
+            if summary is not None:
+                summary.append(value)
+            elif value.strip():
+                only_opens = False
+                after_summary = True
+            continue
+        if value == "summary":
+            if closing and summary is not None:
+                last_summary = " ".join("".join(summary).split()) or None
+                summary = None
+                after_summary = False
+            elif not closing:
+                summary = []
+            continue
+        if summary is not None:
+            continue  # markup inside <summary>: its text still counts
+        if value == "details" and not closing:
+            details = True
+        if closing or self_closing or value in _ENDS_SECTION:
+            only_opens = False
+            after_summary = True
+    return only_opens, (None if after_summary else last_summary), details
 
 
 def _plain_text(inline: Token) -> str:
@@ -133,20 +221,28 @@ def parse(text: str) -> list[Block]:
         elif tok.type == "paragraph_close":
             pass  # keep prev_para for a block right after this paragraph
 
-        elif tok.type == "html_block" and (comments := _comments_only(tok.content)) is not None:
-            # Comments don't break the link between a paragraph and the next
-            # block; a directive comment additionally attaches to that block.
-            for body in comments:
-                match = _DIRECTIVE.fullmatch(body)
-                if match:
-                    directive = match.group(1)
-
-        elif tok.type == "html_block" and _only_opens(tok.content):
-            # Opening tags let the paragraph above reach the block inside
-            # them, or a <summary> takes its place; but a directive must
-            # still sit directly on top of its fence.
-            prev_para = _summary_text(tok.content) or prev_para
-            directive = None
+        elif tok.type == "html_block":
+            html, comments = _split_comments(tok.content)
+            found = [d for body in comments if (d := _directive(body)) is not None]
+            if not html.strip():
+                # Comments don't break the link between a paragraph and the
+                # next block; a directive comment also attaches to that block.
+                if found:
+                    directive = found[-1]
+                continue
+            only_opens, summary, details = _html_shape(html)
+            if only_opens:
+                # Opening tags let the paragraph above reach the block inside
+                # them, or a <summary> takes its place; a <details> with an
+                # empty one starts afresh. Only a directive inside the same
+                # HTML still sits right on top of the fence.
+                prev_para = summary if (summary or details) else prev_para
+                directive = found[-1] if found else None
+            else:
+                # The section ends; a <summary> at the very end still names
+                # the block that follows.
+                prev_para = summary
+                directive = None
 
         elif tok.type in ("fence", "code_block"):
             assert tok.map is not None
@@ -159,28 +255,24 @@ def parse(text: str) -> list[Block]:
             start = tok.map[0] + (2 if fenced else 1)
             # Count "\n" only: splitlines() would also split on \f, \u2028
             # and others, which neither CommonMark nor bash treat as lines.
-            n_lines = tok.content.count("\n")
+            # An unclosed fence at the very end of the file has no final "\n".
+            content = tok.content if not tok.content or tok.content.endswith("\n") else tok.content + "\n"
+            n_lines = content.count("\n")
             blocks.append(
                 Block(
                     index=len(blocks),
                     lang=info.split()[0] if info else None,
                     info=info,
-                    text=tok.content,
+                    text=content,
                     start_line=start,
                     end_line=start + n_lines - 1,
                     prose_before=prev_para,
-                    headings=tuple(h for _, h in headings),
+                    headings=tuple(h for _, h in headings if h),  # image-only: no text
                     directive=directive,
                     indented=not fenced,
                 )
             )
             prev_para = directive = None
-
-        elif tok.type == "html_block":
-            # Closing tags, <hr>, images, mixed text: the section ends. A
-            # <summary> here still names the block that follows.
-            prev_para = _summary_text(tok.content)
-            directive = None
 
         else:
             # Anything else (list or quote boundaries, tables, rules)

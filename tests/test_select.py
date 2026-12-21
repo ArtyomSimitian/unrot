@@ -120,7 +120,9 @@ def test_directives(comment: str, reason: str) -> None:
     assert s.skip_reason == reason
 
 
-@pytest.mark.parametrize("info", ["bash,no_run", "{.bash}", "shellsession", "Bash"])
+@pytest.mark.parametrize(
+    "info", ["{.bash}", "{ .bash }", "{#setup .bash}", "shellsession", "Bash", "sh-session"]
+)
 def test_language_forms(info: str) -> None:
     [s] = _steps(f"```{info}\n$ make\n```\n")
     assert s.script == "make\n"
@@ -135,3 +137,119 @@ def test_empty_blocks_are_skipped(body: str) -> None:
 def test_line_map_ignores_unicode_separators() -> None:
     [s] = _steps("```bash\necho 'a\u2028b'\necho c\n```\n")
     assert s.line_map == (2, 3)
+
+
+# -- second audit, parser and selector PR -------------------------------------
+
+
+def test_ps2_after_backslash_is_stripped() -> None:
+    [s] = _steps("```console\n$ pip install \\\n>   requests\n```\n")
+    assert s.script == "pip install \\\n  requests\n"
+
+
+def test_redirections_are_not_ps2() -> None:
+    [s] = _steps('```console\n$ cat <<EOF\n  > out.txt\n>>x\nEOF\n```\n')
+    assert s.script == "cat <<EOF\n  > out.txt\n>>x\nEOF\n"
+
+
+def test_zsh_ps2() -> None:
+    [s] = _steps('```console\n% echo "a\ndquote> b"\n```\n')
+    assert s.script == 'echo "a\nb"\n'
+
+
+def test_comment_before_first_prompt() -> None:
+    # Second audit, real yt-dlp README.
+    [s] = _steps('```bash\n# Download and merge\n$ yt-dlp -f "bv+ba/b" URL\n```\n')
+    assert s.script == 'yt-dlp -f "bv+ba/b" URL\n'
+
+
+def test_heredoc_in_console_block() -> None:
+    md = "```console\n$ cat << 'EOF' > s.sh\nexit 1\nEOF\n$ bash s.sh\n```\n"
+    [s] = _steps(md)
+    assert s.script == "cat << 'EOF' > s.sh\nexit 1\nEOF\nbash s.sh\n"
+    assert s.line_map == (2, 3, 4, 5)
+
+
+def test_compound_commands_in_console_block() -> None:
+    md = (
+        "```console\n$ for x in 1 2; do\n>   echo $x\n> done\n1\n2\n"
+        "$ if true; then\n> echo y\n> fi\ny\n```\n"
+    )
+    [s] = _steps(md)
+    assert s.script == "for x in 1 2; do\n  echo $x\ndone\nif true; then\necho y\nfi\n"
+
+
+def test_trailing_space_after_backslash_does_not_continue() -> None:
+    [s] = _steps("```console\n$ echo hi \\ \nhi\n```\n")
+    assert s.script == "echo hi \\ \n"
+
+
+def test_quotes_bash_accepts() -> None:
+    md = (
+        """```console\n$ echo "$(echo "don't")"\ndon't\n$ echo $'it\\'s'\nit's\n"""
+        "$ echo ${#arr[@]} https://ex.com/#top\n0 x\n```\n"
+    )
+    [s] = _steps(md)
+    assert s.line_map == (2, 4, 6)
+
+
+def test_long_unclosed_quote_is_fast() -> None:
+    import time
+
+    md = "```console\n$ echo \"" + "\nx" * 20000 + "\n```\n"
+    start = time.monotonic()
+    _steps(md)
+    assert time.monotonic() - start < 1.0
+
+
+def test_indented_output_is_not_a_prompt() -> None:
+    md = "```console\n$ curl -O x\n  % Total    % Received\n  $ 100.00\n$ ls\n```\n"
+    [s] = _steps(md)
+    assert s.script == "curl -O x\nls\n"
+
+
+@pytest.mark.parametrize("prompt", ["user@host:~/dir$ ", "(base) (venv) $ ", "dev@box$ "])
+def test_more_prompt_forms(prompt: str) -> None:
+    [s] = _steps(f"```console\n{prompt}make\nok\n```\n")
+    assert s.script == "make\n"
+
+
+def test_bare_dollar_does_not_start_prompt_mode_in_bash() -> None:
+    [s] = _steps("```bash\n$\necho hi\n```\n")
+    assert s.script == "$\necho hi\n"
+
+
+def test_shellsession_without_a_prompt_on_line_one() -> None:
+    [s] = _steps("```shellsession\nsome output\n$ make\n```\n")
+    assert s.script == "make\n"
+
+
+@pytest.mark.parametrize("info", ["shell.nix", "sh.py", "sh.ps1", "console.log"])
+def test_file_names_are_not_shell(info: str) -> None:
+    [s] = _steps(f"```{info}\nrm -rf x\n```\n")
+    assert s.script is None
+    assert s.skip_reason == f"not shell ({info})"
+
+
+@pytest.mark.parametrize("info", ["bash,no_run", "bash,ignore", "{.bash .no-run}"])
+def test_no_run_modifiers(info: str) -> None:
+    [s] = _steps(f"```{info}\nmake\n```\n")
+    assert s.script is None
+
+
+@pytest.mark.parametrize("directive", ["skip-output", "skip=false"])
+def test_directives_that_only_start_with_skip(directive: str) -> None:
+    [s] = _steps(f"<!-- unrot: {directive} -->\n```bash\nmake\n```\n")
+    assert s.skip_reason == f"unsupported directive: {directive}"
+
+
+def test_directive_reason_quotes_and_whitespace() -> None:
+    [s] = _steps("<!-- unrot: skip 'needs\n   a db' -->\n```bash\nmake\n```\n")
+    assert s.skip_reason == "directive: skip (needs a db)"
+    [s] = _steps("<!-- unrot: skip it's fine' -->\n```bash\nmake\n```\n")
+    assert s.skip_reason == "directive: skip (it's fine')"
+
+
+def test_readme_line_past_the_end_is_the_last_line() -> None:
+    [s] = _steps("```bash\nif true; then\n  echo\n```\n")
+    assert s.readme_line(3) == 3
