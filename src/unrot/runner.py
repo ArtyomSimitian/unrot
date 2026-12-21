@@ -309,7 +309,7 @@ class BlockResult:
     line `bash -n` named). None when the block passed, or failed without
     bash naming a line (e.g. a non-zero exit with no trap). For
     prompt-style blocks the script is not the README text, so map it back
-    with select.Step.readme_line()."""
+    with planner.Step.readme_line()."""
 
     duration: float
     timed_out: bool = False

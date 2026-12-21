@@ -17,7 +17,8 @@ from typing import Any
 
 from unrot.check import Mismatch
 from unrot.runner import BlockResult
-from unrot.select import Step, language
+from unrot.planner import BACKGROUND, RUN, SKIP, Step
+from unrot.script import language
 from unrot.verdict import (ASSUMES_TOOL, COULDNT_VERIFY, SSH_KEY, before_tool, command_at, installs,
                            missing_tool, readme_verdict, ssh_key_missing)
 
@@ -36,6 +37,8 @@ class BlockReport:
     lang: str
     """The info string's language word, "" for an untagged block."""
     info: str
+    headings: tuple[str, ...]
+    """The headings the block sits under, outermost first."""
     status: str
     """pass, fail, couldn't-verify, skipped or not reached."""
     detail: str
@@ -139,7 +142,7 @@ def _block_report(step: Step, result: BlockResult | None, out_of_time: bool, tot
     b = step.block
     lang = language(b.info) if b.info else ""
     base: dict[str, Any] = dict(index=b.index, start_line=b.start_line, end_line=b.end_line,
-                                lang=lang, info=b.info)
+                                lang=lang, info=b.info, headings=b.headings)
     if step.script is None:
         return BlockReport(**base, status="skipped", detail=step.skip_reason or "",
                            skip_reason=step.skip_reason or "")
@@ -219,7 +222,30 @@ def _text_before(step: Step, steps: list[Step], markdown: str) -> str:
     return "\n".join([*(f"{b.prose_before or ''}\n{b.text}" for b in earlier), step.block.prose_before or ""])
 
 
-# -- the terminal table ------------------------------------------------------
+# -- the terminal tables ------------------------------------------------------
+
+
+def _print_rows(header: tuple[str, str, str, str], rows: list[tuple[str, str, str, str]]) -> None:
+    widths = [max(len(r[i]) for r in [header, *rows]) for i in range(3)]
+    for row in [header, *rows]:
+        print(f"{row[0]:<{widths[0]}}  {row[1]:<{widths[1]}}  {row[2]:<{widths[2]}}  {row[3]}")
+
+
+def print_plan(readme: Path | str, steps: list[Step], start_in_repo: bool) -> None:
+    """`unrot plan`: every block, what would happen to it, and why."""
+    rel = clean(str(readme))
+    if not steps:
+        print(f"No code blocks in {rel}.")
+        return
+    _print_rows(("BLOCK", "LANG", "ACTION", "REASON"), [
+        (_quote(f"{rel}:{s.block.start_line}"), clean(language(s.block.info) or "-"), s.action,
+         clean(s.reason)) for s in steps])
+    counts = {a: sum(s.action == a for s in steps) for a in (RUN, BACKGROUND, SKIP)}
+    print()
+    print(", ".join(f"{n} {a}" for a, n in counts.items() if n))
+    if counts[RUN] or counts[BACKGROUND]:
+        print("The shell starts " + ("inside the repo." if start_in_repo
+                                     else "in the home folder, because the README clones the repo."))
 
 
 def print_table(report: RunReport) -> None:
@@ -235,10 +261,7 @@ def print_table(report: RunReport) -> None:
     for b in report.blocks:
         counts[b.status] = counts.get(b.status, 0) + 1
 
-    widths = [max(len(r[i]) for r in rows + [("BLOCK", "LANG", "STATUS", "")]) for i in range(3)]
-    print(f"{'BLOCK':<{widths[0]}}  {'LANG':<{widths[1]}}  {'STATUS':<{widths[2]}}  DETAIL")
-    for row in rows:
-        print(f"{row[0]:<{widths[0]}}  {row[1]:<{widths[1]}}  {row[2]:<{widths[2]}}  {row[3]}")
+    _print_rows(("BLOCK", "LANG", "STATUS", "DETAIL"), rows)
     print()
     order = ["pass", "fail", COULDNT_VERIFY, "skipped", "not reached"]
     print(", ".join(f"{counts[k]} {k}" for k in order if k in counts))
@@ -277,18 +300,23 @@ def _tail(output: str | None) -> str | None:
     return text[-JSON_TAIL_CHARS:]
 
 
+def _target_json(t: Target | None) -> dict[str, Any] | None:
+    if t is None:
+        return None
+    return {"kind": t.kind, "slug": t.slug, "path": None if t.path is None else clean(t.path),
+            "ref": None if t.ref is None else clean(t.ref), "sha": t.sha}
+
+
 def to_json(report: RunReport) -> dict[str, Any]:
     """The --json object (docs/design.md, section 3.5). README, repo and
     container text is cleaned of control characters, as in the table."""
     def text(value: str | None) -> str | None:
         return None if value is None else clean(value)
 
-    t = report.target
     return {
         "schema": SCHEMA,
         "unrot": unrot_version(),
-        "target": None if t is None else {
-            "kind": t.kind, "slug": t.slug, "path": text(t.path), "ref": text(t.ref), "sha": t.sha},
+        "target": _target_json(report.target),
         "readme": clean(report.readme),
         "verdict": report.verdict,
         "exit_code": report.exit_code,
@@ -300,6 +328,7 @@ def to_json(report: RunReport) -> dict[str, Any]:
             "end_line": b.end_line,
             "lang": clean(b.lang),
             "info": clean(b.info),
+            "headings": [clean(h) for h in b.headings],
             "status": b.status,
             "detail": clean(b.detail),
             "skip_reason": text(b.skip_reason),
@@ -315,6 +344,28 @@ def to_json(report: RunReport) -> dict[str, Any]:
             "output_diff": None if b.diff is None else [clean(d) for d in b.diff],
             "output_tail": _tail(b.output),
         } for b in report.blocks],
+    }
+
+
+def plan_json(readme: Path | str, steps: list[Step], target: Target, start_in_repo: bool) -> dict[str, Any]:
+    """The `unrot plan --json` object (docs/design.md, section 3.5)."""
+    return {
+        "schema": SCHEMA,
+        "unrot": unrot_version(),
+        "target": _target_json(target),
+        "readme": clean(str(readme)),
+        "start_in_repo": start_in_repo,
+        "blocks": [{
+            "index": s.block.index,
+            "start_line": s.block.start_line,
+            "end_line": s.block.end_line,
+            "lang": clean(language(s.block.info)),
+            "info": clean(s.block.info),
+            "headings": [clean(h) for h in s.block.headings],
+            "action": s.action,
+            "reason": clean(s.reason),
+            "script": None if s.script is None else clean(s.script, one_line=False),
+        } for s in steps],
     }
 
 

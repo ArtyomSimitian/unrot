@@ -4,6 +4,13 @@ Run a README the way a brand-new user would, and find the steps that are broken.
 
 Work in progress. See [docs/design.md](docs/design.md) for the design.
 
+## Command line
+
+```
+unrot plan PATH_OR_REPO   # what would run, what wouldn't, and why (no Docker)
+unrot run PATH_OR_REPO    # run it in a fresh container
+```
+
 ## GitHub Action
 
 unrot runs each README in a fresh Docker container, and annotates the README
