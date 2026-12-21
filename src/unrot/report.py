@@ -15,6 +15,7 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
 
+from unrot.check import Mismatch
 from unrot.runner import BlockResult
 from unrot.select import Step, language
 
@@ -48,6 +49,9 @@ class BlockReport:
     """The block's output, as the runner kept it (None if it didn't run)."""
     port: int | None = None
     """For a dev server started in the background: the port it listens on."""
+    diff: tuple[str, ...] | None = None
+    """For `output differs`: the shown line that wasn't found and the real
+    lines near where it was expected (check.Mismatch.diff)."""
 
 
 @dataclass(frozen=True)
@@ -87,7 +91,7 @@ class RunReport:
 
 
 def block_report(step: Step, result: BlockResult | None, out_of_time: bool = False,
-                 total_timeout: float = 0) -> BlockReport:
+                 total_timeout: float = 0, mismatch: Mismatch | None = None) -> BlockReport:
     b = step.block
     lang = language(b.info) if b.info else ""
     base: dict[str, Any] = dict(index=b.index, start_line=b.start_line, end_line=b.end_line,
@@ -108,6 +112,11 @@ def block_report(step: Step, result: BlockResult | None, out_of_time: bool = Fal
         at = step.readme_line((step.server_line or 0) + 1)
         return BlockReport(**base, **ran, status="fail", line=at,
                            detail=f"server {result.server_error} (line {at})")
+    if result.ok and mismatch is not None:
+        # Exit 0 but not the output the README shows (design doc 3.4).
+        return BlockReport(**base, **ran, status="fail", line=mismatch.readme_line,
+                           detail=f"output differs at line {mismatch.readme_line}",
+                           diff=tuple(mismatch.diff()))
     if result.ok:
         if result.port is not None:
             return BlockReport(**base, **ran, status="pass", port=result.port,
@@ -133,8 +142,11 @@ def block_report(step: Step, result: BlockResult | None, out_of_time: bool = Fal
 
 
 def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult],
-          out_of_time: int | None = None, total_timeout: float = 0) -> RunReport:
-    blocks = [block_report(s, results.get(s.block.index), s.block.index == out_of_time, total_timeout)
+          out_of_time: int | None = None, total_timeout: float = 0,
+          mismatches: dict[int, Mismatch] | None = None) -> RunReport:
+    mismatches = mismatches or {}
+    blocks = [block_report(s, results.get(s.block.index), s.block.index == out_of_time, total_timeout,
+                           mismatches.get(s.block.index))
               for s in steps]
     return RunReport(readme=str(readme), blocks=blocks)
 
@@ -169,6 +181,10 @@ def print_table(report: RunReport) -> None:
         print(f"\nOutput from {rel}:{failure.start_line} (last {TAIL_LINES} lines):")
         for line in tail or ["(no output)"]:
             print(f"  | {line}")
+        if failure.diff is not None:
+            print(f"\nShown output not found in the real output (from {rel}:{failure.line}):")
+            for line in failure.diff:
+                print(f"  {clean(line)}")
 
 
 # -- JSON ----------------------------------------------------------------------
@@ -217,6 +233,7 @@ def to_json(report: RunReport) -> dict[str, Any]:
             "shell_exited": b.shell_exited,
             "duration": None if b.duration is None else round(b.duration, 3),
             "port": b.port,
+            "output_diff": None if b.diff is None else [clean(d) for d in b.diff],
             "output_tail": _tail(b.output),
         } for b in report.blocks],
     }
