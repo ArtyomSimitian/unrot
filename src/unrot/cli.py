@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import math
 import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -17,17 +19,30 @@ from unrot.select import Step, prepare
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # C3
 _README_NAMES = ("readme.md", "readme.markdown")
-_OWNER_REPO = re.compile(r"^[\w.-]+/[\w.-]+$")
+# owner/repo, but not "." / ".." segments (those are missing local paths).
+_OWNER_REPO = re.compile(r"^(?!\.\.?/)[\w.-]+/(?!\.\.?$)[\w.-]+$")
 TAIL_LINES = 20
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Exit 1 must only ever mean "the README is broken", because CI and the
+    study key on it. Every other problem, expected or not, exits 2."""
     args = _parser().parse_args(argv)
     try:
         return _run(args)
     except UnrotError as e:
         print(f"unrot: {e}", file=sys.stderr)
-        return EXIT_ERROR
+    except FileNotFoundError as e:
+        print(f"unrot: {e.filename or e}: not found (is Docker installed?)", file=sys.stderr)
+    except subprocess.CalledProcessError as e:
+        detail = (e.stderr or "").strip() if isinstance(e.stderr, str) else ""
+        print(f"unrot: command failed: {' '.join(map(str, e.cmd))}"
+              + (f"\n{detail}" if detail else ""), file=sys.stderr)
+    except KeyboardInterrupt:
+        print("unrot: interrupted", file=sys.stderr)
+    except Exception as e:  # a bug in unrot, not in the README
+        print(f"unrot: internal error: {type(e).__name__}: {e}", file=sys.stderr)
+    return EXIT_ERROR
 
 
 class UnrotError(Exception):
@@ -42,16 +57,26 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--ref", help="commit, tag or branch to check out (remote targets)")
     run.add_argument("--file", help="markdown file to run, relative to the repo (default: README.md)")
     run.add_argument("--image", default=DEFAULT_TAG, help=f"Docker image (default: {DEFAULT_TAG})")
-    run.add_argument("--block-timeout", type=float, default=600, metavar="SECONDS")
-    run.add_argument("--total-timeout", type=float, default=1800, metavar="SECONDS")
+    run.add_argument("--block-timeout", type=_seconds, default=600, metavar="SECONDS")
+    run.add_argument("--total-timeout", type=_seconds, default=1800, metavar="SECONDS")
     return p
+
+
+def _seconds(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {text!r}") from None
+    if not math.isfinite(value) or value <= 0:
+        raise argparse.ArgumentTypeError(f"must be a positive number of seconds: {text!r}")
+    return value
 
 
 def _run(args: argparse.Namespace) -> int:
     with tempfile.TemporaryDirectory(prefix="unrot-") as tmp:
         checkout = _resolve(args.target, args.ref, Path(tmp))
         readme = _find_readme(checkout.path, args.file)
-        steps = [prepare(b) for b in parse(readme.read_text(encoding="utf-8"))]
+        steps = [prepare(b) for b in parse(_read_markdown(readme))]
         runnable = [s for s in steps if s.script is not None]
         start_in_repo = not any(clones_itself(s.script or "", checkout.slug) for s in runnable)
 
@@ -60,16 +85,18 @@ def _run(args: argparse.Namespace) -> int:
         sha = f" @ {checkout.sha[:12]}" if checkout.sha else ""
         print(f"unrot: {where}{sha}, {rel}: {len(runnable)} of {len(steps)} blocks to run", file=sys.stderr)
         if not runnable:
-            _print_table(rel, steps, {})
+            _print_table(rel, steps, {}, None)
             return EXIT_PASS
 
         ensure_image(args.image)
         results: dict[int, BlockResult] = {}
+        out_of_time: int | None = None  # index of the first block the total budget didn't reach
         deadline = time.monotonic() + args.total_timeout
         with ShellSession(args.image, checkout=checkout, start_in_repo=start_in_repo) as shell:
             for step in runnable:
                 budget = min(args.block_timeout, deadline - time.monotonic())
                 if budget <= 0:
+                    out_of_time = step.block.index
                     break
                 print(f"unrot: running {rel}:{step.block.start_line} ...", file=sys.stderr)
                 result = shell.run(step.script or "", timeout=budget)
@@ -77,13 +104,25 @@ def _run(args: argparse.Namespace) -> int:
                 if not result.ok:
                     break  # a new user stops at the first failure (design doc, section 4)
 
-        failed = _print_table(rel, steps, results)
+        failed = _print_table(rel, steps, results, out_of_time, args.total_timeout)
         return EXIT_FAIL if failed else EXIT_PASS
+
+
+def _read_markdown(path: Path) -> str:
+    # utf-8-sig drops a leading BOM, which would otherwise hide a line-1
+    # heading or fence from the parser.
+    try:
+        return path.read_bytes().decode("utf-8-sig")
+    except UnicodeDecodeError as e:
+        raise UnrotError(f"{path.name} is not valid UTF-8 ({e.reason} at byte {e.start})") from None
 
 
 def _resolve(target: str, ref: str | None, tmp: Path) -> Checkout:
     local = Path(target).expanduser()
     if local.exists():
+        if not local.is_dir():
+            raise UnrotError(
+                f"{target!r} is a file; pass the repo folder (and --file for another markdown file)")
         if ref:
             raise UnrotError("--ref only works with remote targets")
         return from_local(local)
@@ -100,7 +139,9 @@ def _resolve(target: str, ref: str | None, tmp: Path) -> Checkout:
 
 def _find_readme(root: Path, name: str | None) -> Path:
     if name:
-        p = root / name
+        p = (root / name).resolve()
+        if not p.is_relative_to(root.resolve()):
+            raise UnrotError(f"--file must be inside the repo: {name}")
         if not p.is_file():
             raise UnrotError(f"{name} not found in {root}")
         return p
@@ -110,11 +151,15 @@ def _find_readme(root: Path, name: str | None) -> Path:
     raise UnrotError(f"no README.md in {root}")
 
 
-def _status(step: Step, result: BlockResult | None, stopped: bool) -> tuple[str, str]:
+def _status(step: Step, result: BlockResult | None, out_of_time: bool,
+            total_timeout: float) -> tuple[str, str]:
     if step.script is None:
         return "skipped", step.skip_reason or ""
+    if out_of_time:
+        # Running out of the README's total time is a failure, not a pass.
+        return "fail", f"README timeout: --total-timeout {total_timeout:g}s used up before this block"
     if result is None:
-        return "not reached", "an earlier block failed" if stopped else "README timeout"
+        return "not reached", "an earlier block failed"
     if result.ok:
         return "pass", f"{result.duration:.1f}s"
     if result.timed_out:
@@ -124,18 +169,25 @@ def _status(step: Step, result: BlockResult | None, stopped: bool) -> tuple[str,
     return "fail", f"exit {result.exit_code} at line {step.readme_line(result.failed_line)}"
 
 
-def _print_table(rel: Path, steps: list[Step], results: dict[int, BlockResult]) -> bool:
-    stopped = any(not r.ok for r in results.values())
+def _print_table(rel: Path, steps: list[Step], results: dict[int, BlockResult],
+                 out_of_time: int | None, total_timeout: float = 0) -> bool:
+    """Print the table; return True if any block failed."""
+    if not steps:
+        print(f"No code blocks in {rel}.")
+        return False
     rows = []
+    failed = False
     failure: tuple[Step, BlockResult] | None = None
     counts: dict[str, int] = {}
     for step in steps:
         result = results.get(step.block.index)
-        status, detail = _status(step, result, stopped)
+        status, detail = _status(step, result, step.block.index == out_of_time, total_timeout)
         counts[status] = counts.get(status, 0) + 1
         rows.append((f"{rel}:{step.block.start_line}", step.block.lang or "-", status, detail))
-        if status == "fail" and result is not None:
-            failure = (step, result)
+        if status == "fail":
+            failed = True
+            if result is not None:
+                failure = (step, result)
 
     widths = [max(len(r[i]) for r in rows + [("BLOCK", "LANG", "STATUS", "")]) for i in range(3)]
     print(f"{'BLOCK':<{widths[0]}}  {'LANG':<{widths[1]}}  {'STATUS':<{widths[2]}}  DETAIL")
@@ -144,14 +196,26 @@ def _print_table(rel: Path, steps: list[Step], results: dict[int, BlockResult]) 
     print()
     order = ["pass", "fail", "skipped", "not reached"]
     print(", ".join(f"{counts[k]} {k}" for k in order if k in counts))
+    if "pass" not in counts and "fail" not in counts:
+        print("Nothing was verified: no block could be run.")
 
     if failure:
         step, result = failure
-        tail = result.output.rstrip("\n").splitlines()[-TAIL_LINES:]
-        print(f"\nLast {len(tail)} lines of output from {rel}:{step.block.start_line}:")
-        for line in tail:
+        tail = _screen_lines(result.output)[-TAIL_LINES:]
+        print(f"\nOutput from {rel}:{step.block.start_line} (last {TAIL_LINES} lines):")
+        for line in tail or ["(no output)"]:
             print(f"  | {line}")
-    return failure is not None
+    return failed
+
+
+def _screen_lines(output: str) -> list[str]:
+    """Lines as a terminal would show them: a progress bar that redraws
+    itself with \r leaves only its last state, so it can't push the real
+    error out of the tail."""
+    lines = []
+    for line in output.rstrip("\n").split("\n"):
+        lines.append(line.rstrip("\r").rsplit("\r", 1)[-1])
+    return [] if lines == [""] else lines
 
 
 if __name__ == "__main__":

@@ -49,7 +49,7 @@ def prepare(block: Block) -> Step:
         return Step(block, None, (), f"not shell ({block.lang})")
 
     lines = block.text.splitlines()
-    if lang in _PROMPT_LANGS or any(_PROMPT.match(l) for l in lines):
+    if lang in _PROMPT_LANGS or any(_PROMPT.match(line) for line in lines):
         return _from_prompts(block, lines)
     numbers = tuple(block.start_line + i for i in range(len(lines)))
     return Step(block, block.text, numbers)

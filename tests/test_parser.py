@@ -17,8 +17,9 @@ CASES = sorted(p.name for p in FIXTURES.iterdir() if p.is_dir())
 
 @pytest.mark.parametrize("case", CASES)
 def test_fixture(case: str) -> None:
-    # newline="" keeps CRLF line endings as they are on disk.
-    source = (FIXTURES / case / "README.md").read_text(encoding="utf-8", newline="")
+    # Bytes, decoded by hand, keep CRLF line endings as they are on disk.
+    # (Path.read_text(newline=...) only exists from Python 3.13.)
+    source = (FIXTURES / case / "README.md").read_bytes().decode("utf-8")
     expected = json.loads((FIXTURES / case / "expected.json").read_text(encoding="utf-8"))
 
     got = [asdict(b) | {"headings": list(b.headings)} for b in parse(source)]

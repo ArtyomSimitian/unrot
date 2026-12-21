@@ -43,7 +43,10 @@ def test_clones_itself() -> None:
 def _make_repo(tmp_path: Path, name: str = "demo") -> Path:
     repo = tmp_path / name
     repo.mkdir()
-    run = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True)
+
+    def run(*a: str) -> None:
+        subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True)
+
     run("init", "-q", "-b", "main")
     (repo / "hello.txt").write_text("hello\n")
     run("add", ".")
@@ -74,3 +77,31 @@ def test_clone_pins_ref(tmp_path: Path) -> None:
     co = clone(f"file://{src}", tmp_path / "out", ref=first)
     assert co.sha == first
     assert (co.path / "hello.txt").read_text() == "hello\n"
+
+
+def test_clone_rejects_option_like_ref(tmp_path: Path) -> None:
+    with pytest.raises(ValueError):
+        clone("file:///nowhere", tmp_path / "x", ref="--upload-pack=evil")
+
+
+def test_clone_of_missing_repo_fails_fast(tmp_path: Path) -> None:
+    # Over HTTPS GitHub answers 401 for a missing repo; git must not wait on
+    # a credential prompt. Runs in a thread so a hang fails the test.
+    import threading
+    outcome: list[BaseException | None] = []
+    def go() -> None:
+        try:
+            clone("https://github.com/unrot-test-does-not-exist/nope.git", tmp_path / "x")
+            outcome.append(None)
+        except BaseException as e:  # noqa: BLE001
+            outcome.append(e)
+    t = threading.Thread(target=go, daemon=True)
+    t.start()
+    t.join(60)
+    assert outcome, "git clone hung"
+    assert isinstance(outcome[0], subprocess.CalledProcessError)
+
+
+def test_github_slug_rejects_dot_segments() -> None:
+    assert github_slug("https://github.com/../x") is None
+    assert github_slug("https://github.com/x/.") is None

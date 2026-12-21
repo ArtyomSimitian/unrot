@@ -120,7 +120,8 @@ def _repo(tmp_path):
 
 def test_starts_inside_repo(base_image: str, tmp_path) -> None:
     with ShellSession(base_image, checkout=_repo(tmp_path)) as s:
-        r = s.run("pwd\ncat hello.txt uncommitted.txt\ngit log --oneline | wc -l\ntouch new && echo writable\n")
+        r = s.run("pwd\ncat hello.txt uncommitted.txt\ngit log --oneline | wc -l\n"
+                  "touch new && echo writable\n")
     assert r.ok, r.output
     assert r.output == "/home/ubuntu/demo\nhello\nwip\n1\nwritable\n"
 
