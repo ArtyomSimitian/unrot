@@ -12,7 +12,7 @@ from bisect import bisect_right
 from dataclasses import dataclass, replace
 
 from unrot.check import is_installer
-from unrot.commands import looks_like_commands, readme_commands
+from unrot.commands import cannot_be_commands, looks_like_commands, readme_commands, usage_syntax
 from unrot.installs import (Candidate, LeftOut, alternatives, install_in_blocks, install_in_prose,
                             prose_block, without)
 from unrot.parser import Block, inline_code
@@ -178,6 +178,8 @@ def prepare_all(blocks: list[Block], markdown: str, exists: Exists | None = None
     steps = [Step(s.block, None, (), OTHER_OS) if s.script is not None and not s.forced
              and (not_for_us or for_other_os(s.block)) else s for s in steps]
     steps = [_for_this_os(s) for s in _without_alternatives(steps)]
+    lines_md = split_lines(markdown.replace("\r\n", "\n"))
+    steps = [_with_told_server(s, lines_md) for s in steps]  # server patterns are in prepare()
     rules = Rules(blocks, markdown, exists)
     steps = [_until_unverified(rules, s) for s in steps]
     return _with_prose_install(_with_shown_output(steps, markdown), markdown)
@@ -277,7 +279,7 @@ def _until_unverified(rules: Rules, step: Step) -> Step:
     machine doesn't have."""
     if step.script is None:
         return step
-    found = rules.check(step.script, step.line_map)
+    found = rules.check(step.script, step.line_map, forced=step.forced)
     if found is None or step.forced:
         return step
     stop, reason = found
@@ -366,6 +368,8 @@ def prepare(block: Block, names: frozenset[str] = frozenset()) -> Step:
         return Step(block, None, (), f"{what}, not commands")
     if all(not ln.strip() or ln.lstrip().startswith("#") for ln in lines) and not prompts:
         return Step(block, None, (), "only comments")
+    if not forced and not prompts and cannot_be_commands(lines):
+        return Step(block, None, (), f"tagged {lang}, not commands")
     # Prompt style only for console blocks, or when the block's first command
     # line (comments aside) is a prompt with a command. A `$ ` line further
     # down a plain bash block is more likely a heredoc or output.
@@ -379,6 +383,8 @@ def prepare(block: Block, names: frozenset[str] = frozenset()) -> Step:
     else:
         numbers = tuple(block.start_line + i for i in range(len(lines)))
         step = Step(block, text, numbers, forced=bool(forced))
+    if not forced and usage_syntax(step.script or ""):
+        return Step(block, None, (), "usage syntax")
     return _with_server(step, always=bool(forced) and (block.directive or "").strip().lower() == "background")
 
 
@@ -414,6 +420,17 @@ _SERVES = re.compile(
 # Or one whose own comment gives the address: `x.web  # UI on http://localhost:5000`.
 _ADDRESS = re.compile(r"\shttps?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?/?[\s.)]*$", re.IGNORECASE)
 _CLIENTS = re.compile(r"(?:curl|wget|http|open|xdg-open|echo|docker)\b")
+# Or one with a port, or below which the README gives the address: "Then open
+# http://localhost:8000". Not a command that talks to a server, or that gets
+# something ready for one.
+_PORT = re.compile(r".*\s--port[\s=]\d")
+_TOLD = re.compile(r"(?i)\b(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d|https?://localhost\b")
+_NO_SERVER = re.compile(
+    r"(?:\S{0,60}client\S{0,60}|aws|gcloud|kubectl|ssh|scp|psql|mysql|redis-cli|nc|telnet|git|cd|cp|mv|mkdir"
+    r"|export|source|cat|sudo|apt|apt-get|brew|conda|pip3?|pipx|npx|uv (?:sync|add|pip|venv|tool)"
+    r"|poetry (?:install|add))(?:\s|$)"
+    r"|(?:.*\s)?(?:--)?(?:[\w./-]{0,60}build[\w./-]{0,60}|install|init\w*|create\w*|setup|config|configure|migrate|test"
+    r"|download|pull|login|client|connect|service|help|version)(?:\s|$)", re.IGNORECASE)
 
 # A list or pipeline (`cd app && uvicorn`, `uvicorn | tee`), or a server the
 # README already sends to the background with `&`.
@@ -424,7 +441,24 @@ _OPAQUE = re.compile(
     r"""\\\n|(?P<word>\\.|'[^']*'|"(?:\\.|[^"\\])*")|(?<![^\s;|&(])#[^\n]*""", re.DOTALL)
 
 
-def _with_server(step: Step, always: bool = False) -> Step:
+def _with_told_server(step: Step, markdown: list[str]) -> Step:
+    """The same for a server that only the text below the block shows to be
+    one: the first paragraph, up to the next fence or heading."""
+    if step.script is None or step.background:
+        return step
+    start = step.block.end_line + (0 if step.block.indented else 1)  # past the closing fence
+    after = markdown[start:start + 8]
+    while after and not after[0].strip():
+        del after[0]
+    text: list[str] = []
+    for line in after:
+        if not line.strip() or line.lstrip().startswith(("```", "~~~", "#")):
+            break
+        text.append(line[:500])
+    return _with_server(step, told=bool(_TOLD.search(" ".join(text))))
+
+
+def _with_server(step: Step, always: bool = False, told: bool = False) -> Step:
     """Mark the step as starting a dev server if its last command is one,
     or whatever it is if `always` (<!-- unrot: background -->).
     Only the last: a server in the middle of a block would leave the rest
@@ -449,7 +483,9 @@ def _with_server(step: Step, always: bool = False) -> Step:
     command = " ".join(bare.split())
     comment = " " + lines[-1].rpartition(" #")[2] if " #" in lines[-1] else ""
     server = (_SERVER.match(command) or _SERVES.match(command)
-              or (_ADDRESS.search(comment[:300]) and not _CLIENTS.match(command)))
+              or (_ADDRESS.search(comment[:300]) and not _CLIENTS.match(command))
+              or ((told or _PORT.match(command))
+                  and not _CLIENTS.match(command) and not _NO_SERVER.match(command)))
     if not always and (not server or _NOT_ALONE.search(command)):
         return step
     # Its output goes to the server's log: nothing to compare.

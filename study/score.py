@@ -1,7 +1,8 @@
 """How often the planner agrees with the labels in study/labels.
 
-    uv run python study/score.py            # the half the rules were tuned on
-    uv run python study/score.py held-out   # scored once, for docs/design.md
+    uv run python study/score.py            # the first 25 READMEs, tuned on
+    uv run python study/score.py held-out   # unseen in round 1, tuned on since
+    uv run python study/score.py fresh      # unseen in round 2
 
 The READMEs aren't in this repo: they are downloaded from PyPI, at the
 version that was labeled, and checked against its SHA-256.
@@ -90,10 +91,10 @@ def main() -> None:
     half = sys.argv[1] if len(sys.argv) > 1 else "tune"
     sample = [e for e in json.loads((LABELS / "sample.json").read_text()) if e["half"] == half]
     if not sample:
-        raise SystemExit("usage: score.py [tune | held-out]")
+        raise SystemExit("usage: score.py [tune | held-out | fresh]")
     first = load("labels.json")
     show(half, [pairs(e, first) for e in sample])
-    second = load("labels_second.json")  # of the held-out half only
+    second = load("labels_second.json")  # not of the first 25
     both = [b["id"] for e in sample for b in e["blocks"] if b["id"] in second]
     if both:
         same = {i: first[i] for i in both if first[i] == second[i]}

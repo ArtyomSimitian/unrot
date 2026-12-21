@@ -46,4 +46,7 @@ Give one reason with `skip`:
 - **A tool the README never installs** is not a reason for `couldnt-verify`. The reader would try it, so it's `run`. Docker is the one exception.
 - **Two options where the first can't run here,** such as Homebrew and then pip: the first is `other-os` and the second is `run`.
 - **Commands with output shown below them** in the same block are commands.
+- **Several ways to install or run the project:** pip, npm, cargo, go and apt work on this machine from the start. uv, pipx, poetry and conda only do once the README has installed them. The reader follows the first way that works, and every other way is `alternative`, also when it is from source, from git or with Docker. If no way works, the first one is `run`, or `docker` if it is Docker.
+- **Usage syntax** (`tool [options] <file>`) that is followed by or stands for real commands is `illustrative`. A real command with one value to fill in is `placeholder`.
+- **A command that works on the reader's own project or files** is `your-file`, also when it doesn't name the file.
 - **Not sure?** Pick the best label and set `unsure` to true, with a note.

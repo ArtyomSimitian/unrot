@@ -369,7 +369,8 @@ _NOT_NEEDED = re.compile(r"(?i)\b(?:optional\w*|no|without|if|not)\b|可选")
 
 # Only uses of a GPU. Installing CUDA builds of packages works without one.
 _GPU_COMMANDS = {"nvidia-smi", "nvcc", "rocm-smi", "nvidia-ctk"}
-_GPU_WORD = re.compile(r"(?i)^--gpus?(?:=|$)|^--(?:use[-_])?cuda$|^(?:--?[\w-]*device[\w-]*=)?cuda(?::\d+)?$"
+_GPU_WORD = re.compile(r"(?i)^--(?:gpus?|multi[-_]gpu|gpu[-_](?:ids?|devices?))(?:=|$)|^--(?:use[-_])?cuda$"
+                       r"|^(?:--?[\w-]*device[\w-]*=)?cuda(?::\d+)?$"
                        r"|-D\w{0,40}CUDA\w{0,20}=(?:on|1|true)\b")
 
 # -- placeholders
@@ -381,7 +382,7 @@ _QUOTED_ANGLE = re.compile(r"(?<![A-Za-z<])<(?![\s<(&=/!?])([^<>\n]{1,60})>")
 _ASKS = re.compile(r"(?i)your|key|token|secret|password|path|name|url|\bid\b|[_-]")
 _YOURS = re.compile(
     r"(?i)(?<![a-z])your(?:[-_.]?[a-z]\w*|$)|(?<![\w.])/?path[/\\]to\b|(?<![\w.])path_to_"
-    r"|(?<![a-z0-9])x{3,}(?![a-z0-9])"
+    r"|(?<![a-z0-9])x{3,}(?![a-z0-9])|(?<=[a-wyz0-9])x{4,}(?![a-z0-9])"
     r"|(?<![\w-])(?:user|username|me|root)@(?:host|hostname|server|remote|ip|your)\b"
     r"|(?<![\w-])(?:user|username|owner|org|organization)/(?:repo|repository|project|private-repo)\b"
     r"|github\.com/(?:username|user|owner)/|你的|您的|替换|填入")
@@ -398,6 +399,11 @@ _CAPS = re.compile(
     r"(?:^|^--?[\w-]+=)(?:(?:[A-Z0-9]+_){0,5}(?:APIKEY|KEY|SECRET|TOKEN|PASSWORD|FILENAME|FILE|NAME|SCRIPT"
     r"|DIRECTORY|DIR|PATH|USERNAME|URL|IP|ADDRESS|DEVICE)|(?:[A-Z0-9]+_){1,5}ID|HOST(?=:))(?=$|[/:]|\.[a-z]{1,5}$)"
     r"|^(?:PATH_TO|MY|YOUR)_[A-Z_]+$")
+# A file in a top folder that Linux doesn't have: /user/tf/example.tf,
+# /voices/me.wav. From `app` on: folders that Colab and Docker images do have.
+_SOMEWHERE = re.compile(
+    r"/(?!(?:bin|boot|dev|etc|home|lib\w*|media|mnt|opt|proc|root|run|s?bin|srv|sys|tmp|usr|var|app|code|content"
+    r"|data|kaggle|src|work|workspaces?)/)[A-Za-z][\w-]*/(?:[\w.-]+/)*[\w-]+\.[a-z]\w{0,5}$")
 # Commands whose arguments are free text, or that make what they name.
 _SAYS = {"echo", "printf"}
 _MAKES = {"mkdir", "touch", "startproject", "startapp", "init", "new", "create"}
@@ -437,12 +443,15 @@ def _is_placeholder(w: Word, command: Simple, makes: bool, flag: str) -> bool:
         return False
     if flag in ("-e", "--env") or command.name in ("export", "unset", "read", "for", "make"):
         return False
+    if _SOMEWHERE.match(text) and not _OUTPUT_FLAG.match(flag):
+        return True
     return bool(_BRACKETS.match(text) or _CURLY.search(text) or _CAPS.match(text))
 
 
 # -- files the reader writes
 
 _FILE_NAME = re.compile(r"[\w./-]+")
+_BARE = re.compile(r"\w[\w.-]*")
 _SCRIPTS = {"py", "js", "mjs", "ts", "sh", "rb"}
 _CONFIGS = {"yaml", "yml", "json", "toml", "ini", "cfg", "conf", "env"}
 _BROUGHT = {"pdf", "docx", "pptx", "xlsx", "mp3", "mp4", "wav", "png", "jpg", "jpeg", "gif", "webp", "mov",
@@ -450,11 +459,28 @@ _BROUGHT = {"pdf", "docx", "pptx", "xlsx", "mp3", "mp4", "wav", "png", "jpg", "j
 _EXTENSIONS = _SCRIPTS | _CONFIGS | _BROUGHT | {"jsonl", "txt", "ipynb", "html", "xml", "sql", "md", "zip"}
 _RUNS_A_FILE = {"python", "python3", "py", "node", "bash", "sh", "ruby", "deno", "bun", "tsx", "ts-node",
                 "ipython", "pytest", "streamlit", "chainlit", "gradio", "manim", "locust"}
+# What a tool may be given to work on, besides those.
+_DATA = _BROUGHT | _CONFIGS | {
+    "adoc", "apk", "avi", "bin", "db", "dcm", "epub", "feature", "flac", "htm", "html", "in", "ipynb",
+    "jsonl", "log", "m4a", "md", "ogg", "parquet", "plan", "pickle", "pkl", "ppt", "py", "rss", "rst",
+    "rtf", "sql", "sqlite", "srt", "svg", "tex", "tf", "tif", "tiff", "tsv", "txt", "webm", "xls", "xml",
+    "zip"}
+# Not tools that work on a file of the reader's: they copy, show, edit or
+# unpack one, which is often the repo's, or install from it.
+_PLAIN = {
+    ".", "apt", "apt-get", "awk", "brew", "bun", "bunx", "bzip2", "cat", "cd", "chmod", "chown", "code",
+    "conda", "cp", "curl", "cut", "diff", "docker", "echo", "emacs", "export", "find", "gh", "git", "grep",
+    "gunzip", "gzip", "head", "jq", "less", "ln", "ls", "make", "mamba", "md5sum", "micromamba", "mkdir",
+    "more", "mv", "nano", "npm", "npx", "open", "perl", "pip", "pip3", "pipenv", "pipx", "pixi", "pnpm",
+    "poetry", "printf", "rm", "rsync", "scp", "sed", "sha256sum", "sort", "source", "ssh", "tail", "tar",
+    "tee", "test", "touch", "tree", "unzip", "uv", "uvx", "vi", "vim", "wc", "wget", "xdg-open", "yarn",
+    "zip"}
 _CONFIG_FLAGS = {"-c", "--config", "--config-file", "--config_file", "--file", "-f", "--env-file"}
 _RUNNERS = {"uv", "poetry", "pipenv", "pdm", "hatch", "rye", "pixi"}
 _APPS = {"uvicorn", "gunicorn", "hypercorn", "daphne", "granian"}
 _APP = re.compile(r"^([A-Za-z_][\w.]*):[A-Za-z_]\w*(?:\(\))?$")
-_OUTPUT_FLAG = re.compile(r"(?i)^(?:-o|--?[\w-]*(?:out|write|save|export|dest|log)[\w-]*)$")
+_OUTPUT_FLAG = re.compile(
+    r"(?i)^(?:-o|--?[\w-]*(?:out|write|save|export|dest|log)[\w-]*|--(?:json|html|csv|xml|report))$")
 # A name that stands for "the one you have".
 _BRING = re.compile(
     r"(?i)^(?:my|your|input|in|file|document|doc|audio|video|image|photo|picture|recording|speech|song|movie|report"
@@ -495,6 +521,8 @@ class Rules:
         self._known: set[str] = set()
         """File names an earlier command wrote or used without trouble."""
         self._yours: set[str] = set()
+        self._unmade: set[str] = set()
+        """What a command that didn't run would have written."""
         # What makes a missing file less surprising: the README cloned a
         # repo, or went to a folder (or made one) we can't look into.
         self._cloned: set[str] = set()
@@ -563,7 +591,8 @@ class Rules:
         # Deploying puts something on somebody's cloud.
         if c.args()[:1] == ["deploy"] and c.name not in _BUILDS and "--help" not in c.args():
             return SECRET
-        if any(self._is_yours(name, line) for name in _files(c)):
+        if any(self._is_yours(name, line) for name in _files(c)) or any(
+                self._not_there(name) for name in _inputs(c)) or self._needs_unmade(c):
             return YOUR_FILE
         return None
 
@@ -628,7 +657,28 @@ class Rules:
             return True
         return False
 
-    def ran(self, commands: list[Simple]) -> None:
+    def _not_there(self, name: str) -> bool:
+        """Whether nothing in the README or the repo brings a file that a
+        tool is given."""
+        if name in self._yours:
+            return True
+        if name in self._known or self._cloned or self._elsewhere:
+            return False
+        if self._exists is not None and self._exists(name):
+            return False
+        self._yours.add(name)
+        return True
+
+    def _needs_unmade(self, c: Simple) -> bool:
+        """Whether a command reads what only a command that didn't run makes."""
+        flag = ""
+        for a in [*c.args(), *c.reads]:
+            if posixpath.basename(a) in self._unmade and not _OUTPUT_FLAG.match(flag) and c.name != "rm":
+                return self._exists is None or not self._exists(a)
+            flag = a
+        return False
+
+    def ran(self, commands: list[Simple], stopped: bool = False) -> None:
         """Remember what a command leaves behind, whether unrot runs it or
         the reader would."""
         for c in commands:
@@ -639,22 +689,35 @@ class Rules:
                 self._cloned.update(posixpath.basename(a.rstrip("/")).removesuffix(".git") for a in args)
             elif c.name in _UNPACKS or any(a in _GENERATES for a in [c.name, *args[:3]]):
                 self._elsewhere = True
+                if not stopped:
+                    self._yours.clear()  # it may make them
             if c.name == "cd" and args and args[0].rstrip("/") not in self._cloned:
                 folder = posixpath.normpath(posixpath.join(self._folder, args[0]))
                 if self._exists is not None and self._exists(folder):
                     self._folder = folder
                 else:
                     self._elsewhere = True
-            for text in [*args, *c.writes]:
+            written = list(c.writes)
+            for i, a in enumerate(args):
+                flag, eq, value = a.partition("=")
+                if _OUTPUT_FLAG.match(flag):
+                    written += [value] if eq else args[i + 1:i + 2]
+            made = {name for w in written if _extension(name := posixpath.basename(w)) in _DATA}
+            if stopped:
+                self._unmade |= made - self._known
+            else:
+                self._unmade -= made
+            for text in [*args, *written]:
                 name = posixpath.basename(text)
-                if _extension(name) in _EXTENSIONS and name not in self._yours:
+                if not stopped and _extension(name) in _EXTENSIONS | _DATA and name not in self._yours:
                     self._known.add(name)
 
     # -- one block --------------------------------------------------------------
 
-    def check(self, script: str, line_map: tuple[int, ...]) -> tuple[int, str] | None:
+    def check(self, script: str, line_map: tuple[int, ...], forced: bool = False) -> tuple[int, str] | None:
         """The 0-based script line of the first command that needs something
-        this machine doesn't have, and what; None if all can run."""
+        this machine doesn't have, and what; None if all can run. A `forced`
+        script runs to its end whatever is found."""
         lines = split_lines(script)
         stop: tuple[int, str] | None = None
         needs_key = False
@@ -668,7 +731,7 @@ class Rules:
             commands, _ = simple_commands("\n".join(lines[first:last]))
             if stop is None and (reason := self.missing(commands, line_map[first])) is not None:
                 stop = first, reason
-            self.ran(commands)
+            self.ran(commands, stopped=stop is not None and not forced)
         return stop
 
 
@@ -768,3 +831,28 @@ def _files(c: Simple) -> Iterator[str]:
             elif not _OUTPUT_FLAG.match(flag) and _stands_for_yours(posixpath.basename(a)):
                 yield a
         flag = a
+
+
+def _inputs(c: Simple) -> Iterator[str]:
+    """The files in the current folder that an installed tool is given to work
+    on: `labelme photo.jpg`, `ludwig train --dataset reviews.csv`."""
+    yield from (r for r in c.reads if _extension(r) in _DATA and _BARE.fullmatch(r))
+    words = [w.text for w in c.words]
+    if len(words) > 2 and words[0] in _RUNNERS and words[1] == "run":
+        del words[:2]
+    elif len(words) > 1 and words[0] in ("uvx", "npx"):
+        del words[0]
+    elif len(words) > 2 and words[0] in ("python", "python3") and words[1] == "-m":
+        del words[:2]
+    if not words or not re.fullmatch(r"[A-Za-z][\w.-]*", words[0]) or words[0] in _PLAIN | _RUNS_A_FILE:
+        return
+    if any(w in _MAKES or w in _GENERATES for w in words[1:3]):
+        return
+    flag, first = "", True
+    for w in words[1:]:
+        name = w.removeprefix("./")
+        if _extension(name) in _DATA and _BARE.fullmatch(name) and not _OUTPUT_FLAG.match(flag):
+            if first or flag.startswith("-"):  # `x in.csv out.html` may make the second
+                yield name
+            first = first and flag.startswith("-")
+        flag = w

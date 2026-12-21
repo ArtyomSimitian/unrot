@@ -191,6 +191,65 @@ def test_not_alternatives(second: str) -> None:
     assert _steps(_sh("pip install foo", second))[1].skip_reason is None
 
 
+def _reasons(md: str) -> list[str]:
+    return [s.reason if s.action == "skip" else s.action for s in _steps(md)]
+
+
+@pytest.mark.parametrize("docker", [
+    "docker build -t anything .",
+    "docker run -it -v $(pwd):/data ghcr.io/org/mytool:1.0 --help",  # my-tool, written without the dash
+    "docker pull org/my_tool\ndocker run org/my_tool",
+    "git clone https://github.com/a/my-tool\ncd my-tool\ndocker build -t x .\nalias x='docker run x'",
+])
+def test_docker_is_an_alternative_once_the_project_is_installed(docker: str) -> None:
+    top, installed = "# My Tool\n\n## Install\n\n", _sh("pip install my-tool")
+    assert _reasons(top + installed + _sh(docker))[1] == "alternative to line 6"
+    # Nothing is installed yet, or it isn't about installing.
+    assert _reasons(top + _sh(docker))[0] == "couldn't-verify"
+    assert _reasons(top + installed + "\n## Usage\n\n" + _sh(docker))[1] == "couldn't-verify"
+
+
+@pytest.mark.parametrize("docker", ["docker run -d postgres", "docker run my-tool && ./check.sh", "docker ps",
+                                    "docker compose up"])
+def test_docker_for_something_else_is_not_an_alternative(docker: str) -> None:
+    md = "# My Tool\n\n## Install\n\n" + _sh("pip install my-tool", docker)
+    assert _reasons(md)[1] == "couldn't-verify"
+
+
+def test_from_source_over_several_blocks() -> None:
+    md = ("# Foo\n\n## Install\n\n" + _sh("pip install foo") + "### From source\n\n#### Get it\n\n"
+          + _sh("git clone https://github.com/a/foo") + "#### Install it\n\n"
+          + _sh("pip install -r requirements.txt\npip install ."))
+    assert _reasons(md) == ["run", "alternative to line 6", "alternative to line 6"]
+    # A later step needs the clone.
+    assert _reasons(md + "## Use\n\n" + _sh("cd foo\nls"))[1] == "run"
+
+
+@pytest.mark.parametrize("again", [
+    "sudo apt-get install python3 python3-pip\npip3 install foo",
+    "python3 -m venv .venv\nsource .venv/bin/activate\npip install foo",
+])
+def test_the_same_install_in_a_new_environment(again: str) -> None:
+    assert _reasons(_sh("pip install foo", again)) == ["run", "alternative to line 2"]
+    assert _reasons(_sh(again, "pip install foo")) == ["run", "run"]
+    assert _reasons(_sh("pip install foo", f"{again} bar")) == ["run", "run"]
+    # The first way can't run, so this one is the one that does.
+    first, second = _reasons(_sh("poetry add foo", again))
+    assert first.startswith("alternative to line ") and second == "run"
+
+
+def test_changing_an_install_that_was_left_out() -> None:
+    md = _sh("pip install foo", "pipx install foo", "pipx inject foo bar", "pipx upgrade foo",
+             "pipx install bar")
+    assert _reasons(md) == ["run", *["alternative to line 2"] * 3, "run"]
+
+
+def test_an_install_section_inside_another_one() -> None:
+    md = "# T\n\n## Usage\n\n### Installation\n\n" + _sh("pip install foo", "uvx foo")
+    assert _reasons(md) == ["run", "alternative to line 8"]
+    assert _reasons(md.replace("Usage", "Contributing")) == ["run", "run"]
+
+
 def test_only_within_one_part_of_the_readme() -> None:
     md = "# T\n\n## Install\n\n" + _sh("pip install foo") + "\n## Hacking\n\n" + _sh("conda install foo")
     assert _steps(md)[1].skip_reason is None
@@ -288,6 +347,9 @@ def test_hostile_readmes_take_linear_time() -> None:
         _sh("pip install " + "a-" * 100_000),
         _sh(*[f"git clone https://github.com/a/b{i}\ncd b{i}\npip install ." for i in range(n // 5)]),
         "# T\n\n" + "`pip install foo` " * n,
+        _sh("".join(f"pip install a{i}\n" for i in range(n)), *["docker run a1\ndocker build ."] * (n // 5)),
+        _sh(*[f"git clone https://github.com/a/b{i}" for i in range(n // 5)]),
+        _sh("docker run -v " + "$(" * 1900, "docker run " + "a-" * 1900),
         "# T\n\n" + "`a ``b " * n,
     ):
         _steps(md)
