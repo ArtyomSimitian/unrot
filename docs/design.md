@@ -321,11 +321,12 @@ earlier ones.
 
 Decided: one Docker image, `ghcr.io/artyomsimitian/unrot-base` (built
 locally from the packaged Dockerfile until it's published). Ubuntu 24.04 plus
-git, curl, openssh-client, build-essential, iproute2 and Python 3.12; Node,
-Go and Rust are added in week 2.
+git, curl, openssh-client, build-essential, iproute2, unzip, xz-utils,
+Python 3.12, Node 26 LTS (npm, npx), Go 1.27 and Rust 1.100 (rustup, cargo,
+minimal profile). About 2.3 GB, most of it the three toolchains.
 
-The base image digest, the uv release (checked by SHA-256) and the exact
-Python version are pinned, so a study run later gets the same machine; apt
+The base image digest, the exact Python, Node, Go, rustup and Rust versions,
+and a SHA-256 for every download are pinned, so a study run later gets the same machine; apt
 packages come from the 24.04 archive at build time. The local tag carries a
 hash of the Dockerfile, so a changed Dockerfile builds a new image. An image
 given with `--image` is pulled if missing but never built, and runs as its
@@ -343,6 +344,15 @@ Decided details, because they change the study's numbers:
 - **User.** A normal user with passwordless `sudo`, the way a new developer's
   laptop works, not root. sudo's `PATH` includes the image's Python, so
   `sudo pip install ...` and the tools it installs work.
+- **Toolchains where their installers put them.** Node in `/opt/node`, owned
+  by the user like an nvm install, so `npm install -g` works without sudo.
+  Go in `/usr/local/go` with `~/go/bin` on `PATH`, as go.dev's install
+  steps say. rustup and cargo in `~/.rustup` and `~/.cargo`, as
+  `sh.rustup.rs` installs them, with `~/.cargo/bin` on `PATH`. All are on
+  `PATH` in a non-login shell (set in the image, not in `.profile`). Go is
+  fetched as the module proxy's toolchain zip (what `GOTOOLCHAIN` downloads;
+  the same files as the go.dev tarball), since `proxy.golang.org` is
+  reachable from more networks than `dl.google.com`.
 - **No extra tools such as `uv`, `pipx` or `poetry`.** Decided (Dec 21):
   adding tools the README tells users to install would hide genuine errors.
   (The image build uses uv to fetch the standalone Python, then deletes it
