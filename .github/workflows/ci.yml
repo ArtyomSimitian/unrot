@@ -42,7 +42,7 @@ jobs:
       # Lint only: `ruff format` isn't adopted (it would reformat most
       # files for no behavior change).
       - name: Lint
-        run: uv run --locked ruff check src tests
+        run: uv run --locked ruff check src tests study
       - name: Type check
         run: |
           uv run --locked mypy --strict src

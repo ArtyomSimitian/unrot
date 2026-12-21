@@ -219,13 +219,31 @@ READMEs:
 - **`.unrot.toml` waits until after the study.** HTML comments gain `run` and
   `background` next to `skip`.
 
-The rule list is the part that needs real engineering and real measurement.
-About 300 blocks from 50 READMEs outside the top 500 are labeled (at most 15
-per README; blocks tagged as another language are left out). A Claude session
-that hasn't seen the rules labels all of them, Artyom labels a random 100
-without seeing its answers, and settles the disagreements. Half the READMEs
-are for improving the rules; the other half is scored once, at the end, and
-that precision and recall go in the launch post, with the agreement rate.
+**How good the rules are.** `study/labels` has labels for 330 blocks from 50
+READMEs outside the top 500 (the first 15 blocks of each that are shell,
+untagged or indented; the text is the PyPI copy), written by Claude sessions
+that hadn't seen the rules, following `study/labels/GUIDE.md`. **No person
+checked them**, and any number quoted from here must say so. Half the READMEs were for improving the rules;
+`study/score.py` scored the other half once, on Dec 21:
+
+| | Improved on | Held back |
+|---|---|---|
+| Blocks (READMEs) | 150 (25) | 180 (25) |
+| Same action as the label | 85% | 63% (95% interval 50% to 75%) |
+| Week-2 selection, for comparison | 42% | 48% |
+| Executed though the label says not to | 16 of 64 | 50 of 114 |
+| Label says execute, but it isn't | 2 of 50 | 2 of 66 |
+
+A second set of sessions labeled the held-back half again: the two agree on
+93% of the blocks, so most of the gap is the rules, not the labels. They
+were tuned too closely to the first 25 READMEs. What they mostly miss in the
+held-back half: commands that work on the reader's own files without saying
+so (`pip-compile` alone), files from an external tutorial, a way to install
+that has no package name in common with the first, and command output tagged
+as shell. One README (pip-tools) is 14 of the 66 disagreements. Without a
+checkout the scorer can't tell which files a repo has, so a real run catches
+some of the missing files. Those READMEs have been looked at now, so the next
+round needs a new held-back set.
 
 ### 3.3 Runner
 
@@ -676,7 +694,7 @@ src/unrot/
   cli.py         # `unrot plan`, `unrot run`
   docker/Dockerfile  # the unrot-base image, shipped inside the package
 tests/fixtures/    # small READMEs with their expected parse() output
-study/             # repo selection + batch runs (not shipped)
+study/             # labeled blocks and their score; batch runs later (not shipped)
 ```
 
 Python 3.11+, packaged with `pyproject.toml` for `uvx unrot`. Dependencies kept
