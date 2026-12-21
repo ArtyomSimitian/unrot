@@ -73,7 +73,7 @@ tested alone and the study can cache stage outputs.
 ### 3.1 Parser
 
 Input: a markdown file. Output: a list of `Block(index, lang, info, text,
-start_line, end_line, prose_before)`.
+start_line, end_line, prose_before, headings, directive, indented)`.
 
 - Use a real CommonMark parser (`markdown-it-py`), not regexes. Fences inside
   lists, indented fences, `~~~` fences and HTML comments all break regex
@@ -99,14 +99,16 @@ Each block gets one action and one reason:
 |---|---|
 | `run` | Run it in the shell and check it |
 | `background` | Start it, wait until ready, keep going (dev servers) |
-| `skip` | Don't run; reason says why (illustrative, output, placeholder, needs secret, other OS, ...) |
+| `skip` | Don't run, and no verdict; reason says why (not shell, illustrative, output, other OS, ...) |
+| `couldn't-verify` | Don't run, but it counts toward the README's verdict (placeholder, secret, GPU, ...) |
 
 Rules run in order; the first match wins, and the match is the reason:
 
 1. Override from config or HTML comment.
 2. Language: `bash`, `sh`, `shell`, `zsh`, `console`, `shell-session` are
    candidates. Untagged blocks are candidates only if every line looks like a
-   command (see 5). Everything else is skipped as `not shell`.
+   command (starts with a known command name and isn't prose). Everything
+   else is skipped as `not shell`.
 3. Prompt style: in `console` blocks or blocks where lines start with `$ ` or
    `% `, only prompt lines are commands; the other lines are the expected
    output shown in the README.
@@ -140,7 +142,7 @@ One Docker container per README, one `bash` process inside it that lives for
 the whole run, so `cd`, `export`, `source .venv/bin/activate` and `alias`
 carry over between blocks, as they do for a human in one terminal.
 
-How a block runs (my proposal; check my reasoning):
+How a block runs (accepted Dec 21):
 
 1. Write the block's commands into the container as `/tmp/unrot/block_N.sh`.
 2. Send the shell `source /tmp/unrot/block_N.sh </dev/null` followed by a
@@ -212,8 +214,17 @@ Decided: three verdicts, always with a reason.
 | Verdict | Example reasons |
 |---|---|
 | `pass` | exit 0, shown output matched |
-| `fail` | exit 1 at README line 42; output differs; timed out; shell exited |
+| `fail` | exit 1 at README line 42; output differs; timed out; shell exited; assumes a tool the README doesn't install |
 | `couldn't-verify` | secret, external service, GPU, interactive prompt, placeholder, SSH key, ambiguous |
+
+`SSH key`: a `git clone git@github.com:...` is never intercepted, so real git
+runs and fails, as it would for a new user. The reporter turns that failure
+into `couldn't-verify: SSH key` (week 2); in week 1 it still shows as `fail`.
+`assumes a tool the README doesn't install` (for example `uv` with no install
+step) is a `fail` with its own reason, so the study can count it separately.
+
+Separately from the verdict, a README whose install step only appears in
+prose gets a **"not copy-pasteable"** note (see 3.2).
 
 Skipped blocks (`not shell`, `other OS`, `illustrative`) are listed in `plan`
 but don't get a verdict. A README's verdict is `fail` if any block fails,
@@ -226,8 +237,17 @@ earlier ones.
 
 ## 5. The "brand-new user" environment
 
-Decided: one Docker image, `ghcr.io/artyomsimitian/unrot-base`. Ubuntu LTS
-plus git, curl, build-essential, Python, Node, Go and Rust.
+Decided: one Docker image, `ghcr.io/artyomsimitian/unrot-base` (built
+locally from the packaged Dockerfile until it's published). Ubuntu 24.04 plus
+git, curl, openssh-client, build-essential, iproute2 and Python 3.12; Node,
+Go and Rust are added in week 2.
+
+The base image digest, the uv release (checked by SHA-256) and the exact
+Python version are pinned, so a study run later gets the same machine; apt
+packages come from the 24.04 archive at build time. The local tag carries a
+hash of the Dockerfile, so a changed Dockerfile builds a new image. An image
+given with `--image` is pulled if missing but never built, and runs as its
+own user in its own `$HOME`.
 
 Decided details, because they change the study's numbers:
 
@@ -235,7 +255,7 @@ Decided details, because they change the study's numbers:
   marked "externally managed", so a plain `pip install foo` fails. Many
   READMEs say exactly that, and it works on most developers' machines (pyenv,
   conda, python.org installers, the official `python` Docker image). So the
-  image puts a Python without the lock (for example a uv-managed build) first
+  image puts a Python without the lock (a standalone CPython build) first
   on `PATH`, and `python` points to `python3`. The study's method section
   states this choice.
 - **User.** A normal user with passwordless `sudo`, the way a new developer's
@@ -314,7 +334,7 @@ src/unrot/
   image.py       # build unrot-base on first use
   cli.py         # `unrot plan`, `unrot run`
   docker/Dockerfile  # the unrot-base image, shipped inside the package
-tests/fixtures/    # small READMEs with known expected plans
+tests/fixtures/    # small READMEs with their expected parse() output
 study/             # repo selection + batch runs (not shipped)
 ```
 
@@ -328,7 +348,7 @@ Docker SDK, which keeps the install small; tradeoff: parsing CLI output).
   real READMEs in the container.
 - **Week 2:** state across blocks, timeouts, output checks, minimal background
   servers; GitHub Action with annotations.
-- **Week 3:** the classifier rules and the hand-labeled block set.
+- **Week 3:** the classifier rules, `unrot plan`, and the hand-labeled block set.
 - **Week 4:** study on 500 Python repos; hand checks; fix PRs start.
 - **Week 5:** README GIF, unrot passes its own README, launch post.
 
@@ -343,3 +363,9 @@ minimal port-based background servers in week 2; 50 hand-checked failures,
 10 min per block and 30 min per README; exit 0 with mismatched shown output
 is `fail: output differs`; the Action emits annotations only; the config file
 is `.unrot.toml`.
+
+Settled on Dec 21, 2026: no uv, pipx or poetry in the image, and a README
+that uses one without installing it fails with "assumes a tool the README
+doesn't install"; install commands found in prose are run, and the README
+gets a "not copy-pasteable" note; SSH clones are not intercepted and end up
+as `couldn't-verify: SSH key`.
