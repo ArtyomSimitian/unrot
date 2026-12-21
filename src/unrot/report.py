@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
@@ -18,6 +18,8 @@ from typing import Any
 from unrot.check import Mismatch
 from unrot.runner import BlockResult
 from unrot.select import Step, language
+from unrot.verdict import (ASSUMES_TOOL, COULDNT_VERIFY, SSH_KEY, installs, is_ssh_git, missing_tool,
+                           readme_verdict)
 
 SCHEMA = 1  # bump only for a change that breaks existing JSON consumers
 TAIL_LINES = 20  # failure tail in the table
@@ -35,7 +37,7 @@ class BlockReport:
     """The info string's language word, "" for an untagged block."""
     info: str
     status: str
-    """pass, fail, skipped or not reached."""
+    """pass, fail, couldn't-verify, skipped or not reached."""
     detail: str
     """The table's DETAIL column: the reason, or the duration on a pass."""
     skip_reason: str | None = None
@@ -80,10 +82,12 @@ class RunReport:
 
     @property
     def verdict(self) -> str:
-        """fail if a block failed, pass if one passed, else none (nothing ran)."""
-        if self.failed:
-            return "fail"
-        return "pass" if any(b.status == "pass" for b in self.blocks) else "none"
+        """fail, else couldn't-verify, else pass (design doc, section 4);
+        none if no block ran."""
+        statuses = [b.status for b in self.blocks]
+        if not any(s in ("pass", "fail", COULDNT_VERIFY) for s in statuses):
+            return "none"
+        return readme_verdict(statuses)
 
     @property
     def exit_code(self) -> int:
@@ -91,7 +95,32 @@ class RunReport:
 
 
 def block_report(step: Step, result: BlockResult | None, out_of_time: bool = False,
-                 total_timeout: float = 0, mismatch: Mismatch | None = None) -> BlockReport:
+                 total_timeout: float = 0, mismatch: Mismatch | None = None,
+                 before: str = "", stopped: str = "fail") -> BlockReport:
+    """One block's row. `before` is the README text before it (earlier
+    blocks and prose), to tell whether a missing tool was ever installed;
+    `stopped` is the status of the block the run stopped at."""
+    r = _block_report(step, result, out_of_time, total_timeout, mismatch, stopped)
+    if result is None or r.status != "fail" or result.timed_out or result.shell_exited or r.diff is not None:
+        return r
+    if result.server_error is not None:
+        return r
+    lines = (step.script or "").split("\n")
+    n = result.failed_line
+    # The failing command, or the block's last one if bash didn't say.
+    command = lines[n - 1] if n is not None and 0 < n <= len(lines) else \
+        next((line for line in reversed(lines) if line.strip()), "")
+    if is_ssh_git(command):
+        return replace(r, status=COULDNT_VERIFY, detail=f"{SSH_KEY} ({r.detail})")
+    tool = missing_tool(result.output, n)
+    earlier = "\n".join([before, *lines[: (n or len(lines)) - 1]])
+    if tool is not None and not installs(tool, earlier):
+        return replace(r, detail=f"{ASSUMES_TOOL}: {tool} ({r.detail})")
+    return r
+
+
+def _block_report(step: Step, result: BlockResult | None, out_of_time: bool, total_timeout: float,
+                  mismatch: Mismatch | None, stopped: str) -> BlockReport:
     b = step.block
     lang = language(b.info) if b.info else ""
     base: dict[str, Any] = dict(index=b.index, start_line=b.start_line, end_line=b.end_line,
@@ -104,7 +133,9 @@ def block_report(step: Step, result: BlockResult | None, out_of_time: bool = Fal
         detail = f"README timeout: --total-timeout {total_timeout:g}s used up before this block"
         return BlockReport(**base, status="fail", detail=detail)
     if result is None:
-        return BlockReport(**base, status="not reached", detail="an earlier block failed")
+        return BlockReport(**base, status="not reached",
+                           detail="an earlier block failed" if stopped == "fail"
+                           else "an earlier block couldn't be verified")
     ran: dict[str, Any] = dict(exit_code=result.exit_code, timed_out=result.timed_out,
                                shell_exited=result.shell_exited, duration=result.duration,
                                output=result.output)
@@ -145,9 +176,18 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
           out_of_time: int | None = None, total_timeout: float = 0,
           mismatches: dict[int, Mismatch] | None = None) -> RunReport:
     mismatches = mismatches or {}
-    blocks = [block_report(s, results.get(s.block.index), s.block.index == out_of_time, total_timeout,
-                           mismatches.get(s.block.index))
-              for s in steps]
+    blocks: list[BlockReport] = []
+    seen: list[str] = []  # README text so far: prose and code, for installs()
+    stopped = "fail"
+    for s in steps:
+        result = results.get(s.block.index)
+        seen.append(s.block.prose_before or "")
+        b = block_report(s, result, s.block.index == out_of_time, total_timeout,
+                         mismatches.get(s.block.index), "\n".join(seen), stopped)
+        seen.append(s.block.text)
+        if result is not None and b.status in ("fail", COULDNT_VERIFY):
+            stopped = b.status
+        blocks.append(b)
     return RunReport(readme=str(readme), blocks=blocks)
 
 
@@ -170,12 +210,15 @@ def print_table(report: RunReport) -> None:
     for row in rows:
         print(f"{row[0]:<{widths[0]}}  {row[1]:<{widths[1]}}  {row[2]:<{widths[2]}}  {row[3]}")
     print()
-    order = ["pass", "fail", "skipped", "not reached"]
+    order = ["pass", "fail", COULDNT_VERIFY, "skipped", "not reached"]
     print(", ".join(f"{counts[k]} {k}" for k in order if k in counts))
-    if "pass" not in counts and "fail" not in counts:
+    if not any(k in counts for k in ("pass", "fail", COULDNT_VERIFY)):
         print("Nothing was verified: no block could be run.")
+    else:
+        print(f"README: {report.verdict}")
 
-    failure = next((b for b in report.blocks if b.status == "fail" and b.output is not None), None)
+    failure = next((b for b in report.blocks
+                    if b.status in ("fail", COULDNT_VERIFY) and b.output is not None), None)
     if failure is not None:
         tail = screen_lines(failure.output or "")[-TAIL_LINES:]
         print(f"\nOutput from {rel}:{failure.start_line} (last {TAIL_LINES} lines):")
