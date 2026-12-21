@@ -491,6 +491,15 @@ class ShellSession:
         if ended or rc != "0" or out.strip():
             raise SessionError(f"shell setup failed (exit {rc}): {_decode(out)[-500:]}")
 
+    def update_apt(self) -> None:
+        """Fetch apt's package lists, for a README that runs `apt install`
+        but not `apt update`. Plumbing: if it fails, the README isn't to
+        blame. Does nothing in an image without apt."""
+        if self._dead or self.container_id is None:
+            raise RuntimeError("session is not running")
+        self._docker("exec", "-u", "root", self.container_id, "sh", "-c",
+                     "! command -v apt-get >/dev/null || apt-get -qq update", timeout=300)
+
     def _install_wrapper(self, slug: str) -> None:
         assert self.container_id is not None
         script = _GIT_WRAPPER.replace("@SLUG@", shlex.quote(slug))

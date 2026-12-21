@@ -8,6 +8,8 @@ import pytest
 from tests.test_checkout import _make_repo
 from unrot import cli
 from unrot.cli import EXIT_ERROR, EXIT_PASS, main
+from unrot.parser import parse
+from unrot.planner import apt_without_update, notes, prepare_all
 
 README = (
     "# Demo\n\n## Install\n\n"
@@ -94,3 +96,26 @@ def test_readme_text_cannot_write_escapes_or_workflow_commands(repo, capsys) -> 
     out = capsys.readouterr().out
     assert "\x1b" not in out
     assert not any(line.startswith("::") for line in out.splitlines())
+
+
+@pytest.mark.parametrize(("line", "blocks"), [
+    (2, ["sudo apt install jq"]),
+    (3, ["echo hi\nsudo apt-get -y install jq\napt update"]),
+    (6, ["echo hi", "sudo -E apt-get install \\\n  jq"]),
+    (2, ["cd x && apt install jq"]),
+    (None, ["sudo apt update && sudo apt install jq"]),
+    (None, ["sudo apt-get -qq update", "sudo apt install jq"]),
+    (None, ["sudo add-apt-repository ppa:a/b\nsudo apt install jq"]),
+    (None, ["curl -fsSL https://deb.nodesource.com/setup_26.x | sudo -E bash -\nsudo apt install nodejs"]),
+    (None, ["pip install apt", "echo apt install", "# apt install jq\nls"]),
+])
+def test_apt_install_without_an_update(line: int | None, blocks: list[str]) -> None:
+    md = "\n".join(f"```sh\n{b}\n```\n" for b in blocks)
+    steps = prepare_all(parse(md), md)
+    assert apt_without_update(steps) == line
+    assert [f"on line {line}:" in n for n in notes(steps)] == ([] if line is None else [True])
+
+
+def test_an_apt_install_that_does_not_run_needs_no_update() -> None:
+    md = "<!-- unrot: skip -->\n```sh\nsudo apt install jq\n```\n"
+    assert apt_without_update(prepare_all(parse(md), md)) is None

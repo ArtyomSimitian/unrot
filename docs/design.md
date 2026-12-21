@@ -662,8 +662,15 @@ Decided details, because they change the study's numbers:
   in every container, also with `--image`, since nobody is there to press Y
   and `sudo apt install x` without `-y` works for a reader. Other prompts are
   not answered (section 4), and apt still refuses to remove essential
-  packages. The image has no package lists, so an `apt install` with no `apt
-  update` before it fails with `Unable to locate package`.
+  packages.
+- **`apt update` runs first if the README skips it.** Decided (Dec 21): the
+  image has no package lists, so `apt install` alone would fail with `Unable
+  to locate package`, while an Ubuntu desktop refreshes them by itself. When
+  the first `apt install` that runs has no `apt update` before it (or
+  `add-apt-repository` or a NodeSource script, which update too), unrot
+  updates before the first block, outside the README's time budget, and the
+  report's `notes` say so. An install inside a script the README runs isn't
+  seen. If the update fails, unrot fails (exit 2), not the README.
 - **Toolchains where their installers put them.** Node in `/opt/node`, owned
   by the user like an nvm install, so `npm install -g` works without sudo.
   Go in `/usr/local/go` with `~/go/bin` on `PATH`, as go.dev's install
