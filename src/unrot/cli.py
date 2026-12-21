@@ -13,6 +13,7 @@ import threading
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
@@ -159,7 +160,7 @@ def _load(args: argparse.Namespace, tmp: str) -> _Loaded:
     where = checkout.slug or str(checkout.path)
     rel = _find_readme(checkout.path, args.file, where)
     markdown = _read_markdown(checkout.path, rel)
-    steps = prepare_all(parse(markdown), markdown)
+    steps = prepare_all(parse(markdown), markdown, _repo_files(checkout.path))
     sha = f" @ {checkout.sha[:12]}" if checkout.sha else ""
     to_run = sum(s.script is not None for s in steps)
     print(f"unrot: {_clean(where)}{sha}, {_clean(str(rel))}: {to_run} of {len(steps)} blocks to run",
@@ -363,6 +364,20 @@ def _find_readme(root: Path, name: str | None, where: str) -> Path:
                 if p.is_file():
                     return p.relative_to(root)
     raise UnrotError(f"no README.md in {where}")
+
+
+def _repo_files(root: Path) -> Callable[[str], bool]:
+    """Whether the repo has a path a README names; never looks outside it."""
+    root = root.resolve()
+
+    def exists(name: str) -> bool:
+        try:
+            p = (root / name).resolve()
+            return p.is_relative_to(root) and p.exists()
+        except (OSError, RuntimeError, ValueError):  # a link loop, a NUL byte, a name too long
+            return False
+
+    return exists
 
 
 def _inside(root: Path, path: Path, label: str) -> Path:

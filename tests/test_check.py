@@ -292,7 +292,7 @@ def test_not_an_output_fence(between: str) -> None:
     md = f"```sh\necho hi\n```\n\n{between}```\nhi\n```\n"
     steps = _steps(md)
     assert steps[0].expected == ()
-    assert steps[1].skip_reason == "no language tag"
+    assert steps[1].skip_reason == "no language tag, not commands"
 
 
 def test_fence_in_the_next_list_item_is_not_output() -> None:
@@ -313,7 +313,7 @@ def test_block_with_its_own_output_keeps_it() -> None:
     md = "```console\n$ echo hi\nhi\n```\n\n```\nsomething else\n```\n"
     steps = _steps(md)
     assert steps[0].expected == ((3, "hi"),)
-    assert steps[1].skip_reason == "no language tag"
+    assert steps[1].skip_reason == "no language tag, not commands"
 
 
 def test_installer_block_output_fence_is_not_compared() -> None:

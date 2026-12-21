@@ -97,7 +97,7 @@ def test_no_annotation_for_what_could_not_be_verified() -> None:
 
 @pytest.fixture
 def cut_planner(monkeypatch) -> None:
-    monkeypatch.setattr(cli, "prepare_all", lambda blocks, md: [_cut(s) for s in prepare_all(blocks, md)])
+    monkeypatch.setattr(cli, "prepare_all", lambda *args: [_cut(s) for s in prepare_all(*args)])
 
 
 def test_no_container_if_nothing_can_run(tmp_path, monkeypatch, capsys, cut_planner) -> None:

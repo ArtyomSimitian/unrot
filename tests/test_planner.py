@@ -41,7 +41,7 @@ def test_prompts_detected_in_bash_block_but_not_dollar_vars() -> None:
 def test_skips_with_reasons() -> None:
     md = (
         "```python\nprint(1)\n```\n\n"
-        "```\nls\n```\n\n"
+        "```\nls: no such file\n```\n\n"
         "    indented\n\n"
         "<!-- unrot: skip \"needs db\" -->\n```bash\npsql\n```\n\n"
         "```console\nonly output\n```\n"
@@ -49,10 +49,10 @@ def test_skips_with_reasons() -> None:
     reasons = [s.skip_reason for s in _steps(md)]
     assert reasons == [
         "not shell (python)",
-        "no language tag",
-        "indented block",
+        "no language tag, not commands",
+        "indented block, not commands",
         "directive: skip (needs db)",
-        "no commands after prompts",
+        "no prompts, not commands",
     ]
 
 
@@ -111,7 +111,7 @@ def test_prompt_forms(prompt: str) -> None:
         ("<!-- unrot: SKIP -->", "directive: skip"),
         ("<!-- unrot: skip: needs db -->", "directive: skip (needs db)"),
         ("<!-- unrot: no-run -->", "directive: skip"),
-        ("<!-- unrot: background -->", "unsupported directive: background"),
+        ("<!-- unrot: run fast -->", "unsupported directive: run fast"),
     ],
 )
 def test_directives(comment: str, reason: str) -> None:
@@ -309,7 +309,7 @@ def test_blank_info_and_crlf_from_direct_callers() -> None:
 
     from unrot.planner import prepare
     [b] = parse("```bash\nmake\n```\n")
-    assert prepare(replace(b, info="   ", lang=None)).skip_reason == "no language tag"
+    assert prepare(replace(b, info="   ", lang=None)).reason == "looks like commands (no language tag)"
     assert prepare(replace(b, text="echo a\r\necho b\r\n")).script == "echo a\necho b\n"
 
 
