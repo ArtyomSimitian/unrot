@@ -353,7 +353,7 @@ def test_empty_ref_on_local_target(tmp_path, capsys) -> None:
 
 @pytest.mark.parametrize(("target", "slug"), [
     ("psf/requests", "psf/requests"),
-    ("Psf/Requests.git", "psf/requests"),  # not requests.git.git
+    ("Psf/Requests.git", "Psf/Requests"),  # not requests.git.git; the case is kept
     ("https://github.com/psf/requests?tab=readme-ov-file", "psf/requests"),
 ])
 def test_owner_repo_targets(target, slug, tmp_path, capsys, monkeypatch) -> None:
@@ -412,3 +412,49 @@ def test_second_sigterm_is_ignored_during_cleanup() -> None:
         assert signal.getsignal(signal.SIGTERM) == signal.SIG_IGN
     finally:
         signal.signal(signal.SIGTERM, before)
+
+
+# -- third audit: PR 3 ---------------------------------------------------------
+
+
+def test_workflow_commands_in_error_output_are_quoted() -> None:
+    assert cli._clean("fatal: x\n::error::pwned\n  ::set-env name=A::b", one_line=False) == (
+        "fatal: x\n> ::error::pwned\n>   ::set-env name=A::b")
+
+
+def test_end_of_block_points_at_the_last_command_not_shown_output(capsys) -> None:
+    from pathlib import Path
+
+    from unrot.runner import BlockResult
+    from unrot.select import prepare
+    steps = [prepare(b) for b in parse("```console\n$ false\nshown output\nmore\n```\n")]
+    cli._print_table(Path("README.md"), steps, {0: BlockResult(1, "", None, 0.1)}, None)
+    assert "at the end of the block (line 2)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("info", "shown"), [("{.bash}", "bash"), ("{#setup .sh}", "sh"),
+                                              ("rust,no_run", "rust"), ("bash{1,3}", "bash")])
+def test_lang_column_shows_the_language(info, shown, capsys) -> None:
+    from pathlib import Path
+
+    from unrot.select import prepare
+    steps = [prepare(b) for b in parse(f"```{info}\nx\n```\n")]
+    cli._print_table(Path("README.md"), steps, {}, None)
+    row = capsys.readouterr().out.splitlines()[1]
+    assert row.split()[1] == shown
+
+
+def test_skipped_blocks_under_other_h1s_do_not_change_the_title() -> None:
+    md = ("# Demo\n## Usage\n```bash\n./run.sh\n```\n## Contributing\n" + CLONE
+          + "# License\n```text\nMIT\n```\n")
+    assert cli._start_in_repo(_steps(md), "example/demo") is True
+
+
+@pytest.mark.docker
+def test_tiny_budget_is_a_block_timeout_not_an_error(base_image) -> None:
+    # third audit, item 10: a few milliseconds of README time left used to
+    # end the run with exit 2 and no table.
+    from unrot.runner import ShellSession
+    with ShellSession(base_image) as s:
+        r = s.run("sleep 5\n", timeout=0.001)
+    assert r.timed_out and not r.ok

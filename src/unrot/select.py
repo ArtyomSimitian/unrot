@@ -105,6 +105,11 @@ def _language(info: str) -> tuple[str, bool]:
     return (m.group(1).lower() if m else ""), no_run
 
 
+def language(info: str) -> str:
+    """The language a fence info string names, lowercase; "" if none."""
+    return _language(info)[0]
+
+
 def _unquote(text: str) -> str:
     """'"needs db"' -> 'needs db'; 'skip "a" and "b"' stays as it is."""
     text = " ".join(text.split())

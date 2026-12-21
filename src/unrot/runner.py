@@ -142,16 +142,18 @@ WRAPPER_DIR = "/opt/unrot/bin"
 _GIT_WRAPPER = r"""slug=@SLUG@
 all=("$@")
 cd_to=()
-# git's own options before the subcommand: -C dir (repeatable), -c k=v.
+# git's own options before the subcommand: -C dir (repeatable), -c k=v,
+# as separate words (git rejects -Cdir and -ck=v here), and pager flags.
 while (( $# )); do
   case $1 in
     -C) (( $# >= 2 )) || exec "$real" "${all[@]}"; cd_to+=("$2"); shift 2 ;;
-    -C?*) cd_to+=("${1#-C}"); shift ;;
     -c) (( $# >= 2 )) || exec "$real" "${all[@]}"; shift 2 ;;
-    -c?*) shift ;;
+    --no-pager|--paginate|-p|-P|--no-replace-objects) shift ;;
     *) break ;;
   esac
 done
+# A partial-clone filter git accepts; anything else is real git's to judge.
+filter_ok() { [[ $1 =~ ^(blob:none|blob:limit=[0-9]+[kKmMgG]?|tree:[0-9]+)$ ]]; }
 [[ ${1-} == clone ]] || exec "$real" "${all[@]}"
 shift
 url= dest= have_url=0 have_dest=0 recursive=0 quiet=0 opts=1
@@ -160,14 +162,18 @@ while (( $# )); do
   if (( opts )); then
     case $a in
       -q|--quiet) quiet=1; shift; continue ;;
+      -[qv][qv]*) [[ $a == *q* ]] && quiet=1; shift; continue ;;  # -qv, -vq
       # Options that don't change which commit or files end up on disk.
       -v|--verbose|--progress|--no-progress|--single-branch|--no-single-branch|--no-tags|\
-      --shallow-submodules|--no-shallow-submodules|--filter=*|--also-filter-submodules)
+      --shallow-submodules|--no-shallow-submodules|--also-filter-submodules)
         shift; continue ;;
-      -c) (( $# >= 2 )) || exec "$real" "${all[@]}"; shift 2; continue ;;
+      --filter=*) filter_ok "${a#--filter=}" || exec "$real" "${all[@]}"; shift; continue ;;
+      --filter) filter_ok "${2-}" || exec "$real" "${all[@]}"; shift 2; continue ;;
+      -c|--config) (( $# >= 2 )) || exec "$real" "${all[@]}"; shift 2; continue ;;
       -c?*|--config=*) shift; continue ;;
-      -j|--jobs) (( $# >= 2 )) || exec "$real" "${all[@]}"; shift 2; continue ;;
-      -j?*|--jobs=*) shift; continue ;;
+      -j|--jobs) [[ ${2-} =~ ^[0-9]+$ ]] || exec "$real" "${all[@]}"; shift 2; continue ;;
+      -j*|--jobs=*) [[ ${a#-j} =~ ^[0-9]+$ || ${a#--jobs=} =~ ^[0-9]+$ ]] || exec "$real" "${all[@]}"
+        shift; continue ;;
       --depth=*) [[ ${a#--depth=} =~ ^[1-9][0-9]*$ ]] || exec "$real" "${all[@]}"; shift; continue ;;
       --depth) [[ ${2-} =~ ^[1-9][0-9]*$ ]] || exec "$real" "${all[@]}"; shift 2; continue ;;
       --recursive|--recurse-submodules|--recurse-submodules=*) recursive=1; shift; continue ;;
@@ -198,9 +204,7 @@ unset CDPATH
 for d in "${cd_to[@]}"; do cd -- "$d" || exit 128; done
 if (( !have_dest )); then
   dest=${trimmed##*/}
-  shopt -s nocasematch
-  [[ $dest == *.git ]] && dest=${dest:0:${#dest}-4}
-  shopt -u nocasematch
+  dest=${dest%.git}  # as real git: only a lowercase ".git" (Demo.GIT stays Demo.GIT)
 fi
 [[ -n $dest ]] || exec "$real" "${all[@]}"
 if [[ -e $dest || -L $dest ]]; then
@@ -227,16 +231,26 @@ cfg=$1/.git/config
 [ -f "$cfg" ] || exit 0
 if command -v git >/dev/null 2>&1; then
   g() { git config --file "$cfg" "$@"; }
-  # url.<base with user:token@>.insteadOf rewrites carry tokens too.
-  secret='^(http\..*\.(extraheader|cookiefile)|credential\..*|include\..*|includeif\..*|url\..*@.*)$'
+  # Section-wide ([http] extraheader) and per-URL forms alike; a proxy URL
+  # can hold user:pass@; url.<base with user:token@>.insteadOf rewrites
+  # carry tokens too.
+  secret='^(https?\.([^.]+\.)*(extraheader|cookiefile|proxy|proxyauthmethod)|credential\..*'
+  secret="$secret"'|include\..*|includeif\..*|url\..*@.*|core\.(askpass|sshcommand))$'
   g --name-only --get-regexp "$secret" 2>/dev/null |
     sort -u | while read -r key; do g --unset-all "$key"; done
-  g --get-regexp '^remote\..*\.(url|pushurl)$' 2>/dev/null | while read -r key url; do
-    clean=$(printf '%s' "$url" | sed -E 's#^([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@]*@#\1#')
-    [ "$clean" = "$url" ] || g --replace-all "$key" "$clean"
-  done
+  # Every value of every remote URL key, so a remote with several URLs
+  # keeps them all, without their userinfo.
+  g --name-only --get-regexp '^remote\..*\.(url|pushurl)$' 2>/dev/null | sort -u |
+    while read -r key; do
+      vals=$(g --get-all "$key") || continue
+      clean=$(printf '%s\n' "$vals" | sed -E 's#^([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@]*@#\1#')
+      [ "$clean" = "$vals" ] && continue
+      g --unset-all "$key"
+      printf '%s\n' "$clean" | while IFS= read -r v; do g --add "$key" "$v"; done
+    done
 else
-  sed -i -E '/^[[:space:]]*(extraheader|helper|cookiefile)[[:space:]]*=/d; s#(://)[^/@[:space:]]*@#\1#' "$cfg"
+  sed -i -E -e '/^[[:space:]]*(extraheader|helper|cookiefile|proxy)[[:space:]]*=/Id' \
+    -e 's#(://)[^/@[:space:]]*@#\1#' "$cfg"
 fi
 """
 
@@ -462,10 +476,12 @@ class ShellSession:
         path = f"{BLOCK_DIR}/block_{self._count}_{secrets.token_hex(4)}.sh"
         start = time.monotonic()
         text = text.replace("\r\n", "\n")
+        # Writing the file is plumbing with its own time limit: a block with
+        # a tiny budget left must time out as a block, not fail to start.
         self._docker(
             "exec", "-i", "-u", "root", self.container_id, "sh", "-c",
             'umask 022 && cat > "$1" && chmod 444 "$1"', "sh", path,
-            input=text.encode(), timeout=min(timeout, 60),
+            input=text.encode(), timeout=60,
         )
         with self._cond:
             # Output past the buffer limit is dropped, but bash's error

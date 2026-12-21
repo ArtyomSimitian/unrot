@@ -15,14 +15,28 @@ from unrot.checkout import clone, clones_itself, from_local, github_slug
     "ssh://git@github.com/psf/requests.git",
     "github.com/psf/requests",
     # audit-2 PR 3: browser-pasted URLs and origins with a user or a port
-    "https://github.com/psf/requests?tab=readme-ov-file",
-    "https://github.com/psf/requests#readme",
     "https://x-access-token:abc@github.com/psf/requests.git",
     "https://github.com:443/psf/requests",
     "https://www.github.com/psf/requests",
 ])
 def test_github_slug_forms(url: str) -> None:
     assert github_slug(url) == "psf/requests"
+
+
+@pytest.mark.parametrize("url", [
+    "https://github.com/psf/requests?tab=readme-ov-file",
+    "https://github.com/psf/requests#readme",
+])
+def test_browser_urls_only_for_cli_targets(url: str) -> None:
+    assert github_slug(url, browser=True) == "psf/requests"
+    assert github_slug(url) is None  # git doesn't take these, so a README clone isn't this repo
+
+
+def test_github_path_keeps_case_and_rejects_dot_git() -> None:
+    from unrot.checkout import github_path
+    assert github_path("https://github.com/Psf/Requests.git") == "Psf/Requests"
+    assert github_path("https://github.com/a/.git") is None
+    assert github_slug("https://@github.com/psf/requests") == "psf/requests"  # like the wrapper
 
 
 @pytest.mark.parametrize("url", [
@@ -54,7 +68,16 @@ def test_github_slug_rejects(url: str) -> None:
         "git clone https://github.com/psf/requests # the source\n",
         # audit-2 PR 3
         "git clone -c fetch.fsck.badTimezone=ignore https://github.com/psf/requests.git\n",  # requests L65
-        "git -c core.x=y -C a -Cb clone https://github.com/psf/requests\n",
+        "git -c core.x=y -C a -C b --no-pager clone https://github.com/psf/requests\n",
+        # third audit, item 8
+        "sudo -n git clone https://github.com/psf/requests\n",
+        "command -p git clone https://github.com/psf/requests\n",
+        "time -p git clone https://github.com/psf/requests\n",
+        "cat <<< 'x'\ngit clone https://github.com/psf/requests\n",  # a here-string
+        "echo $(( 1 << 2 ))\ngit clone https://github.com/psf/requests\n",
+        "echo 'a << b'\ngit clone https://github.com/psf/requests\n",
+        "# use cat << EOF to see\ngit clone https://github.com/psf/requests\n",
+        "cat <<END-OF-TEXT\nhi\nEND-OF-TEXT\ngit clone https://github.com/psf/requests\n",
         "if true; then git clone https://github.com/psf/requests; fi\n",
         "sudo -E -u me git clone https://github.com/psf/requests\n",
         "env -i PATH=/usr/bin git clone https://github.com/psf/requests\n",
@@ -79,6 +102,10 @@ def test_clones_itself(script: str) -> None:
         'echo "" git clone https://github.com/psf/requests\n',
         "cat <<EOF\ngit clone https://github.com/psf/requests\nEOF\n",  # heredoc body
         "cat <<'X' > notes.md\n  git clone https://github.com/psf/requests\nX\n",
+        # third audit, item 8
+        "echo 'one\ngit clone https://github.com/psf/requests\ntwo'\n",  # a multi-line string
+        'echo ";" git clone https://github.com/psf/requests\n',  # a quoted separator
+        "git -Cb clone https://github.com/psf/requests\n",  # real git rejects -Cb
     ],
 )
 def test_does_not_clone_itself(script: str) -> None:
@@ -140,15 +167,19 @@ def test_clone_rejects_option_like_ref(tmp_path: Path) -> None:
         clone("file:///nowhere", tmp_path / "x", ref="--upload-pack=evil")
 
 
-def test_clone_of_missing_repo_fails_fast(tmp_path: Path) -> None:
+def test_clone_of_missing_repo_fails_fast(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # Over HTTPS GitHub answers 401 for a missing repo; git must not wait on
     # a credential prompt. A local server answers 401 to everything, so this
     # tests exactly that, offline. Runs in a thread so a hang fails the test.
     import http.server
     import threading
 
+    auth_seen: list[str] = []
+
     class Unauthorized(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802
+            if self.headers.get("Authorization"):
+                auth_seen.append(self.headers["Authorization"])
             self.send_response(401)
             self.send_header("WWW-Authenticate", 'Basic realm="GitHub"')
             self.send_header("Content-Length", "0")
@@ -157,6 +188,18 @@ def test_clone_of_missing_repo_fails_fast(tmp_path: Path) -> None:
         def log_message(self, *args: object) -> None:
             pass
 
+    # Third audit, item 7: the host's ~/.netrc and askpass programs must not
+    # answer the 401 with the user's credentials.
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".netrc").write_text("machine 127.0.0.1 login me password hunter2\n")
+    askpass = tmp_path / "askpass"
+    askpass.write_text("#!/bin/sh\necho hunter2\n")
+    askpass.chmod(0o755)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("SSH_ASKPASS", str(askpass))
+    monkeypatch.setenv("SSH_ASKPASS_REQUIRE", "force")
+    monkeypatch.setenv("GIT_ASKPASS", str(askpass))
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Unauthorized)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     outcome: list[BaseException | None] = []
@@ -179,6 +222,17 @@ def test_clone_of_missing_repo_fails_fast(tmp_path: Path) -> None:
     err = outcome[0]
     assert isinstance(err, subprocess.CalledProcessError)
     assert "401" in err.stderr or "Authentication failed" in err.stderr or "terminal prompts" in err.stderr
+    assert auth_seen == [], "credentials were sent"
+
+
+def test_clone_ignores_host_attributes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    src = _make_repo(tmp_path)
+    home = tmp_path / "home"
+    (home / ".config" / "git").mkdir(parents=True)
+    (home / ".config" / "git" / "attributes").write_text("* text eol=crlf\n")
+    monkeypatch.setenv("HOME", str(home))
+    co = clone(f"file://{src}", tmp_path / "out")
+    assert (co.path / "hello.txt").read_bytes() == b"hello\n"
 
 
 def test_clone_ignores_host_git_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
