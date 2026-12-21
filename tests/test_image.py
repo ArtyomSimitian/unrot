@@ -64,6 +64,16 @@ def test_option_like_image_names_are_refused(tmp_path: Path, tag: str) -> None:
     assert not log.exists()
 
 
+def test_invalid_reference_is_a_bad_name_not_a_docker_outage(tmp_path: Path) -> None:
+    # polish audit, item 6: what docker itself rejects, e.g. upper case
+    docker = tmp_path / "docker"
+    docker.write_text("#!/bin/sh\necho 'invalid reference format: repository name"
+                      " (library/UPPER) must be lowercase' >&2\nexit 1\n")
+    docker.chmod(0o755)
+    with pytest.raises(ImageError, match="not a valid image name: 'UPPER'"):
+        ensure_image("UPPER", docker=str(docker))
+
+
 def test_daemon_down_is_not_a_missing_image(tmp_path: Path) -> None:
     docker, log = _fake_docker(tmp_path, have=set(), daemon_up=False)
     with pytest.raises(ImageError, match="can't reach Docker: Cannot connect"):

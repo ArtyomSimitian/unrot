@@ -202,6 +202,14 @@ def test_directive_before_a_closing_tag_does_not() -> None:
     assert _one("<div>\n<!-- unrot: skip -->\n</div>\n\n```bash\na\n```\n").directive is None
 
 
+@pytest.mark.parametrize("before", ["", "<!-- unrot: skip -->\n"])
+def test_details_closes_an_unclosed_summary(before: str) -> None:
+    # Polish audit: </details> inside an unclosed <summary> was read as
+    # summary markup, so the summary and the directive reached the next block.
+    b = _one(f"{before}<details><summary>On Windows</details>\n\n```bash\na\n```\n")
+    assert b.prose_before is None and b.directive is None
+
+
 def test_directive_above_a_wrapper_applies_inside() -> None:
     md = '<!-- unrot: skip -->\n<div class="termy">\n\n```console\n$ make\n```\n\n</div>\n'
     assert _one(md).directive == "skip"

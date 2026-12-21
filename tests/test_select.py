@@ -170,6 +170,23 @@ def test_heredoc_in_console_block() -> None:
     assert s.line_map == (2, 3, 4, 5)
 
 
+@pytest.mark.parametrize("cmd", ['wc -w <<< "hello world"', "tr a-z A-Z <<< hello", "cat <<<'x'"])
+def test_here_string_is_not_a_heredoc(cmd: str) -> None:
+    # Third-audit follow-up: `<<<` was read as `<< <word>`, swallowing the rest.
+    [s] = _steps(f"```console\n$ {cmd}\nOUT\n$ ls\nfile\n```\n")
+    assert s.script == f"{cmd}\nls\n"
+    assert s.line_map == (2, 4)
+
+
+def test_many_operators_on_one_line_are_fast() -> None:
+    import time
+
+    md = "```console\n$ " + "true; " * 50000 + "\n```\n"
+    start = time.monotonic()
+    _steps(md)
+    assert time.monotonic() - start < 3.0
+
+
 def test_compound_commands_in_console_block() -> None:
     md = (
         "```console\n$ for x in 1 2; do\n>   echo $x\n> done\n1\n2\n"

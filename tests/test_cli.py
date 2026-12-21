@@ -1,5 +1,7 @@
 """End-to-end: `unrot run` on a small local repo, in Docker."""
 
+import os
+
 import pytest
 
 from tests.test_checkout import _make_repo
@@ -65,6 +67,43 @@ def test_dot_paths_are_not_github_repos(target, capsys, tmp_path, monkeypatch) -
     assert main(["run", target]) == EXIT_ERROR
     err = capsys.readouterr().err
     assert "cloning" not in err
+
+
+def test_unreadable_target_is_a_user_error(tmp_path, capsys, monkeypatch) -> None:
+    # Root ignores file modes, so fake what a chmod 000 folder does.
+    def denied(path):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(cli, "from_local", denied)
+    assert main(["run", str(tmp_path)]) == EXIT_ERROR
+    err = capsys.readouterr().err
+    assert "can't read" in err and "Permission denied" in err
+    assert "internal error" not in err
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root ignores file modes")
+def test_chmod_000_parent_is_a_user_error(tmp_path, capsys) -> None:
+    locked = tmp_path / "locked"
+    (locked / "repo").mkdir(parents=True)
+    locked.chmod(0)
+    try:
+        assert main(["run", str(locked / "repo")]) == EXIT_ERROR
+    finally:
+        locked.chmod(0o755)
+    err = capsys.readouterr().err
+    assert "can't read" in err and "internal error" not in err
+
+
+def test_where_is_cleaned_before_printing(tmp_path, capsys) -> None:
+    # A folder name with a newline and an escape: printed raw, it could
+    # start a GitHub Actions "::error::" line or recolor the terminal.
+    repo = tmp_path / "x\n::error::pwned\x1b[31m"
+    repo.mkdir()
+    _write(repo, "# nothing to run\n")
+    assert main(["run", str(repo)]) == EXIT_PASS
+    err = capsys.readouterr().err
+    assert "\x1b" not in err
+    assert not any(line.startswith("::") for line in err.splitlines())
 
 
 def test_file_target(tmp_path, capsys) -> None:

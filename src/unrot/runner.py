@@ -80,9 +80,13 @@ _ON_ERROR = (
     f"    {BLOCK_DIR}/*) "
     '      [[ -n $__unrot_line || ${BASH_SOURCE[1]} != "$__unrot_block" ]] || '
     "        __unrot_line=${BASH_LINENO[0]}; "
+    # A README function from an earlier block, called from a script the
+    # README sources under `set -e`: remember the -e, as below.
+    r"      [[ ! -o errexit ]] || __unrot_e=1; "
     r"      \builtin set +e; __unrot_quiet; \builtin return $__unrot_rc ;; "
     r'    "") \builtin set +e ;; '
-    r"    *) if [[ $- == *e* || -n $__unrot_e ]]; then "
+    # -o, not $-: a README's `shopt -s nocasematch` would match set -E's "E".
+    r"    *) if [[ -o errexit || -n $__unrot_e ]]; then "
     r"         __unrot_e=1; \builtin set +e; __unrot_quiet; \builtin return $__unrot_rc; fi ;; "
     "  esac; "
     "fi; "
@@ -162,7 +166,9 @@ while (( $# )); do
   if (( opts )); then
     case $a in
       -q|--quiet) quiet=1; shift; continue ;;
-      -[qv][qv]*) [[ $a == *q* ]] && quiet=1; shift; continue ;;  # -qv, -vq
+      # -qv, -vq, -qq; anything else bundled in (-qvfoo) is real git's to judge.
+      -[qv]?*) [[ $a =~ ^-[qv]+$ ]] || exec "$real" "${all[@]}"; [[ $a != *q* ]] || quiet=1
+        shift; continue ;;
       # Options that don't change which commit or files end up on disk.
       -v|--verbose|--progress|--no-progress|--single-branch|--no-single-branch|--no-tags|\
       --shallow-submodules|--no-shallow-submodules|--also-filter-submodules)
@@ -200,13 +206,14 @@ host=${host##*@}; host=${host%:443}; host=${host#www.}
 [[ $host == github.com ]] || exec "$real" "${all[@]}"
 [[ $u == "$slug" ]] || exec "$real" "${all[@]}"
 
-unset CDPATH
-for d in "${cd_to[@]}"; do cd -- "$d" || exit 128; done
 if (( !have_dest )); then
   dest=${trimmed##*/}
   dest=${dest%.git}  # as real git: only a lowercase ".git" (Demo.GIT stays Demo.GIT)
 fi
+# Before the cd: real git gets the original arguments and does its own -C.
 [[ -n $dest ]] || exec "$real" "${all[@]}"
+unset CDPATH
+for d in "${cd_to[@]}"; do cd -- "$d" || exit 128; done
 if [[ -e $dest || -L $dest ]]; then
   # Like real git: an empty directory (or a link to one) is fine, anything
   # else, a dangling link included, is not.
@@ -227,31 +234,40 @@ fi
 # untrusted commands with the network on. actions/checkout leaves the token
 # in .git/config as http.<url>.extraheader; remotes can hold user:token@.
 _SANITIZE_GIT_CONFIG = r"""
-cfg=$1/.git/config
-[ -f "$cfg" ] || exit 0
-if command -v git >/dev/null 2>&1; then
-  g() { git config --file "$cfg" "$@"; }
-  # Section-wide ([http] extraheader) and per-URL forms alike; a proxy URL
-  # can hold user:pass@; url.<base with user:token@>.insteadOf rewrites
-  # carry tokens too.
-  secret='^(https?\.([^.]+\.)*(extraheader|cookiefile|proxy|proxyauthmethod)|credential\..*'
-  secret="$secret"'|include\..*|includeif\..*|url\..*@.*|core\.(askpass|sshcommand))$'
-  g --name-only --get-regexp "$secret" 2>/dev/null |
-    sort -u | while read -r key; do g --unset-all "$key"; done
-  # Every value of every remote URL key, so a remote with several URLs
-  # keeps them all, without their userinfo.
-  g --name-only --get-regexp '^remote\..*\.(url|pushurl)$' 2>/dev/null | sort -u |
-    while read -r key; do
-      vals=$(g --get-all "$key") || continue
-      clean=$(printf '%s\n' "$vals" | sed -E 's#^([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@]*@#\1#')
-      [ "$clean" = "$vals" ] && continue
-      g --unset-all "$key"
-      printf '%s\n' "$clean" | while IFS= read -r v; do g --add "$key" "$v"; done
-    done
-else
-  sed -i -E -e '/^[[:space:]]*(extraheader|helper|cookiefile|proxy)[[:space:]]*=/Id' \
-    -e 's#(://)[^/@[:space:]]*@#\1#' "$cfg"
-fi
+git=$1/.git
+[ -d "$git" ] || exit 0
+# FETCH_HEAD records fetched URLs, userinfo included; nothing needs it.
+find "$git" -name FETCH_HEAD -type f -delete 2>/dev/null
+# Every config git reads: the repo's, a worktree's, and each submodule's.
+find "$git" -type f \( -path "$git/config" -o -name config.worktree \
+  -o \( -path "$git/modules/*" -name config \) -o -path "$git/worktrees/*/config" \) |
+while IFS= read -r cfg; do
+  if command -v git >/dev/null 2>&1; then
+    g() { git config --file "$cfg" "$@"; }
+    # Section-wide ([http] extraheader) and per-URL forms alike; a proxy URL
+    # can hold user:pass@; url.<base with user:token@>.insteadOf rewrites
+    # carry tokens too, and so do [http "<url with userinfo>"] sections,
+    # whatever their keys.
+    secret='^(https?\.([^.]+\.)*(extraheader|cookiefile|proxy|proxyauthmethod)|credential\..*'
+    secret="$secret"'|https?\..*@.*|include\..*|includeif\..*|url\..*@.*|core\.(askpass|sshcommand))$'
+    g --name-only --get-regexp "$secret" 2>/dev/null |
+      sort -u | while read -r key; do g --unset-all "$key"; done
+    # Every value of every remote and submodule URL key, so a remote with
+    # several URLs keeps them all, without their userinfo. The userinfo runs
+    # to the last "@" before the path: a user name may hold "@" itself.
+    g --name-only --get-regexp '^(remote\..*\.(url|pushurl)|submodule\..*\.url)$' 2>/dev/null |
+      sort -u | while read -r key; do
+        vals=$(g --get-all "$key") || continue
+        clean=$(printf '%s\n' "$vals" | sed -E 's#^([a-zA-Z][a-zA-Z0-9+.-]*://)[^/]*@#\1#')
+        [ "$clean" = "$vals" ] && continue
+        g --unset-all "$key"
+        printf '%s\n' "$clean" | while IFS= read -r v; do g --add "$key" "$v"; done
+      done
+  else
+    sed -i -E -e '/^[[:space:]]*(extraheader|helper|cookiefile|proxy)[[:space:]]*=/Id' \
+      -e 's#(://)[^/[:space:]]*@#\1#' "$cfg"
+  fi
+done
 """
 
 
@@ -513,8 +529,10 @@ class ShellSession:
             code = self._proc.wait()
             self._dead = True
             # bash names the line when it dies on an error (`set -u`). The
-            # last mention is the fatal one; earlier ones were survived.
-            fatal = [n for n, msg in errors if not msg.startswith(b"warning:")]
+            # last mention is the fatal one; earlier ones were survived. A
+            # handled line (`nope || true`) isn't one to blame for an `exit 1`.
+            lines = text.split("\n")
+            fatal = [n for n, msg in errors if not msg.startswith(b"warning:") and not _handled(lines, n)]
             return BlockResult(code, output, fatal[-1] if fatal else None, duration,
                                shell_exited=True)
         if rc is None:
@@ -619,8 +637,13 @@ class ShellSession:
                 self._buf += chunk
                 if len(self._buf) > _BUFFER_LIMIT:
                     cut = len(self._buf) - _BUFFER_LIMIT // 2
+                    # Cut at a line boundary, so an error message isn't split
+                    # into a missed half and a misread half.
+                    nl = self._buf.rfind(b"\n", 0, cut)
+                    cut = nl + 1 if nl != -1 else cut
                     if self._error_pattern is not None:
-                        self._dropped_errors += _matches(self._error_pattern, bytes(self._buf[:cut]))
+                        self._dropped_errors = _merge_errors(
+                            self._dropped_errors, _matches(self._error_pattern, bytes(self._buf[:cut])))
                     del self._buf[:cut]
                     self._base += cut
                     self._dropped = True
@@ -686,6 +709,29 @@ def _error_pattern(path: str) -> re.Pattern[bytes]:
 
 def _matches(pattern: re.Pattern[bytes], raw: bytes) -> list[tuple[int, bytes]]:
     return [(int(n), msg) for n, msg in pattern.findall(raw)]
+
+
+_KEPT_MESSAGE = 200
+_KEPT_ERRORS = 1000
+
+
+def _merge_errors(kept: list[tuple[int, bytes]], new: list[tuple[int, bytes]]) -> list[tuple[int, bytes]]:
+    """Error messages from dropped output, bounded: a loop printing the same
+    error for ten minutes must not fill memory. _result only needs, per
+    line, whether bash said something that isn't a warning, so keep the
+    first message of each kind per line, cut short, and at most
+    _KEPT_ERRORS of them: only the first real one decides the result, and a
+    block can print made-up line numbers."""
+    seen = {(n, msg.startswith(b"warning:")) for n, msg in kept}
+    out = list(kept)
+    for n, msg in new:
+        if len(out) >= _KEPT_ERRORS:
+            break
+        key = (n, msg.startswith(b"warning:"))
+        if key not in seen:
+            seen.add(key)
+            out.append((n, msg[:_KEPT_MESSAGE]))
+    return out
 
 
 def _bash_errors(path: str, raw: bytes) -> list[tuple[int, bytes]]:

@@ -204,6 +204,7 @@ _OPENERS = {"if": "fi", "case": "esac", "do": "done", "{": "}"}
 _CLOSERS = set(_OPENERS.values())
 # After these, the next word is again in command position.
 _RESETS = {"then", "else", "elif", "do", "if", "while", "until", "!", "{", "time"}
+_LINE_END = re.compile(r"\s*(?:#.*)?\Z")
 _HEREDOC = re.compile(r"<<(-?)[ \t]*(?:'([^']*)'|\"([^\"]*)\"|\\?([^\s;&|<>()]+))")
 
 
@@ -268,7 +269,11 @@ class _Scanner:
                 continue
             if c == "#":
                 break  # a comment: only reached at the start of a word
-            if c == "<" and not line.startswith("<<<", i) and (m := _HEREDOC.match(line, i)):
+            if line.startswith("<<<", i):
+                i += 3  # a here-string, not a heredoc: its word is on this line
+                command_position = False
+                continue
+            if c == "<" and (m := _HEREDOC.match(line, i)):
                 delim = m.group(2) if m.group(2) is not None else (m.group(3) or m.group(4) or "")
                 self.heredocs.append((delim, m.group(1) == "-"))
                 i = m.end()
@@ -276,8 +281,9 @@ class _Scanner:
             if c in ";&|":
                 op = line[i : i + 2] if line[i : i + 2] in ("&&", "||", "|&", ";;") else c
                 i += len(op)
-                rest = line[i:].strip()
-                if op in ("|", "&&", "||", "|&") and (not rest or rest.startswith("#")):
+                # Only these continue onto the next line; checked in place, as
+                # slicing the rest of the line at every operator is quadratic.
+                if op in ("|", "&&", "||", "|&") and _LINE_END.match(line, i):
                     self.continued = True
                 command_position = True
                 continue

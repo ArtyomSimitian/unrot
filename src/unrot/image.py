@@ -62,6 +62,9 @@ def ensure_image(tag: str | None = None, docker: str = "docker") -> str:
     exists = _docker(docker, ["image", "inspect", tag], INSPECT_TIMEOUT)
     if exists.returncode == 0:
         return tag
+    if "invalid reference format" in exists.stderr.lower():
+        # e.g. upper case, which check_name leaves to docker to judge
+        raise ImageError(f"not a valid image name: {tag!r}")
     if "no such image" not in exists.stderr.lower():
         # The daemon is down, or we may not talk to it: say so now, rather
         # than "building..." and a second, more confusing failure.

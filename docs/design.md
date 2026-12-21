@@ -1,7 +1,7 @@
 # unrot design
 
-Status: accepted, Dec 20, 2026. Only the study sandbox (section 7) is still
-open.
+Status: accepted Dec 20, 2026; last updated Dec 21, 2026. Only the study
+sandbox (section 7) is still open.
 
 ## 1. What unrot is
 
@@ -82,7 +82,10 @@ indented)`.
 - Keep the fence info string (`bash`, `console`, `sh {.copy}`) and the
   paragraph just before the block. The planner uses both.
 - Parse HTML comments right before a block (`<!-- unrot: skip -->`) and attach
-  them to that block as overrides.
+  them to that block as overrides. Only blank lines, or HTML that only opens
+  tags (`<details><summary>On macOS</summary>`), may come between; a closing
+  tag such as `</details>`, `<hr>` or other text ends the comment's reach, and
+  that of a `<summary>`'s text.
 
 Likely source of bugs: line numbers for fences nested in list items, and
 blocks with Windows line endings. Both need fixture tests.
@@ -200,14 +203,16 @@ How a block runs (accepted Dec 21, revised after the second audit):
 
 **The repo in the container.** The host's checkout (a local folder as it
 is, or unrot's own blobless clone at a pinned commit) is copied to
-`/opt/unrot/repo`. Before any block runs, its `.git/config` is scrubbed of
-credentials: `http.*.extraheader` (where `actions/checkout` keeps its
-token), `credential.*`, `include*`, `url.*.insteadOf` rules with a user,
-and `user:token@` in remote URLs. unrot's own clone on the host ignores the
+`/opt/unrot/repo`. Before any block runs, every git config in it (the
+repo's, `config.worktree`, and each submodule's under `.git/modules`) is
+scrubbed of credentials: `http.*.extraheader` (where `actions/checkout`
+keeps its token), cookie files and proxies, `credential.*`, `include*`,
+`url.*.insteadOf` rules and `[http "<url>"]` sections with a user, and
+`user:token@` in remote and submodule URLs. `FETCH_HEAD` files are deleted. unrot's own clone on the host ignores the
 user's git config, credential helpers, hooks and SSH agent.
 
 **The git wrapper.** `/opt/unrot/bin/git`, first on `PATH`, turns a
-`git clone` of this same repo over https into a copy of `/opt/unrot/repo`,
+`git clone` of this same repo over https (or http) into a copy of `/opt/unrot/repo`,
 so the README is tested at the pinned commit without cloning it again. It
 accepts git's `-C dir` and `-c k=v` options (as separate words, like git)
 and the clone options that don't change what lands on disk (`--depth`,
@@ -426,7 +431,7 @@ Docker SDK, which keeps the install small; tradeoff: parsing CLI output).
 
 - **Week 1 (done):** this doc; parser with fixture tests; base image;
   persistent-shell runner with state across blocks and timeouts; pinned
-  checkout and the git wrapper; a minimal `unrot run`; two audit passes.
+  checkout and the git wrapper; a minimal `unrot run`; four audit passes.
 - **Week 2:** output checks, `--json`, minimal background servers, GitHub
   Action with annotations, Node, Go and Rust in the image.
 - **Week 3:** the classifier rules, `unrot plan`, and the hand-labeled block set.
