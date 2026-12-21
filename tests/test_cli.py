@@ -563,6 +563,16 @@ def test_dev_server_runs_in_the_background(tmp_path, base_image, capsys) -> None
 
 
 @pytest.mark.docker
+def test_missing_dev_server_is_a_missing_tool(tmp_path, base_image, capsys) -> None:
+    repo = _make_repo(tmp_path)
+    _write(repo, "```bash\necho setup\nuvicorn app:app \\\n  --port 8132  # http://localhost:8132/?a=1&b=2\n```\n")
+    assert main(["run", str(repo), "--image", base_image]) == EXIT_FAIL
+    out = capsys.readouterr().out
+    assert ("assumes a tool the README doesn't install: uvicorn "
+            "(server exited with 127 before listening (line 3))") in out, out
+
+
+@pytest.mark.docker
 def test_dev_server_that_crashes_fails(tmp_path, base_image, capsys) -> None:
     repo = _make_repo(tmp_path)
     _write(repo, "```bash\necho setup\npython3 -m http.server not-a-port\n```\n\n```bash\necho never\n```\n")

@@ -1,7 +1,7 @@
 import pytest
 
 from unrot.parser import parse
-from unrot.select import prepare
+from unrot.select import prepare, prepare_all
 
 
 def _steps(md: str):
@@ -366,6 +366,14 @@ def test_hash_alone_is_a_comment_not_a_root_prompt() -> None:
     "streamlit run app.py\n",
     "uvicorn app:app \\\n  --host 0.0.0.0 \\\n  --port 8000\n",
     "flask run\n# then open http://localhost:5000\n",
+    # week 2 audit: comments and quoted strings aren't operators or options
+    "uvicorn app:app # http://localhost:8000/?a=1&b=2\n",
+    "uvicorn app:app  # serves; reloads\n",
+    "docker compose up # pass -d to detach\n",
+    "hugo server --baseURL 'http://localhost/?a=1&b=2'\n",
+    "FLASK_APP=\"my app\" flask run --cert \"a;b|c\"\n",
+    "flask run --prefix a\\&b\n",
+    "uvicorn app:app \\\n  --port 8000  # a & b\n",
 ])
 def test_last_command_that_starts_a_server_is_background(text: str) -> None:
     [s] = _steps(f"```bash\n{text}```\n")
@@ -378,6 +386,10 @@ def test_last_command_that_starts_a_server_is_background(text: str) -> None:
     "docker compose up --detach\n",
     "uvicorn main:app\ncurl localhost:8000\n",  # not the last command
     "cd app && uvicorn main:app\n",  # one command with a cd: not supported
+    "uvicorn main:app & # in the background\n",
+    "docker compose up -d # detached\n",
+    "uvicorn 'main:app' | tee log\n",
+    "uvicorn main:app#1&\n",  # no comment: "#" is inside a word
     "npm run build\n",
     "npm install\n",
     "echo uvicorn\n",
@@ -394,3 +406,14 @@ def test_server_line_of_multiline_and_prompt_blocks() -> None:
     [s] = _steps("```console\n$ pip install x\nok\n$ python -m http.server\nServing HTTP\n```\n")
     assert s.script == "pip install x\npython -m http.server\n"
     assert s.server_line == 1 and s.readme_line(2) == 4
+
+
+def test_server_output_is_never_compared() -> None:
+    # week 2 audit: a server's output goes to its log
+    md = "```bash\nuvicorn app:app\n```\n\nOutput:\n\n```\nUvicorn running\n```\n"
+    server, shown = prepare_all(parse(md), md)
+    assert server.background and server.expected == ()
+    assert shown.script is None
+    assert shown.skip_reason == "output shown for line 2 (server output, not compared)"
+    [s] = _steps("```console\n$ python3 -m http.server\nServing HTTP\n```\n")
+    assert s.background and s.expected == ()

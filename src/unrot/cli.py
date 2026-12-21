@@ -199,7 +199,7 @@ def _run(args: argparse.Namespace) -> int:
                 # Exit 0, but not what the README says you'll see: a failure too.
                 # A background server's own output goes to its log, not here.
                 if step.expected and not step.background and (
-                        mismatch := compare(step.expected, result.output)):
+                        mismatch := compare(step.expected, result.output, result.truncated)):
                     mismatches[step.block.index] = mismatch
                     break
 

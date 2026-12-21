@@ -135,18 +135,23 @@ def _unquote(text: str) -> str:
 
 # Fences that hold output, not code: no language, or one that says so. A
 # console block without prompts is shown output too.
-_OUTPUT_LANGS = {"", "text", "txt", "output", "plaintext", "plain", "stdout", "console", "shell-session"}
+_OUTPUT_LANGS = {"", "text", "txt", "output", "plaintext", "plain", "stdout"} | _PROMPT_LANGS
 # What may sit between a block and its output fence: nothing but blank
 # lines, or one short lead-in sentence ending in a colon ("Output:",
 # "You should see:"). Anything longer is prose about something else.
 _LEAD_IN = re.compile(r"^[^\n]{1,80}:[*_`\s]*$")
+# A line that starts something other than a paragraph: heading (its setext
+# underline too), list item, quote, table, thematic break, HTML.
+_LIST_ITEM = re.compile(r"(?:[-*+]|\d+[.)])(?:\s|$)")
+_NOT_PROSE = re.compile(rf"#|>|\||<|=+$|-+$|([-*_])(?:\s*\1){{2,}}\s*$|{_LIST_ITEM.pattern}")
 
 
 def prepare_all(blocks: list[Block], markdown: str) -> list[Step]:
     """prepare() for every block, then attach output fences: a block with
     no shown output of its own, followed directly by an output fence, gets
     that fence's lines as its expected output, and the fence is skipped as
-    output. Installer blocks keep the fence as output but aren't compared."""
+    output. Installer and server blocks keep the fence as output but aren't
+    compared (a server's output goes to its log)."""
     steps = [prepare(b) for b in blocks]
     lines_md = _lines(markdown.replace("\r\n", "\n"))
     for i in range(len(steps) - 1):
@@ -154,6 +159,9 @@ def prepare_all(blocks: list[Block], markdown: str) -> list[Step]:
         if step.script is None or step.expected or not _is_output_fence(step.block, nxt.block, lines_md):
             continue
         shown_from = f"output shown for line {step.block.start_line}"
+        if step.background:
+            steps[i + 1] = replace(nxt, skip_reason=f"{shown_from} (server output, not compared)")
+            continue
         if any(is_installer(line) for line in step.script.split("\n")):
             steps[i + 1] = replace(nxt, skip_reason=f"{shown_from} (installer output, not compared)")
             continue
@@ -164,7 +172,7 @@ def prepare_all(blocks: list[Block], markdown: str) -> list[Step]:
 
 
 def _is_output_fence(block: Block, nxt: Block, markdown: list[str]) -> bool:
-    if block.indented or nxt.indented or nxt.directive is not None:
+    if block.indented or nxt.indented or nxt.directive is not None or block.headings != nxt.headings:
         return False
     lang = language(nxt.info)
     if lang not in _OUTPUT_LANGS or not nxt.text.strip():
@@ -174,9 +182,12 @@ def _is_output_fence(block: Block, nxt: Block, markdown: list[str]) -> bool:
         return False
     # The lines between the first block's closing fence and the second's
     # opening fence (README lines are 1-based).
-    between = markdown[block.end_line + 1 : max(block.end_line + 1, nxt.start_line - 2)]
-    text = " ".join(ln.strip() for ln in between if ln.strip())
-    return not text or bool(_LEAD_IN.match(text))
+    start = block.end_line + 1
+    between = [ln.strip() for ln in markdown[start : max(start, nxt.start_line - 2)]]
+    if any(_NOT_PROSE.match(ln) for ln in between) or _LIST_ITEM.match(markdown[nxt.start_line - 2].strip()):
+        return False  # another section, list item, ...: not about this block
+    text = "\n".join(between).strip()
+    return not text or ("\n\n" not in text and bool(_LEAD_IN.match(text.replace("\n", " "))))
 
 
 def prepare(block: Block) -> Step:
@@ -299,6 +310,10 @@ _SERVER = re.compile(
 # A list or pipeline (`cd app && uvicorn`, `uvicorn | tee`), or a server the
 # README already sends to the background with `&`.
 _NOT_ALONE = re.compile(r"[;|]|&&|(?<![>&])&(?!>)")
+# What the two patterns above must not look into: escaped characters,
+# quoted strings and comments (`uvicorn app:app  # http://localhost/?a=1&b=2`).
+_OPAQUE = re.compile(
+    r"""\\\n|(?P<word>\\.|'[^']*'|"(?:\\.|[^"\\])*")|(?<![^\s;|&(])#[^\n]*""", re.DOTALL)
 
 
 def _with_server(step: Step) -> Step:
@@ -321,10 +336,12 @@ def _with_server(step: Step) -> Step:
         scan.feed(line)
     if start is None:
         return step
-    command = " ".join(ln.rstrip("\\").strip() for ln in lines[start:] if not ln.lstrip().startswith("#"))
+    bare = _OPAQUE.sub(lambda m: "_" if m["word"] else " ", "\n".join(lines[start:]))
+    command = " ".join(bare.split())
     if not _SERVER.match(command) or _NOT_ALONE.search(command):
         return step
-    return replace(step, server_line=start)
+    # Its output goes to the server's log: nothing to compare.
+    return replace(step, server_line=start, expected=())
 
 
 _COMMENT = re.compile(r"^\s*#(?:\s|$)")

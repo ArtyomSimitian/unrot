@@ -1,0 +1,120 @@
+"""The script that scrubs credentials from the repo copy, run on the host
+without Docker. test_runner.py checks that a session really runs it."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from unrot.runner import _SANITIZE_GIT_CONFIG
+
+TOKEN = "s3cr3tvalue"
+
+
+@pytest.fixture(params=["git", "no-git"])
+def path(request: pytest.FixtureRequest, tmp_path: Path) -> str:
+    """PATH for the script: as is, or without git (a custom --image)."""
+    if request.param == "git":
+        return os.environ["PATH"]
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    for name in ("sh", "find", "sed", "sort"):
+        found = shutil.which(name)
+        assert found
+        (tools / name).symlink_to(found)
+    return str(tools)
+
+
+def _sanitize(repo: Path, path: str) -> None:
+    r = subprocess.run(["sh", "-c", _SANITIZE_GIT_CONFIG, "sh", str(repo)],
+                       capture_output=True, text=True, check=False, env={**os.environ, "PATH": path})
+    assert (r.returncode, r.stderr) == (0, "")
+
+
+def _config(tmp_path: Path, text: str, path: str, name: str = "config") -> str:
+    """`text` as a git config file, after the script."""
+    file = tmp_path / "repo" / ".git" / name
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text)
+    _sanitize(tmp_path / "repo", path)
+    return file.read_text()
+
+
+@pytest.mark.parametrize("text", [
+    f'[http "https://github.com/org/my..repo"]\n\textraheader = basic {TOKEN}\n',
+    f'[http]\n\tproxy = http://me:{TOKEN}@proxy:3128\n\tproxyAuthMethod = {TOKEN}\n',
+    f'[remote "origin"]\n\tproxy = http://proxy/?key={TOKEN}\n',
+    f"[core]\n\taskPass = echo {TOKEN}\n\tsshCommand = ssh -i {TOKEN}\n",
+    f"[sendemail]\n\tsmtpPass = {TOKEN}\n[github]\n\toauth-token = {TOKEN}\n",
+    f'[http "https://github.com/"] extraheader = basic {TOKEN}\n',  # key on the section's line
+    f'[http "https://me:{TOKEN}@github.com/"]\n\t# why\n\tsslVerify = false\n',
+    f"[core]\n\teditor = vi\n# url = https://me:{TOKEN}@github.com/x\n",
+    f'[branch "main"]\n\tremote = https://me:{TOKEN}@github.com/x\n',
+    f'[remote "https://me:{TOKEN}@github.com/x"]\n\tpromisor = true\n',
+    f'[remote "o"]\n\turl = https://me@corp.com:a {TOKEN}@github.com/x\n',
+    f"[http]\n\textraheader = basic {TOKEN}\nnot a config line\n",  # git can't parse it
+])
+def test_secrets_are_removed(tmp_path: Path, path: str, text: str) -> None:
+    assert TOKEN not in _config(tmp_path, text, path)
+
+
+def test_ordinary_settings_stay(tmp_path: Path, path: str) -> None:
+    text = (
+        "[core]\n\teditor = vi\n\tbare = false\n"
+        '[remote "origin"]\n\turl = https://github.com/org/repo.git\n\turl = https://example.com/a@b/x\n'
+        "\tfetch = +refs/heads/*:refs/remotes/origin/*\n"
+        '[branch "token"]\n\tremote = origin\n\tmerge = refs/heads/token\n'
+        '[http "https://example.com/"]\n\tsslVerify = false\n'
+        '[user]\n\temail = someone@example.com\n'
+    )
+    assert _config(tmp_path, text, path) == text
+
+
+@pytest.mark.parametrize("name", [
+    "config.worktree", "config.bak", "worktrees/w/config.worktree", "modules/a/config",
+    "modules/a/modules/b/config",
+])
+def test_every_config_file_is_scrubbed(tmp_path: Path, path: str, name: str) -> None:
+    text = f'[remote "o"]\n\turl = https://me:{TOKEN}@github.com/x\n'
+    assert _config(tmp_path, text, path, name) == '[remote "o"]\n\turl = https://github.com/x\n'
+
+
+def test_a_stale_lock_does_not_stop_the_scrub(tmp_path: Path, path: str) -> None:
+    git = tmp_path / "repo" / ".git"
+    git.mkdir(parents=True)
+    (git / "config.lock").write_text(f"[http]\n\textraheader = {TOKEN}\n")
+    assert TOKEN not in _config(tmp_path, f"[http]\n\textraheader = {TOKEN}\n", path)
+    assert not (git / "config.lock").exists()
+
+
+def test_other_clones_inside_the_folder(tmp_path: Path, path: str) -> None:
+    # actions/checkout with `path: vendor/dep` leaves its token there
+    config = _config(tmp_path, f"[http]\n\textraheader = {TOKEN}\n", path, "../vendor/dep/.git/config")
+    assert TOKEN not in config
+
+
+def test_reflog_and_credential_files(tmp_path: Path, path: str) -> None:
+    git = tmp_path / "repo" / ".git"
+    for sub in (git, git / "modules" / "lib"):
+        (sub / "logs" / "refs").mkdir(parents=True)
+        (sub / "logs" / "refs" / "stash").write_text(
+            f"0 1 A <a@b.c> 1 +0\tpull https://me:{TOKEN}@github.com/x main: Fast-forward\n")
+        (sub / "FETCH_HEAD").write_text(f"abc\t\tbranch 'main' of https://me:{TOKEN}@github.com/x\n")
+    (git / "credentials").write_text(f"https://me:{TOKEN}@github.com\n")
+    _sanitize(tmp_path / "repo", path)
+    for sub in (git, git / "modules" / "lib"):
+        assert (sub / "logs" / "refs" / "stash").read_text() == (
+            "0 1 A <a@b.c> 1 +0\tpull https://github.com/x main: Fast-forward\n")
+        assert not (sub / "FETCH_HEAD").exists()
+    assert not (git / "credentials").exists()
+
+
+def test_a_folder_without_git_is_fine(tmp_path: Path, path: str) -> None:
+    (tmp_path / "repo").mkdir()
+    (tmp_path / "repo" / "config").write_text(f"token = {TOKEN}\n")  # the repo's own file: not ours to touch
+    _sanitize(tmp_path / "repo", path)
+    assert TOKEN in (tmp_path / "repo" / "config").read_text()

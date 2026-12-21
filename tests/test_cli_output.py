@@ -92,3 +92,14 @@ def test_pip_install_output_is_not_compared(tmp_path, base_image, capsys) -> Non
         "```\n"
     )
     assert _run(tmp_path, base_image, readme) == EXIT_PASS, capsys.readouterr().out
+
+
+def test_shown_output_that_scrolled_off_is_not_a_mismatch(tmp_path, base_image, capsys) -> None:
+    readme = "```console\n$ echo start; seq 100000; echo end\nstart\n1\n...\nend\n```\n"
+    assert _run(tmp_path, base_image, readme) == EXIT_PASS
+
+
+def test_mismatch_after_truncated_output_is_a_failure(tmp_path, base_image, capsys) -> None:
+    readme = "```console\n$ echo start; seq 100000; echo end\nstart\n100000\nthe end\n```\n"
+    assert _run(tmp_path, base_image, readme) == EXIT_FAIL
+    assert "output differs at line 5" in capsys.readouterr().out

@@ -47,6 +47,15 @@ DEFAULT_LIFETIME = 4 * 3600
 BG_DIR = "/tmp/unrot-bg"
 SERVER_WAIT = 60.0  # seconds a server gets to start listening (design doc, 3.3)
 _SERVER_LOG_LINES = 20
+# Put in front of a server's command, on the same line: note the ports
+# already listening, and turn job control on, so that the server gets a
+# process group of its own and can be stopped with all its children (unlike
+# `setsid`, this keeps the shell's functions and variables). _RUN_BLOCK
+# turns it off again with the block's other options.
+_BEFORE_SERVER = (
+    r"{ __unrot_before=$(\builtin command cat /proc/net/tcp /proc/net/tcp6) || \builtin :; "
+    r"\builtin export -n __unrot_before; \builtin set -m; } 2>/dev/null; "
+)
 LABEL = "dev.unrot.session"  # `docker ps --filter label=dev.unrot.session` finds strays
 # The control shell keeps its own copy of the output pipe here, so a block's
 # `exec >/dev/null` can't swallow the sentinel. Far from the fds READMEs use
@@ -239,39 +248,47 @@ fi
 # untrusted commands with the network on. actions/checkout leaves the token
 # in .git/config as http.<url>.extraheader; remotes can hold user:token@.
 _SANITIZE_GIT_CONFIG = r"""
-git=$1/.git
-[ -d "$git" ] || exit 0
-# FETCH_HEAD records fetched URLs, userinfo included; nothing needs it.
-find "$git" -name FETCH_HEAD -type f -delete 2>/dev/null
-# Every config git reads: the repo's, a worktree's, and each submodule's.
-find "$git" -type f \( -path "$git/config" -o -name config.worktree \
-  -o \( -path "$git/modules/*" -name config \) -o -path "$git/worktrees/*/config" \) |
+# Every .git in the copy, not only the top one: a local folder can hold
+# other clones (actions/checkout with `path:`).
+# FETCH_HEAD records fetched URLs; .git/credentials is a common place for
+# `credential.helper "store --file ..."`; a stale lock would make every
+# `git config` below fail.
+find "$1" -type f \( -path '*/.git/*FETCH_HEAD' -o -path '*/.git/*config*.lock' \
+  -o -path '*/.git/credentials' -o -path '*/.git/.git-credentials' \) -delete
+# scheme://user:token@ anywhere in a line, up to the last "@" before the
+# path: a user name may hold "@" itself.
+userinfo='s#([a-zA-Z][a-zA-Z0-9+.-]*://)[^/[:space:]]*@#\1#g'
+# The reflog keeps the arguments of `git pull https://user:token@...`.
+find "$1" -type f \( -path '*/.git/logs/*' -o -path '*/.git/*/logs/*' \) ! -path '*/objects/*' \
+  -exec sed -i -E "$userinfo" {} +
+# Every config git reads (the repo's, a worktree's, each submodule's), and
+# copies like config.bak next to the repo's.
+find "$1" -type f \( -path '*/.git/config' -o -path '*/.git/config.*' \
+  -o -path '*/.git/modules/*/config' -o -path '*/.git/*/config.worktree' \) |
 while IFS= read -r cfg; do
-  if command -v git >/dev/null 2>&1; then
-    g() { git config --file "$cfg" "$@"; }
+  g() { git config --file "$cfg" "$@"; }
+  if command -v git >/dev/null 2>&1 && g --list >/dev/null 2>&1; then
     # Section-wide ([http] extraheader) and per-URL forms alike; a proxy URL
     # can hold user:pass@; url.<base with user:token@>.insteadOf rewrites
     # carry tokens too, and so do [http "<url with userinfo>"] sections,
-    # whatever their keys.
-    secret='^(https?\.([^.]+\.)*(extraheader|cookiefile|proxy|proxyauthmethod)|credential\..*'
-    secret="$secret"'|https?\..*@.*|include\..*|includeif\..*|url\..*@.*|core\.(askpass|sshcommand))$'
+    # whatever their keys. Last, any key named like a secret (sendemail's
+    # smtpPass, a tool's own github.token).
+    secret='^(https?\.(.*\.)?(extraheader|cookiefile|proxy|proxyauthmethod)|remote\..*\.proxy'
+    secret="$secret"'|credential\..*|https?\..*@.*|include\..*|includeif\..*|url\..*@.*'
+    secret="$secret"'|core\.(askpass|sshcommand)|.*\.[^.]*(pass|token|secret)[^.]*)$'
     g --name-only --get-regexp "$secret" 2>/dev/null |
-      sort -u | while read -r key; do g --unset-all "$key"; done
-    # Every value of every remote and submodule URL key, so a remote with
-    # several URLs keeps them all, without their userinfo. The userinfo runs
-    # to the last "@" before the path: a user name may hold "@" itself.
-    g --name-only --get-regexp '^(remote\..*\.(url|pushurl)|submodule\..*\.url)$' 2>/dev/null |
-      sort -u | while read -r key; do
-        vals=$(g --get-all "$key") || continue
-        clean=$(printf '%s\n' "$vals" | sed -E 's#^([a-zA-Z][a-zA-Z0-9+.-]*://)[^/]*@#\1#')
-        [ "$clean" = "$vals" ] && continue
-        g --unset-all "$key"
-        printf '%s\n' "$clean" | while IFS= read -r v; do g --add "$key" "$v"; done
-      done
+      sort -u | while IFS= read -r key; do g --unset-all "$key"; done
   else
-    sed -i -E -e '/^[[:space:]]*(extraheader|helper|cookiefile|proxy)[[:space:]]*=/Id' \
-      -e 's#(://)[^/[:space:]]*@#\1#' "$cfg"
+    # No git in the image, or a config it can't parse: by line, also for a
+    # key on its section's own line.
+    keys='extraheader|helper|cookiefile|proxy|proxyauthmethod|askpass|sshcommand'
+    keys="$keys|[a-z0-9-]*(pass|token|secret)[a-z0-9-]*"
+    sed -i -E "s/(^|\\])[[:space:]]*($keys)[[:space:]]*=.*/\\1/I" "$cfg"
   fi
+  # Then the text itself, so userinfo goes from every URL wherever it is:
+  # remotes, submodules, branch.<name>.remote, section names, comments. In
+  # a url = line it may even hold spaces.
+  sed -i -E -e 's#^([[:space:]]*(push)?url[[:space:]]*=[^/]*://)[^/]*@#\1#I' -e "$userinfo" "$cfg"
 done
 """
 
@@ -297,6 +314,10 @@ class BlockResult:
     duration: float
     timed_out: bool = False
     shell_exited: bool = False
+
+    truncated: bool = False
+    """The block printed more than MAX_OUTPUT: `output` is the end of it,
+    after a marker line, and its first line may be cut."""
 
     port: int | None = None
     """For a block that starts a server: the TCP port it started listening on."""
@@ -536,6 +557,7 @@ class ShellSession:
                 rc, out, ended = None, self._take_all_locked(), True
         duration = time.monotonic() - start
         output = _tail(out, truncated)
+        truncated = truncated or len(out) > MAX_OUTPUT
         with self._cond:
             errors = self._dropped_errors + _bash_errors(path, out)
             self._error_pattern = None
@@ -549,11 +571,11 @@ class ShellSession:
             lines = text.split("\n")
             fatal = [n for n, msg in errors if not msg.startswith(b"warning:") and not _handled(lines, n)]
             return BlockResult(code, output, fatal[-1] if fatal else None, duration,
-                               shell_exited=True)
+                               shell_exited=True, truncated=truncated)
         if rc is None:
             self.close()
-            return BlockResult(None, output, None, duration, timed_out=True)
-        return _result(rc, text, errors, output, duration)
+            return BlockResult(None, output, None, duration, timed_out=True, truncated=truncated)
+        return replace(_result(rc, text, errors, output, duration), truncated=truncated)
 
     def run_server(self, text: str, server_line: int, timeout: float = 600,
                    wait: float = SERVER_WAIT) -> BlockResult:
@@ -562,71 +584,115 @@ class ShellSession:
         usual; the server runs in the background in this same shell (so it
         sees the block's cd, venv and variables), with its output in a log
         under BG_DIR, and the block passes once a TCP port that wasn't
-        listening before starts listening. It fails if the server exits
-        first, or if no port shows up within `wait` seconds (or the block's
-        timeout); the server's log tail is then added to the output.
+        listening when the server was launched starts listening and the
+        server is still up. It fails if the server exits first, or if no
+        port shows up within `wait` seconds (or the block's timeout); the
+        server's log tail is then added to the output.
 
         The server keeps running for later blocks (`curl localhost:8000`)
         and dies with the container."""
         timeout = _check_seconds("timeout", timeout)
         wait = _check_seconds("wait", wait)
+        if self._dead or self.container_id is None:
+            raise RuntimeError("session is not running")
         start = time.monotonic()
-        before = self._listening(timeout=min(30, timeout))
         log = f"{BG_DIR}/{self._count + 1}.log"
         lines = text.replace("\r\n", "\n").split("\n")
         if lines and lines[-1] == "":
             lines.pop()
         if not 0 <= server_line < len(lines):
             raise ValueError(f"server_line {server_line} is outside the block")
+        # Added to the server's own line, so line numbers stay the block's.
+        # The ports are read here, after the setup lines: one of those may
+        # start a service of its own.
+        lines[server_line] = _BEFORE_SERVER + "{ " + lines[server_line]
         # A group, so the whole command (continuation lines included) goes
         # to the background; its fds are the log and /dev/null only, so it
         # can't hold the control shell's pipe open or read its input.
-        lines[server_line] = "{ " + lines[server_line]
         lines.append(f"}} >{log} 2>&1 </dev/null {OUT_FD}>&- & "
                      r"__unrot_bg=$!; \builtin export -n __unrot_bg")
         result = self.run("\n".join(lines) + "\n", timeout=timeout)
         if not result.ok:
             return result
-        deadline = start + timeout
-        wait_until = min(time.monotonic() + wait, deadline)
+        allowed = min(wait, max(0.0, start + timeout - time.monotonic()))
+        try:
+            port, code, error = self._await_server(allowed)
+            if error is None:
+                return replace(result, port=port, duration=time.monotonic() - start)
+            section = self._log_tail(log)
+            self._stop_server()
+        except _ShellGone:  # e.g. the server killed its parent
+            assert self._proc is not None
+            exit_code = self._proc.wait()
+            self._dead = True
+            return replace(result, exit_code=exit_code, shell_exited=True, duration=time.monotonic() - start)
+        output = result.output
+        if output and not output.endswith("\n"):
+            output += "\n"
+        return replace(result, exit_code=code, server_error=error, duration=time.monotonic() - start,
+                       output=_tail((output + section).encode()))
+
+    def _await_server(self, allowed: float) -> tuple[int | None, int, str | None]:
+        """Wait for the server just launched: (port, exit code, error).
+
+        A port counts once it is seen on two polls in a row with the server
+        up both times: some servers bind their port and then crash while
+        loading the app. A server that exits 0 with a new port listening
+        put itself in the background (`npm start` running a process
+        manager), which works in a terminal too."""
+        before = _listen_ports(self._ask(r"""\builtin printf '%s\n' "$__unrot_before" """)[1])
+        until = time.monotonic() + allowed
+        seen: set[int] = set()
         while True:
-            alive, ports = self._server_state(timeout=max(1.0, min(30, deadline - time.monotonic())))
-            new = sorted(ports - before)
-            if new:
-                return replace(result, port=new[0], duration=time.monotonic() - start)
-            if not alive:
-                rc, out, _, _ = self._control(r'\builtin wait "$__unrot_bg"', timeout=30)
-                code = int(rc) if rc and rc.isdigit() else None
-                error = f"exited with {code} before listening" if code is not None else \
-                    "exited before listening"
-                break
-            if time.monotonic() >= wait_until:
-                error = f"never listened on a port within {min(wait, timeout):g}s"
-                self._control(r'\builtin kill "$__unrot_bg" 2>/dev/null', timeout=30)
-                break
+            # Ports first, then the server: if it is up now, it was up when
+            # the port was read.
+            _, out = self._ask(
+                r"\builtin command cat /proc/net/tcp /proc/net/tcp6 2>/dev/null; "
+                r'__unrot_s=$(\builtin command grep -s "^State:" "/proc/$__unrot_bg/status"); '
+                r"[[ -z $__unrot_s || $__unrot_s == *Z* ]] || \builtin echo __unrot_alive; "
+                r"\builtin unset __unrot_s")
+            new = _listen_ports(out) - before
+            if b"__unrot_alive" not in out:
+                rc, _ = self._ask(r'\builtin wait "$__unrot_bg" 2>/dev/null')
+                code = int(rc)
+                if code == 0 and new:
+                    return min(new), 0, None
+                when = "right after it started listening" if seen else "before listening"
+                return None, code, f"exited with {code} {when}"
+            if new & seen:
+                return min(new & seen), 0, None
+            if time.monotonic() >= until and (seen or not new):  # a port just seen gets its second poll
+                # Killed by unrot, so it has no exit code of its own.
+                return None, 1, f"never listened on a port within {round(allowed, 1):g}s"
+            seen = new
             time.sleep(0.25)
-        return replace(result, server_error=error, duration=time.monotonic() - start,
-                       output=result.output + self._log_tail(log))
 
-    def _listening(self, timeout: float) -> set[int]:
-        return self._server_state(timeout, check=False)[1]
+    def _stop_server(self) -> None:
+        """Kill what is left of a failed server: its whole process group,
+        as `npm run dev` or a reloader leaves the real server in a child.
+        The group is the server's own (_BEFORE_SERVER), never this shell's."""
+        self._ask(
+            r"{ if [[ $__unrot_bg == [1-9]* ]] && \builtin kill -TERM -- -$__unrot_bg; then "
+            r"\builtin command sleep 0.5; \builtin kill -KILL -- -$__unrot_bg; "
+            # Reaped here, so bash doesn't report "Killed" in a later block.
+            r"\builtin wait $__unrot_bg; fi; } 2>/dev/null")
 
-    def _server_state(self, timeout: float, check: bool = True) -> tuple[bool, set[int]]:
-        """(is the last background server still running?, TCP ports in
-        LISTEN state). Read from /proc, so it needs nothing in the image."""
-        alive = (r'__unrot_s=$(\builtin command grep -s "^State:" "/proc/$__unrot_bg/status"); '
-                 r'[[ -n $__unrot_s && $__unrot_s != *Z* ]] && \builtin echo __unrot_alive; '
-                 if check else "")
-        rc, out, _, ended = self._control(
-            alive + r"\builtin command cat /proc/net/tcp /proc/net/tcp6 2>/dev/null; "
-            r"\builtin unset __unrot_s", timeout=timeout)
-        if rc is None or ended:
+    def _ask(self, command: str) -> tuple[str, bytes]:
+        """Plumbing between blocks: (exit status, output) of a command that
+        answers at once, with a time limit of its own."""
+        rc, out, _, ended = self._control(command, timeout=30)
+        if ended:
+            raise _ShellGone
+        if rc is None:
             raise SessionError("the shell stopped answering while waiting for a server")
-        return b"__unrot_alive" in out, _listen_ports(out)
+        return rc, out
 
     def _log_tail(self, log: str) -> str:
-        _, out, _, _ = self._control(
-            rf"\builtin command tail -n {_SERVER_LOG_LINES} {log} 2>/dev/null", timeout=30)
+        # Lines can be long (a minified bundle in a stack trace): leave room
+        # for the block's own output.
+        _, out = self._ask(
+            rf"\builtin command tail -n {_SERVER_LOG_LINES} {log} 2>/dev/null | "
+            rf"\builtin command tail -c {MAX_OUTPUT // 2}")
         tail = _decode(out)
         if not tail.strip():
             return f"--- server log ({log}) is empty ---\n"
@@ -690,10 +756,6 @@ class ShellSession:
         self._buf.clear()
         self._dropped = False
         return out
-
-    def _take_all(self) -> bytes:
-        with self._cond:
-            return self._take_all_locked()
 
     def _docker(self, *args: str, input: bytes | None = None, timeout: float = 120) -> str:
         try:

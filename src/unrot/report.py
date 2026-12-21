@@ -112,9 +112,15 @@ def block_report(step: Step, result: BlockResult | None, out_of_time: bool = Fal
     r = _block_report(step, result, out_of_time, total_timeout, mismatch, stopped)
     if result is None or r.status != "fail" or result.timed_out or result.shell_exited or r.diff is not None:
         return r
-    if result.server_error is not None:
-        return r
     lines = (step.script or "").split("\n")
+    if result.server_error is not None:
+        # A server's own exit code: 127 if bash didn't find its command.
+        server = (step.server_line or 0) + 1
+        tool = missing_tool(result.output, server, result.exit_code) if result.exit_code == 127 else None
+        if tool is not None and not installs(tool, "\n".join([before, *lines[:server - 1]])):
+            return replace(r, detail=f"{ASSUMES_TOOL}: {tool} ({r.detail})", reason="assumes a tool",
+                           missing_tool=tool)
+        return r
     # The failing command, or the block's last one if bash didn't say.
     first, command = command_at(lines, result.failed_line)
     if ssh_key_missing(command, result.output):

@@ -204,11 +204,13 @@ How a block runs (accepted Dec 21, revised after the second audit):
 **The repo in the container.** The host's checkout (a local folder as it
 is, or unrot's own blobless clone at a pinned commit) is copied to
 `/opt/unrot/repo`. Before any block runs, every git config in it (the
-repo's, `config.worktree`, and each submodule's under `.git/modules`) is
-scrubbed of credentials: `http.*.extraheader` (where `actions/checkout`
-keeps its token), cookie files and proxies, `credential.*`, `include*`,
-`url.*.insteadOf` rules and `[http "<url>"]` sections with a user, and
-`user:token@` in remote and submodule URLs. `FETCH_HEAD` files are deleted. unrot's own clone on the host ignores the
+repo's, `config.worktree`, each submodule's under `.git/modules`, and those
+of other clones inside the folder) is scrubbed of credentials:
+`http.*.extraheader` (where `actions/checkout` keeps its token), cookie
+files and proxies, `credential.*`, `include*`, `url.*.insteadOf` rules and
+`[http "<url>"]` sections with a user, keys named like a password, token or
+secret, and `user:token@` in any URL. The reflog's URLs get the same, and
+`FETCH_HEAD` and `.git/credentials` files are deleted. unrot's own clone on the host ignores the
 user's git config, credential helpers, hooks and SSH agent.
 
 **The git wrapper.** `/opt/unrot/bin/git`, first on `PATH`, turns a
@@ -251,13 +253,23 @@ background server's child processes on timeout.
 assignments or a `uv run`/`poetry run`/`npx`-style prefix) runs its
 earlier lines as usual, then starts the server in the background inside
 the same shell (`{ cmd; } >/tmp/unrot-bg/N.log 2>&1 </dev/null &`), so it
-sees the block's `cd`, venv and variables. The block passes once a TCP port
-that wasn't listening before the block shows up in `/proc/net/tcp{,6}`
-(read from /proc rather than `ss`, so a custom `--image` needs nothing
-extra), and fails if the server exits first ("server exited with N before
-listening") or no port shows up within 60 s ("server never listened"; the
-server is then killed), with the tail of its log. The server keeps running
-for later blocks like `curl localhost:8000` and dies with the container.
+sees the block's `cd`, venv and variables. Job control is on for that one
+command, so the server gets its own process group; `setsid` would lose the
+shell's functions and unexported variables. The block passes once a TCP
+port that wasn't listening right before the launch (after the block's
+earlier lines, which may start services of their own) shows up in
+`/proc/net/tcp{,6}` on two polls in a row with the server still up (read
+from /proc rather than `ss`, so a custom `--image` needs nothing extra). A
+server that exits 0 once its port is up put itself in the background, and
+passes too. The block fails if the server exits first ("server exited with
+N before listening", with N as the block's exit code; for 127, the
+missing-tool rule applies) or no port shows up within 60 s ("server never
+listened", exit code 1), with the tail of its log; what is left of its
+process group is then killed. The server keeps running for later blocks
+like `curl localhost:8000` and dies with the container. Output the README
+shows for a server block isn't compared. Known gap: a port isn't matched to
+the server's own process, so a slow service started by an earlier line of
+the block could be taken for it.
 Only the last command, and only as its own command: a server in the middle
 of a block, `cd app && uvicorn ...` or `uvicorn ... | tee` run in the
 foreground as written (and time out, as they would block a terminal), and
@@ -292,10 +304,11 @@ what counts as shown output):
   in order, against the block's whole output. Lines that look like comments
   (`# ...`) aren't compared.
 - **Output fence:** a fence with no language, or `text`, `txt`, `output`,
-  `plaintext`, `stdout`, or `console` without prompts, right after a
+  `plaintext`, `stdout`, or `console`/`shell-session` without prompts, right after a
   runnable block with no shown output of its own. Only blank lines, or one
   short lead-in ending in a colon (`Output:`, `**You should see:**`, at most
-  80 characters), may sit between them. The fence is then listed as
+  80 characters), may sit between them: not a heading, a second paragraph,
+  a rule, a list item, a quote, a table or HTML. The fence is then listed as
   `skipped: output shown for line N`.
 - **Installers aren't compared** (`pip install`, `npm install`/`ci`/`i`,
   `apt-get install`, `cargo install`, `uv sync`, `poetry install`, ...):
@@ -307,7 +320,14 @@ what counts as shown output):
   `1m2s`), sizes (`62 kB`), versions (`1.2.3`, `v1.2`, `1.2.3rc1`) and hex ids
   (7+ characters with a digit and a letter). Plain numbers are compared.
 - **Skipped shown lines:** `...`, `…`, `[...]`, and progress bars or meters
-  (`━━━`, `|████|`, `eta`), which a run without a terminal never prints.
+  (`━━━`, `40%|###   | 4/10`, `[===>  ]`, `eta 0:12`), which a run without a
+  terminal never prints.
+- **Truncated output** (the runner keeps the last 64 KB per block): shown
+  lines may have scrolled off. The first kept line that is also a shown line
+  says where in the shown output the kept part starts; shown lines before it
+  are skipped, and all lines after it must follow in order as usual. If no
+  shown line is in the kept part, the output can't be checked and the block
+  passes on its exit code.
 - **Diff:** the first shown line that wasn't found (its README line is the
   failing line) and up to 5 real lines from where the search for it started.
 

@@ -2,7 +2,7 @@
 
 import pytest
 
-from unrot.runner import ShellSession
+from unrot.runner import MAX_OUTPUT, ShellSession
 
 pytestmark = pytest.mark.docker
 
@@ -285,6 +285,10 @@ def test_copied_git_config_has_no_credentials(base_image: str, tmp_path) -> None
     (git_dir / "modules" / "lib" / "config").write_text(
         f'[remote "origin"]\n\turl = https://me:{token}@github.com/org/lib.git\n')
     (git_dir / "config.worktree").write_text(f'[remote "fork"]\n\turl = https://me:{token}@github.com/me/x\n')
+    # week-2 audit: a URL with ".." in it, and a remote's own proxy (more
+    # cases in test_sanitize.py)
+    cfg("http.https://github.com/org/my..repo.extraheader", f"AUTHORIZATION: basic {token}")
+    cfg("remote.origin.proxy", f"http://me:{token}@proxy.example:3128")
     cfg("core.editor", "vi")  # ordinary settings stay
     with ShellSession(base_image, checkout=from_local(repo)) as s:
         r = s.run("grep -r . .git /opt/unrot/repo/.git --include='*config*' --include=FETCH_HEAD || true\n"
@@ -375,7 +379,8 @@ def test_huge_output_is_bounded_and_fast(shell: ShellSession) -> None:
     from unrot.runner import MAX_OUTPUT
     r = shell.run("head -c 20000000 /dev/zero | tr '\\0' 'x'\necho END\n", timeout=60)
     assert r.ok
-    assert r.output.startswith("[... output truncated ...]\n")
+    assert r.truncated and r.output.startswith("[... output truncated ...]\n")
+    assert not shell.run("echo '[... output truncated ...]'\n").truncated
     assert r.output.endswith("END\n")
     assert len(r.output) <= MAX_OUTPUT + 100
     assert r.duration < 20
@@ -768,6 +773,7 @@ def test_server_that_crashes_fails_with_its_log(shell: ShellSession) -> None:
     r = shell.run_server("python3 -c 'import sys; print(\"boom: no config\"); sys.exit(3)'\n", 0, timeout=60)
     assert not r.ok
     assert r.server_error == "exited with 3 before listening"
+    assert r.exit_code == 3
     assert "boom: no config" in r.output
     assert shell.run("echo alive\n").output == "alive\n"  # the session goes on
 
@@ -776,14 +782,97 @@ def test_server_that_never_listens_fails_and_is_stopped(shell: ShellSession) -> 
     r = shell.run_server("echo starting; sleep 300\n", 0, timeout=60, wait=1.5)
     assert not r.ok
     assert r.server_error == "never listened on a port within 1.5s"
+    assert r.exit_code == 1
     assert "starting" in r.output
     assert r.duration < 20
+
+
+def test_port_of_a_setup_line_is_not_the_servers(shell: ShellSession) -> None:
+    # week 2 audit: a service started by an earlier line of the block made
+    # a crashing server pass.
+    r = shell.run_server(
+        "python3 -m http.server 8127 >/dev/null 2>&1 &\n"
+        "until curl -s localhost:8127 >/dev/null; do sleep 0.1; done\n"
+        "python3 -c 'raise SystemExit(4)'\n", 2, timeout=60)
+    assert not r.ok and r.port is None
+    assert (r.server_error, r.exit_code) == ("exited with 4 before listening", 4)
+
+
+def test_server_that_listens_and_then_crashes_fails(shell: ShellSession) -> None:
+    script = ("import socket, time; s = socket.socket(); s.bind((\"\", 8128)); s.listen(); "
+              "time.sleep({}); raise SystemExit(5)")
+    # Gone by the first or the second look at its port, whichever comes first.
+    for delay in (0, 0.15):
+        r = shell.run_server(f"python3 -c '{script.format(delay)}'\n", 0, timeout=60)
+        assert not r.ok and r.port is None and r.exit_code == 5, r
+        assert r.server_error is not None and r.server_error.startswith("exited with 5 ")
+
+
+def test_server_that_daemonizes_passes(shell: ShellSession) -> None:
+    # Exits 0 as soon as its child listens, like a process manager.
+    r = shell.run_server("sh -c 'python3 -m http.server 8129 & until curl -s localhost:8129 >/dev/null;"
+                         " do sleep 0.02; done'\n", 0, timeout=60)
+    assert r.ok and r.port == 8129, r.output
+    assert shell.run("curl -sf localhost:8129 >/dev/null\n", timeout=30).ok
+
+
+def test_failed_server_is_killed_with_its_children(shell: ShellSession) -> None:
+    # week 2 audit: only the outer process was killed, as with `npm run dev`.
+    # The second child ignores SIGTERM.
+    r = shell.run_server(
+        "sh -c 'sleep 4321 & sh -c \"trap : TERM; sleep 4322; sleep 4323\" & wait'\n", 0, timeout=60, wait=1)
+    assert r.server_error == "never listened on a port within 1s"
+    r = shell.run("ps -eo stat,args | grep -v '^Z' | grep '[s]leep 432' || echo none\necho alive\n",
+                  timeout=30)
+    assert r.ok and r.output == "none\nalive\n", r.output  # and no "Killed" from bash
+    # a crashed server's children too
+    r = shell.run_server("sh -c 'sleep 4324 & exit 6'\n", 0, timeout=60)
+    assert r.exit_code == 6
+    r = shell.run("ps -eo stat,args | grep -v '^Z' | grep '[s]leep 4324' || echo none\n", timeout=30)
+    assert r.output == "none\n", r.output
+
+
+def test_server_keeps_variables_functions_and_options(shell: ShellSession) -> None:
+    # What `setsid` would lose. Tracing shows the README's commands only.
+    assert shell.run("plain=unexported\nshopt -s extglob\n"
+                     "serve() { echo \"$plain $PWD $1\"; python3 -m http.server \"$1\"; }\ncd /tmp\n").ok
+    r = shell.run_server("set -aex\necho setup\nserve 8131\n", 2, timeout=60)
+    assert r.ok and r.port == 8131, r.output
+    assert "setup\n" in r.output and "__unrot_before" not in r.output, r.output
+    r = shell.run("grep -c '^unexported /tmp 8131$' /tmp/unrot-bg/2.log\n"
+                  "tr '\\0' '\\n' < /proc/$(pgrep -f 'http.server 8131')/environ | grep -c __unrot || true\n"
+                  "case $- in *m*) echo monitor;; esac\n", timeout=30)
+    assert r.output == "1\n0\n", r.output  # job control is off again
+
+
+def test_server_log_is_bounded_and_on_its_own_line(shell: ShellSession) -> None:
+    r = shell.run_server("printf no-newline\npython3 -c 'print(\"x\" * 300000); exit(1)'\n", 1, timeout=60)
+    assert r.output.startswith("no-newline\n--- server log ("), r.output[:80]
+    assert len(r.output) <= MAX_OUTPUT
+    r = shell.run_server("head -c 60000 /dev/zero | tr '\\0' y\n"
+                         "python3 -c 'print(\"x\" * 300000); exit(1)'\n", 1, timeout=60)
+    assert "--- server log (" in r.output and len(r.output) <= MAX_OUTPUT + 40
+
+
+def test_run_server_on_a_dead_session(base_image: str) -> None:
+    s = ShellSession(base_image)
+    with pytest.raises(RuntimeError, match="session is not running"):
+        s.run_server("python3 -m http.server\n", 0)
+    with s:
+        pass
+    with pytest.raises(RuntimeError, match="session is not running"):
+        s.run_server("python3 -m http.server\n", 0)
+
+
+def test_server_that_kills_the_shell(shell: ShellSession) -> None:
+    r = shell.run_server("sleep 0.5; kill -9 $$\n", 0, timeout=60)
+    assert not r.ok and r.shell_exited
 
 
 def test_failure_before_the_server_line_is_a_normal_failure(shell: ShellSession) -> None:
     r = shell.run_server("false\npython3 -m http.server 8124\n", 1, timeout=60)
     assert not r.ok and r.failed_line == 1 and r.server_error is None
-    assert 8124 not in shell._listening(timeout=10)
+    assert not shell.run("curl -s localhost:8124\n", timeout=30).ok
 
 
 def test_server_sees_the_shell_state(shell: ShellSession) -> None:
