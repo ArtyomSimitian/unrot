@@ -16,7 +16,7 @@ from unrot.checkout import Checkout
 from unrot.cli import EXIT_ERROR, EXIT_FAIL, EXIT_PASS, main
 from unrot.parser import parse
 from unrot.runner import BlockResult
-from unrot.select import prepare
+from unrot.planner import prepare
 
 
 def test_escaping_follows_githubs_rules() -> None:
@@ -110,8 +110,8 @@ def test_output_differs_shows_the_diff_not_the_tail() -> None:
 
 
 def test_escape_sequences_in_the_reason_leave_nothing_behind() -> None:
-    block = report.BlockReport(index=0, start_line=2, end_line=2, lang="sh", info="sh", status="fail",
-                               detail="assumes a tool: \x1b[31muv\x1b[0m")
+    block = report.BlockReport(index=0, start_line=2, end_line=2, lang="sh", info="sh", headings=(),
+                               status="fail", detail="assumes a tool: \x1b[31muv\x1b[0m")
     [line] = cli._github_annotations("README.md", report.RunReport("README.md", [block]))
     assert line.endswith("new user: assumes a tool: uv")
 

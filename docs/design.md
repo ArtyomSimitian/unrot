@@ -135,10 +135,47 @@ it, so the planner adds inline code that looks like an install command
 Such a README also gets a **"not copy-pasteable"** note in the report, and a
 mark in the study's score, because the install step isn't in a code block.
 
+Decided Dec 21 for week 3, after running the week-2 selection over 156 real
+READMEs:
+
+- **Alternatives:** when a README offers the same package through several
+  installers (`pip install x`, then `conda install x`), the first one the
+  image can run is run and the others are skipped as `alternative to line N`.
+  A new user picks one. The cost: a broken second option goes unnoticed, so
+  the report lists what was skipped. If the only way offered needs a tool the
+  image lacks, it still runs and fails with "assumes a tool".
+- **After a `couldn't-verify` block the run goes on.** A later block that
+  passes counts. One that fails becomes `couldn't-verify: may depend on line
+  N`, since the step that wasn't run could be the cause. This can hide a real
+  error, but never blames a README unfairly.
+- **The good lines before a placeholder run.** In `pip install x` followed by
+  `export KEY="your-api-key"`, the install runs and can fail for real; then
+  the block stops, `couldn't-verify` at the placeholder's line.
+- **Docker** commands are `couldn't-verify: needs Docker`: there is none in
+  the container, and handing over the host's would break the sandbox.
+- **Files the reader is meant to write** (`python optimize_toy.py`, not in the
+  repo and not created by an earlier block) are `couldn't-verify: needs your
+  file`.
+- **Other-OS lines are dropped one at a time:** a block with `brew install x`
+  and `sudo apt-get install x` runs the apt line. With nothing left, the
+  block is skipped as `other OS`.
+- **Untagged and indented blocks**, and console blocks without prompts, run
+  only if every line looks like a command.
+- **An install command in prose** runs only if no code block installs
+  anything, and only a plain install, not an optional extra. The README gets
+  the "not copy-pasteable" note even if it has no code blocks.
+- **Contributor sections still run.** The JSON has each block's headings, so
+  the study can count user and contributor steps apart.
+- **`.unrot.toml` waits until after the study.** HTML comments gain `run` and
+  `background` next to `skip`.
+
 The rule list is the part that needs real engineering and real measurement.
-Plan: hand-label about 300 blocks from about 50 repos (not in the study set's
-tuning data), and report the classifier's precision and recall on them. That
-number goes in the launch post.
+About 300 blocks from 50 READMEs outside the top 500 are labeled (at most 15
+per README; blocks tagged as another language are left out). A Claude session
+that hasn't seen the rules labels all of them, Artyom labels a random 100
+without seeing its answers, and settles the disagreements. Half the READMEs
+are for improving the rules; the other half is scored once, at the end, and
+that precision and recall go in the launch post, with the agreement rate.
 
 ### 3.3 Runner
 
@@ -246,7 +283,7 @@ random nonce), output buffering when reading stdout and stderr, and killing a
 background server's child processes on timeout.
 
 **Background blocks** (week 2, minimal and port-based): a block whose
-*last* command is a dev server (`select.SERVERS`: uvicorn, gunicorn,
+*last* command is a dev server (`planner.SERVERS`: uvicorn, gunicorn,
 `flask run`, `python -m http.server`, `manage.py runserver`, `npm start`,
 `npm`/`yarn`/`pnpm` `dev`/`serve`, `docker compose up` without `-d`,
 `jekyll serve`, `hugo server`, `mkdocs serve`, `streamlit run`, after env
@@ -296,7 +333,7 @@ Decided: when exit code is 0 but shown output doesn't match, the verdict
 is `fail: output differs`, with a small diff. That is the most likely false
 positive in the study, so those failures get extra manual review.
 
-Built in week 2 (`check.py`, pure functions; `select.prepare_all` decides
+Built in week 2 (`check.py`, pure functions; `planner.prepare_all` decides
 what counts as shown output):
 
 - **Prompt blocks:** the non-prompt lines after each command, in order.
@@ -335,13 +372,19 @@ what counts as shown output):
 
 - Terminal: one table, one line per block: README line, action, verdict,
   reason.
-- `--json`: the full plan and results, which the study consumes. stdout
+- `unrot plan`: the planner's decisions, one line per block (README line,
+  language, action, reason), without Docker. `--json` prints them as one
+  object: `schema`, `unrot`, `target`, `readme`, `start_in_repo`, and
+  `blocks` with `index`, `start_line`, `end_line`, `lang`, `info`,
+  `headings`, `action`, `reason` and `script` (null if skipped). The exit
+  code is 0, or 2 if unrot itself fails: a plan has no verdict.
+- `unrot run --json`: the full plan and results, which the study consumes. stdout
   holds one JSON object and nothing else (progress stays on stderr):
   `schema` (1; bumped only for a breaking change, new keys may appear any
   time), `unrot` (version), `target` (`kind` github/local, `slug`, `path`,
   `ref`, `sha`), `readme`, `verdict` (fail, couldn't-verify, pass, or
   none when nothing ran), `exit_code`, `duration`, `notes`, and `blocks`: one entry per code
-  block with `index`, `start_line`, `end_line`, `lang`, `info`, `status`
+  block with `index`, `start_line`, `end_line`, `lang`, `info`, `headings`, `status`
   (pass, fail, couldn't-verify, skipped, not reached), `detail` (the table's column),
   `skip_reason`, `reason`, `missing_tool`, `server_error`, `line` (README
   line a failure points at), `exit_code`,
@@ -548,14 +591,14 @@ so free runners are probably out. To be settled before week 4.
 ```
 src/unrot/
   parser.py      # markdown -> Block
-  planner.py     # Block -> PlannedBlock (action + reason)
+  planner.py     # Block -> Step: run, background or skip, and why
+  script.py      # a block's text -> bash script: fence language, prompts
   runner.py      # container + persistent shell
   check.py       # output matching (shown output vs real)
   verdict.py     # why a block failed: SSH key, a tool never installed
   report.py      # one run report -> table, JSON
   annotate.py    # GitHub ::error lines, escaped
   checkout.py    # repo on the host + "does this block clone it?"
-  select.py      # stand-in for the planner until week 3: which blocks run
   image.py       # build unrot-base on first use
   cli.py         # `unrot plan`, `unrot run`
   docker/Dockerfile  # the unrot-base image, shipped inside the package

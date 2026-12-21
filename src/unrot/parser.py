@@ -51,8 +51,8 @@ class Block:
     directive: str | None
     """Text after "unrot:" (any case) in an <!-- unrot: ... --> comment that
     sits right before the block: only blank lines, or HTML that only opens
-    tags (e.g. `<details>`), may come between. None otherwise; select
-    decides what the text means."""
+    tags (e.g. `<details>`), may come between. None otherwise; the
+    planner decides what the text means."""
 
     indented: bool
     """True for 4-space indented code blocks, False for fenced ones."""

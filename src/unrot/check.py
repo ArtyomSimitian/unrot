@@ -1,7 +1,7 @@
 """Output checks: does the output a README shows appear in the real output?
 
 Design doc 3.4. Only output the README shows right after a command is
-checked (select.py decides which lines those are). Both sides are masked
+checked (planner.py decides which lines those are). Both sides are masked
 first (versions, paths, hex ids, UUIDs, dates and times, durations, sizes)
 and whitespace is normalized, then the shown lines must appear in the real
 output in order: extra real lines (warnings, progress) are fine. The first

@@ -1,4 +1,5 @@
-"""`unrot run PATH_OR_REPO`: run a README's shell blocks in a fresh container."""
+"""Run a README's shell blocks in a fresh container (`unrot run`), or show
+what would run and why (`unrot plan`)."""
 
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 from unrot.annotate import command
 from unrot.checkout import Checkout, CheckoutError, clone, clones_itself, from_local, github_path
@@ -21,7 +23,7 @@ from unrot.parser import parse
 from unrot.runner import DEFAULT_LIFETIME, BlockResult, SessionError, ShellSession
 from unrot import report
 from unrot.check import Mismatch, compare
-from unrot.select import Step, prepare_all
+from unrot.planner import Step, prepare_all
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
 _README_NAMES = ("readme.md", "readme.markdown")  # in order of preference
@@ -42,7 +44,7 @@ def main(argv: list[str] | None = None) -> int:
         # is removed by ShellSession.__exit__ instead of being left behind.
         previous = signal.signal(signal.SIGTERM, _interrupt)
     try:
-        return _run(args)
+        return _plan(args) if args.command == "plan" else _run(args)
     except (UnrotError, CheckoutError, SessionError, ImageError) as e:
         error = str(e)
     except FileNotFoundError as e:
@@ -74,9 +76,14 @@ def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="unrot", description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
     run = sub.add_parser("run", help="run a README in a fresh container")
-    run.add_argument("target", help="local folder, owner/repo, or GitHub URL")
-    run.add_argument("--ref", help="commit, tag or branch to check out (remote targets)")
-    run.add_argument("--file", help="markdown file to run, relative to the repo (default: README.md)")
+    plan = sub.add_parser("plan", help="show what would run and what wouldn't, and why; needs no Docker")
+    plan.set_defaults(annotations=False)
+    for command_parser in (run, plan):
+        command_parser.add_argument("target", help="local folder, owner/repo, or GitHub URL")
+        command_parser.add_argument("--ref", help="commit, tag or branch to check out (remote targets)")
+        command_parser.add_argument("--file", help="markdown file, relative to the repo (default: README.md)")
+    plan.add_argument("--json", action="store_true",
+                      help="print the plan as one JSON object on stdout, instead of the table")
     run.add_argument(
         "--image",
         default=None,
@@ -136,26 +143,52 @@ def _start_in_repo(steps: list[Step], slug: str | None) -> bool:
     return section(first_clone) != section(runnable[0])
 
 
+class _Loaded(NamedTuple):
+    """What `plan` and `run` both start from."""
+    checkout: Checkout
+    target: report.Target
+    rel: Path
+    """The README, relative to the repo root."""
+    markdown: str
+    steps: list[Step]
+    start_in_repo: bool
+
+
+def _load(args: argparse.Namespace, tmp: str) -> _Loaded:
+    checkout = _resolve(args.target, args.ref, Path(tmp))
+    where = checkout.slug or str(checkout.path)
+    rel = _find_readme(checkout.path, args.file, where)
+    markdown = _read_markdown(checkout.path, rel)
+    steps = prepare_all(parse(markdown), markdown)
+    sha = f" @ {checkout.sha[:12]}" if checkout.sha else ""
+    to_run = sum(s.script is not None for s in steps)
+    print(f"unrot: {_clean(where)}{sha}, {_clean(str(rel))}: {to_run} of {len(steps)} blocks to run",
+          file=sys.stderr)
+    cloned = checkout.path.is_relative_to(tmp)  # else a local folder, which may have a slug too
+    target = report.Target(kind="github" if cloned else "local", slug=checkout.slug,
+                           path=None if cloned else str(checkout.path), ref=args.ref,
+                           sha=checkout.sha)
+    return _Loaded(checkout, target, rel, markdown, steps, _start_in_repo(steps, checkout.slug))
+
+
+def _plan(args: argparse.Namespace) -> int:
+    """Always exit 0: a plan has no verdict."""
+    with tempfile.TemporaryDirectory(prefix="unrot-") as tmp:
+        loaded = _load(args, tmp)
+        if args.json:
+            report.print_json(report.plan_json(loaded.rel, loaded.steps, loaded.target, loaded.start_in_repo))
+        else:
+            report.print_plan(loaded.rel, loaded.steps, loaded.start_in_repo)
+    return EXIT_PASS
+
+
 def _run(args: argparse.Namespace) -> int:
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="unrot-") as tmp:
-        checkout = _resolve(args.target, args.ref, Path(tmp))
-        where = checkout.slug or str(checkout.path)
-        rel = _find_readme(checkout.path, args.file, where)
-        annotated = _annotation_path(checkout, rel)
-        markdown = _read_markdown(checkout.path, rel)
-        steps = prepare_all(parse(markdown), markdown)
+        checkout, target, rel, markdown, steps, start_in_repo = _load(args, tmp)
         runnable = [s for s in steps if s.script is not None]
-        start_in_repo = _start_in_repo(steps, checkout.slug)
+        annotated = _annotation_path(checkout, rel)
         rel = Path(_clean(str(rel)))  # from here on only printed
-
-        sha = f" @ {checkout.sha[:12]}" if checkout.sha else ""
-        print(f"unrot: {_clean(where)}{sha}, {rel}: {len(runnable)} of {len(steps)} blocks to run",
-              file=sys.stderr)
-        cloned = checkout.path.is_relative_to(tmp)  # else a local folder, which may have a slug too
-        target = report.Target(kind="github" if cloned else "local", slug=checkout.slug,
-                               path=None if cloned else str(checkout.path), ref=args.ref,
-                               sha=checkout.sha)
 
         def finish(results: dict[int, BlockResult], out_of_time: int | None = None,
                    mismatches: dict[int, Mismatch] | None = None) -> int:

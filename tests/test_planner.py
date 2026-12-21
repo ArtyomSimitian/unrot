@@ -1,7 +1,7 @@
 import pytest
 
 from unrot.parser import parse
-from unrot.select import prepare, prepare_all
+from unrot.planner import prepare, prepare_all
 
 
 def _steps(md: str):
@@ -307,7 +307,7 @@ def test_more_info_string_forms(info: str, runs: bool) -> None:
 def test_blank_info_and_crlf_from_direct_callers() -> None:
     from dataclasses import replace
 
-    from unrot.select import prepare
+    from unrot.planner import prepare
     [b] = parse("```bash\nmake\n```\n")
     assert prepare(replace(b, info="   ", lang=None)).skip_reason == "no language tag"
     assert prepare(replace(b, text="echo a\r\necho b\r\n")).script == "echo a\necho b\n"

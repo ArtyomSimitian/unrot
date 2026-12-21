@@ -196,7 +196,7 @@ def test_empty_and_all_skipped_readmes(tmp_path, capsys) -> None:
 def test_readme_timeout_is_a_failure(capsys) -> None:
     from pathlib import Path
     from unrot.runner import BlockResult
-    from unrot.select import prepare
+    from unrot.planner import prepare
     steps = [prepare(b) for b in parse("```sh\ntrue\n```\n\n```sh\ntrue\n```\n\n```sh\ntrue\n```\n")]
     results = {0: BlockResult(0, "", None, 1.0)}
     assert cli._print_table(Path("README.md"), steps, results, out_of_time=1, total_timeout=60) is True
@@ -212,7 +212,7 @@ def test_screen_lines_collapse_progress_bars() -> None:
 
 
 def _steps(md: str):
-    from unrot.select import prepare
+    from unrot.planner import prepare
 
     return [prepare(b) for b in parse(md)]
 
@@ -309,7 +309,7 @@ def test_escapes_are_stripped_from_output_and_cells(capsys) -> None:
     assert cli._clean("a\nb\r\nc") == "a b c"
     from pathlib import Path
     from unrot.runner import BlockResult
-    from unrot.select import prepare
+    from unrot.planner import prepare
     md = "<!-- unrot: skip \x1b[2J -->\n```sh\ntrue\n```\n\n```sh\nfalse\n```\n"
     steps = [prepare(b) for b in parse(md)]
     results = {1: BlockResult(1, "boom\x1b]52;c;ZXZpbA==\x07\n", 1, 0.1)}
@@ -486,7 +486,7 @@ def test_end_of_block_points_at_the_last_command_not_shown_output(capsys) -> Non
     from pathlib import Path
 
     from unrot.runner import BlockResult
-    from unrot.select import prepare
+    from unrot.planner import prepare
     steps = [prepare(b) for b in parse("```console\n$ false\nshown output\nmore\n```\n")]
     cli._print_table(Path("README.md"), steps, {0: BlockResult(1, "", None, 0.1)}, None)
     assert "at the end of the block (line 2)" in capsys.readouterr().out
@@ -497,7 +497,7 @@ def test_end_of_block_points_at_the_last_command_not_shown_output(capsys) -> Non
 def test_lang_column_shows_the_language(info, shown, capsys) -> None:
     from pathlib import Path
 
-    from unrot.select import prepare
+    from unrot.planner import prepare
     steps = [prepare(b) for b in parse(f"```{info}\nx\n```\n")]
     cli._print_table(Path("README.md"), steps, {}, None)
     row = capsys.readouterr().out.splitlines()[1]

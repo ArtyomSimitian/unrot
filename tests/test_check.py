@@ -6,7 +6,7 @@ import pytest
 
 from unrot.check import NEAR_LINES, compare, is_installer, normalize
 from unrot.parser import parse
-from unrot.select import prepare_all
+from unrot.planner import prepare_all
 
 
 def _shown(*lines: str) -> list[tuple[int, str]]:
@@ -224,7 +224,7 @@ def test_not_installers(cmd: str) -> None:
     assert not is_installer(cmd)
 
 
-# -- what select hands over ----------------------------------------------
+# -- what the planner hands over ----------------------------------------------
 
 
 def _steps(md: str):

@@ -14,7 +14,7 @@ from unrot.check import Mismatch
 from unrot.cli import EXIT_ERROR, main
 from unrot.parser import parse
 from unrot.runner import BlockResult
-from unrot.select import prepare, prepare_all
+from unrot.planner import prepare, prepare_all
 
 MD = (
     "```sh\necho hi\n```\n\n"                 # 2: pass
@@ -43,7 +43,7 @@ def test_json_shape() -> None:
     assert (obj["verdict"], obj["exit_code"], obj["duration"]) == ("fail", 1, 1.235)
     assert [b["status"] for b in obj["blocks"]] == ["pass", "fail", "skipped", "not reached"]
     ok, bad, skipped, later = obj["blocks"]
-    assert ok == {"index": 0, "start_line": 2, "end_line": 2, "lang": "sh", "info": "sh",
+    assert ok == {"index": 0, "start_line": 2, "end_line": 2, "lang": "sh", "info": "sh", "headings": [],
                   "status": "pass", "detail": "0.5s", "skip_reason": None,
                   "reason": None, "missing_tool": None, "server_error": None, "line": None,
                   "exit_code": 0, "timed_out": False, "shell_exited": False, "duration": 0.5,
