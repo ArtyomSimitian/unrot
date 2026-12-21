@@ -29,14 +29,41 @@ def test_github_slug_rejects(url: str) -> None:
     assert github_slug(url) is None
 
 
-def test_clones_itself() -> None:
-    slug = "psf/requests"
-    assert clones_itself("git clone https://github.com/psf/requests.git\ncd requests\n", slug)
-    assert clones_itself("$ git clone --depth 1 github.com/psf/requests\n", slug)
-    assert not clones_itself("git clone git@github.com:psf/requests.git\n", slug)
-    assert not clones_itself("git clone https://github.com/psf/other\n", slug)
-    assert not clones_itself("pip install requests\n", slug)
-    assert not clones_itself("# git clone https://github.com/psf/requests\n", slug)
+@pytest.mark.parametrize(
+    "script",
+    [
+        "git clone https://github.com/psf/requests.git\ncd requests\n",
+        "git clone --depth 1 github.com/psf/requests\n",  # fails in real git, but it is the intent
+        "git clone git@github.com:psf/requests.git\n",  # SSH counts for the start dir
+        "git clone https://github.com/psf/requests.git; cd requests\n",  # audit M15a
+        "git clone https://github.com/psf/requests&&cd requests\n",
+        "git clone \\\n  https://github.com/psf/requests\n",  # continuation
+        "git clone -b main https://github.com/psf/requests\n",
+        "sudo git -C /tmp clone https://github.com/psf/requests\n",
+        "GIT_LFS_SKIP_SMUDGE=1 git clone https://www.github.com/psf/requests//\n",
+        "git clone https://github.com/psf/requests # the source\n",
+    ],
+)
+def test_clones_itself(script: str) -> None:
+    assert clones_itself(script, "psf/requests")
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "git clone https://github.com/psf/other\n",
+        "pip install requests\n",
+        "# git clone https://github.com/psf/requests\n",
+        "echo git clone https://github.com/psf/requests\n",
+        "git clone https://github.com/x/y && echo https://github.com/psf/requests\n",  # audit M15b
+        "git log https://github.com/psf/requests\n",
+    ],
+)
+def test_does_not_clone_itself(script: str) -> None:
+    assert not clones_itself(script, "psf/requests")
+
+
+def test_clones_itself_needs_a_slug() -> None:
     assert not clones_itself("git clone https://github.com/psf/requests\n", None)
 
 
@@ -60,6 +87,13 @@ def test_from_local(tmp_path: Path) -> None:
     assert co.name == "demo"
     assert co.slug == "example/demo"
     assert co.sha and len(co.sha) == 40
+
+
+def test_from_local_subfolder_does_not_borrow_parent_repo(tmp_path: Path) -> None:
+    repo = _make_repo(tmp_path)
+    (repo / "docs").mkdir()
+    co = from_local(repo / "docs")  # audit M18
+    assert (co.name, co.slug, co.sha) == ("docs", None, None)
 
 
 def test_from_local_without_git(tmp_path: Path) -> None:

@@ -33,9 +33,15 @@ class Checkout:
     """Commit that was checked out, if the folder is a git repo."""
 
 
+# Every way a README or a CLI argument might name a GitHub repo. Only the
+# https/http forms are ever intercepted (see _GIT_WRAPPER in runner.py):
+# git:// is shut down on GitHub, a schemeless URL is a local path to real
+# git, and SSH needs a key a new user doesn't have.
 _GITHUB_PREFIXES = (
     "https://github.com/",
     "http://github.com/",
+    "https://www.github.com/",
+    "http://www.github.com/",
     "git://github.com/",
     "ssh://git@github.com/",
     "git@github.com:",
@@ -45,8 +51,8 @@ _GITHUB_PREFIXES = (
 
 def github_slug(url: str) -> str | None:
     """"https://github.com/Psf/Requests.git" -> "psf/requests"; None if the
-    URL is not a GitHub repo URL. Keep in sync with __unrot_is_self in
-    runner.py, which does the same in bash."""
+    URL is not a GitHub repo URL. Keep in sync with is_self in runner.py's
+    git wrapper, which does the same in bash for the https/http forms."""
     u = url.strip().lower().rstrip("/")
     u = u.removesuffix(".git")
     for prefix in _GITHUB_PREFIXES:
@@ -63,6 +69,12 @@ def from_local(path: str | Path) -> Checkout:
     p = Path(path).resolve()
     if not p.is_dir():
         raise FileNotFoundError(p)
+    # Only trust git if the folder is the top of its own repo. Otherwise a
+    # plain folder inside some other checkout would get that repo's slug
+    # and commit, and its README's clone of that repo would be intercepted.
+    top = _git(p, "rev-parse", "--show-toplevel")
+    if top is None or Path(top).resolve() != p:
+        return Checkout(path=p, name=p.name, slug=None, sha=None)
     origin = _git(p, "remote", "get-url", "origin")
     return Checkout(
         path=p,
@@ -96,28 +108,61 @@ def clone(url: str, dest: str | Path, ref: str | None = None) -> Checkout:
                     sha=_git(dest, "rev-parse", "HEAD"))
 
 
-_CLONE = re.compile(r"\bgit\s+clone\b")
+_SEPARATORS = frozenset(";&|()")
+_PREFIX_WORDS = {"sudo", "command", "exec", "time", "env", "nohup"}
+_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 
-def _is_ssh(url: str) -> bool:
-    u = url.strip().lower()
-    return u.startswith(("git@", "ssh://"))
+def _commands(script: str) -> list[list[str]]:
+    """Split a script into simple commands, roughly the way bash would:
+    continuations joined, comments dropped, `;`, `&&`, `||`, `|` and `&`
+    ending a command. Good enough to find `git clone` calls."""
+    out: list[list[str]] = []
+    for line in script.replace("\\\n", " ").splitlines():
+        lex = shlex.shlex(line, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        try:
+            tokens = list(lex)
+        except ValueError:  # unbalanced quotes; fall back to whitespace
+            tokens = line.split("#")[0].split()
+        cmd: list[str] = []
+        for t in tokens:
+            if set(t) <= _SEPARATORS:
+                out.append(cmd)
+                cmd = []
+            else:
+                cmd.append(t)
+        out.append(cmd)
+    return [c for c in out if c]
+
+
+def _clone_args(words: list[str]) -> list[str] | None:
+    """The arguments after `clone` if `words` is a git clone, else None.
+    Skips `sudo`, `VAR=x`, and git's own `-C dir` / `-c k=v`."""
+    i = 0
+    while i < len(words) and (words[i] in _PREFIX_WORDS or _ASSIGNMENT.match(words[i])):
+        i += 1
+    if i >= len(words) or words[i].rsplit("/", 1)[-1] != "git":
+        return None
+    i += 1
+    while i + 1 < len(words) and words[i] in ("-C", "-c"):
+        i += 2
+    if i < len(words) and words[i] == "clone":
+        return words[i + 1:]
+    return None
 
 
 def clones_itself(block_text: str, slug: str | None) -> bool:
-    """True if any `git clone` in the block names this repo over HTTPS (T4).
-    Crude on purpose: it only has to decide where the shell starts. SSH
-    clones don't count, because the wrapper won't intercept them."""
+    """True if the block runs `git clone` on this repo, by any URL form,
+    SSH included (T4). This only decides where the shell starts: whether
+    the clone is turned into a copy of the pinned commit is up to the
+    wrapper in runner.py. An SSH clone counts so that it fails on the
+    missing key, not on "destination already exists" inside the repo."""
     if slug is None:
         return False
-    for line in block_text.splitlines():
-        if not _CLONE.search(line):
-            continue
-        try:
-            words = shlex.split(line, comments=True)
-        except ValueError:  # unbalanced quotes; fall back to whitespace
-            words = line.split()
-        if any(github_slug(w) == slug and not _is_ssh(w) for w in words):
+    for words in _commands(block_text):
+        args = _clone_args(words)
+        if args and any(github_slug(a) == slug for a in args):
             return True
     return False
 

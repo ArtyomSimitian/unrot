@@ -5,6 +5,7 @@ import pytest
 from tests.test_checkout import _make_repo
 from unrot import cli
 from unrot.cli import EXIT_ERROR, EXIT_FAIL, EXIT_PASS, main
+from unrot.parser import parse
 
 
 
@@ -134,7 +135,6 @@ def test_empty_and_all_skipped_readmes(tmp_path, capsys) -> None:
 
 def test_readme_timeout_is_a_failure(capsys) -> None:
     from pathlib import Path
-    from unrot.parser import parse
     from unrot.runner import BlockResult
     from unrot.select import prepare
     steps = [prepare(b) for b in parse("```sh\ntrue\n```\n\n```sh\ntrue\n```\n\n```sh\ntrue\n```\n")]
@@ -149,3 +149,28 @@ def test_screen_lines_collapse_progress_bars() -> None:
     assert cli._screen_lines("10%\r50%\r100%\nerror: boom\n") == ["100%", "error: boom"]
     assert cli._screen_lines("") == []
     assert cli._screen_lines("a\r\nb\n") == ["a", "b"]
+
+
+def _steps(md: str):
+    from unrot.select import prepare
+
+    return [st for st in (prepare(b) for b in parse(md)) if st.script is not None]
+
+
+CLONE = "```bash\ngit clone https://github.com/example/demo\ncd demo\n```\n"
+
+
+@pytest.mark.parametrize(
+    ("md", "in_repo"),
+    [
+        ("# Demo\n## Install\n" + CLONE + "## Usage\n```bash\ndemo\n```\n", False),
+        ("# Demo\n## Install\n```bash\npip install demo\n```\n### From source\n" + CLONE, False),
+        # audit M15c: a clone only in Contributing keeps the quickstart in the repo
+        ("# Demo\n## Usage\n```bash\n./run.sh\n```\n## Contributing\n" + CLONE, True),
+        ("## Usage\n```bash\n./run.sh\n```\n## Contributing\n" + CLONE, True),
+        ("# Demo\n```bash\nmake\n```\n", True),
+        (CLONE, False),
+    ],
+)
+def test_start_dir_rule(md: str, in_repo: bool) -> None:
+    assert cli._start_in_repo(_steps(md), "example/demo") is in_repo

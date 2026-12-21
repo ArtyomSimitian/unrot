@@ -55,54 +55,67 @@ _TRAP = (
 )
 
 
-# Defined in the control shell when the repo has a GitHub slug. A `git clone`
-# of this same repo becomes a copy of TEMPLATE_DIR; anything else (other
-# repos, -b, unknown flags, extra arguments) runs the real git (T3).
-# SSH URLs are never intercepted: a brand-new user has no SSH key on GitHub,
-# so that clone really fails for them, and the report should say so.
-# Kept in sync with checkout.github_slug, which does the same in Python.
-_GIT_WRAPPER = r"""
-__unrot_is_self() {
-  local u=${1,,}; u=${u%/}; u=${u%.git}
-  case $u in
-    https://github.com/*|http://github.com/*|git://github.com/*) u=${u#*://github.com/} ;;
-    github.com/*) u=${u#github.com/} ;;
-    *) return 1 ;;
-  esac
-  [[ $u == "$__unrot_slug" ]]
-}
-git() {
-  if [[ ${1-} != clone ]]; then command git "$@"; return; fi
-  local url="" dest="" recursive=0 i=1 a
-  local -a args=("$@")
-  while (( i < ${#args[@]} )); do
-    a=${args[i]}
+# Installed as an executable at WRAPPER_DIR/git, first on PATH, when the repo
+# has a GitHub slug. A `git clone` of this same repo over https/http becomes
+# a copy of TEMPLATE_DIR, so the README is tested at the pinned commit (T3).
+# Anything else (other repos, -b, unknown flags, extra arguments) runs the
+# real git. Being a file rather than a shell function, it also covers clones
+# from scripts, `sh -c`, `make` and `git -C dir clone`; `sudo git clone`
+# still gets the real git because sudo resets PATH.
+# Never intercepted: SSH URLs (a new user has no SSH key on GitHub, so that
+# clone really fails for them), git:// (GitHub shut it down in 2022) and
+# schemeless github.com/o/r (real git treats it as a local path).
+# is_self is kept in sync with checkout.github_slug.
+WRAPPER_DIR = "/opt/unrot/bin"
+_GIT_WRAPPER = r"""#!/bin/bash
+real=@REAL_GIT@
+slug=@SLUG@
+all=("$@")
+cd_to=
+if [[ ${1-} == -C && $# -ge 2 ]]; then cd_to=$2; shift 2; fi
+[[ ${1-} == clone ]] || exec "$real" "${all[@]}"
+shift
+url= dest= recursive=0 quiet=0 opts=1
+while (( $# )); do
+  a=$1
+  if (( opts )); then
     case $a in
-      -q|--quiet|--depth=*) ;;
-      --depth) i=$((i + 1)) ;;
-      --recursive|--recurse-submodules) recursive=1 ;;
-      -*) command git "$@"; return ;;
-      *) if [[ -z $url ]]; then url=$a
-         elif [[ -z $dest ]]; then dest=$a
-         else command git "$@"; return; fi ;;
+      -q|--quiet) quiet=1; shift; continue ;;
+      --depth=*) shift; continue ;;
+      --depth) (( $# >= 2 )) || exec "$real" "${all[@]}"; shift 2; continue ;;
+      --recursive|--recurse-submodules) recursive=1; shift; continue ;;
+      --) opts=0; shift; continue ;;
+      -*) exec "$real" "${all[@]}" ;;
     esac
-    i=$((i + 1))
-  done
-  if ! __unrot_is_self "$url"; then command git "$@"; return; fi
-  [[ -n $dest ]] || dest=$(basename "${url%/}" .git)
-  if [[ -e $dest ]]; then
-    if [[ -n $(ls -A "$dest" 2>/dev/null) || ! -d $dest ]]; then
-      echo "fatal: destination path '$dest' already exists and is not an empty directory." >&2
-      return 128
-    fi
-    rmdir "$dest"
   fi
-  echo "Cloning into '$dest'..." >&2
-  cp -a /opt/unrot/repo "$dest" || return
-  if (( recursive )); then
-    (cd "$dest" && command git submodule update --init --recursive --quiet) || return
+  if [[ -z $url ]]; then url=$a
+  elif [[ -z $dest ]]; then dest=$a
+  else exec "$real" "${all[@]}"; fi
+  shift
+done
+trimmed=$url
+while [[ $trimmed == */ ]]; do trimmed=${trimmed%/}; done
+u=${trimmed,,}; u=${u%.git}
+case $u in
+  https://github.com/*|http://github.com/*|https://www.github.com/*|http://www.github.com/*)
+    u=${u#*://}; u=${u#www.}; u=${u#github.com/} ;;
+  *) exec "$real" "${all[@]}" ;;
+esac
+[[ $u == "$slug" ]] || exec "$real" "${all[@]}"
+
+if [[ -n $cd_to ]]; then cd "$cd_to" || exit 128; fi
+if [[ -z $dest ]]; then dest=${trimmed##*/}; dest=${dest%.git}; fi
+if [[ -e $dest || -L $dest ]]; then
+  if [[ -L $dest || ! -d $dest || -n $(ls -A "$dest" 2>/dev/null) ]]; then
+    echo "fatal: destination path '$dest' already exists and is not an empty directory." >&2
+    exit 128
   fi
-}
+fi
+(( quiet )) || echo "Cloning into '$dest'..." >&2
+mkdir -p -- "$dest" && cp -a /opt/unrot/repo/. "$dest/" || exit 128
+if (( recursive )); then
+  cd "$dest" && "$real" submodule update --init --recursive --quiet || exit 128
+fi
 """
 
 
@@ -216,12 +229,25 @@ class ShellSession:
 
         setup = [f"__unrot_trap={shlex.quote(_TRAP)}"]
         if co is not None and co.slug:
-            setup += [f"__unrot_slug={shlex.quote(co.slug)}", _GIT_WRAPPER]
+            self._install_wrapper(co.slug)
+            setup.append(f"export PATH={WRAPPER_DIR}:$PATH")
         # Wait for the setup to finish and check it printed nothing, so a
         # broken wrapper can't leak errors into the first block's output.
         rc, out, _, ended = self._control("\n".join(setup), timeout=60)
         if ended or rc != "0" or out.strip():
             raise SessionError(f"shell setup failed (exit {rc}): {_decode(out)[-500:]}")
+
+    def _install_wrapper(self, slug: str) -> None:
+        assert self.container_id is not None
+        script = _GIT_WRAPPER.replace("@SLUG@", shlex.quote(slug))
+        # The real git's path is found inside the image; an image without
+        # git gets no wrapper, and the README's clone fails as it should.
+        self._docker(
+            "exec", "-i", "-u", "root", self.container_id, "sh", "-c",
+            'real=$(command -v git) || exit 0; mkdir -p "$1" && '
+            'sed "s#@REAL_GIT@#$real#" > "$1/git" && chmod 755 "$1/git"',
+            "sh", WRAPPER_DIR, input=script.encode(),
+        )
 
     def close(self) -> None:
         self._dead = True
