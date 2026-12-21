@@ -1,3 +1,5 @@
+import pytest
+
 from unrot.parser import parse
 from unrot.select import prepare
 
@@ -58,3 +60,43 @@ def test_readme_line_falls_back_to_block_start() -> None:
     [s] = _steps("\n```sh\nfalse\n```\n")
     assert s.readme_line(None) == 3
     assert s.readme_line(99) == 3
+
+
+# -- prompt style (D4; audit 1.6) ------------------------------------------
+
+
+def test_dollar_line_inside_bash_block_is_not_a_prompt() -> None:
+    [s] = _steps("```bash\ncat <<'EOF' > notes\n$ not a prompt\nEOF\nmake\n```\n")
+    assert s.script == "cat <<'EOF' > notes\n$ not a prompt\nEOF\nmake\n"
+
+
+def test_bash_block_that_opens_with_a_prompt() -> None:
+    [s] = _steps("```bash\n\n$ make\nok\n```\n")
+    assert s.script == "make\n"
+
+
+def test_ps2_continuations() -> None:
+    md = (
+        "```console\n"  # 1
+        '$ echo "one\n'  # 2
+        '> two"\n'  # 3
+        "one\n"  # 4
+        "$ ls |\n"  # 5
+        "> wc -l\n"  # 6
+        "> not a continuation\n"  # 7
+        "```\n"
+    )
+    [s] = _steps(md)
+    assert s.script == 'echo "one\ntwo"\nls |\nwc -l\n'
+    assert s.line_map == (2, 3, 5, 6)
+
+
+def test_backslash_parity() -> None:
+    [s] = _steps("```console\n$ echo a\\\\\nshown\n$ echo b \\\n  c\n```\n")
+    assert s.script == "echo a\\\\\necho b \\\n  c\n"
+
+
+@pytest.mark.parametrize("prompt", ["(venv) $ ", "$\t", "% "])
+def test_prompt_forms(prompt: str) -> None:
+    [s] = _steps(f"```console\n{prompt}pip list\nshown\n```\n")
+    assert s.script == "pip list\n"

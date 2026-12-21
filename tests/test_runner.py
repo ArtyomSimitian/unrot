@@ -298,3 +298,68 @@ def test_tools_present_and_uv_absent(shell: ShellSession) -> None:
                   "command -v uv uvx pipx poetry || echo no-extra-tools\n")
     assert r.ok, r.output
     assert r.output == "tools\nno-extra-tools\n"
+
+
+# -- shell semantics (D1-D3; audit 1.10, M2-M5) ---------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "echo a > f\ngrep -q x f && echo found\n",  # D1: last line `a && b`, a fails
+        "! true\n",
+        "test -n '' || echo empty\n",
+        "yes | head -n 1\n",  # D2: SIGPIPE under pipefail is not an error
+        "if false; then echo no; fi\n",
+    ],
+)
+def test_handled_or_harmless_failures_pass(shell: ShellSession, text: str) -> None:
+    r = shell.run(text)
+    assert r.ok, r.output
+    assert r.failed_line is None
+
+
+def test_failure_inside_a_pipeline_counts(shell: ShellSession) -> None:
+    r = shell.run("echo start\nfalse | cat\necho never\n")  # D2: pipefail
+    assert not r.ok
+    assert r.failed_line == 2
+    assert r.output == "start\n"
+
+
+def test_syntax_error_fails_before_anything_runs(shell: ShellSession) -> None:
+    r = shell.run("touch ran\nif then\n")
+    assert r.exit_code == 2 and r.failed_line == 2
+    assert "syntax error" in r.output
+    assert shell.run("test ! -e ran\n").ok  # bash -n stopped it before line 1
+
+
+def test_set_e_is_block_scoped(shell: ShellSession) -> None:
+    r = shell.run("set -e\nfalse\necho never\n")
+    assert not r.shell_exited  # bash would have exited the session
+    assert r.failed_line == 2
+    r = shell.run("case $- in *e*) echo still-e ;; *) echo reset ;; esac\n")
+    assert r.output == "reset\n"
+
+
+def test_set_x_is_block_scoped_and_hides_plumbing(shell: ShellSession) -> None:
+    r = shell.run("set -x\necho hi\n")
+    assert r.ok
+    assert "__unrot" not in r.output
+    assert r.output.endswith("echo hi\nhi\n")
+    assert shell.run("echo plain\n").output == "plain\n"
+
+
+def test_set_u_error_names_the_line(shell: ShellSession) -> None:
+    r = shell.run("set -u\necho $NOT_SET\n")
+    assert not r.ok
+    assert r.shell_exited and r.failed_line == 2
+
+
+def test_other_options_are_block_scoped(shell: ShellSession) -> None:
+    assert shell.run("set -f\necho /bi?\n").output == "/bi?\n"
+    assert shell.run("echo /bi?\n").output == "/bin\n"
+
+
+def test_aliases_work_across_blocks(shell: ShellSession) -> None:
+    assert shell.run("alias hello='echo hi'\nhello\n").output == "hi\n"
+    assert shell.run("hello\n").output == "hi\n"

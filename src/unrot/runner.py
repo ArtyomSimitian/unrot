@@ -37,21 +37,48 @@ MAX_OUTPUT = 64 * 1024  # bytes kept per block, from the end
 DEFAULT_LIFETIME = 4 * 3600
 LABEL = "dev.unrot.session"  # `docker ps --filter label=dev.unrot.session` finds strays
 
-# Runs when a command fails under set -e rules (so `cmd || true` and
-# `if cmd` don't count). Inside block files it records the first failing
-# line of the *current* block and returns, which stops the `source` early:
-# a new user stops reading at the first error too. A function defined in an
-# earlier block returns to its call site here, and that line is recorded.
-# Outside block files (the control line itself) it does nothing.
+# Runs when a command fails under set -e rules (so `cmd || true`, `if cmd`,
+# `! cmd` and all but the last command of `a && b` don't count). Inside block
+# files it records the first failing line of the *current* block and returns,
+# which stops the `source` early: a new user stops reading at the first error
+# too. A function defined in an earlier block returns to its call site here,
+# and that line is recorded. Outside block files it does nothing.
+# Whether a block failed is decided by this trap alone, not by the exit code
+# the block ends with: `grep -q x f && echo found` as the last line is not an
+# error (D1). Exit 141 (SIGPIPE, as in `yes | head` under pipefail) is
+# harmless and ignored (D2). Its own commands are hidden from `set -x` (D3).
 _TRAP = (
-    "__unrot_rc=$?; "
-    f'if [[ ${{BASH_SOURCE[0]-}} == {BLOCK_DIR}/* ]]; then '
-    '  if [[ -z $__unrot_line && ${BASH_SOURCE[0]} == "$__unrot_block" ]]; then '
-    "    __unrot_line=$LINENO; "
+    "{ __unrot_rc=$?; __unrot_x=${-//[^x]/}; set +x; } 2>/dev/null; "
+    "if [[ $__unrot_rc != 141 ]]; then "
+    f"  if [[ ${{BASH_SOURCE[0]-}} == {BLOCK_DIR}/* ]]; then "
+    '    if [[ -z $__unrot_line && ${BASH_SOURCE[0]} == "$__unrot_block" ]]; then '
+    "      __unrot_line=$LINENO; "
+    "    fi; "
+    # set +e: under a README's `set -e`, bash would exit the whole
+    # session after this trap; the block's options are restored anyway.
+    "    set +e; return $__unrot_rc; "
     "  fi; "
-    "  return $__unrot_rc; "
+    "fi; "
+    "[[ -z $__unrot_x ]] || set -x"
+)
+
+# One block, as sent to the control shell. The block's file is first checked
+# with `bash -n`, so a syntax error fails clearly instead of half-running.
+# Shell options (`set -e`, `set -x`, `shopt`) last only for the block that
+# sets them (D3): a `set -e` left on would kill the session at the next
+# failing command, which no README means to do. cd, variables, functions,
+# aliases and an activated venv carry over, as in one terminal.
+_RUN_BLOCK = (
+    "__unrot_line=; __unrot_block={path}; __unrot_opts=$(set +o; shopt -p); "
+    "if __unrot_syntax=$(bash -n {path} 2>&1); then "
+    '  set -E -o pipefail; trap "$__unrot_trap" ERR; '
+    "  source {path} </dev/null 2>&1; "
+    "  {{ __unrot_rc=$?; set +x; }} 2>/dev/null; trap - ERR; eval \"$__unrot_opts\"; "
+    "else "
+    "  __unrot_rc=2; __unrot_line=syntax; printf '%s\\n' \"$__unrot_syntax\"; "
     "fi"
 )
+_SYNTAX_LINE = re.compile(rb": line (\d+): ")
 
 
 # Installed as an executable at WRAPPER_DIR/git, first on PATH, when the repo
@@ -235,7 +262,8 @@ class ShellSession:
         )
         threading.Thread(target=self._read_loop, daemon=True).start()
 
-        setup = [f"__unrot_trap={shlex.quote(_TRAP)}"]
+        # Aliases work as in a terminal; non-interactive bash turns them off.
+        setup = [f"__unrot_trap={shlex.quote(_TRAP)}", "shopt -s expand_aliases"]
         if co is not None and co.slug:
             self._install_wrapper(co.slug)
             setup.append(f"export PATH={WRAPPER_DIR}:$PATH")
@@ -287,10 +315,7 @@ class ShellSession:
 
         start = time.monotonic()
         rc, out, truncated, ended = self._control(
-            f"__unrot_line=; __unrot_block={path}; set -E; trap \"$__unrot_trap\" ERR; "
-            f"source {path} </dev/null 2>&1; "
-            "__unrot_rc=$?; trap - ERR; set +E",
-            timeout=timeout, status='"$__unrot_rc $__unrot_line"',
+            _RUN_BLOCK.format(path=path), timeout=timeout, status='"$__unrot_rc $__unrot_line"'
         )
         duration = time.monotonic() - start
         output = _tail(out, truncated)
@@ -298,12 +323,20 @@ class ShellSession:
             assert self._proc is not None
             code = self._proc.wait()
             self._dead = True
-            return BlockResult(code, output, None, duration, shell_exited=True)
+            # bash names the line when it dies on an error (`set -u`).
+            m = re.search(re.escape(path.encode()) + rb": line (\d+): ", out)
+            line_no = int(m.group(1)) if m else None
+            return BlockResult(code, output, line_no, duration, shell_exited=True)
         if rc is None:
             self.close()
             return BlockResult(None, output, None, duration, timed_out=True)
         rc_text, _, line = rc.partition(" ")
-        return BlockResult(int(rc_text), output, int(line) if line else None, duration)
+        if not line:  # the trap never fired: nothing failed (D1)
+            return BlockResult(0, output, None, duration)
+        if line == "syntax":
+            m = _SYNTAX_LINE.search(out)
+            return BlockResult(2, output, int(m.group(1)) if m else None, duration)
+        return BlockResult(int(rc_text), output, int(line), duration)
 
     # -- plumbing --------------------------------------------------------
 

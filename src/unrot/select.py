@@ -8,14 +8,18 @@ blocks into scripts. Everything else is skipped with a reason.
 from __future__ import annotations
 
 import re
+import shlex
 from dataclasses import dataclass
 
 from unrot.parser import Block
 
 SHELL_LANGS = {"bash", "sh", "shell", "zsh", "console", "shell-session"}
 _PROMPT_LANGS = {"console", "shell-session"}
-# "$ cmd" or "% cmd" (zsh); the space is required so "$HOME/bin" is not a prompt.
-_PROMPT = re.compile(r"^\s*[$%](?: (.*))?$")
+# "$ cmd" or "% cmd" (zsh), optionally after "(venv) "; the space (or tab)
+# is required so "$HOME/bin" is not a prompt.
+_PROMPT = re.compile(r"^\s*(?:\([\w.-]+\)\s*)?[$%](?:[ \t](.*))?$")
+# PS2: how a terminal shows the rest of an unfinished command.
+_PS2 = re.compile(r"^\s*> ?(.*)$")
 
 
 @dataclass(frozen=True)
@@ -49,29 +53,55 @@ def prepare(block: Block) -> Step:
         return Step(block, None, (), f"not shell ({block.lang})")
 
     lines = block.text.splitlines()
-    if lang in _PROMPT_LANGS or any(_PROMPT.match(line) for line in lines):
+    # Prompt style only for console blocks, or when the block opens with a
+    # prompt (D4). A `$ ` line further down a plain bash block is more likely
+    # a heredoc or output than a sign that every other line is output.
+    first = next((line for line in lines if line.strip()), "")
+    if lang in _PROMPT_LANGS or _PROMPT.match(first):
         return _from_prompts(block, lines)
     numbers = tuple(block.start_line + i for i in range(len(lines)))
     return Step(block, block.text, numbers)
 
 
+def _continues(command: str) -> bool:
+    """True if a terminal would show a PS2 prompt after this command:
+    an odd number of trailing backslashes, an unclosed quote, or a
+    trailing pipe or && / ||."""
+    stripped = command.rstrip()
+    backslashes = len(stripped) - len(stripped.rstrip("\\"))
+    if backslashes % 2 == 1:
+        return True
+    if stripped.endswith(("|", "&&")):
+        return True
+    try:
+        shlex.split(command, comments=True)
+    except ValueError:  # "No closing quotation" / "No escaped character"
+        return True
+    return False
+
+
 def _from_prompts(block: Block, lines: list[str]) -> Step:
-    """Keep `$ cmd` lines (minus the prompt) and their backslash
-    continuations. Other lines are the output the README shows."""
+    """Keep `$ cmd` lines (minus the prompt) and the lines that continue
+    them: after a trailing backslash, or `> ` lines (PS2) while a quote or
+    pipe is still open. Other lines are the output the README shows."""
     script: list[str] = []
     numbers: list[int] = []
-    continuing = False
+    command = ""  # the command being read, joined so far
     for i, line in enumerate(lines):
         readme_line = block.start_line + i
-        if continuing:
-            script.append(line)
+        if command and _continues(command):
+            m = _PS2.match(line)
+            text = m.group(1) if m and not command.rstrip().endswith("\\") else line
+            script.append(text)
+            command += "\n" + text
         else:
             m = _PROMPT.match(line)
             if not m or not (m.group(1) or "").strip():
+                command = ""
                 continue  # shown output (or a bare prompt)
             script.append(m.group(1))
+            command = m.group(1)
         numbers.append(readme_line)
-        continuing = script[-1].endswith("\\")
     if not script:
         return Step(block, None, (), "no commands after prompts")
     return Step(block, "\n".join(script) + "\n", tuple(numbers))
