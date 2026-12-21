@@ -169,7 +169,10 @@ def _run(args: argparse.Namespace) -> int:
                     out_of_time = step.block.index
                     break
                 print(f"unrot: running {rel}:{step.block.start_line} ...", file=sys.stderr)
-                result = shell.run(step.script or "", timeout=budget)
+                if step.server_line is not None:
+                    result = shell.run_server(step.script or "", step.server_line, timeout=budget)
+                else:
+                    result = shell.run(step.script or "", timeout=budget)
                 results[step.block.index] = result
                 if not result.ok:
                     break  # a new user stops at the first failure (design doc, section 4)

@@ -243,14 +243,29 @@ Likely sources of bugs: the sentinel appearing inside command output (hence a
 random nonce), output buffering when reading stdout and stderr, and killing a
 background server's child processes on timeout.
 
-**Background blocks:** started with `nohup ... &` inside the same shell, so
-they see the same env. Readiness = a new port starts listening (polled with
-`ss -ltn`) or a timeout of 60 s. Later blocks like `curl localhost:8000` then
-work. Decided: ship this minimal port-based version in week 2 and grow it
-only if the study shows many READMEs need more. A background process's output goes to a log
-file in a directory the user owns (`/tmp/unrot-bg/N.log`; `/tmp/unrot`
-holds the block files and is root-owned), not the shell's pipe, so a
-server's logs can't mix into later blocks' output.
+**Background blocks** (week 2, minimal and port-based): a block whose
+*last* command is a dev server (`select.SERVERS`: uvicorn, gunicorn,
+`flask run`, `python -m http.server`, `manage.py runserver`, `npm start`,
+`npm`/`yarn`/`pnpm` `dev`/`serve`, `docker compose up` without `-d`,
+`jekyll serve`, `hugo server`, `mkdocs serve`, `streamlit run`, after env
+assignments or a `uv run`/`poetry run`/`npx`-style prefix) runs its
+earlier lines as usual, then starts the server in the background inside
+the same shell (`{ cmd; } >/tmp/unrot-bg/N.log 2>&1 </dev/null &`), so it
+sees the block's `cd`, venv and variables. The block passes once a TCP port
+that wasn't listening before the block shows up in `/proc/net/tcp{,6}`
+(read from /proc rather than `ss`, so a custom `--image` needs nothing
+extra), and fails if the server exits first ("server exited with N before
+listening") or no port shows up within 60 s ("server never listened"; the
+server is then killed), with the tail of its log. The server keeps running
+for later blocks like `curl localhost:8000` and dies with the container.
+Only the last command, and only as its own command: a server in the middle
+of a block, `cd app && uvicorn ...` or `uvicorn ... | tee` run in the
+foreground as written (and time out, as they would block a terminal), and
+a command that already ends in `&` is left alone. Decided: ship this and
+grow it only if the study shows many READMEs need more. The log directory
+belongs to the image's user (`/tmp/unrot` holds the block files and is
+root-owned), and the server's output never reaches the shell's pipe, so
+it can't mix into later blocks' output.
 
 ### 3.4 Checker
 
@@ -282,7 +297,7 @@ positive in the study, so those failures get extra manual review.
   block with `index`, `start_line`, `end_line`, `lang`, `info`, `status`
   (pass, fail, skipped, not reached), `detail` (the table's column),
   `skip_reason`, `line` (README line a failure points at), `exit_code`,
-  `timed_out`, `shell_exited`, `duration` and `output_tail` (last 50
+  `timed_out`, `shell_exited`, `duration`, `port` (a background dev server's port, else null) and `output_tail` (last 50
   lines, at most 8000 characters, control characters stripped). When unrot
   itself fails (exit 2), stdout is `{"schema", "unrot", "error",
   "exit_code"}`. Both the table and the JSON render from one `RunReport`

@@ -30,7 +30,7 @@ import shlex
 import subprocess
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import IO, Self
 
 from unrot.checkout import Checkout
@@ -42,6 +42,11 @@ MAX_OUTPUT = 64 * 1024  # bytes kept per block, from the end
 # Containers delete themselves after this long even if unrot is killed with
 # SIGKILL and never gets to `docker rm` them. Longer than any total timeout.
 DEFAULT_LIFETIME = 4 * 3600
+# A dev server's output goes here, one log per block, not to the shell's
+# pipe; the directory belongs to the image's user (BLOCK_DIR is root's).
+BG_DIR = "/tmp/unrot-bg"
+SERVER_WAIT = 60.0  # seconds a server gets to start listening (design doc, 3.3)
+_SERVER_LOG_LINES = 20
 LABEL = "dev.unrot.session"  # `docker ps --filter label=dev.unrot.session` finds strays
 # The control shell keeps its own copy of the output pipe here, so a block's
 # `exec >/dev/null` can't swallow the sentinel. Far from the fds READMEs use
@@ -293,9 +298,18 @@ class BlockResult:
     timed_out: bool = False
     shell_exited: bool = False
 
+    port: int | None = None
+    """For a block that starts a server: the TCP port it started listening on."""
+
+    server_error: str | None = None
+    """For a block that starts a server: why it didn't come up ("exited
+    with 1 before listening", "never listened within 60s"). The output
+    then ends with the tail of the server's log."""
+
     @property
     def ok(self) -> bool:
-        return self.exit_code == 0 and not self.timed_out and not self.shell_exited
+        return (self.exit_code == 0 and not self.timed_out and not self.shell_exited
+                and self.server_error is None)
 
 
 class SessionError(RuntimeError):
@@ -440,6 +454,7 @@ class ShellSession:
             "readonly __unrot_trap",
             # Aliases work as in a terminal; non-interactive bash turns them off.
             "shopt -s expand_aliases",
+            f"mkdir -p {BG_DIR}",
         ]
         if co is not None and co.slug:
             setup.append(f"export PATH={WRAPPER_DIR}:$PATH")
@@ -539,6 +554,83 @@ class ShellSession:
             self.close()
             return BlockResult(None, output, None, duration, timed_out=True)
         return _result(rc, text, errors, output, duration)
+
+    def run_server(self, text: str, server_line: int, timeout: float = 600,
+                   wait: float = SERVER_WAIT) -> BlockResult:
+        """Run a block whose last command, from 0-based script line
+        `server_line` on, starts a dev server. The lines before it run as
+        usual; the server runs in the background in this same shell (so it
+        sees the block's cd, venv and variables), with its output in a log
+        under BG_DIR, and the block passes once a TCP port that wasn't
+        listening before starts listening. It fails if the server exits
+        first, or if no port shows up within `wait` seconds (or the block's
+        timeout); the server's log tail is then added to the output.
+
+        The server keeps running for later blocks (`curl localhost:8000`)
+        and dies with the container."""
+        timeout = _check_seconds("timeout", timeout)
+        wait = _check_seconds("wait", wait)
+        start = time.monotonic()
+        before = self._listening(timeout=min(30, timeout))
+        log = f"{BG_DIR}/{self._count + 1}.log"
+        lines = text.replace("\r\n", "\n").split("\n")
+        if lines and lines[-1] == "":
+            lines.pop()
+        if not 0 <= server_line < len(lines):
+            raise ValueError(f"server_line {server_line} is outside the block")
+        # A group, so the whole command (continuation lines included) goes
+        # to the background; its fds are the log and /dev/null only, so it
+        # can't hold the control shell's pipe open or read its input.
+        lines[server_line] = "{ " + lines[server_line]
+        lines.append(f"}} >{log} 2>&1 </dev/null {OUT_FD}>&- & "
+                     r"__unrot_bg=$!; \builtin export -n __unrot_bg")
+        result = self.run("\n".join(lines) + "\n", timeout=timeout)
+        if not result.ok:
+            return result
+        deadline = start + timeout
+        wait_until = min(time.monotonic() + wait, deadline)
+        while True:
+            alive, ports = self._server_state(timeout=max(1.0, min(30, deadline - time.monotonic())))
+            new = sorted(ports - before)
+            if new:
+                return replace(result, port=new[0], duration=time.monotonic() - start)
+            if not alive:
+                rc, out, _, _ = self._control(r'\builtin wait "$__unrot_bg"', timeout=30)
+                code = int(rc) if rc and rc.isdigit() else None
+                error = f"exited with {code} before listening" if code is not None else \
+                    "exited before listening"
+                break
+            if time.monotonic() >= wait_until:
+                error = f"never listened on a port within {min(wait, timeout):g}s"
+                self._control(r'\builtin kill "$__unrot_bg" 2>/dev/null', timeout=30)
+                break
+            time.sleep(0.25)
+        return replace(result, server_error=error, duration=time.monotonic() - start,
+                       output=result.output + self._log_tail(log))
+
+    def _listening(self, timeout: float) -> set[int]:
+        return self._server_state(timeout, check=False)[1]
+
+    def _server_state(self, timeout: float, check: bool = True) -> tuple[bool, set[int]]:
+        """(is the last background server still running?, TCP ports in
+        LISTEN state). Read from /proc, so it needs nothing in the image."""
+        alive = (r'__unrot_s=$(\builtin command grep -s "^State:" "/proc/$__unrot_bg/status"); '
+                 r'[[ -n $__unrot_s && $__unrot_s != *Z* ]] && \builtin echo __unrot_alive; '
+                 if check else "")
+        rc, out, _, ended = self._control(
+            alive + r"\builtin command cat /proc/net/tcp /proc/net/tcp6 2>/dev/null; "
+            r"\builtin unset __unrot_s", timeout=timeout)
+        if rc is None or ended:
+            raise SessionError("the shell stopped answering while waiting for a server")
+        return b"__unrot_alive" in out, _listen_ports(out)
+
+    def _log_tail(self, log: str) -> str:
+        _, out, _, _ = self._control(
+            rf"\builtin command tail -n {_SERVER_LOG_LINES} {log} 2>/dev/null", timeout=30)
+        tail = _decode(out)
+        if not tail.strip():
+            return f"--- server log ({log}) is empty ---\n"
+        return f"--- server log ({log}) ---\n{tail}"
 
     # -- plumbing --------------------------------------------------------
 
@@ -705,6 +797,19 @@ def _error_pattern(path: str) -> re.Pattern[bytes]:
     # At the start of a line, as bash prints it; a `set -x` trace starts
     # with PS4 ("+ ") instead.
     return re.compile(rb"(?:^|\n)" + re.escape(path.encode()) + rb": line (\d+): ([^\n]*)")
+
+
+def _listen_ports(proc_net_tcp: bytes) -> set[int]:
+    """Local ports in LISTEN state (0A) in /proc/net/tcp{,6} text."""
+    ports: set[int] = set()
+    for line in proc_net_tcp.decode("ascii", "replace").splitlines():
+        fields = line.split()
+        if len(fields) > 3 and fields[3] == "0A" and ":" in fields[1]:
+            try:
+                ports.add(int(fields[1].rsplit(":", 1)[1], 16))
+            except ValueError:
+                pass
+    return ports
 
 
 def _matches(pattern: re.Pattern[bytes], raw: bytes) -> list[tuple[int, bytes]]:

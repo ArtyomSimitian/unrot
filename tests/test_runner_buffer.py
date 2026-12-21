@@ -49,3 +49,15 @@ def test_dropped_errors_stay_bounded() -> None:
     # The first ones are the ones kept: only the first real error counts.
     assert s._dropped_errors[0][0] == 1
     assert len({n for n, _ in s._dropped_errors}) == len(s._dropped_errors)
+
+
+def test_listen_ports_from_proc_net_tcp() -> None:
+    from unrot.runner import _listen_ports
+
+    text = (
+        b"  sl  local_address rem_address   st tx_queue rx_queue\n"
+        b"   0: 00000000:1F90 00000000:0000 0A 00000000:00000000\n"  # 8080, LISTEN
+        b"   1: 0100007F:0CEA 0100007F:D2F0 01 00000000:00000000\n"  # established
+        b"   0: 00000000000000000000000000000000:1F40 00000000000000000000000000000000:0000 0A 0\n"  # 8000 v6
+    )
+    assert _listen_ports(text) == {8080, 8000}

@@ -524,3 +524,29 @@ def test_json_matches_the_table(tmp_path, base_image, capsys) -> None:
     fail = obj["blocks"][1]
     assert fail["line"] == 6 and fail["exit_code"] == 2 and "missing-file" in fail["output_tail"]
     assert obj["blocks"][0]["output_tail"] == "hi"
+
+
+@pytest.mark.docker
+def test_dev_server_runs_in_the_background(tmp_path, base_image, capsys) -> None:
+    repo = _make_repo(tmp_path)
+    _write(repo, (
+        "Start the server:\n\n"
+        "```console\n$ python3 -m http.server 8130\nServing HTTP on 0.0.0.0 port 8130 ...\n```\n\n"  # 3
+        "Then, in another terminal:\n\n"
+        "```bash\ncurl -s localhost:8130/hello.txt\n```\n"  # 10
+    ))
+    assert main(["run", str(repo), "--image", base_image]) == EXIT_PASS
+    out = capsys.readouterr().out
+    assert "README.md:4   console  pass    server listening on port 8130" in out
+    assert "README.md:11  bash     pass" in out
+
+
+@pytest.mark.docker
+def test_dev_server_that_crashes_fails(tmp_path, base_image, capsys) -> None:
+    repo = _make_repo(tmp_path)
+    _write(repo, "```bash\necho setup\npython3 -m http.server not-a-port\n```\n\n```bash\necho never\n```\n")
+    assert main(["run", str(repo), "--image", base_image]) == EXIT_FAIL
+    out = capsys.readouterr().out
+    assert "server exited with 2 before listening (line 3)" in out  # argparse usage error
+    assert "not reached" in out
+    assert "server log (/tmp/unrot-bg/1.log)" in out
