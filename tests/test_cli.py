@@ -550,3 +550,51 @@ def test_dev_server_that_crashes_fails(tmp_path, base_image, capsys) -> None:
     assert "server exited with 2 before listening (line 3)" in out  # argparse usage error
     assert "not reached" in out
     assert "server log (/tmp/unrot-bg/1.log)" in out
+
+
+# -- week 2: verdict reasons -------------------------------------------------
+
+
+@pytest.mark.docker
+def test_ssh_clone_is_couldnt_verify(tmp_path, base_image, capsys) -> None:
+    repo = _make_repo(tmp_path)
+    _write(repo, (
+        "```bash\n"                                   # 1
+        "echo start\n"                                # 2
+        "git clone git@github.com:example/x.git\n"   # 3
+        "```\n"                                       # 4
+        "\n"
+        "```bash\n"                                   # 6
+        "echo never\n"
+        "```\n"
+    ))
+    assert main(["run", str(repo), "--image", base_image]) == EXIT_PASS
+    out = capsys.readouterr().out
+    assert "README.md:2  bash  couldn't-verify  SSH key (exit 128 at line 3)" in out
+    assert "README.md:7  bash  not reached      an earlier block couldn't be verified" in out
+    assert "1 couldn't-verify, 1 not reached" in out
+    assert "README: couldn't-verify" in out
+    assert "Nothing was verified" not in out
+
+
+@pytest.mark.docker
+def test_missing_tool_is_named(tmp_path, base_image, capsys) -> None:
+    repo = _make_repo(tmp_path)
+    _write(repo, "# Demo\n\n```bash\necho hi\nuv sync\n```\n")
+    assert main(["run", str(repo), "--image", base_image]) == EXIT_FAIL
+    out = capsys.readouterr().out
+    assert ("README.md:4  bash  fail    assumes a tool the README doesn't install: uv "
+            "(exit 127 at line 5)") in out
+    assert "README: fail" in out
+
+
+@pytest.mark.docker
+def test_installed_but_missing_tool_is_a_plain_failure(tmp_path, base_image, capsys) -> None:
+    # The README does install uv (here a stand-in that installs nothing);
+    # the failure is then the README's install step, not an assumption.
+    repo = _make_repo(tmp_path)
+    _write(repo, "Install uv with `pip install uv`.\n\n```bash\nuv sync\n```\n")
+    assert main(["run", str(repo), "--image", base_image]) == EXIT_FAIL
+    out = capsys.readouterr().out
+    assert "README.md:4  bash  fail    exit 127 at line 4" in out
+    assert "assumes a tool" not in out

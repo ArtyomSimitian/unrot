@@ -319,10 +319,10 @@ what counts as shown output):
   holds one JSON object and nothing else (progress stays on stderr):
   `schema` (1; bumped only for a breaking change, new keys may appear any
   time), `unrot` (version), `target` (`kind` github/local, `slug`, `path`,
-  `ref`, `sha`), `readme`, `verdict` (pass, fail, or none when nothing
-  ran), `exit_code`, `duration`, `notes`, and `blocks`: one entry per code
+  `ref`, `sha`), `readme`, `verdict` (fail, couldn't-verify, pass, or
+  none when nothing ran), `exit_code`, `duration`, `notes`, and `blocks`: one entry per code
   block with `index`, `start_line`, `end_line`, `lang`, `info`, `status`
-  (pass, fail, skipped, not reached), `detail` (the table's column),
+  (pass, fail, couldn't-verify, skipped, not reached), `detail` (the table's column),
   `skip_reason`, `line` (README line a failure points at), `exit_code`,
   `timed_out`, `shell_exited`, `duration`, `port` (a background dev server's port, else null), `output_diff` (for `output differs`: the missing shown line and nearby real lines) and `output_tail` (last 50
   lines, at most 8000 characters, control characters stripped). When unrot
@@ -335,7 +335,8 @@ what counts as shown output):
   MVP; a sticky PR comment can come later. It must be a composite action
   on a Linux runner (a `docker` action has no Docker socket), and it should
   check out with `persist-credentials: false`.
-- Exit codes: `0` every block that ran passed (or nothing could run), `1`
+- Exit codes: `0` every block that ran passed (or nothing could run, or the
+  run stopped at a block that couldn't be verified), `1`
   the README is broken (a block failed, or the README ran out of time),
   `2` unrot itself couldn't do the job (bad target, no Docker, image build
   failed, a bug). CI and the study key on these, so `1` never means
@@ -355,10 +356,24 @@ Decided: three verdicts, always with a reason.
 | `couldn't-verify` | secret, external service, GPU, interactive prompt, placeholder, SSH key, ambiguous |
 
 `SSH key`: a `git clone git@github.com:...` is never intercepted, so real git
-runs and fails, as it would for a new user. The reporter turns that failure
-into `couldn't-verify: SSH key` (week 2); in week 1 it still shows as `fail`.
+runs and fails, as it would for a new user. When the failing command (bash's
+failing line, or the block's last line if bash names none) is a git
+`clone`/`fetch`/`pull`/`push`/`submodule`/`ls-remote` with an SSH remote on
+the line (`user@host:path`, `ssh://`), the block is `couldn't-verify: SSH
+key`. The run still stops there, and later blocks are `not reached`. A
+`git pull` from a remote that an earlier SSH clone set up isn't detected:
+nothing on its line says SSH. Timeouts and `exit` are never reclassified.
+
 `assumes a tool the README doesn't install` (for example `uv` with no install
 step) is a `fail` with its own reason, so the study can count it separately.
+It applies when bash printed `<tool>: command not found` for the failing
+line (or, failing that, for any line) and nothing before the failing command
+installs the tool: no earlier code or prose matches `<installer> install
+<tool>` (pip, pipx, uv tool/pip, conda, brew, apt, npm, yarn, pnpm, cargo,
+go, gem, ...), a `curl .../<tool>... | sh`, or one of a small list of
+per-tool hints in `verdict.py` (astral.sh/uv, install.python-poetry.org,
+rustup, nvm, corepack, ...). Otherwise it's the usual `fail` reason. A typo
+(`pyhton`) gets this reason too; it can't be told apart from a tool.
 
 Separately from the verdict, a README whose install step only appears in
 prose gets a **"not copy-pasteable"** note (see 3.2).
@@ -366,7 +381,8 @@ prose gets a **"not copy-pasteable"** note (see 3.2).
 Skipped blocks (`not shell`, `other OS`, `illustrative`) are listed in `plan`
 but don't get a verdict. A README's verdict is `fail` if any block fails,
 otherwise `couldn't-verify` if any block couldn't be verified, otherwise
-`pass`.
+`pass`. The terminal summary ends with `README: <verdict>` once any block
+ran.
 
 Decided: after the first failure, stop and mark later blocks `not reached`.
 A real new user stops there too, and later blocks almost always depend on
