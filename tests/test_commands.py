@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from unrot.commands import looks_like_commands, readme_commands
+from unrot.commands import cannot_be_commands, looks_like_commands, readme_commands, usage_syntax
 from unrot.parser import parse
 from unrot.planner import prepare_all
 
@@ -147,11 +147,66 @@ def test_directives_cannot_run_another_language_or_nothing() -> None:
     assert [s.skip_reason for s in (a, b, c)] == ["not shell (python)", "empty block", "only comments"]
 
 
+@pytest.mark.parametrize("text", [
+    "Passed checks: 3, Failed checks: 1\n/main.tf:\n\tPassed for: x",
+    "# config\nkind: Pod\nmetadata:\n  name: x",
+    "tests/\n├── __init__.py\n└── test_a.py",
+    "├── a.py",
+    "--verbose  # print more\n-q  # print less",
+    '# HELP x\nrequests_total{code="200"} 3',
+    "@article{x2024,\n  title={A Title},\n}",
+    "# py39\nghcr.io/org/app:1.0-py39",
+    "*** Downloading x\nDone",
+])
+def test_shell_tagged_but_not_commands(text: str) -> None:
+    assert cannot_be_commands(text.split("\n"))
+    [step] = _steps(f"```bash\n{text}\n```\n")
+    assert (step.action, step.reason) == ("skip", "tagged bash, not commands")
+    assert _steps(f"<!-- unrot: run -->\n```bash\n{text}\n```\n")[0].action != "skip"
+
+
+@pytest.mark.parametrize("text", [
+    "anything --at all", "Rscript x.R", "X=1", ". .venv/bin/activate", "[ -f x ] && rm x", "(cd a; ls)",
+    "f() { ls; }",
+    "./run.sh: x", "~/bin/x", "% pip install x", "❯ pip install x", "docker image: x", "bin/tool",
+    "Install it:\npip install x", "tests/\n$ ls", '"$HOME/x" y', "`which x` y", "", "# only a comment",
+])
+def test_shell_tagged_and_maybe_commands(text: str) -> None:
+    assert not cannot_be_commands(text.split("\n"))
+
+
+@pytest.mark.parametrize(("text", "usage"), [
+    ("tool [options] FILE", True),
+    ("tool [command] --quiet", True),
+    ("tool init [PATH]  # one\ntool serve  # two", True),
+    ("tool <file>\n<command> | tool", True),
+    ("tool \\\n  --size <s | m | l> \\\n  [--fast]", True),
+    ("tool --size [s|m|l]", True),
+    ("tool [--fast]", False),
+    ("tool <file>", False),
+    ("tool path/to/config.yml [options]", False),
+    ("tool <your-name> [options]", False),
+    ("pip install x\ntool [options]", False),
+    ("[ -f x ] && tool", False),
+    ("pip install 'x [y]'  # or [z]", False),
+    ("cat <in.txt | tool >out.txt", False),
+    ("cat > a.toml <<EOF\n x [y] z\nEOF", False),
+    ("ls [a-z]*", False),
+])
+def test_usage_syntax(text: str, usage: bool) -> None:
+    assert usage_syntax(text) is usage
+    assert (_steps(f"```sh\n{text}\n```\n")[0].reason == "usage syntax") is usage
+
+
 def test_long_lines_are_fast() -> None:
     start = time.monotonic()
     for text in ("a " * 200_000, "./" * 200_000, "bin/" * 200_000, 'X="' + "a " * 200_000,
-                 "X=1 " * 100_000, "make " + "| " * 100_000, "a.b-" * 100_000):
+                 "X=1 " * 100_000, "make " + "| " * 100_000, "a.b-" * 100_000,
+                 "a/b" * 100_000, "a (" * 100_000, "x [" * 100_000, "x <a |" * 50_000, "x [a <b " * 50_000,
+                 "[a \n" * 100_000, " " * 200_000 + "[", "* " * 100_000, "from a" * 100_000):
         _looks(text)
+        cannot_be_commands(text.split("\n"))
+        usage_syntax(text)
         readme_commands([text], f"pip install {text}")
     assert time.monotonic() - start < 5
 

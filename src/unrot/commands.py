@@ -1,6 +1,8 @@
-"""Does an untagged code block hold shell commands? READMEs leave the
-language off citations, file trees, config and program output as often as
-off commands, so a block counts only if every line of it does."""
+"""Does a code block hold shell commands? READMEs leave the language off
+citations, file trees, config and program output as often as off commands,
+so an untagged block counts only if every line of it does. A block tagged
+as shell counts unless it can't be commands at all, or only shows a
+command's syntax."""
 
 from __future__ import annotations
 
@@ -73,6 +75,64 @@ def looks_like_commands(lines: Iterable[str], names: Collection[str] = ()) -> bo
         found = True
     # Still open at the end: an apostrophe in prose, or Python's `for x in y:`.
     return found and not (scan is not None and scan.needs_more())
+
+
+# First lines no command has. A label or YAML key ("Passed Checks: 1"), a
+# folder in a file tree ("tests/"), a record ("@article{x",
+# 'requests{code="200"} 3'), and an image name on its own ("host/app:1.0").
+_NOT_A_COMMAND = re.compile(r"""
+    [A-Za-z][\w()/-]*(?:[ ][\w()/]+){0,4}:(?:\s|$) | \w[\w.-]*/$ | @\w+\{ | \w+\{\w+=
+    | \w[\w.-]*(?:/[\w.-]+)+:[\w.-]+$""", re.VERBOSE)
+# A first word with no letter or digit in it ("***", "├──") isn't a command
+# either, except these.
+_SYMBOLS = {".", ":", "!", "{", "(", "((", "[", "[["}
+_NO_WORD = re.compile(r"[^\w$~\"'`/<\\]+$")
+
+
+def cannot_be_commands(lines: Iterable[str]) -> bool:
+    """Whether a shell-tagged block is something else: its first line can't
+    be a command (output, a file tree, config, a list of options), and no
+    other line is one we know."""
+    first = True
+    for line in lines:
+        text = line.strip()
+        if not text or text.startswith("#"):
+            continue
+        if first:
+            first = False
+            word, *rest = text.split(maxsplit=1)
+            symbol = word not in _SYMBOLS and _NO_WORD.match(word)
+            if prompt(line) or word in KNOWN or (symbol and rest and _is_command(rest[0], ())):
+                return False  # also "% pip install x", "❯ pip install x"
+            if not (symbol or word.startswith("-") or _NOT_A_COMMAND.match(text)):
+                return False
+        elif prompt(line) or _is_command(text, ()):
+            return False
+    return not first
+
+
+# `tool [options] FILE`, `<command> | tool`, `--size <s | m | l>`: how to
+# call something, not a command to type. `[--flag]` alone isn't enough: the
+# rest may well be the command.
+_USAGE = re.compile(r"""
+    (?<=[^\s])[ \t]+\[(?:\.\.\.[ ]?)?[A-Za-z][^\]\[\n,=]*\](?=[\s:]|$)
+    | <\w[^<>\n&;()|]*\|[^<>\n&;()]*\w>(?=\s|$) | ^[ \t]*<\w[\w -]*>(?=\s)
+""", re.VERBOSE | re.MULTILINE)
+_BLANK = re.compile(r"[\[<][\w.|-]")
+_QUOTED = re.compile(r"\"[^\"]*\"|'[^']*'")
+_COMMENT = re.compile(r"(?:^|(?<=\s))#.*", re.MULTILINE)
+# "path/to/your/config.yml [options]": a command to fill in and run.
+_FILL_IN = re.compile(r"path/to/|(?<![a-z])your(?![a-z])", re.IGNORECASE)
+
+
+def usage_syntax(script: str) -> bool:
+    """Whether a script only shows a command's syntax, from its first
+    command on."""
+    if "<<" in script:
+        return False
+    text = _QUOTED.sub("Q", _COMMENT.sub("", script)).replace("\\\n", " ").strip()
+    first = text.split("\n", 1)[0]
+    return bool(_BLANK.search(first) and _USAGE.search(text) and not _FILL_IN.search(text))
 
 
 def _split(command: str) -> list[str]:

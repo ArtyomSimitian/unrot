@@ -355,8 +355,119 @@ def test_these_stay_in_the_foreground(command: str) -> None:
     assert _one(command).action == "run"
 
 
+@pytest.mark.parametrize("command", [
+    "tool --port 8081", "python -m tool.server --transport http --port=8765",
+])
+def test_any_tool_with_a_port_is_a_server(command: str) -> None:
+    assert _one(f"pip install tool\n{command}").action == "background"
+
+
+@pytest.mark.parametrize("command", [
+    "tool-client say hi --server 127.0.0.1 --port 8090", "aws ec2 allow --port 2049",
+    "tool config --port 8000", "psql --port 5432", "tool --port 8000 | tee log",
+    "tool --port 8000 && tool stop",
+    "docker_build.sh --port 80",
+])
+def test_not_every_port_is_a_servers(command: str) -> None:
+    assert _one(command).action == "run"
+
+
+@pytest.mark.parametrize("after", [
+    "Then open http://localhost:3000 in your browser.", "It listens at `ws://127.0.0.1:8765/v1`.",
+    "\nGo to <http://127.0.0.1:8000/>.",
+])
+def test_the_address_below_a_block_tells_a_server(after: str) -> None:
+    for tool in ("tool", "tool serve", "python app/run.py", "pip install tool\ntool web"):
+        assert _steps(f"# X\n\n```sh\n{tool}\n```\n\n{after}\n")[0].action == "background", tool
+    indented = "# X\n\nRun\n\n    pip install tool\n    tool web\n\n"
+    assert _steps(f"{indented}{after}\n")[0].action == "background"
+    for other in ("pip install tool", "tool init", "curl localhost:3000/x", "bash docker/docker_build.sh",
+                  "tool service start", "git clone https://github.com/a/tool", "tool &"):
+        assert _steps(f"# X\n\n```sh\n{other}\n```\n\n{after}\n")[0].action == "run", other
+
+
+def test_an_address_further_down_is_not_about_the_block() -> None:
+    for between in ("Done.\n\n", "## Server\n\n", "```py\nx\n```\n\n"):
+        md = f"# X\n\n```sh\ntool check\n```\n\n{between}Open http://localhost:3000.\n"
+        assert _steps(md)[0].action == "run", between
+
+
+# -- files a tool is given ------------------------------------------------------
+
+@pytest.mark.parametrize("command", [
+    "labeler street.jpg", "trainer train --config model.yaml --dataset reviews.csv", "uvx lister ./talk.mp3",
+    "python -m profiler data.csv", "uv run tool agents.yaml", "compile-deps deps.in",
+    "tool summarise < notes.txt", "tool -c tool.conf", "viewer things.db",
+])
+def test_a_file_given_to_a_tool_is_yours(command: str) -> None:
+    for files in (None, set[str]()):
+        assert _why(f"pip install x\n{command}", files) == "needs your file"
+    names = {w.removeprefix("./") for w in command.split()}
+    assert _why(command, names) is None
+    for name in names:  # downloaded, written, or in a folder unrot can't look into
+        if "." in name:
+            fetch = f"wget https://x.dev/{name} https://x.dev/model.yaml https://x.dev/reviews.csv"
+            assert _why(f"{fetch}\n{command}") is None
+    assert _why(f"cd examples\n{command}") is None
+    assert _why(f"git clone https://github.com/a/b\n{command}") is None
+
+
+@pytest.mark.parametrize("command", [
+    "tool say hi --write-media hello.mp3 -o out.srt", "tool bench --json results.json", "tool -t example.com",
+    "tool run llama3.2", "tool new thing.yaml", "cat notes.txt", "cp example.yaml config.yaml",
+    "tool src/a.csv",
+    "tool --name=x.csv", "tool https://x.dev/a.csv", "tool say 'see a.csv'",
+    "wget https://x.dev/in.csv\ntool in.csv out.html",
+])
+def test_these_are_not_files_a_tool_needs(command: str) -> None:
+    assert _why(command) is None
+
+
+def test_a_file_a_tool_makes_later_is_there_then() -> None:
+    render = "```sh\ncv render me.yaml\n```\n\n"
+    md = f"# X\n\n{render}```sh\ncv new me\n```\n\n{render}"
+    assert [s.unverified for s in _steps(md)] == ["needs your file", None, None]
+
+
+@pytest.mark.parametrize("make", [
+    "tool -i <your-video> -o out.mov", "tool --input path/to/x --output-file=out.mov",
+    "tool <video> > out.mov",
+])
+def test_what_a_command_that_did_not_run_makes_is_missing(make: str) -> None:
+    md = f"# X\n\n```sh\ngit clone https://github.com/a/b\n{make}\n```\n\n```sh\nplayer out.mov\n```\n"
+    assert _steps(md)[1].unverified == "needs your file"
+    assert _steps(md, {"out.mov"})[1].unverified is None
+    assert _steps(md.replace("player", "pip install y\ny z -o"))[1].unverified is None
+    # Made after all, or run on the README's own word.
+    assert _steps(md.replace("player", "tool demo -o out.mov\nplayer"))[1].unverified is None
+    assert _steps(md.replace("```sh\ngit", "<!-- unrot: run -->\n```sh\ngit"))[1].unverified is None
+
+
+@pytest.mark.parametrize(("command", "why"), [
+    ('tool get "https://video.example.com/watch/BVxxxxx"', "placeholder"),
+    ("tool get ab12XXXXXXXX", "placeholder"),
+    ("scan --file /user/tf/example.tf", "placeholder"), ("tool --voice /voices/me.wav", "placeholder"),
+    ("launch --multi_gpu --num_processes 2 a/b.py", "GPU"), ("tool embed --gpu-ids 0,1", "GPU"),
+    ("tool get https://example.com/xxl/maxx", None), ("tool /usr/share/dict/a.txt", None),
+    ("tool /data/a/b.csv", None),
+    ("tool -o /reports/x/a.html", None), ("tool --gpu-layers 0", None),
+])
+def test_more_stand_ins(command: str, why: str | None) -> None:
+    assert _why(command) == why
+
+
 def test_new_patterns_are_linear() -> None:
     start = time.monotonic()
     for text in ("[" * 20_000, "![a](" * 5_000, "a-" * 20_000, "<a " * 10_000, "on the " * 10_000):
         _steps(f"# X\n\n{text}\n\n```sh\n{text}\nx serve # {text}\n# add {text}\n```\n")
     assert time.monotonic() - start < 5
+
+
+@pytest.mark.parametrize("piece", [
+    "build", "client", "x", "/a", "a.b", "a.py ", "--port ", "-o a.py ", "localhost:",
+])
+def test_long_words_take_linear_time(piece: str) -> None:
+    text = piece * 10_000
+    start = time.monotonic()
+    _steps(f"# X\n\n```sh\n{text}!\n```\n{text}\n\n```sh\nx {text}\nx serve {text}\n```\n")
+    assert time.monotonic() - start < 3

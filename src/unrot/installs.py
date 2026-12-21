@@ -271,6 +271,7 @@ def _piped_script(words: tuple[str, ...]) -> frozenset[str] | None:
     return frozenset(names - {"", "install", "sh", "com", "org", "io", "dev", "main", "master", "www"})
 
 
+_SUBSTITUTION = re.compile(r"\$\([^()]*\)")
 _SEPARATORS = {"&&", ";", "||", "&"}
 
 
@@ -280,6 +281,7 @@ def _words(text: str) -> tuple[tuple[str, ...], ...]:
     text = text.replace("\\\n", " ").strip()
     if "\n" in text or len(text) > _MAX_COMMAND:
         return ()
+    text = _SUBSTITUTION.sub("$_", text)  # `-v $(pwd):/data` is one word
     lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
     lexer.commenters = ""  # a "#" inside a word (git+https://...#egg=x) isn't a comment
@@ -375,6 +377,8 @@ class _Option:
     line: int  # README line
     install: Install
     available: bool
+    through: int = -1
+    """The last step, if it goes on over several (from source)."""
 
 
 @dataclass(frozen=True)
@@ -403,6 +407,8 @@ class LeftOut:
 # above its first section.
 _INSTALLING = re.compile(r"install|set ?up|getting[ -]started|quick[ -]?start|requirements|docker|conda"
                          r"|安装|快速开始", re.IGNORECASE)
+# The same for a section inside one about something else ("Usage / Installation").
+_INSTALL_HEADING = re.compile(r"\binstall(?:ation|ing)?\b|安装", re.IGNORECASE)
 # "The project itself", in whatever folder the shell is in: only the same
 # thing within one section.
 _LOCAL = re.compile(r"[.]|-r ")
@@ -419,9 +425,12 @@ def _parts_of(scripts: list[Candidate | None], all_headings: list[tuple[str, ...
     below = 1 if len(tops) == 1 and tops != {()} else 0
     out = []
     for script in scripts:
-        section = script.headings[below : below + 1] if script else ()
-        name = section[0] if section else ""
-        out.append("" if _INSTALLING.search(name) else name)
+        section = script.headings[below:] if script else ()
+        # "Usage / Installation" is about installing too, "Contributing /
+        # Set up" is not.
+        installing = section and (_INSTALLING.search(section[0]) or (
+            any(map(_INSTALL_HEADING.search, section)) and not any(map(_CONTRIBUTING.search, section))))
+        out.append("" if installing or not section else section[0])
     return out
 
 
@@ -450,17 +459,18 @@ def alternatives(scripts: list[Candidate | None],
     def needed_later(n: int) -> bool:
         return any(entered.get(folder, -1) > n for folder in _clones(parsed[n]))
 
+    through = -1
     for n, script in enumerate(scripts):
-        if script is None:
+        if script is None or n <= through:
             continue
         lines = split_lines(script.text)
         # From source is one of the ways to install only where the README
         # lists them, and only if no later step goes into the clone.
         listed = not parts[n] and not _CONTRIBUTING.search(" / ".join([*script.headings, script.prose]))
-        whole = _from_source(parsed[n]) if listed and not needed_later(n) else None
-        if whole is not None:
-            first = parsed[n][0]
-            options.append(_Option(n, -1, script.lines[first.first], whole, available(whole.tool)))
+        whole, end = _from_source_blocks(scripts, parsed, n) if listed else (None, n)
+        if whole is not None and not any(entered.get(f, -1) > end for f in _clones(parsed[n])):
+            first, through = parsed[n][0], end
+            options.append(_Option(n, -1, script.lines[first.first], whole, available(whole.tool), end))
         else:
             for c, command in enumerate(parsed[n]):
                 for words in command.parts:
@@ -509,6 +519,10 @@ def alternatives(scripts: list[Candidate | None],
         keep.setdefault(o.step, set()).add(o.command)
     out: dict[int, list[LeftOut]] = {}
     for n, pairs in dropped.items():
+        if (last := pairs[0][0].through) > n:
+            for m in range(n, last + 1):
+                out[m] = [LeftOut(c.first, c.last, pairs[0][1].line) for c in parsed[m]]
+            continue
         left = _left_out(parsed[n], pairs, keep.get(n, set()))
         chosen = pairs[0][1]
         source = scripts[chosen.step]
@@ -521,13 +535,131 @@ def alternatives(scripts: list[Candidate | None],
             left[0] = replace(left[0], run=run)
         if left:
             out[n] = left
-            # `git clone x` in the block before was for this one.
-            here, before = scripts[n], scripts[n - 1] if n else None
-            if (here and before and here.headings == before.headings and n - 1 not in out
-                    and pairs[0][0].install.origin == "source" and len(left) == len(parsed[n])
-                    and _only_clones(parsed[n - 1]) and not needed_later(n - 1)):
-                out[n - 1] = [LeftOut(c.first, c.last, chosen.line) for c in parsed[n - 1]]
+    installed_by = _installed_by(groups, kept)
+    repeats = _again(scripts, parsed, parts, installed_by)
+    repeats |= _managed(parsed, parts, [pair for pairs in dropped.values() for pair in pairs])
+    if not available("docker"):
+        repeats |= _in_docker(parsed, parts, installed_by, own)
+    for n, line in repeats.items():
+        if n not in out or len(out[n]) < len(parsed[n]):
+            out[n] = [LeftOut(c.first, c.last, line) for c in parsed[n]]
     return out
+
+
+def _installed_by(groups: dict[tuple[object, str], list[_Option]],
+                  kept: set[_Option]) -> dict[str, tuple[int, int]]:
+    """For each package a kept command installs: the first step that shows
+    how, and the README line of the install that runs. A step left out
+    counts: the install that runs instead does so in its place."""
+    done: dict[str, tuple[int, int]] = {}
+    for (_, package), group in groups.items():
+        runs = next((o for o in group if o in kept and o.available and not o.install.runs), None)
+        if runs is not None and not _LOCAL.match(package):
+            found = (group[0].step, runs.line)
+            done[package] = min(done.get(package, found), found)
+    return done
+
+
+_ENVIRONMENTS = (("venv",), ("virtualenv",), ("uv", "venv"), ("conda", "create"))
+_PYTHON_PACKAGES = re.compile(r"python3?(?:-(?:pip|venv|dev|virtualenv|setuptools|wheel))?$|virtualenv$")
+
+
+def _again(scripts: list[Candidate | None], parsed: list[list[_Command]], parts: list[str],
+           installed_by: dict[str, tuple[int, int]]) -> dict[int, int]:
+    """Blocks that only make a virtualenv or install pip itself, and then
+    install what an earlier block did: {step: README line of that one}."""
+    out = {}
+    for n, (script, cmds) in enumerate(zip(scripts, parsed, strict=True)):
+        if script is None or parts[n]:
+            continue
+        line, prepares, plain = 0, False, True
+        for words in (w for c in cmds for w in c.parts or [("?",)]):
+            bare, found = _unwrap(words), parse_install(words)
+            if bare[:1] in _ENVIRONMENTS or bare[:2] in _ENVIRONMENTS:
+                prepares = True
+            elif found and found.tool == "apt" and all(map(_PYTHON_PACKAGES.match, found.packages)):
+                prepares = True
+            elif found and found.tool == "pip" and not found.origin and all(
+                    p in installed_by and installed_by[p][1] < script.lines[0] for p in found.packages):
+                line = line or max(installed_by[p][1] for p in found.packages)
+            elif not (_is_setup(words) or bare[0] == "ln"):
+                plain = False
+        if prepares and plain and line:
+            out[n] = line
+    return out
+
+
+_MANAGES = re.compile(r"(?:install|inject|upgrade|reinstall|update|add)$")
+
+
+def _managed(parsed: list[list[_Command]], parts: list[str],
+             dropped: list[tuple[_Option, _Option]]) -> dict[int, int]:
+    """Later blocks that only change an install that was left out, with the
+    same tool: `pipx install x`, then `pipx inject x y` or `pipx upgrade x`.
+    {step: README line of the install that runs instead}."""
+    left = {(o.install.tool, p.split("[", 1)[0]): (o.step, chosen.line)
+            for o, chosen in reversed(dropped) if not o.available for p in o.install.packages}
+    out = {}
+    for n, cmds in enumerate(parsed):
+        found = []
+        for words in (w for c in cmds for w in c.parts or [("?",)]):
+            bare = _unwrap(words)
+            named = ((_tool(bare), (_requirement(w) or "").split("[", 1)[0]) for w in bare[1:])
+            step, line = next((left[x] for x in named if x in left), (n, 0))
+            found.append(line if step < n and any(map(_MANAGES.match, bare[1:3])) else 0)
+        if found and all(found) and not parts[n]:
+            out[n] = found[0]
+    return out
+
+
+def _in_docker(parsed: list[list[_Command]], parts: list[str],
+               installed_by: dict[str, tuple[int, int]], own: str | None) -> dict[int, int]:
+    """Blocks that only run the project in Docker, once it is installed
+    another way: they build the repo's image, or use one with the name of
+    an installed package. {step: README line of that install}."""
+    # courseradl is the image of coursera-dl.
+    packages = {p.split("[", 1)[0].replace("-", ""): at for p, at in reversed(installed_by.items())}
+    out: dict[int, int] = {}
+    for n, cmds in enumerate(parsed):
+        if parts[n]:
+            continue
+        line = 0
+        for words in (w for c in cmds for w in c.parts or [("?",)]):
+            bare = _unwrap(words)
+            if bare[:1] == ("docker",):
+                step, at = n, 0
+                if bare[1:2] == ("build",) and bare[-1] in (".", "./"):
+                    step, at = installed_by.get(own or "", (n, 0))
+                elif image := parse_install(bare):
+                    step, at = packages.get(next(iter(image.packages)).replace("-", ""), (n, 0))
+                line = line or (at if step < n else 0)
+            elif not (_is_setup(words) or bare[:2] == ("git", "clone") or bare[0] == "alias"):
+                line = 0
+                break
+        if line:
+            out[n] = line
+    return out
+
+
+def _from_source_blocks(scripts: list[Candidate | None], parsed: list[list[_Command]],
+                        n: int) -> tuple[Install | None, int]:
+    """_from_source(), also when a clone's install is in the next blocks of
+    the same section or its subsections. And the last block of them."""
+    found = _from_source(parsed[n])
+    if found is not None or not _only_clones(parsed[n]):
+        return found, n
+    headings = scripts[n].headings  # type: ignore[union-attr]
+    cmds = list(parsed[n])
+    for m in range(n + 1, min(n + 4, len(scripts))):
+        after = scripts[m]
+        if after is None or not (after.headings == headings or (
+                len(headings) > 2 and len(after.headings) == len(headings)
+                and after.headings[:-1] == headings[:-1])):
+            break
+        cmds += parsed[m]
+        if (found := _from_source(cmds)) is not None:
+            return found, m
+    return None, n
 
 
 def _only_clones(cmds: list[_Command]) -> bool:

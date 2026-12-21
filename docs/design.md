@@ -121,7 +121,16 @@ Rules run in order; the first match wins, and the match is the reason:
    prompts`). An output fence (3.4) right after a runnable block stays one
    unless its lead-in says otherwise (`Then run:`), the block above is an
    installer, or it uses a well-known command. Everything else is skipped as
-   `not shell`.
+   `not shell`. A shell-tagged fence runs unless its first line can't be a
+   command and no other line is a well-known one: a label or YAML key
+   (`Passed checks: 1`), a list of options, a file tree, a line with no
+   letters, a citation, or an image name on its own -> `tagged bash, not
+   commands`. It is also skipped if from its first command on it only shows
+   syntax -> `usage syntax`: a bracketed word that isn't an option (`tool
+   [options] FILE`), a choice (`<s | m | l>`), or a blank for the command
+   itself (`<command> | tool`). `[--flag]` alone doesn't count, and neither
+   does a command with something to fill in (`path/to/x`, `<your-file>`):
+   that is a real command, `couldn't-verify` by rule 5.
 3. Prompt style: in `console` blocks or blocks where lines start with `$ ` or
    `% `, only prompt lines are commands; the other lines are the expected
    output shown in the README.
@@ -144,22 +153,34 @@ Rules run in order; the first match wins, and the match is the reason:
      two commands that tells the reader to fill in an API key.
    - `placeholder`: `<your-...>`, `YOUR_ID`, `your-project-name`,
      `path/to/x`, `DATA_PATH`, `[options]`, `...`, or a `$VAR` the README
-     never sets above. Not in echoed text, quoted prose, heredocs or
-     comments, nor as the name of something being made (`mkdir your-app`).
-   - `GPU`: `nvidia-smi`, `--gpus`, `--device cuda`, `CUDA_VISIBLE_DEVICES=0`,
-     a build with `-DGGML_CUDA=on`. Installing CUDA builds of a package
-     works without a GPU, so that runs.
+     never sets above. Also `BVxxxxx`, and a file in a top folder Linux
+     doesn't have (`/user/tf/example.tf`). Not in echoed text, quoted
+     prose, heredocs or comments, nor as the name of something being made
+     (`mkdir your-app`).
+   - `GPU`: `nvidia-smi`, `--gpus`, `--multi_gpu`, `--gpu-ids`,
+     `--device cuda`, `CUDA_VISIBLE_DEVICES=0`, a build with
+     `-DGGML_CUDA=on`. Installing CUDA builds of a package works without a
+     GPU, so that runs.
    - `needs your file`: a script, app module or config that the repo doesn't
      have and no earlier command writes or downloads. Without the README
      saying "create `main.py`", only for a bare name: a missing
      `tools/demo.py` is more likely a file the repo moved, which is the
      README's mistake. After a clone, `init` or `cd` to a folder unrot can't
-     look into, only for names like `my_script.py` or `input.mp4`.
+     look into, only for names like `my_script.py` or `input.mp4`. The same
+     goes for a bare file name given to an installed tool (`ludwig train
+     --dataset reviews.csv`, `x < notes.txt`), but not to `cat`, `cp`, `pip`
+     and the like, not after a flag like `-o`, and only the first of several
+     plain arguments, as the next may be what the tool writes. A file that
+     only a command that didn't run would have written is missing too.
 6. Server patterns: `uvicorn`, `flask run`, `python -m http.server`, `npm run
    dev`, `docker compose up` (no `-d`); any `x serve`, `x server` or
    `x-server` with a `--port`; or a command whose own comment ends in a
-   `http://localhost:5000` address -> `background`. A bare `x serve` runs as
-   it is: many talk over stdin and would never listen.
+   `http://localhost:5000` address -> `background`. So is any other last
+   command that has a `--port 8000`, or that is followed by a paragraph with
+   a `localhost:8000` address, unless it is a client (`curl`, `psql`,
+   `x-client`) or only prepares something (`install`, `init`, `build`). A
+   bare `x serve` without such an address runs as it is: many talk over stdin
+   and would never listen.
 7. Otherwise -> `run`.
 
 Decided (Dec 21): **install commands written in prose are run too.** Black's
@@ -179,12 +200,26 @@ READMEs:
   "Can run" means the tool is in the image or an earlier block installs it.
   It must be the same package (extras included: `x[dev]` is another one) in
   the same part of the README, where all sections about installing are one
-  part. The same package from a git URL or from source (`git clone`, `cd`,
-  `pip install [-e] .` or `python setup.py install`; also without the clone,
-  for the package the README is about) is another way too, even with the same
-  tool, but not in a contributor section, and not if a later block goes into
-  the clone. `curl .../x/install.sh | sh` counts as a way to install `x`, and
-  so do `uvx x` and `docker run x`, but only in a section about installing.
+  part ("Usage / Installation" too, "Contributing / Installation" not). The
+  same package from a git URL or from source (`git clone`, `cd`, `pip install
+  [-e] .` or `python setup.py install`; also without the clone, for the
+  package the README is about) is another way too, even with the same tool,
+  but not in a contributor section, and not if a later block goes into the
+  clone. `curl .../x/install.sh | sh` counts as a way to install `x`, and so
+  do `uvx x` and `docker run x`, but only in a section about installing. From
+  source may be spread over consecutive blocks of one section (the clone,
+  then the install). In the sections about installing, and only once an
+  earlier block has installed the project, three more kinds of block are
+  alternatives as a whole:
+  - **Docker as another way to run the project:** all its commands are
+    Docker's (or a clone, `cd`, an alias), and it builds the repo's own image
+    (`docker build .`) or uses one with the name of an installed package.
+    `docker run postgres` and `docker compose up` still need Docker.
+  - **The same install again, in a place of its own:** a virtualenv or
+    `apt-get install python3-pip`, then the `pip install x` that already ran.
+  - **Changing an install that was left out**, with the same tool: after
+    `pipx install x` was, so are `pipx inject x y` and `pipx upgrade x`.
+
   Inside a block only the lines of the other option are left out; if the rest
   of the block needs an install that comes later in the README, that one runs
   in its place. `plan` shows each line left out (`left_out` in the JSON).
@@ -219,31 +254,33 @@ READMEs:
 - **`.unrot.toml` waits until after the study.** HTML comments gain `run` and
   `background` next to `skip`.
 
-**How good the rules are.** `study/labels` has labels for 330 blocks from 50
+**How good the rules are.** `study/labels` has labels for 470 blocks from 75
 READMEs outside the top 500 (the first 15 blocks of each that are shell,
 untagged or indented; the text is the PyPI copy), written by Claude sessions
-that hadn't seen the rules, following `study/labels/GUIDE.md`. **No person
-checked them**, and any number quoted from here must say so. Half the READMEs were for improving the rules;
-`study/score.py` scored the other half once, on Dec 21:
+that hadn't seen the rules, following `study/labels/GUIDE.md` (its last three
+rules on installs, syntax and the reader's own files were added for the last
+25 READMEs). **No person checked them**, and any number quoted from here must
+say so. `study/score.py` compares them with the planner. Each round was
+scored once on READMEs the rules had never seen:
 
-| | Improved on | Held back |
+| On unseen READMEs | Round 1 (25 READMEs, 180 blocks) | Round 2 (25 others, 140 blocks) |
 |---|---|---|
-| Blocks (READMEs) | 150 (25) | 180 (25) |
-| Same action as the label | 85% | 63% (95% interval 50% to 75%) |
-| Week-2 selection, for comparison | 42% | 48% |
-| Executed though the label says not to | 16 of 64 | 50 of 114 |
-| Label says execute, but it isn't | 2 of 50 | 2 of 66 |
+| Same action as the label | 63% (95% interval 50% to 75%) | **60%** (49% to 72%) |
+| Week-2 selection, for comparison | 48% | 43% |
+| Executed though the label says not to | 50 of 114 | 35 of 91 |
+| Label says execute, but it isn't | 2 of 66 | 4 of 60 |
 
-A second set of sessions labeled the held-back half again: the two agree on
-93% of the blocks, so most of the gap is the rules, not the labels. They
-were tuned too closely to the first 25 READMEs. What they mostly miss in the
-held-back half: commands that work on the reader's own files without saying
-so (`pip-compile` alone), files from an external tutorial, a way to install
-that has no package name in common with the first, and command output tagged
-as shell. One README (pip-tools) is 14 of the 66 disagreements. Without a
-checkout the scorer can't tell which files a repo has, so a real run catches
-some of the missing files. Those READMEs have been looked at now, so the next
-round needs a new held-back set.
+On the 50 READMEs they were improved on, the round-2 rules agree with 86% and
+82%. **So more rules raise that number, not the one on new READMEs**: what is
+left is a long tail that needs an understanding of the project (every `pqa
+ask` needs an LLM key, said once in prose; `nb run` never stops). Two labeling
+passes agree on 93% and 99% of the unseen blocks, but both are by the same
+model, so that shows the labels are consistent, not that they are right.
+
+What follows for the study: a block that runs though it shouldn't have only
+hurts if it then fails and is counted as the README's mistake. That has to be
+caught after the run, not only by the planner. The number of blocks the rules
+get right is not a number for the launch post.
 
 ### 3.3 Runner
 
