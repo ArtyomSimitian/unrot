@@ -191,15 +191,16 @@ def test_self_clone_with_common_options(base_image: str, tmp_path) -> None:
         script = (
             "git clone -c fetch.fsck.badTimezone=ignore https://github.com/example/demo.git c1\n"
             "mkdir -p x/y\n"
-            "git -c core.quotepath=off -C x -Cy clone https://github.com/example/demo c2\n"
+            "git -c core.quotepath=off --no-pager -C x -C y clone https://github.com/example/demo c2\n"
             "git clone --single-branch --no-tags -v --progress --filter=blob:none --shallow-submodules"
             " -j 2 --jobs=3 --depth=1 --config=a.b=c https://github.com/example/demo c3\n"
+            "git clone -qv --config a.b=c --filter blob:none https://github.com/example/demo c7\n"
             "git clone https://user@github.com:443/example/demo c4\n"
             "git clone -- https://github.com/example/demo -dash\n"
             "CDPATH=/tmp git -C x clone https://github.com/example/demo c5\n"
             "mkdir empty-dir && ln -s empty-dir link && git clone https://github.com/example/demo link\n"
-            "git clone https://github.com/example/Demo.GIT\n"
-            "for d in c1 x/y/c2 c3 c4 ./-dash x/c5 link Demo; do\n"
+            "git clone https://github.com/example/Demo.GIT\n"  # real git keeps the suffix's case
+            "for d in c1 x/y/c2 c3 c7 c4 ./-dash x/c5 link Demo.GIT; do\n"
             "  test -f $d/hello.txt || echo missing $d\n"
             "done\n"
             "echo done\n"
@@ -207,9 +208,12 @@ def test_self_clone_with_common_options(base_image: str, tmp_path) -> None:
         r = s.run(script)
         assert r.ok, r.output
         assert "missing" not in r.output and r.output.endswith("done\n")
-        # a bad --depth is real git's to reject
-        r = s.run("git clone --depth=0 https://github.com/example/demo c6\n", timeout=60)
-    assert not r.ok and "depth" in r.output
+        # malformed options are real git's to reject (third audit, item 5)
+        for bad in ("--depth=0", "-j abc", "--filter=bogus"):
+            r = s.run(f"git clone {bad} https://github.com/example/demo c6\n", timeout=60)
+            assert not r.ok and not r.timed_out, (bad, r.output)
+        r = s.run("git -Cx clone https://github.com/example/demo c8\n", timeout=60)
+    assert r.exit_code == 129  # git's own usage error
 
 
 def test_copied_git_config_has_no_credentials(base_image: str, tmp_path) -> None:
@@ -228,12 +232,19 @@ def test_copied_git_config_has_no_credentials(base_image: str, tmp_path) -> None
     cfg("credential.helper", f"!echo password={token}")
     cfg("remote.origin.url", f"https://x-access-token:{token}@github.com/Example/Demo.git")
     cfg(f"url.https://{token}@github.com/.insteadOf", "https://github.com/")
+    # third audit, item 6: section-wide forms, a proxy with a password, and
+    # a remote with two URLs
+    cfg("http.extraheader", f"AUTHORIZATION: bearer {token}")
+    cfg("http.cookiefile", f"/tmp/{token}")
+    cfg("http.proxy", f"http://me:{token}@proxy.example:3128")
+    cfg("--add", "remote.origin.url", f"https://me:{token}@example.com/mirror.git")
     cfg("core.editor", "vi")  # ordinary settings stay
     with ShellSession(base_image, checkout=from_local(repo)) as s:
-        r = s.run("cat .git/config /opt/unrot/repo/.git/config\ngit remote get-url origin\n")
+        r = s.run("cat .git/config /opt/unrot/repo/.git/config\ngit config --get-all remote.origin.url\n")
     assert r.ok, r.output
     assert token not in r.output
-    assert r.output.rstrip().endswith("https://github.com/Example/Demo.git")
+    assert r.output.rstrip().endswith(
+        "https://github.com/Example/Demo.git\nhttps://example.com/mirror.git")
     assert "editor = vi" in r.output
 
 

@@ -208,12 +208,16 @@ user's git config, credential helpers, hooks and SSH agent.
 
 **The git wrapper.** `/opt/unrot/bin/git`, first on `PATH`, turns a
 `git clone` of this same repo over https into a copy of `/opt/unrot/repo`,
-so the README is tested at the pinned commit and offline. It accepts git's
-`-C` and `-c` options and the clone options that don't change what lands on
-disk (`--depth`, `-q`, `--single-branch`, `--filter`, `--recursive`, ...).
-Anything else (other repos, `-b`, SSH or `git://` URLs, unknown options)
-runs the real git. `sudo git clone` also gets the real git, because sudo's
-`PATH` leaves the wrapper out.
+so the README is tested at the pinned commit without cloning it again. It
+accepts git's `-C dir` and `-c k=v` options (as separate words, like git)
+and the clone options that don't change what lands on disk (`--depth`,
+`-q`, `--single-branch`, `--filter blob:none`, `-j N`, ...), and names the
+folder the way git does (`Demo.GIT` stays `Demo.GIT`). Anything else
+(other repos, `-b`, SSH or `git://` URLs, unknown or malformed options)
+runs the real git. With `--recursive`, the submodules are then fetched by
+the real git, over the network, at the commits the pinned repo records,
+as they would be for a new user. `sudo git clone` also gets the real git,
+because sudo's `PATH` leaves the wrapper out.
 
 **Where the shell starts.** Inside the repo, unless the README clones the
 repo in the same top-level section as its first runnable block (then in

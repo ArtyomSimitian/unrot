@@ -9,10 +9,12 @@ commit instead of whatever the default branch is that day.
 
 from __future__ import annotations
 
+import atexit
 import os
 import re
-import shlex
+import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -42,23 +44,33 @@ class Checkout:
 # git:// is shut down on GitHub, a schemeless URL is a local path to real
 # git, and SSH needs a key a new user doesn't have. A user name and :443 /
 # :22 ports show up in some origins; ?query and #fragment in URLs pasted
-# from a browser.
+# from a browser (accepted for CLI targets only: git itself doesn't take
+# them, so a README clone with one isn't this repo to the wrapper either).
 _GITHUB_URL = re.compile(
-    r"(?:https?://(?:[^@/\s]+@)?(?:www\.)?github\.com(?::443)?/"
+    r"(?:https?://(?:[^@/\s]*@)?(?:www\.)?github\.com(?::443)?/"
     r"|git://github\.com/"
     r"|ssh://git@github\.com(?::22)?/"
     r"|git@github\.com:"
     r"|github\.com/)"
-    r"(?P<owner>[a-z0-9][a-z0-9-]*)/(?P<repo>[a-z0-9._-]+?)(?:\.git)?/*(?:[?#][^\s]*)?",
+    r"(?P<owner>[a-z0-9][a-z0-9-]*)/(?P<repo>[a-z0-9._-]+?)(?:\.git)?/*(?P<extra>[?#][^\s]*)?",
+    re.IGNORECASE,
 )
 
 
-def github_slug(url: str) -> str | None:
+def github_slug(url: str, browser: bool = False) -> str | None:
     """"https://github.com/Psf/Requests.git" -> "psf/requests"; None if the
-    URL is not a GitHub repo URL. The git wrapper in runner.py recognizes
-    the https/http forms of the same thing in bash."""
-    m = _GITHUB_URL.fullmatch(url.strip().lower())
-    if not m or m.group("repo") in (".", ".."):
+    URL is not a GitHub repo URL. With browser=True, a ?query or #fragment
+    (a URL pasted from the browser) is allowed. The git wrapper in
+    runner.py recognizes the https/http forms of the same thing in bash."""
+    path = github_path(url, browser)
+    return path.lower() if path else None
+
+
+def github_path(url: str, browser: bool = False) -> str | None:
+    """Like github_slug, but "Owner/Repo" keeps the URL's case, which is
+    the case of the folder `git clone` creates."""
+    m = _GITHUB_URL.fullmatch(url.strip())
+    if not m or m.group("repo").lower() in (".", "..", ".git") or (m.group("extra") and not browser):
         return None
     return f"{m.group('owner')}/{m.group('repo')}"
 
@@ -90,19 +102,35 @@ def from_local(path: str | Path) -> Checkout:
 
 
 # git run on the host for unrot's own clone: none of the user's config,
-# credentials, hooks or SSH agent, and no prompts. The repo is untrusted.
+# credentials (helpers, askpass programs, ~/.netrc), attributes, hooks or
+# SSH agent, and no prompts. The repo is untrusted.
 _ISOLATED_GIT = [
     "git", "-c", "credential.helper=", "-c", "core.hooksPath=/dev/null",
-    "-c", "submodule.recurse=false",
+    "-c", "core.askPass=", "-c", f"core.attributesFile={os.devnull}",
+    "-c", f"core.excludesFile={os.devnull}", "-c", "submodule.recurse=false",
 ]
 CLONE_TIMEOUT = 600
+_DROPPED_ENV = {"SSH_AUTH_SOCK", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "GCM_INTERACTIVE",
+                "XDG_CONFIG_HOME", "NETRC", "CURL_HOME"}
+_empty_home: str | None = None
+
+
+def _home() -> str:
+    """An empty directory used as HOME for unrot's git: curl reads ~/.netrc
+    and git ~/.config/git/* from there, even with the global config off."""
+    global _empty_home
+    if _empty_home is None or not os.path.isdir(_empty_home):
+        _empty_home = tempfile.mkdtemp(prefix="unrot-home-")
+        atexit.register(shutil.rmtree, _empty_home, True)
+    return _empty_home
 
 
 def _git_env() -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items()
-           if not k.startswith("GIT_") and k not in ("SSH_AUTH_SOCK", "GCM_INTERACTIVE")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k not in _DROPPED_ENV}
     env.update(
+        HOME=_home(),
         GIT_TERMINAL_PROMPT="0",  # a missing or private repo fails instead of asking
+        GIT_ASKPASS="",
         GCM_INTERACTIVE="never",
         GIT_CONFIG_NOSYSTEM="1",
         GIT_CONFIG_GLOBAL=os.devnull,
@@ -136,72 +164,155 @@ def clone(url: str, dest: str | Path, ref: str | None = None) -> Checkout:
             timeout=CLONE_TIMEOUT,
         )
     slug = github_slug(url)
-    name = slug.split("/")[1] if slug else Path(url.rstrip("/")).name.removesuffix(".git")
+    # The folder name `git clone URL` would pick, in the URL's case.
+    name = Path(url.rstrip("/")).name.removesuffix(".git")
     return Checkout(path=dest.resolve(), name=name, slug=slug, sha=_git(dest, "rev-parse", "HEAD"))
 
 
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-_HEREDOC_START = re.compile(r"<<-?\s*(?:'([^']*)'|\"([^\"]*)\"|\\?([A-Za-z_]\w*))")
+_DELIMITER = re.compile(r"[ \t]*(?:'([^']*)'|\"([^\"]*)\"|\\?([^\s;&|<>()'\"]+))")
 
 
 def _commands(script: str) -> list[list[str]]:
-    """Split a script into simple commands, roughly the way bash would:
-    continuations joined, comments and heredoc bodies dropped, `;`, `&&`,
-    `||`, `|` and `&` ending a command, `sh -c '...'` looked into. Good
-    enough to find `git clone` calls."""
+    """Split a script into simple commands, roughly the way bash would.
+    Quotes (multi-line too) keep separators, `#` and `<<` inside them
+    literal; comments and heredoc bodies are dropped; `<<<` is a here-string
+    and `$((...))` arithmetic, neither a heredoc; `;`, `&`, `|`, parentheses
+    and newlines end a command; `sh -c '...'` is looked into. Good enough to
+    find `git clone` calls. Linear in the script."""
     out: list[list[str]] = []
-    heredoc: str | None = None
-    for line in script.replace("\\\n", " ").splitlines():
-        if heredoc is not None:
-            if line.strip() == heredoc:
-                heredoc = None
+    cmd: list[str] = []
+    word: list[str] = []
+    in_word = False
+    pending: list[tuple[str, bool]] = []  # heredoc delimiters waiting for the line's end
+    i, n = 0, len(script)
+
+    def end_word() -> None:
+        nonlocal in_word
+        if in_word:
+            cmd.append("".join(word))
+            word.clear()
+            in_word = False
+
+    def end_command() -> None:
+        nonlocal cmd
+        end_word()
+        if cmd:
+            out.append(cmd)
+        cmd = []
+
+    while i < n:
+        c = script[i]
+        if c == "\\":
+            if script.startswith("\\\n", i):  # line continuation
+                i += 2
+                continue
+            word.append(script[i + 1 : i + 2])
+            in_word = True
+            i += 2
             continue
-        if m := _HEREDOC_START.search(line):
-            heredoc = next(g for g in m.groups() if g is not None)
-        lex = shlex.shlex(line, posix=True, punctuation_chars=True)
-        lex.whitespace_split = True
-        try:
-            tokens = list(lex)
-        except ValueError:  # unbalanced quotes; fall back to whitespace
-            tokens = line.split("#")[0].split()
-        cmd: list[str] = []
-        for t in tokens:
-            if t and set(t) <= _SEPARATORS:
-                out.append(cmd)
-                cmd = []
-            else:
-                cmd.append(t)
-        out.append(cmd)
+        if c in "'\"" or script.startswith("$'", i):
+            quote = "'" if c == "$" else c
+            j = i + (2 if c == "$" else 1)
+            while j < n and script[j] != quote:
+                j += 2 if script[j] == "\\" and quote != "'" else 1
+            word.append(script[i + (2 if c == "$" else 1) : j])
+            in_word = True
+            i = j + 1
+            continue
+        if script.startswith("$((", i):  # arithmetic: << there is a shift
+            depth, j = 0, i + 1
+            while j < n:
+                if script[j] == "(":
+                    depth += 1
+                elif script[j] == ")":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                j += 1
+            word.append(script[i : j + 1])
+            in_word = True
+            i = j + 1
+            continue
+        if c == "#" and not in_word:
+            while i < n and script[i] != "\n":
+                i += 1
+            continue
+        if script.startswith("<<<", i):  # a here-string: a word follows, no body
+            end_word()
+            i += 3
+            continue
+        if script.startswith("<<", i):
+            end_word()
+            tabs = script.startswith("<<-", i)
+            m = _DELIMITER.match(script, i + (3 if tabs else 2))
+            if m:
+                pending.append((next(g for g in m.groups() if g is not None), tabs))
+                i = m.end()
+                continue
+        if c == "\n":
+            end_command()
+            i += 1
+            while pending:  # skip the heredoc bodies that start here
+                delim, tabs = pending.pop(0)
+                while i < n:
+                    eol = script.find("\n", i)
+                    line = script[i:] if eol == -1 else script[i:eol]
+                    i = n if eol == -1 else eol + 1
+                    if (line.lstrip("\t") if tabs else line) == delim:
+                        break
+            continue
+        if c in ";&|()":
+            end_command()
+            i += 1
+            continue
+        if c in " \t":
+            end_word()
+            i += 1
+            continue
+        word.append(c)
+        in_word = True
+        i += 1
+    end_command()
+
     result: list[list[str]] = []
-    for cmd in out:
+    for words in out:
         # `sh -c 'git clone ...'` / `bash -c ...`: the string is a script too.
-        if len(cmd) >= 3 and cmd[0] in ("sh", "bash") and cmd[1] == "-c":
-            result.extend(_commands(cmd[2]))
-        elif cmd:
-            result.append(cmd)
+        if len(words) >= 3 and words[0] in ("sh", "bash") and words[1] == "-c":
+            result.extend(_commands(words[2]))
+        else:
+            result.append(words)
     return result
 
 
-_SEPARATORS = frozenset(";&|()")
 _KEYWORDS = {"then", "do", "else", "elif", "{", "!", "if", "while", "until"}
-_PREFIX_COMMANDS = {"sudo", "command", "exec", "time", "env", "nohup", "nice"}
-# Options of the prefix commands that take a value: `sudo -u user`, `env -u VAR`.
-_PREFIX_VALUE_OPTS = {"-u", "-g", "-h", "-p", "-C", "-D", "-n"}
+# Commands that run the next word as a command, and their options that take
+# a value: `sudo -u user git`, `env -u VAR git`, `nice -n 5 git`.
+_PREFIX_COMMANDS: dict[str, set[str]] = {
+    "sudo": {"-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-U", "-T"},
+    "env": {"-u", "-C", "-S"},
+    "nice": {"-n"},
+    "time": {"-f", "-o"},
+    "exec": {"-a"},
+    "command": set(),
+    "nohup": set(),
+}
 
 
 def _clone_args(words: list[str]) -> list[str] | None:
     """The arguments after `clone` if `words` is a git clone, else None.
     Skips shell keywords, `VAR=x`, `sudo -E` / `env -i` and their options,
-    and git's own `-C dir` / `-Cdir` / `-c k=v` options."""
-    i, after_prefix = 0, False
+    and git's own `-C dir` / `-c k=v` options (separate words, as git
+    requires)."""
+    i, prefix = 0, None
     while i < len(words):
         w = words[i]
         if w in _KEYWORDS or _ASSIGNMENT.match(w):
             i += 1
         elif w in _PREFIX_COMMANDS:
-            i, after_prefix = i + 1, True
-        elif after_prefix and w.startswith("-"):
-            i += 2 if w in _PREFIX_VALUE_OPTS else 1
+            i, prefix = i + 1, w
+        elif prefix is not None and w.startswith("-"):
+            i += 2 if w in _PREFIX_COMMANDS[prefix] else 1
         else:
             break
     if i >= len(words) or words[i].rsplit("/", 1)[-1] != "git":
@@ -211,7 +322,7 @@ def _clone_args(words: list[str]) -> list[str] | None:
         w = words[i]
         if w in ("-C", "-c") and i + 1 < len(words):
             i += 2
-        elif w.startswith(("-C", "-c")) and len(w) > 2:
+        elif w in ("--no-pager", "--paginate", "-P", "-p", "--no-replace-objects", "--bare"):
             i += 1
         else:
             break
@@ -236,8 +347,11 @@ def clones_itself(block_text: str, slug: str | None) -> bool:
 
 
 def _git(path: Path, *args: str) -> str | None:
-    r = subprocess.run(
-        [*_ISOLATED_GIT, "-C", str(path), *args], capture_output=True, text=True,
-        check=False, stdin=subprocess.DEVNULL, env=_git_env(), timeout=60,
-    )
+    try:
+        r = subprocess.run(
+            [*_ISOLATED_GIT, "-C", str(path), *args], capture_output=True, text=True,
+            check=False, stdin=subprocess.DEVNULL, env=_git_env(), timeout=60,
+        )
+    except subprocess.TimeoutExpired:
+        raise CheckoutError(f"git {args[0]} in {path} took longer than 60s") from None
     return r.stdout.strip() if r.returncode == 0 else None

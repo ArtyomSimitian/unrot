@@ -13,16 +13,16 @@ import tempfile
 import time
 from pathlib import Path
 
-from unrot.checkout import Checkout, CheckoutError, clone, clones_itself, from_local, github_slug
+from unrot.checkout import Checkout, CheckoutError, clone, clones_itself, from_local, github_path
 from unrot.image import ImageError, ensure_image
 from unrot.parser import parse
 from unrot.runner import DEFAULT_LIFETIME, BlockResult, SessionError, ShellSession
-from unrot.select import Step, prepare
+from unrot.select import Step, language, prepare
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
 _README_NAMES = ("readme.md", "readme.markdown")  # in order of preference
 MAX_README_BYTES = 5 * 1024 * 1024
-# owner/repo as typed; github_slug then normalizes it and rejects "." and
+# owner/repo as typed; github_path then normalizes it and rejects "." and
 # ".." repo names (those are missing local paths, e.g. "foo/..").
 _OWNER_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[\w.-]+")
 TAIL_LINES = 20
@@ -43,15 +43,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"unrot: {_clean(str(e), one_line=False)}", file=sys.stderr)
     except FileNotFoundError as e:
         hint = f" (is {e.filename} installed?)" if e.filename in ("docker", "git") else ""
-        print(f"unrot: {e.filename or e}: not found{hint}", file=sys.stderr)
-    except subprocess.CalledProcessError as e:
-        detail = (e.stderr or "").strip() if isinstance(e.stderr, str) else ""
-        print(f"unrot: command failed: {' '.join(map(str, e.cmd))}"
-              + (f"\n{detail}" if detail else ""), file=sys.stderr)
+        print(f"unrot: {_clean(str(e.filename or e))}: not found{hint}", file=sys.stderr)
     except KeyboardInterrupt:
         print("unrot: interrupted", file=sys.stderr)
     except Exception as e:  # a bug in unrot, not in the README
-        print(f"unrot: internal error: {type(e).__name__}: {e}", file=sys.stderr)
+        print(f"unrot: internal error: {type(e).__name__}: {_clean(str(e), one_line=False)}",
+              file=sys.stderr)
     finally:
         if previous is not None:
             signal.signal(signal.SIGTERM, previous)
@@ -103,14 +100,16 @@ def _start_in_repo(steps: list[Step], slug: str | None) -> bool:
     blocks out of the repo.
 
     The top-level section is a block's first heading, skipping the title.
-    The title is a "#" heading that every block sits under; a README with
+    The title is a "#" heading that every runnable block sits under; a README with
     several "#" headings uses them as its sections, and one whose title is
     an HTML <h1> (or that has none) starts its sections at "##"."""
     runnable = [s for s in steps if s.script is not None]
     first_clone = next((s for s in runnable if clones_itself(s.script or "", slug)), None)
     if first_clone is None:
         return True
-    tops = {(b.heading_levels[:1], b.headings[:1]) for b in (s.block for s in steps)}
+    # Only blocks that run count: a skipped block under "# License" says
+    # nothing about where the quickstart's sections are.
+    tops = {(b.heading_levels[:1], b.headings[:1]) for b in (s.block for s in runnable)}
     has_title = len(tops) == 1 and next(iter(tops))[0] == (1,)
 
     def section(step: Step) -> tuple[str, ...]:
@@ -187,14 +186,16 @@ def _resolve(target: str, ref: str | None, tmp: Path) -> Checkout:
         if ref is not None:
             raise UnrotError("--ref only works with remote targets")
         return from_local(local)
-    slug = github_slug(target)
-    if slug is None and _OWNER_REPO.fullmatch(target):
-        slug = github_slug(f"github.com/{target}")
-    if slug is None:
+    # The URL keeps the target's case: it's the case of the folder name.
+    path = github_path(target, browser=True)
+    if path is None and _OWNER_REPO.fullmatch(target):
+        path = github_path(f"github.com/{target}")
+    if path is None:
         raise UnrotError(f"{target!r} is not a folder, owner/repo, or GitHub URL")
+    slug = path.lower()
     print(f"unrot: cloning {slug} ...", file=sys.stderr)
     try:
-        return clone(f"https://github.com/{slug}.git", tmp / slug.split("/")[1], ref)
+        return clone(f"https://github.com/{path}.git", tmp / path.split("/")[1], ref)
     except ValueError as e:  # a bad --ref
         raise UnrotError(str(e)) from None
     except subprocess.TimeoutExpired as e:
@@ -260,8 +261,10 @@ def _status(step: Step, result: BlockResult | None, out_of_time: bool,
         return "fail", f"shell exited with {result.exit_code}{where}"
     if result.failed_line is None:
         # Non-zero exit without a failing command bash could point at,
-        # e.g. a last line `a && b` where `a` failed: the block's end.
-        return "fail", f"exit {result.exit_code} at the end of the block (line {step.block.end_line})"
+        # e.g. a last line `a && b` where `a` failed: the block's last
+        # command (in a console block, not the output shown after it).
+        last = step.line_map[-1] if step.line_map else step.block.end_line
+        return "fail", f"exit {result.exit_code} at the end of the block (line {last})"
     return "fail", f"exit {result.exit_code} at line {step.readme_line(result.failed_line)}"
 
 
@@ -279,7 +282,8 @@ def _print_table(rel: Path, steps: list[Step], results: dict[int, BlockResult],
         result = results.get(step.block.index)
         status, detail = _status(step, result, step.block.index == out_of_time, total_timeout)
         counts[status] = counts.get(status, 0) + 1
-        rows.append((_clean(f"{rel}:{step.block.start_line}"), _clean(step.block.lang or "-"),
+        lang = language(step.block.info) if step.block.info else ""
+        rows.append((_clean(f"{rel}:{step.block.start_line}"), _clean(lang or "-"),
                      status, _clean(detail)))
         if status == "fail":
             failed = True
@@ -332,7 +336,10 @@ def _clean(text: str, one_line: bool = True) -> str:
     text = text.replace("\r\n", "\n")
     if one_line:
         return _CONTROLS.sub("", _ESCAPES.sub("", text.replace("\n", " ")))
-    return "\n".join(_CONTROLS.sub("", _ESCAPES.sub("", line)) for line in text.split("\n"))
+    # A line of git's or docker's stderr that starts with "::" (leading
+    # spaces aside) would run as a GitHub Actions workflow command; quote it.
+    lines = (_CONTROLS.sub("", _ESCAPES.sub("", line)) for line in text.split("\n"))
+    return "\n".join(f"> {line}" if line.lstrip().startswith("::") else line for line in lines)
 
 
 if __name__ == "__main__":
