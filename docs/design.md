@@ -121,6 +121,14 @@ Rules run in order; the first match wins, and the match is the reason:
    dev`, `docker compose up` (no `-d`) -> `background`.
 9. Otherwise -> `run`.
 
+Decided (Dec 21): **install commands written in prose are run too.** Black's
+README says "can be installed by running `pip install black`" in a sentence,
+and its first code block assumes that already happened. A human would run
+it, so the planner adds inline code that looks like an install command
+(`pip install x`, `npm install x`, ...) as a step before the next block.
+Such a README also gets a **"not copy-pasteable"** note in the report, and a
+mark in the study's score, because the install step isn't in a code block.
+
 The rule list is the part that needs real engineering and real measurement.
 Plan: hand-label about 300 blocks from about 50 repos (not in the study set's
 tuning data), and report the classifier's precision and recall on them. That
@@ -232,6 +240,11 @@ Decided details, because they change the study's numbers:
   states this choice.
 - **User.** A normal user with passwordless `sudo`, the way a new developer's
   laptop works, not root.
+- **No extra tools such as `uv`, `pipx` or `poetry`.** Decided (Dec 21):
+  adding tools the README tells users to install would hide genuine errors.
+  READMEs that use one without installing it in a code block (ruff,
+  FastAPI) are reported as "assumes a tool the README doesn't install", a
+  category of its own rather than plain "broken".
 - **Network** is on (installs need it). No credentials of any kind are in the
   image or the environment.
 
