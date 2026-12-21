@@ -1,15 +1,20 @@
 """report.py without Docker: the JSON shape, from fake results."""
 
+import io
 import json
+import os
+from contextlib import redirect_stdout
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from unrot import report
+from unrot.check import Mismatch
 from unrot.cli import EXIT_ERROR, main
 from unrot.parser import parse
 from unrot.runner import BlockResult
-from unrot.select import prepare
+from unrot.select import prepare, prepare_all
 
 MD = (
     "```sh\necho hi\n```\n\n"                 # 2: pass
@@ -39,7 +44,8 @@ def test_json_shape() -> None:
     assert [b["status"] for b in obj["blocks"]] == ["pass", "fail", "skipped", "not reached"]
     ok, bad, skipped, later = obj["blocks"]
     assert ok == {"index": 0, "start_line": 2, "end_line": 2, "lang": "sh", "info": "sh",
-                  "status": "pass", "detail": "0.5s", "skip_reason": None, "line": None,
+                  "status": "pass", "detail": "0.5s", "skip_reason": None,
+                  "reason": None, "missing_tool": None, "server_error": None, "line": None,
                   "exit_code": 0, "timed_out": False, "shell_exited": False, "duration": 0.5,
                   "port": None, "output_diff": None, "output_tail": "hi"}
     assert bad["line"] == 6 and bad["exit_code"] == 1
@@ -52,8 +58,6 @@ def test_json_shape() -> None:
 def test_json_text_has_no_line_starting_with_a_workflow_command() -> None:
     # In GitHub Actions stdout is scanned for "::" lines; JSON escapes
     # newlines inside strings, so README text can't start one.
-    import io
-    from contextlib import redirect_stdout
     buf = io.StringIO()
     with redirect_stdout(buf):
         report.print_json(report.to_json(_report()))
@@ -96,3 +100,187 @@ def test_no_runnable_blocks_json(tmp_path: Path, capsys: pytest.CaptureFixture[s
     assert obj["verdict"] == "none" and obj["target"]["kind"] == "local"
     assert obj["target"]["path"] == str(repo) and len(obj["target"]["sha"]) == 40
     assert [b["status"] for b in obj["blocks"]] == ["skipped"]
+
+
+# -- reasons for a failure, from the README and the output ----------------------
+
+
+def _failed(md: str, output: str, line: int | None, code: int = 127, block: int = 0,
+            markdown: bool = True) -> report.BlockReport:
+    steps = [prepare(b) for b in parse(md)]
+    results = {i: BlockResult(0, "", None, 0.1) for i in range(block)}
+    results[block] = BlockResult(code, output, line, 0.1)
+    return report.build("README.md", steps, results, markdown=md if markdown else "").blocks[block]
+
+
+def _not_found(tool: str, line: int) -> str:
+    return f"/tmp/unrot/block_1_ab.sh: line {line}: {tool}: command not found\n"
+
+
+@pytest.mark.parametrize(("command", "output", "code"), [
+    ("cd missing && git clone git@github.com:org/repo.git", "cd: missing: No such file or directory\n", 1),
+    ("git clone --bad-flag git@github.com:org/repo.git", "error: unknown option `bad-flag'\n", 129),
+])
+def test_a_failure_before_ssh_stays_a_failure(command: str, output: str, code: int) -> None:
+    b = _failed(f"```sh\n{command}\n```\n", output, 1, code)
+    assert (b.status, b.detail) == ("fail", f"exit {code} at line 2")
+
+
+@pytest.mark.parametrize("script", [
+    "git clone git@github.com:org/repo.git",
+    "git clone \\\n  git@github.com:org/repo.git",
+    "git submodule update --init",
+])
+def test_no_ssh_key_is_couldnt_verify(script: str) -> None:
+    out = "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n"
+    b = _failed(f"```sh\n{script}\n```\n", out, 1, 128)
+    assert (b.status, b.detail) == ("couldn't-verify", "SSH key (exit 128 at line 2)")
+
+
+def test_a_handled_missing_tool_is_not_the_reason() -> None:
+    md = "```sh\nif ! uv --version; then echo no; fi\npytest\n```\n"
+    assert _failed(md, _not_found("uv", 1) + "1 failed\n", 2, 1).detail == "exit 1 at line 3"
+
+
+INSTALL = "Install uv with `pip install uv`."
+
+
+@pytest.mark.parametrize("between", [
+    "\n\n## Quickstart\n\n",
+    "\n\n- a list\n\n",
+    "\n\n| a |\n|---|\n| b |\n\n",
+    "\r\n\r\n## Quickstart\r\n\r\n",
+])
+def test_an_install_anywhere_above_the_block_counts(between: str) -> None:
+    md = f"# Demo\n\n{INSTALL}{between}```bash\nuv sync\n```\n"
+    assert "assumes a tool" not in _failed(md, _not_found("uv", 1), 1).detail
+
+
+def test_an_install_after_the_failing_command_does_not_count() -> None:
+    assumes = "assumes a tool the README doesn't install: uv"
+    for md in (f"```sh\nuv sync\n```\n\n{INSTALL}\n", "```sh\nuv sync\npip install uv\n```\n",
+               "```sh\nuv sync || pip install uv\n```\n"):
+        assert _failed(md, _not_found("uv", 1), 1).detail == f"{assumes} (exit 127 at line 2)"
+
+
+def test_an_install_on_the_failing_line_counts_if_it_comes_first() -> None:
+    b = _failed("```sh\npip install uv && uv sync\n```\n", _not_found("uv", 1), 1)
+    assert b.detail == "exit 127 at line 2"
+
+
+def test_without_the_markdown_the_blocks_are_used() -> None:
+    uv = _not_found("uv", 1)
+    md = f"{INSTALL}\n\n```sh\ntrue\n```\n\n```sh\nuv sync\n```\n"
+    assert _failed(md, uv, 1, block=1, markdown=False).detail == "exit 127 at line 8"
+    b = _failed(f"```sh\nuv sync\n```\n\n{INSTALL}\n\n```sh\nls\n```\n", uv, 1, markdown=False)
+    assert b.detail.startswith("assumes a tool")
+
+
+def test_many_blocks_take_linear_time() -> None:
+    import time
+
+    md = "text " * 20 + "\n\n" + "```sh\ntrue\n```\n\nsome prose\n\n" * 5000 + "```sh\nuv sync\n```\n"
+    steps = [prepare(b) for b in parse(md)]
+    results = {i: BlockResult(0, "", None, 0.1) for i in range(5000)}
+    results[5000] = BlockResult(127, _not_found("uv", 1), 1, 0.1)
+    start = time.monotonic()
+    r = report.build("README.md", steps, results, markdown=md)
+    assert r.blocks[-1].detail.startswith("assumes a tool")
+    assert time.monotonic() - start < 3.0
+
+
+# -- week 2 audit: structured reasons, and text that is safe to print -------------
+
+
+def _one(md: str, result: BlockResult | None, **kwargs: Any) -> dict[str, Any]:
+    steps = prepare_all(parse(md), md)
+    r = report.build("README.md", steps, {} if result is None else {0: result}, **kwargs)
+    block: dict[str, Any] = report.to_json(r)["blocks"][0]
+    return block
+
+
+def test_every_failure_has_a_reason() -> None:
+    sh = "```sh\nuv sync\n```\n"
+    assert _one(sh, BlockResult(0, "", None, 0.1))["reason"] is None
+    assert _one(sh, BlockResult(1, "", 1, 0.1))["reason"] == "exit code"
+    assert _one(sh, BlockResult(1, "", None, 0.1))["reason"] == "exit code"
+    assert _one(sh, BlockResult(None, "", None, 9, timed_out=True))["reason"] == "timed out"
+    assert _one(sh, BlockResult(3, "", None, 0.1, shell_exited=True))["reason"] == "shell exited"
+    differs = _one(sh, BlockResult(0, "a\n", None, 0.1), mismatches={0: Mismatch(3, "b", ("a",))})
+    assert differs["reason"] == "output differs"
+    assert _one("```python\nx\n```\n", None)["reason"] is None  # skipped
+
+
+def test_missing_tool_is_its_own_field() -> None:
+    b = _one("```sh\nuv sync\n```\n",
+             BlockResult(127, "/tmp/b.sh: line 1: uv: command not found\n", 1, 0.1))
+    assert (b["reason"], b["missing_tool"]) == ("assumes a tool", "uv")
+
+
+def test_ssh_key_reason() -> None:
+    out = "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n"
+    b = _one("```sh\ngit clone git@github.com:o/r.git\n```\n", BlockResult(128, out, 1, 0.1))
+    assert (b["status"], b["reason"]) == ("couldn't-verify", "SSH key")
+
+
+def test_server_error_is_its_own_field() -> None:
+    b = _one("```sh\npython3 -m http.server\n```\n",
+             BlockResult(1, "", None, 0.1, server_error="exited with 1 before listening"))
+    assert (b["reason"], b["server_error"]) == ("server error", "exited with 1 before listening")
+
+
+def test_running_out_of_the_readme_budget_is_not_a_block_timeout() -> None:
+    b = _one("```sh\ntrue\n```\n", None, out_of_time=0, total_timeout=60)
+    assert (b["status"], b["reason"], b["timed_out"]) == ("fail", "README timeout", False)
+
+
+def test_json_target_is_cleaned_and_valid_unicode(capsys: pytest.CaptureFixture[str]) -> None:
+    r = _report()
+    # A folder name with a byte that isn't UTF-8, and one with an escape.
+    r.target = report.Target("local", None, os.fsdecode(b"/src/caf\xe9\x1b[31m"), "v1\x1b[0m", None)
+    report.print_json(report.to_json(r))
+    target = json.loads(capsys.readouterr().out)["target"]
+    assert (target["path"], target["ref"]) == ("/src/caf\ufffd", "v1")
+
+
+def test_json_refuses_nan() -> None:
+    with pytest.raises(ValueError):
+        report.print_json({"duration": float("nan")})
+
+
+def test_non_utf8_names_do_not_crash_the_table() -> None:
+    name = os.fsdecode(b"READ\xffME.md")
+    for md in (MD, "no blocks"):
+        steps = [prepare(b) for b in parse(md)]
+        r = report.build(name, steps, {0: BlockResult(1, "boom\n", 1, 0.1)})
+        out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")  # strict, like a real stdout
+        with redirect_stdout(out):
+            report.print_table(r)
+        out.flush()
+        assert "READ\ufffdME.md" in out.buffer.getvalue().decode()
+
+
+def test_no_table_line_is_a_workflow_command(capsys: pytest.CaptureFixture[str]) -> None:
+    evil = "::error::pwned"
+    md = f"```sh\necho hi\n```\n\n```\n{evil}\n```\n\n```{evil}\nx\n```\n"
+    steps = prepare_all(parse(md), md)
+    r = report.build(f"{evil}.md", steps, {0: BlockResult(0, f"{evil}\n  {evil}\n", None, 0.1)},
+                     mismatches={0: Mismatch(6, evil, (evil,))})
+    report.print_table(r)
+    report.print_table(report.build(f" {evil}.md", steps, {}))
+    report.print_table(report.build(f"{evil}.md", [], {}))
+    lines = capsys.readouterr().out.splitlines()
+    assert any(evil in line for line in lines)
+    assert [line for line in lines if line.lstrip().startswith("::")] == []
+    assert any(line.startswith(f"> {evil}.md:2  ") for line in lines)
+
+
+@pytest.mark.parametrize(("output", "lines"), [
+    ("Done!\r\r\nNext\n", ["Done!", "Next"]),  # a tty adds its own CR to a CRLF
+    ("a\r\r\r\n", ["a"]),
+    ("10%\r100%\r\nok\r", ["100%", "ok"]),
+    ("done\r\x1b[0m\nnext\n", ["done", "next"]),  # a color reset after the CR
+    ("\x1b(B\x1b[mplain\x1b)0 text\n", ["plain text"]),  # charsets, as `tput sgr0` prints
+])
+def test_screen_lines_as_a_terminal_shows_them(output: str, lines: list[str]) -> None:
+    assert report.screen_lines(output) == lines

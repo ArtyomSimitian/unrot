@@ -94,6 +94,27 @@ def test_chmod_000_parent_is_a_user_error(tmp_path, capsys) -> None:
     assert "can't read" in err and "internal error" not in err
 
 
+def test_non_utf8_names_reach_the_terminal_safely(tmp_path) -> None:
+    # Real streams (strict stdout), and both renderings.
+    import json
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    repo = Path(os.fsdecode(os.fsencode(tmp_path) + b"/caf\xe9"))
+    try:
+        repo.mkdir()
+    except OSError:
+        pytest.skip("this file system only takes UTF-8 names")
+    (repo / os.fsdecode(b"d\xe9mo.md")).write_text("```python\nx\n```\n")
+    for flags in ([], ["--json"]):
+        r = subprocess.run([sys.executable, "-m", "unrot.cli", "run", repo, "--file",
+                            os.fsdecode(b"d\xe9mo.md"), *flags], capture_output=True, check=False)
+        assert r.returncode == EXIT_PASS, r.stderr
+        assert "d\ufffdmo.md" in (json.loads(r.stdout)["readme"] if flags else r.stdout.decode())
+        assert "caf\ufffd" in r.stderr.decode()
+
+
 def test_where_is_cleaned_before_printing(tmp_path, capsys) -> None:
     # A folder name with a newline and an escape: printed raw, it could
     # start a GitHub Actions "::error::" line or recolor the terminal.
@@ -593,8 +614,27 @@ def test_installed_but_missing_tool_is_a_plain_failure(tmp_path, base_image, cap
     # The README does install uv (here a stand-in that installs nothing);
     # the failure is then the README's install step, not an assumption.
     repo = _make_repo(tmp_path)
-    _write(repo, "Install uv with `pip install uv`.\n\n```bash\nuv sync\n```\n")
+    _write(repo, "Install uv with `pip install uv`.\n\n## Run\n\n```bash\nuv sync\n```\n")
     assert main(["run", str(repo), "--image", base_image]) == EXIT_FAIL
     out = capsys.readouterr().out
-    assert "README.md:4  bash  fail    exit 127 at line 4" in out
+    assert "README.md:6  bash  fail    exit 127 at line 6" in out
     assert "assumes a tool" not in out
+
+
+@pytest.mark.docker
+def test_ssh_clone_that_fails_before_ssh_is_a_failure(tmp_path, base_image, capsys) -> None:
+    repo = _make_repo(tmp_path)
+    _write(repo, "```bash\ncd missing && git clone git@github.com:example/x.git\n```\n")
+    assert main(["run", str(repo), "--image", base_image]) == EXIT_FAIL
+    assert "couldn't-verify" not in capsys.readouterr().out
+
+
+@pytest.mark.docker
+def test_missing_tool_under_sudo_and_in_a_script(tmp_path, base_image, capsys) -> None:
+    for script, tool in (("sudo nope-a x", "nope-a"), ("sh -c nope-b", "nope-b"),
+                         ("printf '#!/usr/bin/env nope-c\\n' > t; chmod +x t; ./t", "nope-c")):
+        (tmp_path / tool).mkdir()
+        repo = _make_repo(tmp_path / tool)
+        _write(repo, f"```bash\n{script}\n```\n")
+        assert main(["run", str(repo), "--image", base_image]) == EXIT_FAIL
+        assert f"assumes a tool the README doesn't install: {tool} (exit" in capsys.readouterr().out

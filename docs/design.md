@@ -323,12 +323,23 @@ what counts as shown output):
   none when nothing ran), `exit_code`, `duration`, `notes`, and `blocks`: one entry per code
   block with `index`, `start_line`, `end_line`, `lang`, `info`, `status`
   (pass, fail, couldn't-verify, skipped, not reached), `detail` (the table's column),
-  `skip_reason`, `line` (README line a failure points at), `exit_code`,
+  `skip_reason`, `reason`, `missing_tool`, `server_error`, `line` (README
+  line a failure points at), `exit_code`,
   `timed_out`, `shell_exited`, `duration`, `port` (a background dev server's port, else null), `output_diff` (for `output differs`: the missing shown line and nearby real lines) and `output_tail` (last 50
   lines, at most 8000 characters, control characters stripped). When unrot
   itself fails (exit 2), stdout is `{"schema", "unrot", "error",
   "exit_code"}`. Both the table and the JSON render from one `RunReport`
   (`report.py`).
+  `reason` says why a block failed or couldn't be verified, as one of a
+  fixed set of words, so nobody has to parse `detail`: `exit code`,
+  `timed out`, `shell exited`, `output differs`, `server error` (what
+  happened is in `server_error`), `README timeout`, `assumes a tool` (its
+  name is in `missing_tool`) or `SSH key`; null for any other status.
+  `README timeout` is a block that never started because
+  `--total-timeout` was used up, so its `timed_out` is false: that means a
+  block ran and hung. A new reason may be added without bumping `schema`.
+  File names that aren't UTF-8 have the bad bytes replaced, so the JSON is
+  always valid.
 - GitHub Action: runs `unrot run` and emits
   `::error file=README.md,line=42::` annotations, so failures show up on the
   exact README line in the PR diff. Decided: annotations only for the
@@ -372,23 +383,29 @@ Decided: three verdicts, always with a reason.
 | `couldn't-verify` | secret, external service, GPU, interactive prompt, placeholder, SSH key, ambiguous |
 
 `SSH key`: a `git clone git@github.com:...` is never intercepted, so real git
-runs and fails, as it would for a new user. When the failing command (bash's
-failing line, or the block's last line if bash names none) is a git
-`clone`/`fetch`/`pull`/`push`/`submodule`/`ls-remote` with an SSH remote on
-the line (`user@host:path`, `ssh://`), the block is `couldn't-verify: SSH
-key`. The run still stops there, and later blocks are `not reached`. A
-`git pull` from a remote that an earlier SSH clone set up isn't detected:
-nothing on its line says SSH. Timeouts and `exit` are never reclassified.
+runs and fails, as it would for a new user. The block is `couldn't-verify:
+SSH key` when the failing command (bash's failing line with its continuation
+lines, or the block's last command if bash names none) has a git
+`clone`/`fetch`/`pull`/`push`/`submodule`/`ls-remote` in it **and** ssh's own
+error is in the output (`Permission denied (publickey)`, `Host key
+verification failed`, `ssh: ...`; or git's `Could not read from remote
+repository` when the line names an SSH URL). So `cd missing && git clone
+git@...` and a bad git option stay `fail`. The run still stops there, and
+later blocks are `not reached`. Timeouts and `exit` are never reclassified.
 
 `assumes a tool the README doesn't install` (for example `uv` with no install
 step) is a `fail` with its own reason, so the study can count it separately.
-It applies when bash printed `<tool>: command not found` for the failing
-line (or, failing that, for any line) and nothing before the failing command
-installs the tool: no earlier code or prose matches `<installer> install
-<tool>` (pip, pipx, uv tool/pip, conda, brew, apt, npm, yarn, pnpm, cargo,
-go, gem, ...), a `curl .../<tool>... | sh`, or one of a small list of
-per-tool hints in `verdict.py` (astral.sh/uv, install.python-poetry.org,
-rustup, nvm, corepack, ...). Otherwise it's the usual `fail` reason. A typo
+It applies when a shell said `<tool>: command not found` about the failing
+line, not another one (a `sh -c`, script or `env` message, which names no
+line of the block, counts if the block ended in 127; sudo's if it is the last
+output), and nothing in the README above the failing command, in code or
+prose, installs the tool: no `<installer> install <tool>` (pip, pipx, uv
+tool/pip, conda, brew, apt, npm, yarn, pnpm, cargo, go, gem, ...), no `curl
+.../<tool>... | sh`, and none of a small list of per-tool hints in
+`verdict.py` (astral.sh/uv, install.python-poetry.org, rustup.rs, nvm,
+corepack, ...). Any mention counts, also in a skipped block or one for
+another OS (`brew install uv`): the README does say how, and the plain `fail`
+reason is the safer mistake. Otherwise it's the usual `fail` reason. A typo
 (`pyhton`) gets this reason too; it can't be told apart from a tool.
 
 Separately from the verdict, a README whose install step only appears in

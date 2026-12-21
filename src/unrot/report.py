@@ -18,8 +18,8 @@ from typing import Any
 from unrot.check import Mismatch
 from unrot.runner import BlockResult
 from unrot.select import Step, language
-from unrot.verdict import (ASSUMES_TOOL, COULDNT_VERIFY, SSH_KEY, installs, is_ssh_git, missing_tool,
-                           readme_verdict)
+from unrot.verdict import (ASSUMES_TOOL, COULDNT_VERIFY, SSH_KEY, before_tool, command_at, installs,
+                           missing_tool, readme_verdict, ssh_key_missing)
 
 SCHEMA = 1  # bump only for a change that breaks existing JSON consumers
 TAIL_LINES = 20  # failure tail in the table
@@ -54,6 +54,15 @@ class BlockReport:
     diff: tuple[str, ...] | None = None
     """For `output differs`: the shown line that wasn't found and the real
     lines near where it was expected (check.Mismatch.diff)."""
+    reason: str | None = None
+    """Why the block failed or couldn't be verified, as one of a fixed set of
+    words (docs/design.md, 3.5), so nobody has to parse `detail`: `exit code`,
+    `timed out`, `shell exited`, `output differs`, `server error`,
+    `README timeout`, `assumes a tool`, `SSH key`. None otherwise."""
+    missing_tool: str | None = None
+    """For `assumes a tool`: the command that wasn't found."""
+    server_error: str | None = None
+    """For a dev server that didn't come up: what happened to it."""
 
 
 @dataclass(frozen=True)
@@ -97,25 +106,25 @@ class RunReport:
 def block_report(step: Step, result: BlockResult | None, out_of_time: bool = False,
                  total_timeout: float = 0, mismatch: Mismatch | None = None,
                  before: str = "", stopped: str = "fail") -> BlockReport:
-    """One block's row. `before` is the README text before it (earlier
-    blocks and prose), to tell whether a missing tool was ever installed;
-    `stopped` is the status of the block the run stopped at."""
+    """One block's row. `before` is the README text before it, to tell
+    whether a missing tool was ever installed (only a failed block needs
+    it); `stopped` is the status of the block the run stopped at."""
     r = _block_report(step, result, out_of_time, total_timeout, mismatch, stopped)
     if result is None or r.status != "fail" or result.timed_out or result.shell_exited or r.diff is not None:
         return r
     if result.server_error is not None:
         return r
     lines = (step.script or "").split("\n")
-    n = result.failed_line
     # The failing command, or the block's last one if bash didn't say.
-    command = lines[n - 1] if n is not None and 0 < n <= len(lines) else \
-        next((line for line in reversed(lines) if line.strip()), "")
-    if is_ssh_git(command):
-        return replace(r, status=COULDNT_VERIFY, detail=f"{SSH_KEY} ({r.detail})")
-    tool = missing_tool(result.output, n)
-    earlier = "\n".join([before, *lines[: (n or len(lines)) - 1]])
-    if tool is not None and not installs(tool, earlier):
-        return replace(r, detail=f"{ASSUMES_TOOL}: {tool} ({r.detail})")
+    first, command = command_at(lines, result.failed_line)
+    if ssh_key_missing(command, result.output):
+        return replace(r, status=COULDNT_VERIFY, detail=f"{SSH_KEY} ({r.detail})", reason=SSH_KEY)
+    tool = missing_tool(result.output, result.failed_line, result.exit_code)
+    if tool is not None:
+        earlier = "\n".join([before, *lines[:first], before_tool(command, tool)])
+        if not installs(tool, earlier):
+            return replace(r, detail=f"{ASSUMES_TOOL}: {tool} ({r.detail})", reason="assumes a tool",
+                           missing_tool=tool)
     return r
 
 
@@ -130,8 +139,10 @@ def _block_report(step: Step, result: BlockResult | None, out_of_time: bool, tot
                            skip_reason=step.skip_reason or "")
     if out_of_time:
         # Running out of the README's total time is a failure, not a pass.
+        # Not `timed_out`: that says a block ran and hung, and this one never
+        # started. `reason` tells the two apart.
         detail = f"README timeout: --total-timeout {total_timeout:g}s used up before this block"
-        return BlockReport(**base, status="fail", detail=detail)
+        return BlockReport(**base, status="fail", detail=detail, reason="README timeout")
     if result is None:
         return BlockReport(**base, status="not reached",
                            detail="an earlier block failed" if stopped == "fail"
@@ -141,54 +152,65 @@ def _block_report(step: Step, result: BlockResult | None, out_of_time: bool, tot
                                output=result.output)
     if result.server_error is not None:
         at = step.readme_line((step.server_line or 0) + 1)
-        return BlockReport(**base, **ran, status="fail", line=at,
+        return BlockReport(**base, **ran, status="fail", line=at, reason="server error",
+                           server_error=result.server_error,
                            detail=f"server {result.server_error} (line {at})")
     if result.ok and mismatch is not None:
         # Exit 0 but not the output the README shows (design doc 3.4).
         return BlockReport(**base, **ran, status="fail", line=mismatch.readme_line,
                            detail=f"output differs at line {mismatch.readme_line}",
-                           diff=tuple(mismatch.diff()))
+                           diff=tuple(mismatch.diff()), reason="output differs")
     if result.ok:
         if result.port is not None:
             return BlockReport(**base, **ran, status="pass", port=result.port,
                                detail=f"server listening on port {result.port} ({result.duration:.1f}s)")
         return BlockReport(**base, **ran, status="pass", detail=f"{result.duration:.1f}s")
     if result.timed_out:
-        return BlockReport(**base, **ran, status="fail", detail=f"timed out after {result.duration:.0f}s")
+        return BlockReport(**base, **ran, status="fail", reason="timed out",
+                           detail=f"timed out after {result.duration:.0f}s")
     if result.shell_exited:
         line = step.readme_line(result.failed_line) if result.failed_line is not None else None
         where = f" at line {line}" if line is not None else ""
-        return BlockReport(**base, **ran, status="fail", line=line,
+        return BlockReport(**base, **ran, status="fail", line=line, reason="shell exited",
                            detail=f"shell exited with {result.exit_code}{where}")
     if result.failed_line is None:
         # Non-zero exit without a failing command bash could point at,
         # e.g. a last line `a && b` where `a` failed: the block's last
         # command (in a console block, not the output shown after it).
         last = step.line_map[-1] if step.line_map else b.end_line
-        return BlockReport(**base, **ran, status="fail", line=last,
+        return BlockReport(**base, **ran, status="fail", line=last, reason="exit code",
                            detail=f"exit {result.exit_code} at the end of the block (line {last})")
     line = step.readme_line(result.failed_line)
-    return BlockReport(**base, **ran, status="fail", line=line,
+    return BlockReport(**base, **ran, status="fail", line=line, reason="exit code",
                        detail=f"exit {result.exit_code} at line {line}")
 
 
 def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult],
           out_of_time: int | None = None, total_timeout: float = 0,
-          mismatches: dict[int, Mismatch] | None = None) -> RunReport:
+          mismatches: dict[int, Mismatch] | None = None, markdown: str = "") -> RunReport:
+    """`markdown` is the README itself: a failed block's reason depends on
+    all the text before it, not only on the blocks and what is right above
+    them. Without it, that is all there is to go on."""
     mismatches = mismatches or {}
     blocks: list[BlockReport] = []
-    seen: list[str] = []  # README text so far: prose and code, for installs()
     stopped = "fail"
     for s in steps:
         result = results.get(s.block.index)
-        seen.append(s.block.prose_before or "")
+        before = _text_before(s, steps, markdown) if result is not None and not result.ok else ""
         b = block_report(s, result, s.block.index == out_of_time, total_timeout,
-                         mismatches.get(s.block.index), "\n".join(seen), stopped)
-        seen.append(s.block.text)
+                         mismatches.get(s.block.index), before, stopped)
         if result is not None and b.status in ("fail", COULDNT_VERIFY):
             stopped = b.status
         blocks.append(b)
     return RunReport(readme=str(readme), blocks=blocks)
+
+
+def _text_before(step: Step, steps: list[Step], markdown: str) -> str:
+    """The README above a block's first content line."""
+    if markdown:
+        return "\n".join(re.split(r"\r\n?|\n", markdown)[:step.block.start_line - 1])
+    earlier = [s.block for s in steps if s.block.index < step.block.index]
+    return "\n".join([*(f"{b.prose_before or ''}\n{b.text}" for b in earlier), step.block.prose_before or ""])
 
 
 # -- the terminal table ------------------------------------------------------
@@ -199,7 +221,9 @@ def print_table(report: RunReport) -> None:
     if not report.blocks:
         print(f"No code blocks in {rel}.")
         return
-    rows = [(clean(f"{rel}:{b.start_line}"), clean(b.lang or "-"), b.status, clean(b.detail))
+    # The one line here that starts with repo-controlled text (a file may be
+    # named "::error::x.md"); every other one starts with unrot's own.
+    rows = [(_quote(clean(f"{rel}:{b.start_line}")), clean(b.lang or "-"), b.status, clean(b.detail))
             for b in report.blocks]
     counts: dict[str, int] = {}
     for b in report.blocks:
@@ -250,12 +274,15 @@ def _tail(output: str | None) -> str | None:
 def to_json(report: RunReport) -> dict[str, Any]:
     """The --json object (docs/design.md, section 3.5). README, repo and
     container text is cleaned of control characters, as in the table."""
+    def text(value: str | None) -> str | None:
+        return None if value is None else clean(value)
+
     t = report.target
     return {
         "schema": SCHEMA,
         "unrot": unrot_version(),
         "target": None if t is None else {
-            "kind": t.kind, "slug": t.slug, "path": t.path, "ref": t.ref, "sha": t.sha},
+            "kind": t.kind, "slug": t.slug, "path": text(t.path), "ref": text(t.ref), "sha": t.sha},
         "readme": clean(report.readme),
         "verdict": report.verdict,
         "exit_code": report.exit_code,
@@ -269,7 +296,10 @@ def to_json(report: RunReport) -> dict[str, Any]:
             "info": clean(b.info),
             "status": b.status,
             "detail": clean(b.detail),
-            "skip_reason": None if b.skip_reason is None else clean(b.skip_reason),
+            "skip_reason": text(b.skip_reason),
+            "reason": b.reason,
+            "missing_tool": text(b.missing_tool),
+            "server_error": text(b.server_error),
             "line": b.line,
             "exit_code": b.exit_code,
             "timed_out": b.timed_out,
@@ -289,7 +319,8 @@ def error_json(message: str, exit_code: int = 2) -> dict[str, Any]:
 
 def print_json(obj: dict[str, Any]) -> None:
     # ensure_ascii: the bytes on stdout are plain ASCII whatever the README held.
-    print(json.dumps(obj, indent=2))
+    # allow_nan=False: NaN isn't JSON; better a crash here than in every reader.
+    print(json.dumps(obj, indent=2, allow_nan=False))
 
 
 # -- making text safe to print -----------------------------------------------------
@@ -300,29 +331,39 @@ def screen_lines(output: str) -> list[str]:
     itself with \r leaves only its last state, so it can't push the real
     error out of the tail. Escape sequences and other control characters
     are dropped: they could recolor or rewrite the user's terminal."""
-    lines = [clean(line.rsplit("\r", 1)[-1])
-             for line in output.replace("\r\n", "\n").rstrip("\r").split("\n")]
+    # Escapes go first and trailing \r next: neither erases the line, so what
+    # is left before a \r at the end is still on the screen.
+    lines = [clean(_ESCAPES.sub("", line).rstrip("\r").rsplit("\r", 1)[-1])
+             for line in output.split("\n")]
     while lines and not lines[-1].strip():
         lines.pop()
     return lines
 
 
 # ESC [ ... final (CSI), ESC ] ... BEL or ESC \ (OSC: titles, hyperlinks,
-# clipboard), their one-byte C1 forms, any other ESC x; then every C0/C1
-# control character but tab.
+# clipboard), their one-byte C1 forms, ESC ( B and the like (charsets), any
+# other ESC x; then every C0/C1 control character but tab.
 _ESCAPES = re.compile(
-    r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)?|\x1b.?"
+    r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)?"
+    r"|\x1b[ -/]+[0-~]|\x1b.?"
 )
 _CONTROLS = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f]")
+# Half of a surrogate pair: how Python holds a byte of a file name that isn't
+# UTF-8. stdout can't encode it, and JSON readers may reject it.
+_SURROGATES = re.compile("[\ud800-\udfff]")
 
 
 def clean(text: str, one_line: bool = True) -> str:
     """Text from the README, the repo or the container, safe to print: on
     one line, or keeping its line breaks."""
-    text = text.replace("\r\n", "\n")
+    text = _SURROGATES.sub("\ufffd", text.replace("\r\n", "\n"))
     if one_line:
         return _CONTROLS.sub("", _ESCAPES.sub("", text.replace("\n", " ")))
-    # A line of git's or docker's stderr that starts with "::" (leading
-    # spaces aside) would run as a GitHub Actions workflow command; quote it.
     lines = (_CONTROLS.sub("", _ESCAPES.sub("", line)) for line in text.split("\n"))
-    return "\n".join(f"> {line}" if line.lstrip().startswith("::") else line for line in lines)
+    return "\n".join(_quote(line) for line in lines)
+
+
+def _quote(line: str) -> str:
+    """A line that starts with "::" (leading spaces aside), say from git's
+    stderr, would run as a GitHub Actions workflow command."""
+    return f"> {line}" if line.lstrip().startswith("::") else line
