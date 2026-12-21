@@ -10,6 +10,9 @@
     "headings": [
       "Usage"
     ],
+    "heading_levels": [
+      1
+    ],
     "directive": null,
     "indented": false
   },
@@ -24,6 +27,9 @@
     "headings": [
       "Usage"
     ],
+    "heading_levels": [
+      1
+    ],
     "directive": null,
     "indented": false
   },
@@ -37,6 +43,9 @@
     "prose_before": null,
     "headings": [
       "Usage"
+    ],
+    "heading_levels": [
+      1
     ],
     "directive": null,
     "indented": false

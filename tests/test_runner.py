@@ -178,10 +178,61 @@ def test_self_clone_forms(base_image: str, tmp_path) -> None:
         )
         r = s.run(script)
         assert r.ok, r.output
-        assert r.output.splitlines()[0] != "Cloning into 'demo'..."  # -q is quiet
+        assert "Cloning into 'Demo'" not in r.output  # -q is quiet
         assert r.output.endswith("done\n")
         r = s.run("ln -s /nowhere dangling\ngit clone https://github.com/example/demo dangling\n")
     assert r.exit_code == 128 and "already exists" in r.output
+
+
+def test_self_clone_with_common_options(base_image: str, tmp_path) -> None:
+    # audit-2 PR 3: psf/requests' README clones with `-c k=v`; none of these
+    # options change what ends up on disk, so all stay intercepted (offline).
+    with ShellSession(base_image, checkout=_repo(tmp_path), start_in_repo=False) as s:
+        script = (
+            "git clone -c fetch.fsck.badTimezone=ignore https://github.com/example/demo.git c1\n"
+            "mkdir -p x/y\n"
+            "git -c core.quotepath=off -C x -Cy clone https://github.com/example/demo c2\n"
+            "git clone --single-branch --no-tags -v --progress --filter=blob:none --shallow-submodules"
+            " -j 2 --jobs=3 --depth=1 --config=a.b=c https://github.com/example/demo c3\n"
+            "git clone https://user@github.com:443/example/demo c4\n"
+            "git clone -- https://github.com/example/demo -dash\n"
+            "CDPATH=/tmp git -C x clone https://github.com/example/demo c5\n"
+            "mkdir empty-dir && ln -s empty-dir link && git clone https://github.com/example/demo link\n"
+            "git clone https://github.com/example/Demo.GIT\n"
+            "for d in c1 x/y/c2 c3 c4 ./-dash x/c5 link Demo; do test -f $d/hello.txt || echo missing $d; done\n"
+            "echo done\n"
+        )
+        r = s.run(script)
+        assert r.ok, r.output
+        assert "missing" not in r.output and r.output.endswith("done\n")
+        # a bad --depth is real git's to reject
+        r = s.run("git clone --depth=0 https://github.com/example/demo c6\n", timeout=60)
+    assert not r.ok and "depth" in r.output
+
+
+def test_copied_git_config_has_no_credentials(base_image: str, tmp_path) -> None:
+    # audit-2 PR 3: actions/checkout leaves its token in .git/config; it must
+    # not reach a container that runs the README with the network on.
+    import subprocess
+    from tests.test_checkout import _make_repo
+    from unrot.checkout import from_local
+    repo = _make_repo(tmp_path)
+
+    def cfg(*a: str) -> None:
+        subprocess.run(["git", "-C", str(repo), "config", *a], check=True)
+
+    token = "ghs_" + "s3cr3t" * 4
+    cfg("http.https://github.com/.extraheader", f"AUTHORIZATION: basic {token}")
+    cfg("credential.helper", f"!echo password={token}")
+    cfg("remote.origin.url", f"https://x-access-token:{token}@github.com/Example/Demo.git")
+    cfg(f"url.https://{token}@github.com/.insteadOf", "https://github.com/")
+    cfg("core.editor", "vi")  # ordinary settings stay
+    with ShellSession(base_image, checkout=from_local(repo)) as s:
+        r = s.run("cat .git/config /opt/unrot/repo/.git/config\ngit remote get-url origin\n")
+    assert r.ok, r.output
+    assert token not in r.output
+    assert r.output.rstrip().endswith("https://github.com/Example/Demo.git")
+    assert "editor = vi" in r.output
 
 
 def test_other_clones_use_real_git(base_image: str, tmp_path) -> None:

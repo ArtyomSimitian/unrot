@@ -112,56 +112,108 @@ _RUN_BLOCK = (
 # Never intercepted: SSH URLs (a new user has no SSH key on GitHub, so that
 # clone really fails for them), git:// (GitHub shut it down in 2022) and
 # schemeless github.com/o/r (real git treats it as a local path).
-# is_self is kept in sync with checkout.github_slug.
+# The URL forms it accepts are kept in sync with checkout.github_slug.
 WRAPPER_DIR = "/opt/unrot/bin"
-_GIT_WRAPPER = r"""#!/bin/bash
-real=@REAL_GIT@
-slug=@SLUG@
+# The installer writes "#!/bin/bash", then real=<path of the real git>,
+# quoted with printf %q, then this.
+_GIT_WRAPPER = r"""slug=@SLUG@
 all=("$@")
-cd_to=
-if [[ ${1-} == -C && $# -ge 2 ]]; then cd_to=$2; shift 2; fi
+cd_to=()
+# git's own options before the subcommand: -C dir (repeatable), -c k=v.
+while (( $# )); do
+  case $1 in
+    -C) (( $# >= 2 )) || exec "$real" "${all[@]}"; cd_to+=("$2"); shift 2 ;;
+    -C?*) cd_to+=("${1#-C}"); shift ;;
+    -c) (( $# >= 2 )) || exec "$real" "${all[@]}"; shift 2 ;;
+    -c?*) shift ;;
+    *) break ;;
+  esac
+done
 [[ ${1-} == clone ]] || exec "$real" "${all[@]}"
 shift
-url= dest= recursive=0 quiet=0 opts=1
+url= dest= have_url=0 have_dest=0 recursive=0 quiet=0 opts=1
 while (( $# )); do
   a=$1
   if (( opts )); then
     case $a in
       -q|--quiet) quiet=1; shift; continue ;;
-      --depth=*) shift; continue ;;
-      --depth) (( $# >= 2 )) || exec "$real" "${all[@]}"; shift 2; continue ;;
-      --recursive|--recurse-submodules) recursive=1; shift; continue ;;
+      # Options that don't change which commit or files end up on disk.
+      -v|--verbose|--progress|--no-progress|--single-branch|--no-single-branch|--no-tags|\
+      --shallow-submodules|--no-shallow-submodules|--filter=*|--also-filter-submodules)
+        shift; continue ;;
+      -c) (( $# >= 2 )) || exec "$real" "${all[@]}"; shift 2; continue ;;
+      -c?*|--config=*) shift; continue ;;
+      -j|--jobs) (( $# >= 2 )) || exec "$real" "${all[@]}"; shift 2; continue ;;
+      -j?*|--jobs=*) shift; continue ;;
+      --depth=*) [[ ${a#--depth=} =~ ^[1-9][0-9]*$ ]] || exec "$real" "${all[@]}"; shift; continue ;;
+      --depth) [[ ${2-} =~ ^[1-9][0-9]*$ ]] || exec "$real" "${all[@]}"; shift 2; continue ;;
+      --recursive|--recurse-submodules|--recurse-submodules=*) recursive=1; shift; continue ;;
       --) opts=0; shift; continue ;;
       -*) exec "$real" "${all[@]}" ;;
     esac
   fi
-  if [[ -z $url ]]; then url=$a
-  elif [[ -z $dest ]]; then dest=$a
+  if (( !have_url )); then url=$a; have_url=1
+  elif (( !have_dest )); then dest=$a; have_dest=1
   else exec "$real" "${all[@]}"; fi
   shift
 done
+(( have_url )) || exec "$real" "${all[@]}"
 trimmed=$url
 while [[ $trimmed == */ ]]; do trimmed=${trimmed%/}; done
 u=${trimmed,,}; u=${u%.git}
 case $u in
-  https://github.com/*|http://github.com/*|https://www.github.com/*|http://www.github.com/*)
-    u=${u#*://}; u=${u#www.}; u=${u#github.com/} ;;
+  https://*/*|http://*/*) u=${u#*://} ;;
   *) exec "$real" "${all[@]}" ;;
 esac
+# The same host forms as checkout.github_slug: user@, www., :443.
+host=${u%%/*}; u=${u#*/}
+host=${host##*@}; host=${host%:443}; host=${host#www.}
+[[ $host == github.com ]] || exec "$real" "${all[@]}"
 [[ $u == "$slug" ]] || exec "$real" "${all[@]}"
 
-if [[ -n $cd_to ]]; then cd "$cd_to" || exit 128; fi
-if [[ -z $dest ]]; then dest=${trimmed##*/}; dest=${dest%.git}; fi
+unset CDPATH
+for d in "${cd_to[@]}"; do cd -- "$d" || exit 128; done
+if (( !have_dest )); then
+  dest=${trimmed##*/}
+  shopt -s nocasematch
+  [[ $dest == *.git ]] && dest=${dest:0:${#dest}-4}
+  shopt -u nocasematch
+fi
+[[ -n $dest ]] || exec "$real" "${all[@]}"
 if [[ -e $dest || -L $dest ]]; then
-  if [[ -L $dest || ! -d $dest || -n $(ls -A "$dest" 2>/dev/null) ]]; then
+  # Like real git: an empty directory (or a link to one) is fine, anything
+  # else, a dangling link included, is not.
+  if [[ ! -d $dest || -n $(ls -A -- "$dest/" 2>/dev/null) ]]; then
     echo "fatal: destination path '$dest' already exists and is not an empty directory." >&2
     exit 128
   fi
 fi
 (( quiet )) || echo "Cloning into '$dest'..." >&2
-mkdir -p -- "$dest" && cp -a /opt/unrot/repo/. "$dest/" || exit 128
+mkdir -p -- "$dest" && cp -a -- /opt/unrot/repo/. "$dest/" || exit 128
 if (( recursive )); then
-  cd "$dest" && "$real" submodule update --init --recursive --quiet || exit 128
+  cd -- "$dest" && "$real" submodule update --init --recursive --quiet || exit 128
+fi
+"""
+
+# Run as root in the container right after the repo is copied in, before
+# any block: the copy must not carry credentials into a container that runs
+# untrusted commands with the network on. actions/checkout leaves the token
+# in .git/config as http.<url>.extraheader; remotes can hold user:token@.
+_SANITIZE_GIT_CONFIG = r"""
+cfg=$1/.git/config
+[ -f "$cfg" ] || exit 0
+if command -v git >/dev/null 2>&1; then
+  g() { git config --file "$cfg" "$@"; }
+  # url.<base with user:token@>.insteadOf rewrites carry tokens too.
+  secret='^(http\..*\.(extraheader|cookiefile)|credential\..*|include\..*|includeif\..*|url\..*@.*)$'
+  g --name-only --get-regexp "$secret" 2>/dev/null |
+    sort -u | while read -r key; do g --unset-all "$key"; done
+  g --get-regexp '^remote\..*\.(url|pushurl)$' 2>/dev/null | while read -r key url; do
+    clean=$(printf '%s' "$url" | sed -E 's#^([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@]*@#\1#')
+    [ "$clean" = "$url" ] || g --replace-all "$key" "$clean"
+  done
+else
+  sed -i -E '/^[[:space:]]*(extraheader|helper|cookiefile)[[:space:]]*=/d; s#(://)[^/@[:space:]]*@#\1#' "$cfg"
 fi
 """
 
@@ -296,6 +348,7 @@ class ShellSession:
         if co is not None:
             # `docker cp SRC/. cid:/opt/unrot/repo` creates repo/ with SRC's contents.
             self._docker("cp", f"{co.path}/.", f"{cid}:{TEMPLATE_DIR}", timeout=600)
+            self._docker("exec", "-u", "root", cid, "sh", "-c", _SANITIZE_GIT_CONFIG, "sh", TEMPLATE_DIR)
             # docker cp keeps host ownership; the user must own the copy so
             # that `cp -a` and later `pip install -e .` work without sudo.
             self._docker("exec", "-u", "root", cid, "chown", "-R", owner, TEMPLATE_DIR, timeout=600)
@@ -341,10 +394,10 @@ class ShellSession:
         # The real git's path is found inside the image; an image without
         # git gets no wrapper, and the README's clone fails as it should.
         self._docker(
-            "exec", "-i", "-u", "root", self.container_id, "sh", "-c",
+            "exec", "-i", "-u", "root", self.container_id, "bash", "-c",
             'real=$(command -v git) || exit 0; mkdir -p "$1" && '
-            'sed "s#@REAL_GIT@#$real#" > "$1/git" && chmod 755 "$1/git"',
-            "sh", WRAPPER_DIR, input=script.encode(),
+            '{ printf "#!/bin/bash\\nreal=%q\\n" "$real"; cat; } > "$1/git" && chmod 755 "$1/git"',
+            "bash", WRAPPER_DIR, input=script.encode(),
         )
 
     def close(self) -> None:

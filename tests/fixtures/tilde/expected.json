@@ -8,6 +8,7 @@
     "end_line": 2,
     "prose_before": null,
     "headings": [],
+    "heading_levels": [],
     "directive": null,
     "indented": false
   },
@@ -20,6 +21,7 @@
     "end_line": 8,
     "prose_before": null,
     "headings": [],
+    "heading_levels": [],
     "directive": null,
     "indented": false
   }

@@ -11,6 +11,10 @@
       "Getting Started",
       "Install demo with pip"
     ],
+    "heading_levels": [
+      1,
+      2
+    ],
     "directive": null,
     "indented": false
   }
