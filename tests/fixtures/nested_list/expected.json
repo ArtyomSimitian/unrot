@@ -1,0 +1,30 @@
+[
+  {
+    "index": 0,
+    "lang": "bash",
+    "info": "bash",
+    "text": "git clone https://github.com/example/demo\ncd demo\n",
+    "start_line": 6,
+    "end_line": 7,
+    "prose_before": "Clone the repo:",
+    "headings": [
+      "Install"
+    ],
+    "directive": null,
+    "indented": false
+  },
+  {
+    "index": 1,
+    "lang": "sh",
+    "info": "sh",
+    "text": "pip install -e .\n",
+    "start_line": 12,
+    "end_line": 12,
+    "prose_before": "Install:",
+    "headings": [
+      "Install"
+    ],
+    "directive": null,
+    "indented": false
+  }
+]

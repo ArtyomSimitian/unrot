@@ -1,0 +1,26 @@
+[
+  {
+    "index": 0,
+    "lang": "bash",
+    "info": "bash title=\"setup\"",
+    "text": "make setup\n",
+    "start_line": 2,
+    "end_line": 2,
+    "prose_before": null,
+    "headings": [],
+    "directive": null,
+    "indented": false
+  },
+  {
+    "index": 1,
+    "lang": "md",
+    "info": "md",
+    "text": "```bash\nnot a real block\n```\n",
+    "start_line": 6,
+    "end_line": 8,
+    "prose_before": null,
+    "headings": [],
+    "directive": null,
+    "indented": false
+  }
+]
