@@ -10,6 +10,9 @@
     "headings": [
       "Run"
     ],
+    "heading_levels": [
+      1
+    ],
     "directive": "skip \"needs a running Postgres\"",
     "indented": false
   },
@@ -23,6 +26,9 @@
     "prose_before": null,
     "headings": [
       "Run"
+    ],
+    "heading_levels": [
+      1
     ],
     "directive": "background",
     "indented": false
@@ -38,6 +44,9 @@
     "headings": [
       "Run"
     ],
+    "heading_levels": [
+      1
+    ],
     "directive": null,
     "indented": false
   },
@@ -51,6 +60,9 @@
     "prose_before": null,
     "headings": [
       "Run"
+    ],
+    "heading_levels": [
+      1
     ],
     "directive": null,
     "indented": false

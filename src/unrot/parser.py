@@ -44,6 +44,10 @@ class Block:
     """Heading path above the block, e.g. ("Installation", "macOS"). Only
     top-level headings count, not ones inside quotes or lists."""
 
+    heading_levels: tuple[int, ...]
+    """Level of each heading in `headings`: 1 for "#" / setext "===", 2 for
+    "##", and so on. An <h1> written in HTML isn't a heading here."""
+
     directive: str | None
     """Text after "unrot:" in an <!-- unrot: ... --> comment that sits right
     before the block, with only blank lines between. None otherwise."""
@@ -258,6 +262,7 @@ def parse(text: str) -> list[Block]:
             # An unclosed fence at the very end of the file has no final "\n".
             content = tok.content if not tok.content or tok.content.endswith("\n") else tok.content + "\n"
             n_lines = content.count("\n")
+            path = [(n, h) for n, h in headings if h]  # image-only headings have no text
             blocks.append(
                 Block(
                     index=len(blocks),
@@ -267,7 +272,8 @@ def parse(text: str) -> list[Block]:
                     start_line=start,
                     end_line=start + n_lines - 1,
                     prose_before=prev_para,
-                    headings=tuple(h for _, h in headings if h),  # image-only: no text
+                    headings=tuple(h for _, h in path),
+                    heading_levels=tuple(n for n, _ in path),
                     directive=directive,
                     indented=not fenced,
                 )

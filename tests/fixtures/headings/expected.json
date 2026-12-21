@@ -12,6 +12,11 @@
       "Installation",
       "macOS"
     ],
+    "heading_levels": [
+      1,
+      2,
+      3
+    ],
     "directive": null,
     "indented": false
   },
@@ -28,6 +33,11 @@
       "Installation",
       "Linux"
     ],
+    "heading_levels": [
+      1,
+      2,
+      3
+    ],
     "directive": null,
     "indented": false
   },
@@ -42,6 +52,10 @@
     "headings": [
       "Demo",
       "Usage"
+    ],
+    "heading_levels": [
+      1,
+      2
     ],
     "directive": null,
     "indented": false

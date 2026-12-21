@@ -154,7 +154,7 @@ def test_screen_lines_collapse_progress_bars() -> None:
 def _steps(md: str):
     from unrot.select import prepare
 
-    return [st for st in (prepare(b) for b in parse(md)) if st.script is not None]
+    return [prepare(b) for b in parse(md)]
 
 
 CLONE = "```bash\ngit clone https://github.com/example/demo\ncd demo\n```\n"
@@ -170,6 +170,13 @@ CLONE = "```bash\ngit clone https://github.com/example/demo\ncd demo\n```\n"
         ("## Usage\n```bash\n./run.sh\n```\n## Contributing\n" + CLONE, True),
         ("# Demo\n```bash\nmake\n```\n", True),
         (CLONE, False),
+        # audit-2 PR 3: the title is a real "#" heading, never a "##" one
+        ('<h1 align="center">Demo</h1>\n\n## Install\n' + CLONE + "## Usage\n```bash\ndemo\n```\n", False),
+        ('<h1 align="center">Demo</h1>\n\n## Usage\n```bash\n./run.sh\n```\n## Contributing\n' + CLONE,
+         True),
+        # several "#" headings are the sections themselves
+        ("# Install\n" + CLONE + "# Usage\n```bash\ndemo\n```\n", False),
+        ("# Usage\n```bash\n./run.sh\n```\n# Contributing\n" + CLONE, True),
     ],
 )
 def test_start_dir_rule(md: str, in_repo: bool) -> None:
@@ -205,3 +212,179 @@ def test_tail_cuts_on_character_boundaries() -> None:
     assert "\ufffd" not in out
     assert _decode(b"\xff") == "\ufffd"
     assert _tail(b"short") == "short"
+
+
+def test_screen_lines_crlf_only_output_is_no_output() -> None:
+    assert cli._screen_lines("\r\n\r\n") == []
+    assert cli._screen_lines("\n\n  \n") == []
+
+
+def test_escapes_are_stripped_from_output_and_cells(capsys) -> None:
+    raw = "\x1b[31mred\x1b[0m \x1b]0;title\x07\x1b]8;;http://x\x1b\\link\x1b]8;;\x1b\\ \x9b2J\x07end"
+    assert cli._screen_lines(raw) == ["red link end"]
+    assert cli._clean("a\nb\r\nc") == "a b c"
+    from pathlib import Path
+    from unrot.runner import BlockResult
+    from unrot.select import prepare
+    md = "<!-- unrot: skip \x1b[2J -->\n```sh\ntrue\n```\n\n```sh\nfalse\n```\n"
+    steps = [prepare(b) for b in parse(md)]
+    results = {1: BlockResult(1, "boom\x1b]52;c;ZXZpbA==\x07\n", 1, 0.1)}
+    cli._print_table(Path("README.md"), steps, results, None)
+    out = capsys.readouterr().out
+    assert "\x1b" not in out
+    assert "  | boom" in out
+
+
+# -- finding the README (audit-2 PR 3) ----------------------------------------
+
+def test_readme_link_outside_repo_is_refused(tmp_path, capsys) -> None:
+    repo = _make_repo(tmp_path)
+    secret = tmp_path / "secret.txt"
+    secret.write_text("```bash\ntoken\n```\n")
+    (repo / "README.md").symlink_to(secret)
+    assert main(["run", str(repo)]) == EXIT_ERROR
+    err = capsys.readouterr().err
+    assert "inside the repo" in err and "token" not in err
+
+
+def test_readme_link_inside_repo_is_fine(tmp_path, capsys) -> None:
+    repo = _make_repo(tmp_path)
+    (repo / "docs").mkdir()
+    (repo / "docs" / "intro.md").write_text("```python\nx\n```\n")
+    (repo / "README.md").symlink_to("docs/intro.md")
+    assert main(["run", str(repo)]) == EXIT_PASS
+    assert "not shell (python)" in capsys.readouterr().out
+
+
+def test_readme_md_wins_over_readme_markdown(tmp_path, capsys) -> None:
+    repo = _make_repo(tmp_path)
+    (repo / "README.markdown").write_text("```python\nfrom markdown\n```\n")
+    (repo / "readme.md").write_text("```ruby\nfrom md\n```\n")
+    assert main(["run", str(repo)]) == EXIT_PASS
+    assert "not shell (ruby)" in capsys.readouterr().out
+
+
+def test_readme_symlink_loop(tmp_path, capsys) -> None:
+    repo = _make_repo(tmp_path)
+    (repo / "README.md").symlink_to("README.md")
+    assert main(["run", str(repo)]) == EXIT_ERROR
+    err = capsys.readouterr().err
+    assert "internal error" not in err
+
+
+def test_huge_readme_is_refused(tmp_path, capsys) -> None:
+    repo = _make_repo(tmp_path)
+    (repo / "README.md").write_bytes(b"x" * (cli.MAX_README_BYTES + 1))
+    assert main(["run", str(repo)]) == EXIT_ERROR
+    assert "larger than 5 MiB" in capsys.readouterr().err
+
+
+def test_unreadable_readme(tmp_path, capsys) -> None:
+    import os
+    if os.geteuid() == 0:
+        pytest.skip("root can read anything")
+    repo = _make_repo(tmp_path)
+    _write(repo, "# x\n")
+    (repo / "README.md").chmod(0)
+    assert main(["run", str(repo)]) == EXIT_ERROR
+    assert "can't read README.md" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("name", "message"), [
+    ("", "--file is empty"),
+    ("docs", "is a directory"),
+    ("nope.md", "--file nope.md: not found"),
+])
+def test_bad_file_option(tmp_path, capsys, name, message) -> None:
+    repo = _make_repo(tmp_path)
+    (repo / "docs").mkdir()
+    assert main(["run", str(repo), "--file", name]) == EXIT_ERROR
+    assert message in capsys.readouterr().err
+
+
+def test_missing_readme_names_the_repo_not_a_temp_path(tmp_path, capsys) -> None:
+    repo = _make_repo(tmp_path)
+    assert main(["run", str(repo)]) == EXIT_ERROR
+    assert "no README.md in example/demo" in capsys.readouterr().err
+
+
+# -- targets (audit-2 PR 3) ---------------------------------------------------
+
+def test_empty_target(capsys) -> None:
+    assert main(["run", ""]) == EXIT_ERROR
+    assert "no target given" in capsys.readouterr().err
+
+
+def test_broken_link_target(tmp_path, capsys) -> None:
+    (tmp_path / "gone").symlink_to(tmp_path / "nowhere")
+    assert main(["run", str(tmp_path / "gone")]) == EXIT_ERROR
+    assert "broken link" in capsys.readouterr().err
+
+
+def test_empty_ref_on_local_target(tmp_path, capsys) -> None:
+    repo = _make_repo(tmp_path)
+    assert main(["run", str(repo), "--ref", ""]) == EXIT_ERROR
+    assert "--ref only works with remote targets" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("target", "slug"), [
+    ("psf/requests", "psf/requests"),
+    ("Psf/Requests.git", "psf/requests"),  # not requests.git.git
+    ("https://github.com/psf/requests?tab=readme-ov-file", "psf/requests"),
+])
+def test_owner_repo_targets(target, slug, tmp_path, capsys, monkeypatch) -> None:
+    seen = []
+
+    def fake_clone(url, dest, ref):
+        seen.append(url)
+        raise cli.UnrotError("stop here")
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "clone", fake_clone)
+    assert main(["run", target]) == EXIT_ERROR
+    assert seen == [f"https://github.com/{slug}.git"]
+
+
+@pytest.mark.parametrize("target", ["psf/requests\n", "psf/req uests", "a/b/c"])
+def test_bad_owner_repo_targets(target, tmp_path, capsys, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert main(["run", target]) == EXIT_ERROR
+    assert "cloning" not in capsys.readouterr().err
+
+
+def test_worktree_target_is_a_clean_error(tmp_path, capsys) -> None:
+    import subprocess
+    repo = _make_repo(tmp_path)
+    subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", str(tmp_path / "wt")],
+                   check=True, capture_output=True)
+    assert main(["run", str(tmp_path / "wt")]) == EXIT_ERROR
+    err = capsys.readouterr().err
+    assert "worktree" in err and "internal error" not in err
+
+
+def test_missing_git_is_not_blamed_on_docker(tmp_path, capsys, monkeypatch) -> None:
+    def no_git(*a, **k):
+        raise FileNotFoundError(2, "No such file or directory", "git")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "clone", no_git)
+    assert main(["run", "psf/requests"]) == EXIT_ERROR
+    err = capsys.readouterr().err
+    assert "git: not found (is git installed?)" in err and "Docker" not in err
+
+
+def test_sigterm_handler_is_restored(tmp_path) -> None:
+    import signal
+    before = signal.getsignal(signal.SIGTERM)
+    main(["run", ""])
+    assert signal.getsignal(signal.SIGTERM) == before
+
+
+def test_second_sigterm_is_ignored_during_cleanup() -> None:
+    import signal
+    before = signal.getsignal(signal.SIGTERM)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            cli._interrupt(signal.SIGTERM, None)
+        assert signal.getsignal(signal.SIGTERM) == signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGTERM, before)

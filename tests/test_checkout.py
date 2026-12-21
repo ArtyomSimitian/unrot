@@ -14,6 +14,12 @@ from unrot.checkout import clone, clones_itself, from_local, github_slug
     "git@github.com:psf/requests.git",
     "ssh://git@github.com/psf/requests.git",
     "github.com/psf/requests",
+    # audit-2 PR 3: browser-pasted URLs and origins with a user or a port
+    "https://github.com/psf/requests?tab=readme-ov-file",
+    "https://github.com/psf/requests#readme",
+    "https://x-access-token:abc@github.com/psf/requests.git",
+    "https://github.com:443/psf/requests",
+    "https://www.github.com/psf/requests",
 ])
 def test_github_slug_forms(url: str) -> None:
     assert github_slug(url) == "psf/requests"
@@ -24,6 +30,10 @@ def test_github_slug_forms(url: str) -> None:
     "https://github.com/psf",
     "https://github.com/psf/requests/tree/main",
     "requests",
+    "https://github.com/-psf/requests",  # GitHub names can't start with "-"
+    "https://github.com/psf/req uests",
+    "https://github.com/ps?f/requests",
+    "https://github.com/psf/requests\x00",
 ])
 def test_github_slug_rejects(url: str) -> None:
     assert github_slug(url) is None
@@ -42,6 +52,14 @@ def test_github_slug_rejects(url: str) -> None:
         "sudo git -C /tmp clone https://github.com/psf/requests\n",
         "GIT_LFS_SKIP_SMUDGE=1 git clone https://www.github.com/psf/requests//\n",
         "git clone https://github.com/psf/requests # the source\n",
+        # audit-2 PR 3
+        "git clone -c fetch.fsck.badTimezone=ignore https://github.com/psf/requests.git\n",  # requests L65
+        "git -c core.x=y -C a -Cb clone https://github.com/psf/requests\n",
+        "if true; then git clone https://github.com/psf/requests; fi\n",
+        "sudo -E -u me git clone https://github.com/psf/requests\n",
+        "env -i PATH=/usr/bin git clone https://github.com/psf/requests\n",
+        "sh -c 'git clone https://github.com/psf/requests'\n",
+        "bash -c \"cd /tmp && git clone https://github.com/psf/requests\"\n",
     ],
 )
 def test_clones_itself(script: str) -> None:
@@ -57,6 +75,10 @@ def test_clones_itself(script: str) -> None:
         "echo git clone https://github.com/psf/requests\n",
         "git clone https://github.com/x/y && echo https://github.com/psf/requests\n",  # audit M15b
         "git log https://github.com/psf/requests\n",
+        # audit-2 PR 3: an empty word is not a command separator
+        'echo "" git clone https://github.com/psf/requests\n',
+        "cat <<EOF\ngit clone https://github.com/psf/requests\nEOF\n",  # heredoc body
+        "cat <<'X' > notes.md\n  git clone https://github.com/psf/requests\nX\n",
     ],
 )
 def test_does_not_clone_itself(script: str) -> None:
@@ -120,20 +142,65 @@ def test_clone_rejects_option_like_ref(tmp_path: Path) -> None:
 
 def test_clone_of_missing_repo_fails_fast(tmp_path: Path) -> None:
     # Over HTTPS GitHub answers 401 for a missing repo; git must not wait on
-    # a credential prompt. Runs in a thread so a hang fails the test.
+    # a credential prompt. A local server answers 401 to everything, so this
+    # tests exactly that, offline. Runs in a thread so a hang fails the test.
+    import http.server
     import threading
+
+    class Unauthorized(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="GitHub"')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Unauthorized)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
     outcome: list[BaseException | None] = []
+
     def go() -> None:
         try:
-            clone("https://github.com/unrot-test-does-not-exist/nope.git", tmp_path / "x")
+            clone(f"http://127.0.0.1:{server.server_port}/nope.git", tmp_path / "x")
             outcome.append(None)
         except BaseException as e:  # noqa: BLE001
             outcome.append(e)
-    t = threading.Thread(target=go, daemon=True)
-    t.start()
-    t.join(60)
-    assert outcome, "git clone hung"
-    assert isinstance(outcome[0], subprocess.CalledProcessError)
+
+    try:
+        t = threading.Thread(target=go, daemon=True)
+        t.start()
+        t.join(60)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert outcome, "git clone hung on a credential prompt"
+    err = outcome[0]
+    assert isinstance(err, subprocess.CalledProcessError)
+    assert "401" in err.stderr or "Authentication failed" in err.stderr or "terminal prompts" in err.stderr
+
+
+def test_clone_ignores_host_git_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A global config with a hook-like insteadOf rewrite must not apply to
+    # unrot's clone: the user's config, credentials and hooks stay out.
+    src = _make_repo(tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".gitconfig").write_text(f'[url "file:///nowhere/"]\n\tinsteadOf = file://{src}\n')
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere"))  # would redirect every git call
+    co = clone(f"file://{src}", tmp_path / "out")
+    assert (co.path / "hello.txt").read_text() == "hello\n"
+
+
+def test_worktree_is_rejected(tmp_path: Path) -> None:
+    from unrot.checkout import CheckoutError
+    repo = _make_repo(tmp_path)
+    subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", str(tmp_path / "wt")],
+                   check=True, capture_output=True)
+    with pytest.raises(CheckoutError, match="worktree"):
+        from_local(tmp_path / "wt")
 
 
 def test_github_slug_rejects_dot_segments() -> None:

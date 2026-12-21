@@ -22,7 +22,8 @@ def test_fixture(case: str) -> None:
     source = (FIXTURES / case / "README.md").read_bytes().decode("utf-8")
     expected = json.loads((FIXTURES / case / "expected.json").read_text(encoding="utf-8"))
 
-    got = [asdict(b) | {"headings": list(b.headings)} for b in parse(source)]
+    got = [asdict(b) | {"headings": list(b.headings), "heading_levels": list(b.heading_levels)}
+           for b in parse(source)]
 
     assert got == expected
 

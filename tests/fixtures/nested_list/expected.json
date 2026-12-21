@@ -10,6 +10,9 @@
     "headings": [
       "Install"
     ],
+    "heading_levels": [
+      2
+    ],
     "directive": null,
     "indented": false
   },
@@ -24,6 +27,9 @@
     "headings": [
       "Install"
     ],
+    "heading_levels": [
+      2
+    ],
     "directive": null,
     "indented": false
   },
@@ -37,6 +43,9 @@
     "prose_before": "With the CLI:",
     "headings": [
       "Install"
+    ],
+    "heading_levels": [
+      2
     ],
     "directive": null,
     "indented": false
