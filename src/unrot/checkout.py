@@ -92,9 +92,15 @@ def clone(url: str, dest: str | Path, ref: str | None = None) -> Checkout:
 _CLONE = re.compile(r"\bgit\s+clone\b")
 
 
+def _is_ssh(url: str) -> bool:
+    u = url.strip().lower()
+    return u.startswith(("git@", "ssh://"))
+
+
 def clones_itself(block_text: str, slug: str | None) -> bool:
-    """True if any `git clone` in the block names this repo (T4). Crude on
-    purpose: it only has to decide where the shell starts."""
+    """True if any `git clone` in the block names this repo over HTTPS (T4).
+    Crude on purpose: it only has to decide where the shell starts. SSH
+    clones don't count, because the wrapper won't intercept them."""
     if slug is None:
         return False
     for line in block_text.splitlines():
@@ -104,7 +110,7 @@ def clones_itself(block_text: str, slug: str | None) -> bool:
             words = shlex.split(line, comments=True)
         except ValueError:  # unbalanced quotes; fall back to whitespace
             words = line.split()
-        if any(github_slug(w) == slug for w in words):
+        if any(github_slug(w) == slug and not _is_ssh(w) for w in words):
             return True
     return False
 

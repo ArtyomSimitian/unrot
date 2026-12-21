@@ -52,14 +52,14 @@ _TRAP = (
 # Defined in the control shell when the repo has a GitHub slug. A `git clone`
 # of this same repo becomes a copy of TEMPLATE_DIR; anything else (other
 # repos, -b, unknown flags, extra arguments) runs the real git (T3).
+# SSH URLs are never intercepted: a brand-new user has no SSH key on GitHub,
+# so that clone really fails for them, and the report should say so.
 # Kept in sync with checkout.github_slug, which does the same in Python.
 _GIT_WRAPPER = r"""
 __unrot_is_self() {
   local u=${1,,}; u=${u%/}; u=${u%.git}
   case $u in
     https://github.com/*|http://github.com/*|git://github.com/*) u=${u#*://github.com/} ;;
-    ssh://git@github.com/*) u=${u#ssh://git@github.com/} ;;
-    git@github.com:*) u=${u#git@github.com:} ;;
     github.com/*) u=${u#github.com/} ;;
     *) return 1 ;;
   esac
