@@ -6,7 +6,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      ca-certificates curl git build-essential sudo \
+      ca-certificates curl git openssh-client build-essential sudo \
  && rm -rf /var/lib/apt/lists/*
 
 # A normal user with passwordless sudo, like a developer's laptop.

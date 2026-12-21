@@ -131,12 +131,22 @@ def test_readme_clone_becomes_copy(base_image: str, tmp_path) -> None:
         r = s.run("pwd\ngit clone --depth 1 https://github.com/example/demo.git\ncd demo\ncat hello.txt\n")
         assert r.ok, r.output
         assert r.output == "/home/ubuntu\nCloning into 'demo'...\nhello\n"
-        r = s.run("cd ~\ngit clone git@github.com:Example/Demo my-copy && ls my-copy\n")
+        r = s.run("cd ~\ngit clone https://GitHub.com/Example/Demo/ my-copy && ls my-copy\n")
         assert r.ok, r.output
         assert "hello.txt" in r.output
         r = s.run("git clone https://github.com/example/demo\n")
     assert r.exit_code == 128
     assert "already exists" in r.output
+
+
+def test_ssh_clone_is_not_intercepted(base_image: str, tmp_path) -> None:
+    # A new user has no SSH key, so this must reach real git and fail.
+    with ShellSession(base_image, checkout=_repo(tmp_path), start_in_repo=False) as s:
+        r = s.run("git clone git@github.com:example/demo.git\n", timeout=60)
+    assert not r.ok
+    assert not r.timed_out
+    assert "Cloning into 'demo'..." in r.output  # real git's message, then its error
+    assert r.exit_code == 128
 
 
 def test_other_clones_use_real_git(base_image: str, tmp_path) -> None:

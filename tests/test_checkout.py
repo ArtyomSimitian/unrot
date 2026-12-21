@@ -32,7 +32,8 @@ def test_github_slug_rejects(url: str) -> None:
 def test_clones_itself() -> None:
     slug = "psf/requests"
     assert clones_itself("git clone https://github.com/psf/requests.git\ncd requests\n", slug)
-    assert clones_itself("$ git clone --depth 1 git@github.com:psf/requests\n", slug)
+    assert clones_itself("$ git clone --depth 1 github.com/psf/requests\n", slug)
+    assert not clones_itself("git clone git@github.com:psf/requests.git\n", slug)
     assert not clones_itself("git clone https://github.com/psf/other\n", slug)
     assert not clones_itself("pip install requests\n", slug)
     assert not clones_itself("# git clone https://github.com/psf/requests\n", slug)

@@ -205,7 +205,7 @@ Decided: three verdicts, always with a reason.
 |---|---|
 | `pass` | exit 0, shown output matched |
 | `fail` | exit 1 at README line 42; output differs; timed out; shell exited |
-| `couldn't-verify` | secret, external service, GPU, interactive prompt, placeholder, ambiguous |
+| `couldn't-verify` | secret, external service, GPU, interactive prompt, placeholder, SSH key, ambiguous |
 
 Skipped blocks (`not shell`, `other OS`, `illustrative`) are listed in `plan`
 but don't get a verdict. A README's verdict is `fail` if any block fails,
