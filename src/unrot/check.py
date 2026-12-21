@@ -24,7 +24,9 @@ _MASKS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\b\d{4}-\d{2}-\d{2}(?:[T ]\d{1,2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?"),
      "<date>"),
     (re.compile(r"\b(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*,?\s+)?"
-                r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}\b(?:,?\s+\d{4}\b)?"),
+                r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}\b"
+                # "Dec 21, 2026", or as `date` prints it: "Dec 21 19:40:00 UTC 2026"
+                r"(?:,?\s+\d{4}\b|\s+\d{1,2}:\d{2}:\d{2}(?:\s+[AP]M)?(?:\s+(?:[A-Z]{2,5}|[+-]\d{2,4}))?\s+\d{4}\b)?"),
      "<date>"),
     (re.compile(r"\b\d{1,2}/\d{1,2}/\d{2,4}\b"), "<date>"),
     (re.compile(r"\b\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d+)?(?:\s?[AP]M)?\b"), "<time>"),
@@ -40,15 +42,23 @@ _MASKS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\b(?=[0-9a-fA-F]*\d)(?=[0-9a-fA-F]*[a-fA-F])[0-9a-fA-F]{7,}\b"), "<hex>"),
 ]
 
-_ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b.?")
+# CSI, OSC, 3-byte charset escapes (`tput sgr0` sends ESC ( B), other ESC x.
+_ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b[ -/]+[0-~]|\x1b.?")
 
 # Shown lines that stand for "something here": skipped, which the in-order
 # rule already allows.
 _WILDCARD = re.compile(r"^(?:\.\.\.|…|\[\.\.\.\]|\[…\])$")
 # A progress bar or download meter as a terminal draws it. With no
 # terminal (unrot's case) tools print none or a different one, so such a
-# shown line is never required.
-_PROGRESS = re.compile(r"[━█▏▎▍▌▋▊▉░▒▓]|\d+%\s*\||\[[=#>\- ]{5,}\]|\beta\b|^\s*\d+%\s*$")
+# shown line is never required. Narrow on purpose: a table cell ("| 95% |")
+# or a learning rate ("eta: 0.1") is real output.
+_PROGRESS = re.compile(
+    r"[━█▏▎▍▌▋▊▉░▒▓]"
+    r"|\d+%\|[# \d]*\|\s*\d+\S*/"  # tqdm --ascii: 40%|####      | 4/10
+    r"|\[(?=[ -]*[=#>])[=#>\- ]{5,}\]"  # [====>    ]
+    r"|\b(?i:eta)\s*[:=]?\s*(?:[\d-]+:[\d-]|\d+\s?[smh]\b)"  # eta 0:00:12, eta -:--:--, ETA: 3s
+    r"|^\s*\d+%\s*$"
+)
 
 # Commands whose shown output is illustrative: what gets downloaded, how
 # many packages, in what order, changes with every release. Their output
@@ -80,8 +90,8 @@ def _screen(output: str) -> list[str]:
     of a line redrawn with \\r, no escape sequences."""
     lines = []
     for line in output.replace("\r\n", "\n").split("\n"):
-        line = _ANSI.sub("", line.rstrip("\r").rsplit("\r", 1)[-1])
-        lines.append(line)
+        # Escapes first: in "text\r\x1b[0m" nothing was drawn over the text.
+        lines.append(_ANSI.sub("", line).rstrip("\r").rsplit("\r", 1)[-1])
     return lines
 
 
@@ -113,16 +123,44 @@ def _cut(line: str) -> str:
     return line if len(line) <= _MAX_LINE else line[: _MAX_LINE - 3] + "..."
 
 
-def compare(shown: tuple[tuple[int, str], ...] | list[tuple[int, str]], output: str) -> Mismatch | None:
+def compare(shown: tuple[tuple[int, str], ...] | list[tuple[int, str]], output: str,
+            truncated: bool = False) -> Mismatch | None:
     """Check shown output, as (README line, text) pairs in order, against
-    the real output. None if every shown line is found, in order."""
-    real_raw = [line for line in _screen(output) if line.strip()]
+    the real output. None if every shown line is found, in order.
+
+    If the runner kept only the end of the output (`truncated`), shown
+    lines may have scrolled off with the rest. The first kept line that is
+    also a shown line says where in the shown output the kept part starts:
+    shown lines before it are skipped, the ones after it must follow. With
+    no such line there is nothing to go by, and nothing is reported."""
+    screen = _screen(output)
+    if truncated:
+        screen = screen[2:]  # the runner's marker, and a line cut off at the front
+    real_raw = [line for line in screen if line.strip()]
     real = [normalize(line) for line in real_raw]
+    wanted = [(line_no, text, normalize(text)) for line_no, text in shown if _required(text)]
+    if not truncated:
+        return _find(wanted, real, real_raw)
+    wants = {want for _, _, want in wanted}
+    first = next((line for line in real if line in wants), None)
+    mismatch = None
+    for i, (_, _, want) in enumerate(wanted):
+        # A line shown twice: the kept part may start at either one.
+        if want == first:
+            mismatch = _find(wanted[i:], real, real_raw)
+            if mismatch is None:
+                return None
+    return mismatch
+
+
+def _required(text: str) -> bool:
+    want = normalize(text)
+    return bool(want) and not _WILDCARD.match(want) and not _PROGRESS.search(text)
+
+
+def _find(wanted: list[tuple[int, str, str]], real: list[str], real_raw: list[str]) -> Mismatch | None:
     pos = 0
-    for line_no, text in shown:
-        want = normalize(text)
-        if not want or _WILDCARD.match(want) or _PROGRESS.search(text):
-            continue
+    for line_no, text, want in wanted:
         try:
             pos = real.index(want, pos) + 1
         except ValueError:

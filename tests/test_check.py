@@ -30,6 +30,8 @@ def _shown(*lines: str) -> list[tuple[int, str]]:
         ("built 2024-01-02T03:04:05Z", "built 2026-12-21 19:40"),
         ("Sun Dec 21 19:40:00 UTC 2026", "Mon Jan  5 08:01:02 UTC 2026"),
         ("at 12:30", "at 9:05:59"),
+        ("Sun Dec 21 19:40:00 UTC 2024", "Mon Jan  5 08:01:02 UTC 2026"),
+        ("Sun Dec 21 07:40:00 PM PST 2024", "Mon Jan  5 08:01:02 AM +03 2026"),
         ("done in 0.12s", "done in 3 ms"),
         ("took 1m2s", "took 45s"),
         ("added 3 packages in 2 seconds", "added 3 packages in 10s"),
@@ -88,6 +90,78 @@ def test_progress_bars_are_not_required() -> None:
 def test_carriage_return_redraws_and_escapes() -> None:
     out = "working 10%\rworking 100%\r\n\x1b[32mok\x1b[0m\n"
     assert compare(_shown("working 100%", "ok"), out) is None
+
+
+def test_escape_after_a_carriage_return_keeps_the_line() -> None:
+    assert compare(_shown("hello world"), "hello world\r\x1b[0m\n") is None
+    assert compare(_shown("hello world"), "hello world\r\x1b[K\r\n") is None
+    # `tput sgr0` resets the charset too, with a 3-byte escape
+    assert compare(_shown("ok"), "\x1b[32mok\x1b(B\x1b[m\n") is None
+
+
+@pytest.mark.parametrize("line", [
+    "| CPU | 95% | OK |",
+    "95%| OK",
+    "beta eta theta",
+    "eta = 0.1",  # a learning rate
+    "eta: 0.3",
+    "[     ]",
+    "[-----]",
+])
+def test_table_cells_and_words_are_not_progress(line: str) -> None:
+    m = compare(_shown(line), "something else\n")
+    assert m is not None and m.shown == line
+
+
+@pytest.mark.parametrize("line", [
+    "100%|##########| 10/10 [00:01<00:00]",  # tqdm --ascii
+    "  0%|          | 0/10 [00:00<?, ?it/s]",
+    "[=====>    ] 12.5MB/40MB",
+    "[#####     ]",
+    "file.zip  45 12.3M 1.2MB/s eta 3s",
+    "62.6 kB 1.2 MB/s eta 0:00:00",
+    "0.0 kB ? eta -:--:--",
+    "ETA: 00:12",
+    "45%",
+])
+def test_progress_forms_are_not_required(line: str) -> None:
+    assert compare(_shown(line), "something else\n") is None
+
+
+# -- truncated output: only the end of it was kept -------------------------
+
+CUT = "[... output truncated ...]\nalf a line\n"
+
+
+def test_shown_lines_that_scrolled_off_are_skipped() -> None:
+    assert compare(_shown("start", "1", "end"), CUT + "8\n9\nend\n", truncated=True) is None
+
+
+def test_mismatch_in_the_kept_output_still_fails() -> None:
+    m = compare(_shown("start", "a", "b", "end"), CUT + "a\nB\nend\n", truncated=True)
+    assert m is not None and (m.readme_line, m.shown, m.near) == (12, "b", ("B", "end"))
+    m = compare(_shown("a", "end: ok"), CUT + "a\nend: broken\n", truncated=True)
+    assert m is not None and m.shown == "end: ok"
+
+
+def test_truncated_output_with_nothing_to_go_by_passes() -> None:
+    assert compare(_shown("start"), CUT + "9\n", truncated=True) is None
+
+
+def test_scrolled_off_line_that_comes_back_later() -> None:
+    # "ok" scrolled off, and shows up again after "b" and "c".
+    assert compare(_shown("ok", "b", "c"), CUT + "b\nc\nok\n", truncated=True) is None
+    # Of two shown "ok" lines, one scrolled off.
+    assert compare(_shown("ok", "ok", "done"), CUT + "ok\ndone\n", truncated=True) is None
+
+
+def test_cut_line_is_not_compared() -> None:
+    # "alf a line" is the end of a longer line.
+    assert compare(_shown("alf a line", "b"), CUT + "9\n", truncated=True) is None
+
+
+def test_marker_printed_by_the_block_changes_nothing() -> None:
+    assert compare(_shown("start"), CUT + "end\n") is not None
 
 
 def test_mismatch_shows_nearby_real_lines() -> None:
@@ -185,8 +259,9 @@ def test_output_fence_after_a_block() -> None:
     assert steps[1].script is None and steps[1].skip_reason == "output shown for line 2"
 
 
-@pytest.mark.parametrize("lead", ["", "You should see:\n\n", "**Output:**\n\n"])
-@pytest.mark.parametrize("lang", ["", "text", "output", "console"])
+@pytest.mark.parametrize("lead", ["", "You should see:\n\n", "**Output:**\n\n", "***Output:***\n\n",
+                                  "You should\nsee:\n\n"])
+@pytest.mark.parametrize("lang", ["", "text", "output", "console", "shellsession", "sh-session"])
 def test_output_fence_forms(lead: str, lang: str) -> None:
     md = f"```sh\necho hi\n```\n\n{lead}```{lang}\nhi\n```\n"
     first = _steps(md)[0]
@@ -200,6 +275,17 @@ def test_output_fence_forms(lead: str, lang: str) -> None:
         "## Usage\n\n",  # another section
         "- a list item\n\n",
         "Then run this.\n\n",  # no colon: not a lead-in
+        "## Configuration:\n\n",
+        "Configuration:\n---\n\n",
+        "---\n\nExample config:\n\n",
+        "* * *\n\nExample config:\n\n",
+        "<hr>\n\nExample config:\n\n",
+        "- Create .env:\n\n",
+        "2. Create .env:\n\n",
+        "> Example:\n\n",
+        "</details>\n\nNext:\n\n",
+        "That's it.\n\nExample config:\n\n",  # two paragraphs
+        "| a | b:\n\n",
     ],
 )
 def test_not_an_output_fence(between: str) -> None:
@@ -207,6 +293,14 @@ def test_not_an_output_fence(between: str) -> None:
     steps = _steps(md)
     assert steps[0].expected == ()
     assert steps[1].skip_reason == "no language tag"
+
+
+def test_fence_in_the_next_list_item_is_not_output() -> None:
+    steps = _steps("1. ```sh\n   echo hi\n   ```\n2. ```\n   make\n   ```\n")
+    assert steps[0].expected == ()
+    # In the same item it is.
+    steps = _steps("1. Run:\n\n   ```sh\n   echo hi\n   ```\n\n   ```\n   hi\n   ```\n")
+    assert [t for _, t in steps[0].expected] == ["hi"]
 
 
 def test_code_fences_are_not_output() -> None:

@@ -284,3 +284,20 @@ def test_no_table_line_is_a_workflow_command(capsys: pytest.CaptureFixture[str])
 ])
 def test_screen_lines_as_a_terminal_shows_them(output: str, lines: list[str]) -> None:
     assert report.screen_lines(output) == lines
+
+
+def test_missing_server_command_is_a_missing_tool() -> None:
+    # week 2 audit: server failures skipped the missing-tool check
+    md = "```sh\nmkdir site\nuvicorn app:app\n```\n"
+    result = BlockResult(127, "--- server log (x) ---\nb.sh: line 2: uvicorn: command not found\n", None, 0.1,
+                         server_error="exited with 127 before listening")
+    [b] = report.build("README.md", [prepare(b) for b in parse(md)], {0: result}).blocks
+    assert (b.status, b.line, b.exit_code) == ("fail", 3, 127)
+    assert b.detail == ("assumes a tool the README doesn't install: uvicorn "
+                        "(server exited with 127 before listening (line 3))")
+    assert (b.reason, b.missing_tool, b.server_error) == (
+        "assumes a tool", "uvicorn", "exited with 127 before listening")
+    # installed on an earlier line of the block, or a crash for another reason
+    md = "```sh\npip install uvicorn\nuvicorn app:app\n```\n"
+    [b] = report.build("README.md", [prepare(b) for b in parse(md)], {0: result}).blocks
+    assert b.detail == "server exited with 127 before listening (line 3)"
