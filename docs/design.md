@@ -296,8 +296,11 @@ src/unrot/
   runner.py      # container + persistent shell
   checker.py     # exit code + output matching
   report.py      # table, JSON, annotations
+  checkout.py    # repo on the host + "does this block clone it?"
+  select.py      # stand-in for the planner until week 3: which blocks run
+  image.py       # build unrot-base on first use
   cli.py         # `unrot plan`, `unrot run`
-docker/Dockerfile  # the unrot-base image
+  docker/Dockerfile  # the unrot-base image, shipped inside the package
 tests/fixtures/    # small READMEs with known expected plans
 study/             # repo selection + batch runs (not shipped)
 ```
