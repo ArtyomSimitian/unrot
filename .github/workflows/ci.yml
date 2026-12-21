@@ -64,3 +64,33 @@ jobs:
           uv pip install --python /tmp/wheel-venv dist/*.whl
           cd /tmp && /tmp/wheel-venv/bin/unrot --help
           /tmp/wheel-venv/bin/python -c "from importlib.resources import files; assert (files('unrot') / 'docker' / 'Dockerfile').is_file()"
+
+  # The GitHub Action itself (action.yml), used the way a repo would use
+  # it: it must pass on a working README and fail on a broken one. The
+  # broken one's ::error annotation on its README line is expected.
+  action:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Action passes on a working README
+        uses: ./
+        with:
+          path: tests/action/pass
+      - name: Action fails on a broken README
+        id: broken
+        continue-on-error: true
+        uses: ./
+        with:
+          path: tests/action/fail
+          block-timeout: "120"
+      - name: The broken README really failed
+        env:
+          OUTCOME: ${{ steps.broken.outcome }}
+        run: |
+          if [[ $OUTCOME != failure ]]; then
+            echo "::error::expected the action to fail on tests/action/fail, got $OUTCOME"
+            exit 1
+          fi

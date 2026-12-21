@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import os
 import re
 import signal
 import subprocess
@@ -13,6 +14,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from unrot.annotate import command
 from unrot.checkout import Checkout, CheckoutError, clone, clones_itself, from_local, github_path
 from unrot.image import ImageError, ensure_image
 from unrot.parser import parse
@@ -57,6 +59,11 @@ def main(argv: list[str] | None = None) -> int:
     print(f"unrot: {_clean(error, one_line=False)}", file=sys.stderr)
     if args.json:
         report.print_json(report.error_json(error, EXIT_ERROR))
+    if args.annotations:
+        # With no README line to point at: unrot itself couldn't do the job.
+        # With --json, stdout is only the JSON: GitHub reads stderr too.
+        print(command("error", f"unrot couldn't run: {_clean(error, one_line=False)}", title="unrot"),
+              file=sys.stderr if args.json else sys.stdout, flush=True)
     return EXIT_ERROR
 
 
@@ -80,6 +87,11 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--total-timeout", type=_seconds, default=1800, metavar="SECONDS")
     run.add_argument("--json", action="store_true",
                      help="print the plan and results as one JSON object on stdout, instead of the table")
+    run.add_argument(
+        "--annotations",
+        action="store_true",
+        help="also print GitHub Actions ::error annotations on the failing README lines",
+    )
     return p
 
 
@@ -131,6 +143,7 @@ def _run(args: argparse.Namespace) -> int:
         checkout = _resolve(args.target, args.ref, Path(tmp))
         where = checkout.slug or str(checkout.path)
         rel = _find_readme(checkout.path, args.file, where)
+        annotated = _annotation_path(checkout, rel)
         markdown = _read_markdown(checkout.path, rel)
         steps = prepare_all(parse(markdown), markdown)
         runnable = [s for s in steps if s.script is not None]
@@ -153,6 +166,9 @@ def _run(args: argparse.Namespace) -> int:
                 report.print_json(report.to_json(r))
             else:
                 report.print_table(r)
+            if args.annotations:
+                for line in _github_annotations(annotated, r):
+                    print(line, file=sys.stderr if args.json else sys.stdout)
             return EXIT_FAIL if r.failed else EXIT_PASS
 
         if not runnable:
@@ -188,6 +204,44 @@ def _run(args: argparse.Namespace) -> int:
                     break
 
         return finish(results, out_of_time, mismatches)
+
+
+def _annotation_path(checkout: Checkout, rel: Path) -> str:
+    """The README's path as GitHub wants it in an annotation: relative to
+    the workspace, so `unrot run docs-site` annotates docs-site/README.md.
+    A clone (remote target) isn't in the workspace: relative to its root."""
+    workspace = os.environ.get("GITHUB_WORKSPACE")
+    if workspace:
+        try:
+            return (checkout.path.resolve().relative_to(Path(workspace).resolve()) / rel).as_posix()
+        except (OSError, ValueError):
+            pass
+    return rel.as_posix()
+
+
+ANNOTATION_TAIL_LINES = 5
+
+
+def _annotations(file: str, steps: list[Step], results: dict[int, BlockResult],
+                 out_of_time: int | None, total_timeout: float,
+                 mismatches: dict[int, Mismatch] | None = None) -> list[str]:
+    r = report.build(file, steps, results, out_of_time, total_timeout, mismatches)
+    return _github_annotations(file, r)
+
+
+def _github_annotations(file: str, r: report.RunReport) -> list[str]:
+    """One ::error per failed block, on the README line the table blames,
+    with the last few lines of its output. Only failures: a skipped or
+    not-reached block is in the table, and a PR diff full of warnings
+    would hide the one line that matters."""
+    lines = []
+    for b in r.blocks:
+        if b.status != "fail":
+            continue
+        tail = _screen_lines(b.output)[-ANNOTATION_TAIL_LINES:] if b.output is not None else []
+        message = "\n".join([f"This step fails for a new user: {b.detail}", *tail])
+        lines.append(command("error", message, file=file, line=b.line or b.start_line, title="unrot"))
+    return lines
 
 
 def _read_markdown(root: Path, rel: Path) -> str:

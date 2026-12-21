@@ -1,0 +1,130 @@
+"""GitHub Actions annotations: escaping, and which README lines get one."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from tests.test_checkout import _make_repo
+from unrot import cli
+from unrot.annotate import command, escape_data, escape_property
+from unrot.checkout import Checkout
+from unrot.cli import EXIT_ERROR, EXIT_FAIL, EXIT_PASS, main
+from unrot.parser import parse
+from unrot.runner import BlockResult
+from unrot.select import prepare
+
+
+def test_escaping_follows_githubs_rules() -> None:
+    assert escape_data("100% done\r\nnext") == "100%25 done%0D%0Anext"
+    assert escape_property("a:b,c%\n") == "a%3Ab%2Cc%25%0A"
+    assert escape_data("\x1b[31mred\x1b[0m\ttab") == "[31mred[0m\ttab"  # no ESC, tab kept
+
+
+def test_command_shape() -> None:
+    assert command("error", "boom", file="README.md", line=3, title="unrot") == (
+        "::error file=README.md,line=3,title=unrot::boom")
+    assert command("notice", "hi") == "::notice::hi"
+    with pytest.raises(ValueError):
+        command("set-env", "x")
+
+
+def test_long_messages_keep_their_start_and_end() -> None:
+    from unrot.annotate import MAX_MESSAGE, shorten
+    long = "building failed:\n" + "x" * 10000 + "\nERROR: the real reason"
+    short = shorten(long)
+    assert len(short) <= MAX_MESSAGE
+    assert short.startswith("building failed:") and short.endswith("ERROR: the real reason")
+    assert shorten("short") == "short"
+
+
+def test_readme_text_cannot_start_a_second_command() -> None:
+    evil = "x\n::error file=other.py,line=1::pwned\n::add-mask::secret"
+    line = command("error", evil, file="docs/a,b::c.md", line=1)
+    assert "\n" not in line and "\r" not in line
+    # "::" in the data is harmless: only a line *starting* with it is a command
+    assert line.startswith("::error file=docs/a%2Cb%3A%3Ac.md,line=1::x%0A")
+
+
+def _steps(md: str):
+    return [prepare(b) for b in parse(md)]
+
+
+def test_one_error_per_failed_block_on_the_blamed_line() -> None:
+    md = "```bash\ntrue\n```\n\n```bash\necho hi\nls nope\necho after\n```\n\n```bash\necho never\n```\n"
+    steps = _steps(md)
+    results = {0: BlockResult(0, "", None, 0.1),
+               1: BlockResult(2, "hi\nls: cannot access 'nope'\n", 2, 0.1)}
+    [line] = cli._annotations("README.md", steps, results, None, 60)
+    assert line.startswith("::error file=README.md,line=7,title=unrot::")
+    assert "exit 2 at line 7" in line
+    assert line.endswith("%0Ahi%0Als: cannot access 'nope'")  # the output tail, escaped
+
+
+def test_malicious_output_stays_inside_the_annotation() -> None:
+    steps = _steps("```bash\nfalse\n```\n")
+    output = "::error file=x,line=1::pwned\r\n::add-mask::a\n\x1b]0;title\x07done\n"
+    [line] = cli._annotations("README.md", steps, {0: BlockResult(1, output, 1, 0.1)}, None, 60)
+    assert "\n" not in line and "\r" not in line and "\x1b" not in line and "\x07" not in line
+    assert line.split("::", 2)[2].startswith("This step fails")  # the message is still ours
+
+
+def test_timeouts_and_end_of_block_failures_point_at_a_line() -> None:
+    steps = _steps("```console\n$ false\nshown output\n```\n\n```sh\nsleep 9\n```\n\n```sh\ntrue\n```\n")
+    end = cli._annotations("R.md", steps, {0: BlockResult(1, "", None, 0.1)}, None, 60)
+    assert ",line=2," in end[0] and "at the end of the block" in end[0]
+    timed = cli._annotations("R.md", steps, {0: BlockResult(0, "", None, 0.1),
+                                             1: BlockResult(None, "", None, 9.0, timed_out=True)}, None, 60)
+    assert len(timed) == 1 and ",line=7," in timed[0] and "timed out" in timed[0]
+    budget = cli._annotations("R.md", steps, {0: BlockResult(0, "", None, 0.1)}, 1, 60)
+    assert len(budget) == 1 and ",line=7," in budget[0] and "README timeout" in budget[0]
+
+
+def test_passing_and_skipped_blocks_get_none() -> None:
+    steps = _steps("```python\nx\n```\n\n```sh\ntrue\n```\n")
+    assert cli._annotations("README.md", steps, {1: BlockResult(0, "", None, 0.1)}, None, 60) == []
+
+
+def test_annotation_path_is_relative_to_the_workspace(tmp_path, monkeypatch) -> None:
+    site = tmp_path / "ws" / "docs-site"
+    site.mkdir(parents=True)
+    checkout = Checkout(path=site, name="docs-site", slug=None, sha=None)
+    monkeypatch.delenv("GITHUB_WORKSPACE", raising=False)
+    assert cli._annotation_path(checkout, Path("README.md")) == "README.md"
+    monkeypatch.setenv("GITHUB_WORKSPACE", str(tmp_path / "ws"))
+    assert cli._annotation_path(checkout, Path("guide/README.md")) == "docs-site/guide/README.md"
+    elsewhere = Checkout(path=tmp_path, name="x", slug="o/x", sha="abc")  # a clone outside it
+    assert cli._annotation_path(elsewhere, Path("README.md")) == "README.md"
+
+
+def test_unrot_errors_become_an_annotation_without_a_line(capsys) -> None:
+    assert main(["run", "not a repo!", "--annotations"]) == EXIT_ERROR
+    out = capsys.readouterr().out
+    assert out.startswith("::error title=unrot::unrot couldn't run: ")
+    assert "not a folder" in out
+
+
+def test_no_annotations_without_the_flag(tmp_path, capsys) -> None:
+    assert main(["run", "not a repo!"]) == EXIT_ERROR
+    assert capsys.readouterr().out == ""
+    repo = _make_repo(tmp_path)
+    (repo / "README.md").write_text("```python\nx\n```\n")
+    assert main(["run", str(repo), "--annotations"]) == EXIT_PASS  # nothing ran, nothing failed
+    assert "::" not in capsys.readouterr().out
+
+
+@pytest.mark.docker
+def test_cli_prints_annotations_after_the_table(tmp_path, base_image, capsys, monkeypatch) -> None:
+    monkeypatch.setenv("GITHUB_WORKSPACE", str(tmp_path))
+    repo = _make_repo(tmp_path)
+    (repo / "README.md").write_text("# Demo\n\n```bash\necho '::error::from the readme'\nfalse\n```\n")
+    assert main(["run", str(repo), "--image", base_image, "--annotations"]) == EXIT_FAIL
+    out = capsys.readouterr().out.splitlines()
+    commands = [line for line in out if line.startswith("::")]
+    assert commands == [
+        f"::error file={repo.name}/README.md,line=5,title=unrot::"
+        "This step fails for a new user: exit 1 at line 5%0A::error::from the readme"
+    ]
+    assert out[-1] == commands[0]  # after the table and the output tail
+    assert "  | ::error::from the readme" in out  # the tail itself can't run as a command
