@@ -15,26 +15,43 @@ from unrot.parser import Block
 SHELL_LANGS = {"bash", "sh", "shell", "zsh", "console", "shell-session", "shellsession", "sh-session"}
 _PROMPT_LANGS = {"console", "shell-session", "shellsession", "sh-session"}
 
-# The language is the info string's first word, up to a space or comma:
-# "bash,no_run" (Rust style) names bash with a modifier, "shell.nix" or
-# "sh.py" are file names and not shell. Pandoc's "{.bash}", "{ .bash }"
-# and "{#id .bash}" name it as a class.
-_LANG = re.compile(r"^([\w+#-]+)(?=$|[\s,])")
-_PANDOC = re.compile(r"^\{[ \t]*(?:[#\w=-]+[ \t]+)*\.([\w+#-]+)(?=[\s}])")
-# Info-string modifiers that mean "don't run this".
+# The language is the info string's first word, up to a space, comma or
+# "{": "bash,no_run" (Rust style) names bash with a modifier, "bash{1,3}"
+# (VitePress line highlights) names bash, "shell.nix" or "sh.py" are file
+# names and not shell. In Pandoc's braces ("{.bash}", "{#id .numberLines
+# .bash}") it is a class, the first shell one if any; R Markdown's "{bash}"
+# writes it bare.
+_LANG = re.compile(r"^([\w+#-]+)(?=$|[\s,{])")
+_BRACES = re.compile(r"^\{([^}]*)\}?")
+_CLASS = re.compile(r"(?:^|\s)\.([\w+#-]+)(?=$|\s)")
+_BARE = re.compile(r"^\s*([\w+#-]+)(?=$|[\s,])")
+# Info-string modifiers that mean "don't run this", outside quoted values
+# (title="Add to git ignore list" is not "ignore").
 _NO_RUN = re.compile(r"(?:^|[\s,{])\.?(?:no[_-]?run|ignore)(?=$|[\s,}])", re.IGNORECASE)
+_QUOTED = re.compile(r"\"[^\"]*\"?|'[^']*'?")
 
 # <!-- unrot: skip -->, "SKIP", "skip: needs db", 'skip "needs db"', "no-run".
 # "skip" must be the whole first word: "skip-output" is another directive.
-_SKIP = re.compile(r"^(?:skip|no-?run)(?=$|[\s:])[\s:]*(.*)$", re.IGNORECASE | re.DOTALL)
+_SKIP = re.compile(r"^(?:skip|no[-_]?run)(?=$|[\s:])[\s:]*(.*)$", re.IGNORECASE | re.DOTALL)
 
 # A prompt, at the start of a line: "$ cmd" or "% cmd" (zsh), optionally
-# after "(venv) " groups and "user@host:~/dir". The space (or tab) after the
-# symbol is required, so "$HOME/bin" is not a prompt.
+# after "(venv) " groups and who/where the shell is: "user@host:~/dir",
+# macOS's "user@host ~", "[user@host ~]" (Fedora), "bash-5.2". The space
+# (or tab) after the symbol is required, so "$HOME/bin" is not a prompt.
+# "#" (root) counts only after a user@host part: alone it is a comment.
 _PROMPT = re.compile(
-    r"^(?P<indent>[ \t]*)(?:\([\w.-]+\)[ \t]*)*(?:[\w.-]+@[\w.-]+(?::[^\s$%]*)?[ \t]?)?"
-    r"(?P<sym>[$%])(?:[ \t](?P<cmd>.*))?$"
+    r"^(?P<indent>[ \t]*)(?:\([\w.-]+\)[ \t]*)*"
+    r"(?:(?P<who>\[[\w.-]+@[\w.-]+(?:[ \t:][^\]]*)?\]|[\w.-]+@[\w.-]+(?:[: \t][^\s$%#]*)?|bash-\d+(?:\.\d+)*)"
+    r"[ \t]?)?"
+    r"(?P<sym>[$%#])(?:[ \t](?P<cmd>.*))?$"
 )
+
+
+def _prompt(line: str) -> re.Match[str] | None:
+    m = _PROMPT.match(line)
+    if m and m.group("sym") == "#" and not m.group("who"):
+        return None
+    return m
 # PS2, how a terminal shows the rest of an unfinished command: "> " in bash,
 # "quote> ", "pipe> " and the like in zsh. Only at the start of the line.
 _PS2 = re.compile(
@@ -75,13 +92,23 @@ def _lines(text: str) -> list[str]:
 
 def _language(info: str) -> tuple[str, bool]:
     """(lowercase language, has a no-run modifier) for a fence info string."""
-    m = _PANDOC.match(info) if info.startswith("{") else _LANG.match(info)
-    return (m.group(1).lower() if m else ""), bool(_NO_RUN.search(info))
+    no_run = bool(_NO_RUN.search(_QUOTED.sub("", info)))
+    if info.startswith("{"):
+        inside = _BRACES.match(info)
+        body = inside.group(1) if inside else ""
+        classes = [c.lower() for c in _CLASS.findall(body)]
+        if classes:
+            return next((c for c in classes if c in SHELL_LANGS), classes[0]), no_run
+        m = _BARE.match(body)
+        return (m.group(1).lower() if m else ""), no_run
+    m = _LANG.match(info)
+    return (m.group(1).lower() if m else ""), no_run
 
 
 def _unquote(text: str) -> str:
+    """'"needs db"' -> 'needs db'; 'skip "a" and "b"' stays as it is."""
     text = " ".join(text.split())
-    if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'" and text[0] not in text[1:-1]:
         return text[1:-1]
     return text
 
@@ -99,7 +126,7 @@ def prepare(block: Block) -> Step:
         return Step(block, None, (), "indented block")
     lang, no_run = _language(block.info)
     if not lang:
-        if block.info:
+        if block.info.strip():
             return Step(block, None, (), f"not shell ({block.info.split()[0]})")
         return Step(block, None, (), "no language tag")
     if lang not in SHELL_LANGS:
@@ -109,16 +136,19 @@ def prepare(block: Block) -> Step:
     if not block.text.strip():
         return Step(block, None, (), "empty block")
 
-    lines = _lines(block.text)
+    text = block.text.replace("\r\n", "\n")
+    lines = _lines(text)
+    if all(not ln.strip() or ln.lstrip().startswith("#") for ln in lines) and lang not in _PROMPT_LANGS:
+        return Step(block, None, (), "only comments")
     # Prompt style only for console blocks, or when the block's first command
     # line (comments aside) is a prompt with a command. A `$ ` line further
     # down a plain bash block is more likely a heredoc or output.
     first = next((ln for ln in lines if ln.strip() and not ln.lstrip().startswith("#")), "")
-    m = _PROMPT.match(first)
+    m = _prompt(first)
     if lang in _PROMPT_LANGS or (m and (m.group("cmd") or "").strip()):
         return _from_prompts(block, lines)
     numbers = tuple(block.start_line + i for i in range(len(lines)))
-    return Step(block, block.text, numbers)
+    return Step(block, text, numbers)
 
 
 def _from_prompts(block: Block, lines: list[str]) -> Step:
@@ -127,25 +157,28 @@ def _from_prompts(block: Block, lines: list[str]) -> Step:
     loop or `$(`, or after a trailing pipe or && / ||, with any PS2 prompt
     removed. Other lines are the output the README shows.
 
-    Prompts must match the first one: same indentation and symbol, so
-    indented output such as curl's "  % Total" or "  $ 100.00" isn't run."""
+    Prompts must match the block's prompt: the least indented prompt with a
+    command, and its symbol, so indented output such as curl's "  % Total"
+    or "  $ 100.00" isn't run, even when it comes first. PS2 prompts are
+    removed at that same indentation."""
     script: list[str] = []
     numbers: list[int] = []
-    indent: str | None = None
-    symbol: str | None = None
+    prompts = [m for m in map(_prompt, lines) if m and (m.group("cmd") or "").strip()]
+    if not prompts:
+        return Step(block, None, (), "no commands after prompts")
+    top = min(prompts, key=lambda m: len(m.group("indent")))
+    indent, symbol = top.group("indent"), top.group("sym")
     scan: _Scanner | None = None
     for i, line in enumerate(lines):
         readme_line = block.start_line + i
         if scan is not None and scan.needs_more():
-            m2 = _PS2.match(line)
+            m2 = _PS2.match(line[len(indent):]) if line.startswith(indent) else None
             text = m2.group("rest") or "" if m2 else line
             scan.feed(text)
             script.append(text)
             numbers.append(readme_line)
             continue
-        m = _PROMPT.match(line)
-        if m and indent is None:
-            indent, symbol = m.group("indent"), m.group("sym")
+        m = _prompt(line)
         if not m or m.group("indent") != indent or m.group("sym") != symbol:
             scan = None
             continue  # shown output

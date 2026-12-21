@@ -47,7 +47,7 @@
     "heading_levels": [
       1
     ],
-    "directive": null,
+    "directive": "skip",
     "indented": false
   }
 ]
