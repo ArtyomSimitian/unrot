@@ -334,7 +334,23 @@ what counts as shown output):
   exact README line in the PR diff. Decided: annotations only for the
   MVP; a sticky PR comment can come later. It must be a composite action
   on a Linux runner (a `docker` action has no Docker socket), and it should
-  check out with `persist-credentials: false`.
+  check out with `persist-credentials: false`. Built (week 2): `action.yml`
+  at the repo root sets up uv (pinned by SHA) and runs
+  `uvx --from "$GITHUB_ACTION_PATH" unrot run --annotations`, so the
+  action's ref pins unrot's version; inputs (`path`, `file`,
+  `block-timeout`, `total-timeout`) reach the script only through env
+  vars. `--annotations` is an explicit flag, not switched on by
+  `GITHUB_ACTIONS=true`, so unrot's output in someone else's CI job stays
+  what they asked for. After the table it prints one `::error` per failed
+  block, on the line the table blames, with the last 5 output lines; an
+  unrot error (exit 2) gets one `::error` with no file. The file is relative
+  to `GITHUB_WORKSPACE` when the target is inside it. Not-reached and
+  skipped blocks get none. Everything README- or container-controlled in a
+  command is escaped (`%`, CR, LF; and `:` `,` in properties) and control
+  characters are dropped, so it can't end the command and start another;
+  messages over 4000 characters keep their start and end. CI runs the
+  action (`uses: ./`) on a passing and a failing fixture README. With `--json`, annotations go to stderr
+  (the runner reads workflow commands there too), so stdout stays pure JSON.
 - Exit codes: `0` every block that ran passed (or nothing could run, or the
   run stopped at a block that couldn't be verified), `1`
   the README is broken (a block failed, or the README ran out of time),

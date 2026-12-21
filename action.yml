@@ -1,0 +1,47 @@
+name: unrot
+description: >-
+  Run a README the way a brand-new user would, in a fresh Docker container,
+  and annotate the README lines whose steps are broken.
+branding:
+  icon: book-open
+  color: green
+
+inputs:
+  path:
+    description: Folder of the repo to test, relative to the workspace (check it out first).
+    default: "."
+  file:
+    description: Markdown file to run, relative to `path` (default README.md).
+    default: ""
+  block-timeout:
+    description: Seconds one block may run (default 600).
+    default: ""
+  total-timeout:
+    description: Seconds the whole README may run (default 1800).
+    default: ""
+
+# Composite, not a `docker` action: a docker action runs without the
+# runner's Docker socket, and unrot needs Docker to start its container.
+runs:
+  using: composite
+  steps:
+    # Pinned to commits, as in ci.yml: a moved tag can't change what runs.
+    - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7.6.0
+      with:
+        enable-cache: false
+    - name: Run the README
+      shell: bash
+      # Inputs reach the script only through the environment, never pasted
+      # into it with ${{ }}, so a value can't become shell code.
+      env:
+        UNROT_TARGET: ${{ inputs.path }}
+        UNROT_FILE: ${{ inputs.file }}
+        UNROT_BLOCK_TIMEOUT: ${{ inputs.block-timeout }}
+        UNROT_TOTAL_TIMEOUT: ${{ inputs.total-timeout }}
+      run: |
+        args=(run --annotations)
+        [[ -z $UNROT_FILE ]] || args+=(--file "$UNROT_FILE")
+        [[ -z $UNROT_BLOCK_TIMEOUT ]] || args+=(--block-timeout "$UNROT_BLOCK_TIMEOUT")
+        [[ -z $UNROT_TOTAL_TIMEOUT ]] || args+=(--total-timeout "$UNROT_TOTAL_TIMEOUT")
+        # unrot from this action's own checkout, so @<ref> pins its version.
+        uvx --from "$GITHUB_ACTION_PATH" unrot "${args[@]}" -- "$UNROT_TARGET"
