@@ -199,7 +199,9 @@ def test_self_clone_with_common_options(base_image: str, tmp_path) -> None:
             "CDPATH=/tmp git -C x clone https://github.com/example/demo c5\n"
             "mkdir empty-dir && ln -s empty-dir link && git clone https://github.com/example/demo link\n"
             "git clone https://github.com/example/Demo.GIT\n"
-            "for d in c1 x/y/c2 c3 c4 ./-dash x/c5 link Demo; do test -f $d/hello.txt || echo missing $d; done\n"
+            "for d in c1 x/y/c2 c3 c4 ./-dash x/c5 link Demo; do\n"
+            "  test -f $d/hello.txt || echo missing $d\n"
+            "done\n"
             "echo done\n"
         )
         r = s.run(script)
