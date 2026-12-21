@@ -160,7 +160,7 @@ def _run(args: argparse.Namespace) -> int:
 
         def finish(results: dict[int, BlockResult], out_of_time: int | None = None,
                    mismatches: dict[int, Mismatch] | None = None) -> int:
-            r = report.build(rel, steps, results, out_of_time, args.total_timeout, mismatches)
+            r = report.build(rel, steps, results, out_of_time, args.total_timeout, mismatches, markdown)
             r.target, r.duration = target, time.monotonic() - started
             if args.json:
                 report.print_json(report.to_json(r))
