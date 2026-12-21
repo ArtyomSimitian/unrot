@@ -26,5 +26,19 @@
     ],
     "directive": null,
     "indented": false
+  },
+  {
+    "index": 2,
+    "lang": "bash",
+    "info": "bash",
+    "text": "pip install -e \".[cli]\"\n",
+    "start_line": 20,
+    "end_line": 20,
+    "prose_before": "With the CLI:",
+    "headings": [
+      "Install"
+    ],
+    "directive": null,
+    "indented": false
   }
 ]

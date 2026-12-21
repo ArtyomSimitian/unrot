@@ -6,7 +6,7 @@
     "text": "make dev\n",
     "start_line": 7,
     "end_line": 7,
-    "prose_before": null,
+    "prose_before": "Dev setup",
     "headings": [
       "Dev"
     ],

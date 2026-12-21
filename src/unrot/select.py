@@ -13,8 +13,13 @@ from dataclasses import dataclass
 
 from unrot.parser import Block
 
-SHELL_LANGS = {"bash", "sh", "shell", "zsh", "console", "shell-session"}
-_PROMPT_LANGS = {"console", "shell-session"}
+SHELL_LANGS = {"bash", "sh", "shell", "zsh", "console", "shell-session", "shellsession"}
+_PROMPT_LANGS = {"console", "shell-session", "shellsession"}
+# The language is the info string's first word; "bash,no_run" and "{.bash}"
+# (Rust and Pandoc styles) name it too.
+_LANG = re.compile(r"^\{?\.?([\w+#-]+)")
+# <!-- unrot: skip -->, "SKIP", "skip: needs db", 'skip "needs db"', "no-run" (D6).
+_SKIP = re.compile(r"^(?:skip|no-?run)\b[\s:]*(.*)$", re.IGNORECASE | re.DOTALL)
 # "$ cmd" or "% cmd" (zsh), optionally after "(venv) "; the space (or tab)
 # is required so "$HOME/bin" is not a prompt.
 _PROMPT = re.compile(r"^\s*(?:\([\w.-]+\)\s*)?[$%](?:[ \t](.*))?$")
@@ -41,18 +46,33 @@ class Step:
         return self.block.start_line
 
 
+def _lines(text: str) -> list[str]:
+    """Lines as bash sees them: split on "\n" only (splitlines() also splits
+    on \f, \u2028 and others, which would shift the line map)."""
+    return text.split("\n")[:-1] if text.endswith("\n") else text.split("\n")
+
+
 def prepare(block: Block) -> Step:
-    if block.directive is not None and block.directive.split()[:1] == ["skip"]:
-        return Step(block, None, (), f"directive: {block.directive}")
+    if block.directive is not None:
+        m = _SKIP.match(block.directive)
+        if m:
+            reason = m.group(1).strip().strip("\"'")
+            return Step(block, None, (), f"directive: skip{f' ({reason})' if reason else ''}")
+        # Known later (background, expect output, ...): skipping says so,
+        # where running it the wrong way would give a wrong verdict.
+        return Step(block, None, (), f"unsupported directive: {block.directive}")
     if block.indented:
         return Step(block, None, (), "indented block")
-    lang = (block.lang or "").lower()
+    m = _LANG.match(block.info)
+    lang = m.group(1).lower() if m else ""
     if not lang:
         return Step(block, None, (), "no language tag")
     if lang not in SHELL_LANGS:
         return Step(block, None, (), f"not shell ({block.lang})")
+    if not block.text.strip():
+        return Step(block, None, (), "empty block")
 
-    lines = block.text.splitlines()
+    lines = _lines(block.text)
     # Prompt style only for console blocks, or when the block opens with a
     # prompt (D4). A `$ ` line further down a plain bash block is more likely
     # a heredoc or output than a sign that every other line is output.

@@ -51,7 +51,7 @@ def test_skips_with_reasons() -> None:
         "not shell (python)",
         "no language tag",
         "indented block",
-        'directive: skip "needs db"',
+        "directive: skip (needs db)",
         "no commands after prompts",
     ]
 
@@ -100,3 +100,38 @@ def test_backslash_parity() -> None:
 def test_prompt_forms(prompt: str) -> None:
     [s] = _steps(f"```console\n{prompt}pip list\nshown\n```\n")
     assert s.script == "pip list\n"
+
+
+# -- directives, languages, empty blocks (D6; audit 7 and section 4) -------
+
+
+@pytest.mark.parametrize(
+    ("comment", "reason"),
+    [
+        ("<!-- unrot: SKIP -->", "directive: skip"),
+        ("<!-- unrot: skip: needs db -->", "directive: skip (needs db)"),
+        ("<!-- unrot: no-run -->", "directive: skip"),
+        ("<!-- unrot: background -->", "unsupported directive: background"),
+    ],
+)
+def test_directives(comment: str, reason: str) -> None:
+    [s] = _steps(f"{comment}\n```bash\nmake\n```\n")
+    assert s.script is None
+    assert s.skip_reason == reason
+
+
+@pytest.mark.parametrize("info", ["bash,no_run", "{.bash}", "shellsession", "Bash"])
+def test_language_forms(info: str) -> None:
+    [s] = _steps(f"```{info}\n$ make\n```\n")
+    assert s.script == "make\n"
+
+
+@pytest.mark.parametrize("body", ["", "\n", "   \n\n"])
+def test_empty_blocks_are_skipped(body: str) -> None:
+    [s] = _steps(f"```bash\n{body}```\n")
+    assert s.script is None and s.skip_reason == "empty block"
+
+
+def test_line_map_ignores_unicode_separators() -> None:
+    [s] = _steps("```bash\necho 'a\u2028b'\necho c\n```\n")
+    assert s.line_map == (2, 3)
