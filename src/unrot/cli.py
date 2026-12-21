@@ -1,2 +1,158 @@
-def main() -> None:
-    raise SystemExit("unrot: not implemented yet")
+"""`unrot run PATH_OR_REPO`: run a README's shell blocks in a fresh container."""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from unrot.checkout import Checkout, clone, clones_itself, from_local, github_slug
+from unrot.image import DEFAULT_TAG, ensure_image
+from unrot.parser import parse
+from unrot.runner import BlockResult, ShellSession
+from unrot.select import Step, prepare
+
+EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # C3
+_README_NAMES = ("readme.md", "readme.markdown")
+_OWNER_REPO = re.compile(r"^[\w.-]+/[\w.-]+$")
+TAIL_LINES = 20
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    try:
+        return _run(args)
+    except UnrotError as e:
+        print(f"unrot: {e}", file=sys.stderr)
+        return EXIT_ERROR
+
+
+class UnrotError(Exception):
+    pass
+
+
+def _parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="unrot", description=__doc__)
+    sub = p.add_subparsers(dest="command", required=True)
+    run = sub.add_parser("run", help="run a README in a fresh container")
+    run.add_argument("target", help="local folder, owner/repo, or GitHub URL")
+    run.add_argument("--ref", help="commit, tag or branch to check out (remote targets)")
+    run.add_argument("--file", help="markdown file to run, relative to the repo (default: README.md)")
+    run.add_argument("--image", default=DEFAULT_TAG, help=f"Docker image (default: {DEFAULT_TAG})")
+    run.add_argument("--block-timeout", type=float, default=600, metavar="SECONDS")
+    run.add_argument("--total-timeout", type=float, default=1800, metavar="SECONDS")
+    return p
+
+
+def _run(args: argparse.Namespace) -> int:
+    with tempfile.TemporaryDirectory(prefix="unrot-") as tmp:
+        checkout = _resolve(args.target, args.ref, Path(tmp))
+        readme = _find_readme(checkout.path, args.file)
+        steps = [prepare(b) for b in parse(readme.read_text(encoding="utf-8"))]
+        runnable = [s for s in steps if s.script is not None]
+        start_in_repo = not any(clones_itself(s.script or "", checkout.slug) for s in runnable)
+
+        rel = readme.relative_to(checkout.path)
+        where = checkout.slug or str(checkout.path)
+        sha = f" @ {checkout.sha[:12]}" if checkout.sha else ""
+        print(f"unrot: {where}{sha}, {rel}: {len(runnable)} of {len(steps)} blocks to run", file=sys.stderr)
+        if not runnable:
+            _print_table(rel, steps, {})
+            return EXIT_PASS
+
+        ensure_image(args.image)
+        results: dict[int, BlockResult] = {}
+        deadline = time.monotonic() + args.total_timeout
+        with ShellSession(args.image, checkout=checkout, start_in_repo=start_in_repo) as shell:
+            for step in runnable:
+                budget = min(args.block_timeout, deadline - time.monotonic())
+                if budget <= 0:
+                    break
+                print(f"unrot: running {rel}:{step.block.start_line} ...", file=sys.stderr)
+                result = shell.run(step.script or "", timeout=budget)
+                results[step.block.index] = result
+                if not result.ok:
+                    break  # a new user stops at the first failure (design doc, section 4)
+
+        failed = _print_table(rel, steps, results)
+        return EXIT_FAIL if failed else EXIT_PASS
+
+
+def _resolve(target: str, ref: str | None, tmp: Path) -> Checkout:
+    local = Path(target).expanduser()
+    if local.exists():
+        if ref:
+            raise UnrotError("--ref only works with remote targets")
+        return from_local(local)
+    slug = github_slug(target) or (target.lower() if _OWNER_REPO.match(target) else None)
+    if slug is None:
+        raise UnrotError(f"{target!r} is not a folder, owner/repo, or GitHub URL")
+    print(f"unrot: cloning {slug} ...", file=sys.stderr)
+    try:
+        return clone(f"https://github.com/{slug}.git", tmp / slug.split("/")[1], ref)
+    except Exception as e:  # git's message is in stderr
+        detail = getattr(e, "stderr", "") or str(e)
+        raise UnrotError(f"could not clone {slug}: {detail.strip()}") from e
+
+
+def _find_readme(root: Path, name: str | None) -> Path:
+    if name:
+        p = root / name
+        if not p.is_file():
+            raise UnrotError(f"{name} not found in {root}")
+        return p
+    for p in sorted(root.iterdir()):
+        if p.is_file() and p.name.lower() in _README_NAMES:
+            return p
+    raise UnrotError(f"no README.md in {root}")
+
+
+def _status(step: Step, result: BlockResult | None, stopped: bool) -> tuple[str, str]:
+    if step.script is None:
+        return "skipped", step.skip_reason or ""
+    if result is None:
+        return "not reached", "an earlier block failed" if stopped else "README timeout"
+    if result.ok:
+        return "pass", f"{result.duration:.1f}s"
+    if result.timed_out:
+        return "fail", f"timed out after {result.duration:.0f}s"
+    if result.shell_exited:
+        return "fail", f"shell exited with {result.exit_code}"
+    return "fail", f"exit {result.exit_code} at line {step.readme_line(result.failed_line)}"
+
+
+def _print_table(rel: Path, steps: list[Step], results: dict[int, BlockResult]) -> bool:
+    stopped = any(not r.ok for r in results.values())
+    rows = []
+    failure: tuple[Step, BlockResult] | None = None
+    counts: dict[str, int] = {}
+    for step in steps:
+        result = results.get(step.block.index)
+        status, detail = _status(step, result, stopped)
+        counts[status] = counts.get(status, 0) + 1
+        rows.append((f"{rel}:{step.block.start_line}", step.block.lang or "-", status, detail))
+        if status == "fail" and result is not None:
+            failure = (step, result)
+
+    widths = [max(len(r[i]) for r in rows + [("BLOCK", "LANG", "STATUS", "")]) for i in range(3)]
+    print(f"{'BLOCK':<{widths[0]}}  {'LANG':<{widths[1]}}  {'STATUS':<{widths[2]}}  DETAIL")
+    for row in rows:
+        print(f"{row[0]:<{widths[0]}}  {row[1]:<{widths[1]}}  {row[2]:<{widths[2]}}  {row[3]}")
+    print()
+    order = ["pass", "fail", "skipped", "not reached"]
+    print(", ".join(f"{counts[k]} {k}" for k in order if k in counts))
+
+    if failure:
+        step, result = failure
+        tail = result.output.rstrip("\n").splitlines()[-TAIL_LINES:]
+        print(f"\nLast {len(tail)} lines of output from {rel}:{step.block.start_line}:")
+        for line in tail:
+            print(f"  | {line}")
+    return failure is not None
+
+
+if __name__ == "__main__":
+    sys.exit(main())
