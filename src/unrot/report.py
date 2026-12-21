@@ -19,8 +19,8 @@ from unrot.check import Mismatch
 from unrot.runner import BlockResult
 from unrot.planner import BACKGROUND, RUN, SKIP, Step
 from unrot.script import language
-from unrot.verdict import (ASSUMES_TOOL, COULDNT_VERIFY, SSH_KEY, before_tool, command_at, installs,
-                           missing_tool, readme_verdict, ssh_key_missing)
+from unrot.verdict import (ASSUMES_TOOL, COULDNT_VERIFY, MAY_DEPEND, SSH_KEY, before_tool, command_at,
+                           installs, missing_tool, readme_verdict, ssh_key_missing)
 
 SCHEMA = 1  # bump only for a change that breaks existing JSON consumers
 TAIL_LINES = 20  # failure tail in the table
@@ -61,7 +61,8 @@ class BlockReport:
     """Why the block failed or couldn't be verified, as one of a fixed set of
     words (docs/design.md, 3.5), so nobody has to parse `detail`: `exit code`,
     `timed out`, `shell exited`, `output differs`, `server error`,
-    `README timeout`, `assumes a tool`, `SSH key`. None otherwise."""
+    `README timeout`, `assumes a tool`, `SSH key`, `may depend on an earlier
+    step`, or the planner's reason (Step.unverified). None otherwise."""
     missing_tool: str | None = None
     """For `assumes a tool`: the command that wasn't found."""
     server_error: str | None = None
@@ -108,10 +109,11 @@ class RunReport:
 
 def block_report(step: Step, result: BlockResult | None, out_of_time: bool = False,
                  total_timeout: float = 0, mismatch: Mismatch | None = None,
-                 before: str = "", stopped: str = "fail") -> BlockReport:
+                 before: str = "", stopped: str | None = None) -> BlockReport:
     """One block's row. `before` is the README text before it, to tell
     whether a missing tool was ever installed (only a failed block needs
-    it); `stopped` is the status of the block the run stopped at."""
+    it); `stopped` is the status of the block the run stopped at, if it
+    stopped before this one."""
     r = _block_report(step, result, out_of_time, total_timeout, mismatch, stopped)
     if result is None or r.status != "fail" or result.timed_out or result.shell_exited or r.diff is not None:
         return r
@@ -138,12 +140,17 @@ def block_report(step: Step, result: BlockResult | None, out_of_time: bool = Fal
 
 
 def _block_report(step: Step, result: BlockResult | None, out_of_time: bool, total_timeout: float,
-                  mismatch: Mismatch | None, stopped: str) -> BlockReport:
+                  mismatch: Mismatch | None, stopped: str | None) -> BlockReport:
     b = step.block
     lang = language(b.info) if b.info else ""
     base: dict[str, Any] = dict(index=b.index, start_line=b.start_line, end_line=b.end_line,
                                 lang=lang, info=b.info, headings=b.headings)
-    if step.script is None:
+    unverified: dict[str, Any] = dict(status=COULDNT_VERIFY, line=step.stop_line, reason=step.unverified,
+                                      detail=step.reason)
+    if step.script is None and step.unverified is not None:
+        if stopped is None:
+            return BlockReport(**base, **unverified)
+    elif step.script is None:
         return BlockReport(**base, status="skipped", detail=step.skip_reason or "",
                            skip_reason=step.skip_reason or "")
     if out_of_time:
@@ -154,8 +161,8 @@ def _block_report(step: Step, result: BlockResult | None, out_of_time: bool, tot
         return BlockReport(**base, status="fail", detail=detail, reason="README timeout")
     if result is None:
         return BlockReport(**base, status="not reached",
-                           detail="an earlier block failed" if stopped == "fail"
-                           else "an earlier block couldn't be verified")
+                           detail="an earlier block couldn't be verified" if stopped == COULDNT_VERIFY
+                           else "an earlier block failed")
     ran: dict[str, Any] = dict(exit_code=result.exit_code, timed_out=result.timed_out,
                                shell_exited=result.shell_exited, duration=result.duration,
                                output=result.output)
@@ -169,6 +176,9 @@ def _block_report(step: Step, result: BlockResult | None, out_of_time: bool, tot
         return BlockReport(**base, **ran, status="fail", line=mismatch.readme_line,
                            detail=f"output differs at line {mismatch.readme_line}",
                            diff=tuple(mismatch.diff()), reason="output differs")
+    if result.ok and step.unverified is not None:
+        # The commands before the one that can't run here passed.
+        return BlockReport(**base, **ran, **unverified)
     if result.ok:
         if result.port is not None:
             return BlockReport(**base, **ran, status="pass", port=result.port,
@@ -199,16 +209,26 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
           mismatches: dict[int, Mismatch] | None = None, markdown: str = "") -> RunReport:
     """`markdown` is the README itself: a failed block's reason depends on
     all the text before it, not only on the blocks and what is right above
-    them. Without it, that is all there is to go on."""
+    them. Without it, that is all there is to go on.
+
+    The run goes on after a block that couldn't be verified, but what fails
+    after it isn't blamed on the README: the step that didn't happen could
+    be the cause. That failure ends the run, like any other."""
     mismatches = mismatches or {}
     blocks: list[BlockReport] = []
-    stopped = "fail"
+    stopped: str | None = None
+    unverified_line: int | None = None  # of the last block that couldn't be verified
     for s in steps:
         result = results.get(s.block.index)
         before = _text_before(s, steps, markdown) if result is not None and not result.ok else ""
         b = block_report(s, result, s.block.index == out_of_time, total_timeout,
                          mismatches.get(s.block.index), before, stopped)
-        if result is not None and b.status in ("fail", COULDNT_VERIFY):
+        if b.status == COULDNT_VERIFY:
+            unverified_line = b.line or b.start_line
+        elif b.status == "fail":
+            if unverified_line is not None:
+                b = replace(b, status=COULDNT_VERIFY, reason=MAY_DEPEND,
+                            detail=f"may depend on line {unverified_line} ({b.detail})")
             stopped = b.status
         blocks.append(b)
     return RunReport(readme=str(readme), blocks=blocks)
@@ -240,7 +260,7 @@ def print_plan(readme: Path | str, steps: list[Step], start_in_repo: bool) -> No
     _print_rows(("BLOCK", "LANG", "ACTION", "REASON"), [
         (_quote(f"{rel}:{s.block.start_line}"), clean(language(s.block.info) or "-"), s.action,
          clean(s.reason)) for s in steps])
-    counts = {a: sum(s.action == a for s in steps) for a in (RUN, BACKGROUND, SKIP)}
+    counts = {a: sum(s.action == a for s in steps) for a in (RUN, BACKGROUND, COULDNT_VERIFY, SKIP)}
     print()
     print(", ".join(f"{n} {a}" for a, n in counts.items() if n))
     if counts[RUN] or counts[BACKGROUND]:
@@ -270,8 +290,11 @@ def print_table(report: RunReport) -> None:
     else:
         print(f"README: {report.verdict}")
 
-    failure = next((b for b in report.blocks
-                    if b.status in ("fail", COULDNT_VERIFY) and b.output is not None), None)
+    # The block the run stopped at is the last that went wrong. One whose
+    # commands passed up to a placeholder has nothing to show.
+    failure = next((b for b in reversed(report.blocks)
+                    if b.status in ("fail", COULDNT_VERIFY) and b.output is not None
+                    and (b.exit_code != 0 or b.diff is not None)), None)
     if failure is not None:
         tail = screen_lines(failure.output or "")[-TAIL_LINES:]
         print(f"\nOutput from {rel}:{failure.start_line} (last {TAIL_LINES} lines):")

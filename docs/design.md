@@ -104,7 +104,7 @@ Each block gets one action and one reason:
 | `run` | Run it in the shell and check it |
 | `background` | Start it, wait until ready, keep going (dev servers) |
 | `skip` | Don't run, and no verdict; reason says why (not shell, illustrative, output, other OS, ...) |
-| `couldn't-verify` | Don't run, but it counts toward the README's verdict (placeholder, secret, GPU, ...) |
+| `couldn't-verify` | Run only the commands before the one that can't run here, if any; it counts toward the README's verdict (placeholder, secret, GPU, ...) |
 
 Rules run in order; the first match wins, and the match is the reason:
 
@@ -144,8 +144,8 @@ READMEs:
   A new user picks one. The cost: a broken second option goes unnoticed, so
   the report lists what was skipped. If the only way offered needs a tool the
   image lacks, it still runs and fails with "assumes a tool".
-- **After a `couldn't-verify` block the run goes on.** A later block that
-  passes counts. One that fails becomes `couldn't-verify: may depend on line
+- **After a `couldn't-verify` block the run goes on** (section 4). A later
+  block that passes counts. One that fails becomes `couldn't-verify: may depend on line
   N`, since the step that wasn't run could be the cause. This can hide a real
   error, but never blames a README unfairly.
 - **The good lines before a placeholder run.** In `pip install x` followed by
@@ -347,6 +347,8 @@ what counts as shown output):
   80 characters), may sit between them: not a heading, a second paragraph,
   a rule, a list item, a quote, a table or HTML. The fence is then listed as
   `skipped: output shown for line N`.
+- **A block that stops before a line that can't run here** (3.2) is compared
+  only with the output shown above that line.
 - **Installers aren't compared** (`pip install`, `npm install`/`ci`/`i`,
   `apt-get install`, `cargo install`, `uv sync`, `poetry install`, ...):
   which packages and versions get downloaded changes with every release, so
@@ -387,7 +389,7 @@ what counts as shown output):
   block with `index`, `start_line`, `end_line`, `lang`, `info`, `headings`, `status`
   (pass, fail, couldn't-verify, skipped, not reached), `detail` (the table's column),
   `skip_reason`, `reason`, `missing_tool`, `server_error`, `line` (README
-  line a failure points at), `exit_code`,
+  line a failure, or a step that can't be verified, points at), `exit_code`,
   `timed_out`, `shell_exited`, `duration`, `port` (a background dev server's port, else null), `output_diff` (for `output differs`: the missing shown line and nearby real lines) and `output_tail` (last 50
   lines, at most 8000 characters, control characters stripped). When unrot
   itself fails (exit 2), stdout is `{"schema", "unrot", "error",
@@ -397,7 +399,10 @@ what counts as shown output):
   fixed set of words, so nobody has to parse `detail`: `exit code`,
   `timed out`, `shell exited`, `output differs`, `server error` (what
   happened is in `server_error`), `README timeout`, `assumes a tool` (its
-  name is in `missing_tool`) or `SSH key`; null for any other status.
+  name is in `missing_tool`), `SSH key`, `may depend on an earlier step`
+  (what went wrong is in `detail` and the other fields), or for a step unrot
+  doesn't run `placeholder`, `secret`, `GPU`, `needs Docker` or `needs your
+  file`; null for any other status.
   `README timeout` is a block that never started because
   `--total-timeout` was used up, so its `timed_out` is false: that means a
   block ran and hung. A new reason may be added without bumping `schema`.
@@ -429,8 +434,8 @@ what counts as shown output):
   the failing one's exit code and annotation. With `--json`, annotations go
   to stderr (the runner reads workflow commands there too), so stdout stays
   pure JSON.
-- Exit codes: `0` every block that ran passed (or nothing could run, or the
-  run stopped at a block that couldn't be verified), `1`
+- Exit codes: `0` no block failed (all passed, some couldn't be verified, or
+  nothing could run), `1`
   the README is broken (a block failed, or the README ran out of time),
   `2` unrot itself couldn't do the job (bad target, no Docker, image build
   failed, a bug). CI and the study key on these, so `1` never means
@@ -447,7 +452,7 @@ Decided: three verdicts, always with a reason.
 |---|---|
 | `pass` | exit 0, shown output matched |
 | `fail` | exit 1 at README line 42; output differs; timed out; shell exited; assumes a tool the README doesn't install |
-| `couldn't-verify` | secret, external service, GPU, interactive prompt, placeholder, SSH key, ambiguous |
+| `couldn't-verify` | placeholder, secret, GPU, needs Docker, needs your file, SSH key, may depend on an earlier step |
 
 `SSH key`: a `git clone git@github.com:...` is never intercepted, so real git
 runs and fails, as it would for a new user. The block is `couldn't-verify:
@@ -457,8 +462,17 @@ lines, or the block's last command if bash names none) has a git
 error is in the output (`Permission denied (publickey)`, `Host key
 verification failed`, `ssh: ...`; or git's `Could not read from remote
 repository` when the line names an SSH URL). So `cd missing && git clone
-git@...` and a bad git option stay `fail`. The run still stops there, and
-later blocks are `not reached`. Timeouts and `exit` are never reclassified.
+git@...` and a bad git option stay `fail`. Timeouts and `exit` are never
+reclassified.
+
+After a `couldn't-verify` block, whether the planner stopped it or the SSH
+key was missing, the run goes on. A later block that passes is a `pass`. One
+that goes wrong in any way (including a timeout, and `--total-timeout`
+running out) is `couldn't-verify: may depend on line N`, with what happened
+in parentheses and N the last line that couldn't be verified; the run stops
+there. If a planned stop has commands before it, those run first, and their
+failure is a `fail` like any other. A README where nothing can run needs no
+container.
 
 `assumes a tool the README doesn't install` (for example `uv` with no install
 step) is a `fail` with its own reason, so the study can count it separately.
@@ -481,8 +495,8 @@ prose gets a **"not copy-pasteable"** note (see 3.2).
 Skipped blocks (`not shell`, `other OS`, `illustrative`) are listed in `plan`
 but don't get a verdict. A README's verdict is `fail` if any block fails,
 otherwise `couldn't-verify` if any block couldn't be verified, otherwise
-`pass`. The terminal summary ends with `README: <verdict>` once any block
-ran.
+`pass`. The terminal summary ends with `README: <verdict>` if any block has
+one.
 
 Decided: after the first failure, stop and mark later blocks `not reached`.
 A real new user stops there too, and later blocks almost always depend on

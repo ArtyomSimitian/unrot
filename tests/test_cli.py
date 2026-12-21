@@ -596,14 +596,24 @@ def test_ssh_clone_is_couldnt_verify(tmp_path, base_image, capsys) -> None:
         "```\n"                                       # 4
         "\n"
         "```bash\n"                                   # 6
+        "echo works without it\n"
+        "```\n"
+        "\n"
+        "```bash\n"                                   # 10
+        "cd x\n"
+        "```\n"
+        "\n"
+        "```bash\n"                                   # 14
         "echo never\n"
         "```\n"
     ))
     assert main(["run", str(repo), "--image", base_image]) == EXIT_PASS
     out = capsys.readouterr().out
-    assert "README.md:2  bash  couldn't-verify  SSH key (exit 128 at line 3)" in out
-    assert "README.md:7  bash  not reached      an earlier block couldn't be verified" in out
-    assert "1 couldn't-verify, 1 not reached" in out
+    assert "README.md:2   bash  couldn't-verify  SSH key (exit 128 at line 3)" in out
+    assert "README.md:7   bash  pass" in out
+    assert "README.md:11  bash  couldn't-verify  may depend on line 3 (exit 1 at line 11)" in out
+    assert "README.md:15  bash  not reached      an earlier block couldn't be verified" in out
+    assert "1 pass, 2 couldn't-verify, 1 not reached" in out
     assert "README: couldn't-verify" in out
     assert "Nothing was verified" not in out
 
