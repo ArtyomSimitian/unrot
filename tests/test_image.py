@@ -56,7 +56,7 @@ def test_build_passes_the_base_and_keeps_errors(tmp_path: Path, monkeypatch: pyt
     assert "--build-arg BASE=my-ubuntu" in log.read_text().splitlines()[-1]
 
 
-@pytest.mark.parametrize("tag", ["", " ", "--help", "-q"])
+@pytest.mark.parametrize("tag", ["", " ", "--help", "-q", "BAD IMAGE", "img\n", "a\tb"])
 def test_option_like_image_names_are_refused(tmp_path: Path, tag: str) -> None:
     docker, log = _fake_docker(tmp_path, have=set())
     with pytest.raises(ImageError, match="not a valid image name"):
@@ -112,7 +112,8 @@ def test_custom_image_without_ubuntu_user(tmp_path: Path, base_image: str, user:
     ctx.mkdir()
     setup = "" if user == "root" else f"RUN useradd -m -u 1234 {user}\n"
     (ctx / "Dockerfile").write_text(f"FROM {base_image}\nUSER root\n{setup}USER {user}\nWORKDIR {home}\n")
-    tag = f"unrot-test-user-{user}"
+    import secrets
+    tag = f"unrot-test-user-{user}-{secrets.token_hex(4)}"  # unique: tests may run in parallel
     subprocess.run(["docker", "build", "-q", "-t", tag, str(ctx)], check=True, capture_output=True)
     try:
         with ShellSession(tag, checkout=from_local(_make_repo(tmp_path))) as s:

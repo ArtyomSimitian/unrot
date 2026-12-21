@@ -47,12 +47,18 @@ PULL_TIMEOUT = 30 * 60
 BUILD_TIMEOUT = 30 * 60
 
 
+def check_name(tag: str) -> str:
+    """Reject what can't be an image reference, before docker sees it:
+    "--help" would be read as an option, and "BAD IMAGE" gets docker's
+    cryptic "invalid reference format". Full validation stays with docker."""
+    if not tag or tag.startswith("-") or any(c.isspace() or not c.isprintable() for c in tag):
+        raise ImageError(f"not a valid image name: {tag!r}")
+    return tag
+
+
 def ensure_image(tag: str | None = None, docker: str = "docker") -> str:
     """Make sure `tag` (default: the bundled image) exists; return it."""
-    if tag is not None and (not tag.strip() or tag.startswith("-")):
-        # "--help" would be read by docker as an option, not an image.
-        raise ImageError(f"not a valid image name: {tag!r}")
-    tag = tag or default_tag()
+    tag = default_tag() if tag is None else check_name(tag)
     exists = _docker(docker, ["image", "inspect", tag], INSPECT_TIMEOUT)
     if exists.returncode == 0:
         return tag
