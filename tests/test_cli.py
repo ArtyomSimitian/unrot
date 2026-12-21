@@ -187,20 +187,44 @@ def test_start_dir_rule(md: str, in_repo: bool) -> None:
 
 
 def test_result_parsing() -> None:
-    from unrot.runner import _result
+    from unrot.runner import _bash_errors, _result
 
     path = "/tmp/unrot/block_1_ab.sh"
-    assert _result("0 ", path, b"", "", 0).ok
-    assert _result("1 ", path, b"", "", 0).exit_code == 1  # ends non-zero
-    r = _result("0 ", path, f"{path}: line 3: x: command not found\n".encode(), "", 0)
+    script = "a\nb\nx\n"
+
+    def result(rc: str, raw: bytes, text: str = script):
+        return _result(rc, text, _bash_errors(path, raw), "", 0)
+
+    assert result("0 ", b"").ok
+    assert result("1 ", b"").exit_code == 1  # ends non-zero
+    r = result("0 ", f"{path}: line 3: x: command not found\n".encode())
     assert (r.ok, r.failed_line) == (False, 3)
-    r = _result("0 ", path, f"{path}: line 3: warning: something\n".encode(), "", 0)
-    assert r.ok
-    r = _result("0 ", path, b"/tmp/unrot/block_0_zz.sh: line 9: old noise\n", "", 0)
-    assert r.ok  # another block's messages don't count
-    assert _result("x y", path, b"", "", 0).exit_code == 1  # forged: no crash
-    r = _result("2 syntax", path, f"noise: line 99: x\n{path}: line 4: syntax error\n".encode(), "", 0)
+    assert result("0 ", f"{path}: line 3: warning: something\n".encode()).ok
+    assert result("0 ", b"/tmp/unrot/block_0_zz.sh: line 9: old noise\n").ok  # another block's
+    assert result("0 ", f"+ {path}: line 3: traced\n".encode()).ok  # not at a line start: PS4
+    assert result("x y", b"").exit_code == 1  # forged: no crash
+    r = result("2 syntax", f"noise: line 99: x\n{path}: line 4: syntax error\n".encode())
     assert (r.exit_code, r.failed_line) == (2, 4)
+
+
+@pytest.mark.parametrize(("script", "line", "ok"), [
+    # third audit, item 1 (Artyom's call): errors on lines that handle
+    # failure themselves don't fail the block; others do.
+    ("cd missing || mkdir missing\n", 1, True),
+    ("type x || echo no x\n", 1, True),
+    ("if cd missing; then :; fi\n", 1, True),
+    ("while read x; do :; done < nope\n", 1, True),
+    ("! cd missing\n", 1, True),
+    ("cd missing \\\n  || mkdir missing\n", 1, True),  # continued onto the next line
+    ("cd missing ||\n  mkdir missing\n", 1, True),
+    ("cd missing && make\necho next\n", 1, False),
+    ("echo a\nnope\necho b\n", 2, False),
+    ("echo a || true\nnope\n", 2, False),  # the || is on another command
+])
+def test_handled_errors(script: str, line: int, ok: bool) -> None:
+    from unrot.runner import _result
+    r = _result("0 ", script, [(line, b"x: No such file or directory")], "", 0)
+    assert r.ok is ok
 
 
 def test_tail_cuts_on_character_boundaries() -> None:

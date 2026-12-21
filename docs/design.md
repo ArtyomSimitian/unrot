@@ -156,24 +156,41 @@ How a block runs (accepted Dec 21, revised after the second audit):
    `\builtin source FILE </dev/null`. `source`, not `bash FILE`, is what
    keeps state. stdin from `/dev/null` stops `pip` or `apt` from reading
    our control channel and makes prompts get EOF instead of hanging. Our
-   plumbing uses `\builtin` everywhere, so a README's functions or aliases
-   can't take it over.
+   plumbing calls builtins as `\builtin x` (aliases can't replace it), the
+   saved options are restored the same way, a README function named
+   `builtin` is removed before plumbing runs, and the ERR trap's logic is a
+   read-only function. This stops accidents, not a README that sets out to
+   fool unrot; the study's sandbox is the defense against that.
 4. After the block, the shell prints a sentinel line with a random nonce,
    the exit status and the failing line on a file descriptor of its own
-   (87), so a block's `exec >/dev/null` can't hide it. The shell options
-   are restored, so `set -e`, `set -x` and friends stay inside the block
-   that set them.
+   (87), so a block's `exec >/dev/null` can't hide it. `set` options,
+   `extdebug`, `BASH_XTRACEFD` and DEBUG/RETURN traps are restored, so
+   `set -e`, `set -x` and friends stay inside the block that set them.
+   Other `shopt` options (`extglob`, `nullglob`, ...) carry over, as they
+   would in one terminal.
 5. A block **fails** if it ends with a non-zero status, if an `ERR` trap
    (top-level commands only, the same rules as `set -e`, so `cmd || true`
    and `if cmd` don't count) recorded a failing line, or if bash printed an
-   error for one of its lines (`FILE: line N: ...`, warnings aside). A
-   block's `set -e` makes the block stop, never the shell. pipefail is not
-   forced: `curl ... | head` is fine, as in a real terminal.
+   error for one of its lines (`FILE: line N: ...`, warnings aside),
+   unless that line handles failure itself (it has `||`, or starts with
+   `if`, `while`, `until` or `!`; decided Dec 21 after the third audit), as
+   in `cd build || mkdir build`. A block's `set -e` makes the block stop,
+   never the shell; in a script the block sources, `set -e` keeps working
+   after a function returns on a failure. pipefail is not forced:
+   `curl ... | head` is fine, as in a real terminal.
    (This reverses two week-1 choices, a pass for a block that ends on a
    failed `a && b` and forced pipefail, after the second audit showed
    `git clone ... && cd ... && pip install -e .` passing when the clone
-   failed. Known gap: a failure in the middle of `a && b` that prints
-   nothing, followed by more lines that succeed, is not caught.)
+   failed. Known gaps: a failure in the middle of `a && b` that prints
+   nothing, followed by more lines that succeed, is not caught, and neither
+   is `curl broken | sh` without pipefail.)
+   Also known and accepted: a block that removes or replaces unrot's ERR
+   trap (`trap - ERR`) is judged on its exit status and bash's messages
+   only; `set +E` plus a failing function under `set -e`, or a sourced
+   script with a syntax error under `set -e`, ends the shell, which is
+   reported as a failure with `shell exited` (a user's terminal would close
+   too); `extdebug` with a DEBUG trap that returns non-zero hangs the
+   shell until the block timeout.
 6. Output is stdout and stderr merged; the last 64 KB of each block is
    kept, and a background process can't fill the host's memory.
 7. Timeout per block (default 10 min) and per README (default 30 min),
@@ -222,8 +239,9 @@ they see the same env. Readiness = a new port starts listening (polled with
 `ss -ltn`) or a timeout of 60 s. Later blocks like `curl localhost:8000` then
 work. Decided: ship this minimal port-based version in week 2 and grow it
 only if the study shows many READMEs need more. A background process's output goes to a log
-file (`/tmp/unrot/bg_N.log`), not the shell's pipe, so a server's logs
-can't mix into later blocks' output.
+file in a directory the user owns (`/tmp/unrot-bg/N.log`; `/tmp/unrot`
+holds the block files and is root-owned), not the shell's pipe, so a
+server's logs can't mix into later blocks' output.
 
 ### 3.4 Checker
 
