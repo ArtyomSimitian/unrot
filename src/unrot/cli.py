@@ -17,7 +17,8 @@ from unrot.checkout import Checkout, CheckoutError, clone, clones_itself, from_l
 from unrot.image import ImageError, ensure_image
 from unrot.parser import parse
 from unrot.runner import DEFAULT_LIFETIME, BlockResult, SessionError, ShellSession
-from unrot.select import Step, language, prepare
+from unrot import report
+from unrot.select import Step, prepare
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
 _README_NAMES = ("readme.md", "readme.markdown")  # in order of preference
@@ -25,13 +26,14 @@ MAX_README_BYTES = 5 * 1024 * 1024
 # owner/repo as typed; github_path then normalizes it and rejects "." and
 # ".." repo names (those are missing local paths, e.g. "foo/..").
 _OWNER_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[\w.-]+")
-TAIL_LINES = 20
+TAIL_LINES = report.TAIL_LINES
 
 
 def main(argv: list[str] | None = None) -> int:
     """Exit 1 must only ever mean "the README is broken", because CI and the
     study key on it. Every other problem, expected or not, exits 2."""
     args = _parser().parse_args(argv)
+    error: str | None = None
     previous = None
     if threading.current_thread() is threading.main_thread():
         # SIGTERM (CI cancel, `kill`) unwinds like Ctrl-C, so the container
@@ -40,18 +42,20 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return _run(args)
     except (UnrotError, CheckoutError, SessionError, ImageError) as e:
-        print(f"unrot: {_clean(str(e), one_line=False)}", file=sys.stderr)
+        error = str(e)
     except FileNotFoundError as e:
         hint = f" (is {e.filename} installed?)" if e.filename in ("docker", "git") else ""
-        print(f"unrot: {_clean(str(e.filename or e))}: not found{hint}", file=sys.stderr)
+        error = f"{e.filename or e}: not found{hint}"
     except KeyboardInterrupt:
-        print("unrot: interrupted", file=sys.stderr)
+        error = "interrupted"
     except Exception as e:  # a bug in unrot, not in the README
-        print(f"unrot: internal error: {type(e).__name__}: {_clean(str(e), one_line=False)}",
-              file=sys.stderr)
+        error = f"internal error: {type(e).__name__}: {e}"
     finally:
         if previous is not None:
             signal.signal(signal.SIGTERM, previous)
+    print(f"unrot: {_clean(error, one_line=False)}", file=sys.stderr)
+    if args.json:
+        report.print_json(report.error_json(error, EXIT_ERROR))
     return EXIT_ERROR
 
 
@@ -73,6 +77,8 @@ def _parser() -> argparse.ArgumentParser:
     )
     run.add_argument("--block-timeout", type=_seconds, default=600, metavar="SECONDS")
     run.add_argument("--total-timeout", type=_seconds, default=1800, metavar="SECONDS")
+    run.add_argument("--json", action="store_true",
+                     help="print the plan and results as one JSON object on stdout, instead of the table")
     return p
 
 
@@ -119,6 +125,7 @@ def _start_in_repo(steps: list[Step], slug: str | None) -> bool:
 
 
 def _run(args: argparse.Namespace) -> int:
+    started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="unrot-") as tmp:
         checkout = _resolve(args.target, args.ref, Path(tmp))
         where = checkout.slug or str(checkout.path)
@@ -131,9 +138,22 @@ def _run(args: argparse.Namespace) -> int:
         sha = f" @ {checkout.sha[:12]}" if checkout.sha else ""
         print(f"unrot: {_clean(where)}{sha}, {rel}: {len(runnable)} of {len(steps)} blocks to run",
               file=sys.stderr)
+        cloned = checkout.path.is_relative_to(tmp)  # else a local folder, which may have a slug too
+        target = report.Target(kind="github" if cloned else "local", slug=checkout.slug,
+                               path=None if cloned else str(checkout.path), ref=args.ref,
+                               sha=checkout.sha)
+
+        def finish(results: dict[int, BlockResult], out_of_time: int | None = None) -> int:
+            r = report.build(rel, steps, results, out_of_time, args.total_timeout)
+            r.target, r.duration = target, time.monotonic() - started
+            if args.json:
+                report.print_json(report.to_json(r))
+            else:
+                report.print_table(r)
+            return EXIT_FAIL if r.failed else EXIT_PASS
+
         if not runnable:
-            _print_table(rel, steps, {}, None)
-            return EXIT_PASS
+            return finish({})
 
         image = ensure_image(args.image)
         results: dict[int, BlockResult] = {}
@@ -154,8 +174,7 @@ def _run(args: argparse.Namespace) -> int:
                 if not result.ok:
                     break  # a new user stops at the first failure (design doc, section 4)
 
-        failed = _print_table(rel, steps, results, out_of_time, args.total_timeout)
-        return EXIT_FAIL if failed else EXIT_PASS
+        return finish(results, out_of_time)
 
 
 def _read_markdown(root: Path, rel: Path) -> str:
@@ -249,103 +268,17 @@ def _inside(root: Path, path: Path, label: str) -> Path:
     return p
 
 
-def _status(step: Step, result: BlockResult | None, out_of_time: bool,
-            total_timeout: float) -> tuple[str, str]:
-    if step.script is None:
-        return "skipped", step.skip_reason or ""
-    if out_of_time:
-        # Running out of the README's total time is a failure, not a pass.
-        return "fail", f"README timeout: --total-timeout {total_timeout:g}s used up before this block"
-    if result is None:
-        return "not reached", "an earlier block failed"
-    if result.ok:
-        return "pass", f"{result.duration:.1f}s"
-    if result.timed_out:
-        return "fail", f"timed out after {result.duration:.0f}s"
-    if result.shell_exited:
-        where = f" at line {step.readme_line(result.failed_line)}" if result.failed_line is not None else ""
-        return "fail", f"shell exited with {result.exit_code}{where}"
-    if result.failed_line is None:
-        # Non-zero exit without a failing command bash could point at,
-        # e.g. a last line `a && b` where `a` failed: the block's last
-        # command (in a console block, not the output shown after it).
-        last = step.line_map[-1] if step.line_map else step.block.end_line
-        return "fail", f"exit {result.exit_code} at the end of the block (line {last})"
-    return "fail", f"exit {result.exit_code} at line {step.readme_line(result.failed_line)}"
-
-
 def _print_table(rel: Path, steps: list[Step], results: dict[int, BlockResult],
                  out_of_time: int | None, total_timeout: float = 0) -> bool:
     """Print the table; return True if any block failed."""
-    if not steps:
-        print(f"No code blocks in {rel}.")
-        return False
-    rows = []
-    failed = False
-    failure: tuple[Step, BlockResult] | None = None
-    counts: dict[str, int] = {}
-    for step in steps:
-        result = results.get(step.block.index)
-        status, detail = _status(step, result, step.block.index == out_of_time, total_timeout)
-        counts[status] = counts.get(status, 0) + 1
-        lang = language(step.block.info) if step.block.info else ""
-        rows.append((_clean(f"{rel}:{step.block.start_line}"), _clean(lang or "-"),
-                     status, _clean(detail)))
-        if status == "fail":
-            failed = True
-            if result is not None:
-                failure = (step, result)
-
-    widths = [max(len(r[i]) for r in rows + [("BLOCK", "LANG", "STATUS", "")]) for i in range(3)]
-    print(f"{'BLOCK':<{widths[0]}}  {'LANG':<{widths[1]}}  {'STATUS':<{widths[2]}}  DETAIL")
-    for row in rows:
-        print(f"{row[0]:<{widths[0]}}  {row[1]:<{widths[1]}}  {row[2]:<{widths[2]}}  {row[3]}")
-    print()
-    order = ["pass", "fail", "skipped", "not reached"]
-    print(", ".join(f"{counts[k]} {k}" for k in order if k in counts))
-    if "pass" not in counts and "fail" not in counts:
-        print("Nothing was verified: no block could be run.")
-
-    if failure:
-        step, result = failure
-        tail = _screen_lines(result.output)[-TAIL_LINES:]
-        print(f"\nOutput from {rel}:{step.block.start_line} (last {TAIL_LINES} lines):")
-        for line in tail or ["(no output)"]:
-            print(f"  | {line}")
-    return failed
+    r = report.build(rel, steps, results, out_of_time, total_timeout)
+    report.print_table(r)
+    return r.failed
 
 
-def _screen_lines(output: str) -> list[str]:
-    """Lines as a terminal would show them: a progress bar that redraws
-    itself with \r leaves only its last state, so it can't push the real
-    error out of the tail. Escape sequences and other control characters
-    are dropped: they could recolor or rewrite the user's terminal."""
-    lines = [_clean(line.rsplit("\r", 1)[-1])
-             for line in output.replace("\r\n", "\n").rstrip("\r").split("\n")]
-    while lines and not lines[-1].strip():
-        lines.pop()
-    return lines
-
-
-# ESC [ ... final (CSI), ESC ] ... BEL or ESC \ (OSC: titles, hyperlinks,
-# clipboard), their one-byte C1 forms, any other ESC x; then every C0/C1
-# control character but tab.
-_ESCAPES = re.compile(
-    r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)?|\x1b.?"
-)
-_CONTROLS = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f]")
-
-
-def _clean(text: str, one_line: bool = True) -> str:
-    """Text from the README, the repo or the container, safe to print: on
-    one line, or keeping its line breaks."""
-    text = text.replace("\r\n", "\n")
-    if one_line:
-        return _CONTROLS.sub("", _ESCAPES.sub("", text.replace("\n", " ")))
-    # A line of git's or docker's stderr that starts with "::" (leading
-    # spaces aside) would run as a GitHub Actions workflow command; quote it.
-    lines = (_CONTROLS.sub("", _ESCAPES.sub("", line)) for line in text.split("\n"))
-    return "\n".join(f"> {line}" if line.lstrip().startswith("::") else line for line in lines)
+# Kept under their old names: the printing helpers live in report.py now.
+_clean = report.clean
+_screen_lines = report.screen_lines
 
 
 if __name__ == "__main__":

@@ -497,3 +497,30 @@ def test_tiny_budget_is_a_block_timeout_not_an_error(base_image) -> None:
     with ShellSession(base_image) as s:
         r = s.run("sleep 5\n", timeout=0.001)
     assert r.timed_out and not r.ok
+
+
+# -- week 2: --json --------------------------------------------------------------
+
+
+@pytest.mark.docker
+def test_json_matches_the_table(tmp_path, base_image, capsys) -> None:
+    import json
+
+    repo = _make_repo(tmp_path)
+    _write(repo, "```bash\necho hi\n```\n\n```bash\nls missing-file\n```\n\n```python\nx\n```\n\n"
+                 "```bash\necho never\n```\n")
+    assert main(["run", str(repo), "--image", base_image]) == EXIT_FAIL
+    table = capsys.readouterr().out
+    assert main(["run", str(repo), "--image", base_image, "--json"]) == EXIT_FAIL
+    captured = capsys.readouterr()
+    obj = json.loads(captured.out)  # stdout is the JSON object and nothing else
+    assert "unrot: running" in captured.err  # progress stays on stderr
+    rows = [line.split("  ") for line in table.splitlines()[1:5]]
+    statuses = [b["status"] for b in obj["blocks"]]
+    assert statuses == ["pass", "fail", "skipped", "not reached"]
+    for row, status in zip(rows, statuses, strict=True):
+        assert status in row
+    assert (obj["verdict"], obj["exit_code"]) == ("fail", EXIT_FAIL)
+    fail = obj["blocks"][1]
+    assert fail["line"] == 6 and fail["exit_code"] == 2 and "missing-file" in fail["output_tail"]
+    assert obj["blocks"][0]["output_tail"] == "hi"
