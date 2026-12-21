@@ -25,8 +25,11 @@ import threading
 import time
 from dataclasses import dataclass
 
+from unrot.checkout import Checkout
+
 DEFAULT_IMAGE = "unrot-base:dev"
 BLOCK_DIR = "/tmp/unrot"
+TEMPLATE_DIR = "/opt/unrot/repo"  # clean copy of the repo under test; never modified
 MAX_OUTPUT = 64 * 1024  # bytes kept per block, from the end
 
 # Runs when a command fails under set -e rules (so `cmd || true` and
@@ -44,6 +47,57 @@ _TRAP = (
     "  return $__unrot_rc; "
     "fi"
 )
+
+
+# Defined in the control shell when the repo has a GitHub slug. A `git clone`
+# of this same repo becomes a copy of TEMPLATE_DIR; anything else (other
+# repos, -b, unknown flags, extra arguments) runs the real git (T3).
+# Kept in sync with checkout.github_slug, which does the same in Python.
+_GIT_WRAPPER = r"""
+__unrot_is_self() {
+  local u=${1,,}; u=${u%/}; u=${u%.git}
+  case $u in
+    https://github.com/*|http://github.com/*|git://github.com/*) u=${u#*://github.com/} ;;
+    ssh://git@github.com/*) u=${u#ssh://git@github.com/} ;;
+    git@github.com:*) u=${u#git@github.com:} ;;
+    github.com/*) u=${u#github.com/} ;;
+    *) return 1 ;;
+  esac
+  [[ $u == "$__unrot_slug" ]]
+}
+git() {
+  if [[ ${1-} != clone ]]; then command git "$@"; return; fi
+  local url="" dest="" recursive=0 i=1 a
+  local -a args=("$@")
+  while (( i < ${#args[@]} )); do
+    a=${args[i]}
+    case $a in
+      -q|--quiet|--depth=*) ;;
+      --depth) i=$((i + 1)) ;;
+      --recursive|--recurse-submodules) recursive=1 ;;
+      -*) command git "$@"; return ;;
+      *) if [[ -z $url ]]; then url=$a
+         elif [[ -z $dest ]]; then dest=$a
+         else command git "$@"; return; fi ;;
+    esac
+    i=$((i + 1))
+  done
+  if ! __unrot_is_self "$url"; then command git "$@"; return; fi
+  [[ -n $dest ]] || dest=$(basename "${url%/}" .git)
+  if [[ -e $dest ]]; then
+    if [[ -n $(ls -A "$dest" 2>/dev/null) || ! -d $dest ]]; then
+      echo "fatal: destination path '$dest' already exists and is not an empty directory." >&2
+      return 128
+    fi
+    rmdir "$dest"
+  fi
+  echo "Cloning into '$dest'..." >&2
+  cp -a /opt/unrot/repo "$dest" || return
+  if (( recursive )); then
+    (cd "$dest" && command git submodule update --init --recursive --quiet) || return
+  fi
+}
+"""
 
 
 @dataclass(frozen=True)
@@ -76,9 +130,21 @@ class ShellSession:
     failure anyway (design doc, section 4).
     """
 
-    def __init__(self, image: str = DEFAULT_IMAGE, docker: str = "docker") -> None:
+    def __init__(
+        self,
+        image: str = DEFAULT_IMAGE,
+        docker: str = "docker",
+        checkout: Checkout | None = None,
+        start_in_repo: bool = True,
+    ) -> None:
+        """With a checkout, the repo is copied in as a template. If
+        start_in_repo, it is also copied to ~/<name> and the shell starts
+        there; otherwise the shell starts in ~ and the README's own
+        `git clone` creates it via the wrapper."""
         self.image = image
         self.docker = docker
+        self.checkout = checkout
+        self.start_in_repo = start_in_repo
         self.container_id: str | None = None
         self._proc: subprocess.Popen[bytes] | None = None
         self._chunks: queue.Queue[bytes | None] = queue.Queue()
@@ -111,6 +177,27 @@ class ShellSession:
         )
         threading.Thread(target=self._read_loop, daemon=True).start()
         self._send(f"__unrot_trap={shlex.quote(_TRAP)}")
+        if self.checkout is not None:
+            self._install_checkout(self.checkout)
+
+    def _install_checkout(self, co: Checkout) -> None:
+        assert self.container_id is not None
+        cid = self.container_id
+        root = [self.docker, "exec", "-u", "root", cid]
+        subprocess.run([*root, "mkdir", "-p", "/opt/unrot"], check=True, capture_output=True)
+        # `docker cp SRC cid:/opt/unrot/repo` creates repo/ with SRC's contents.
+        subprocess.run([self.docker, "cp", f"{co.path}/.", f"{cid}:{TEMPLATE_DIR}"],
+                       check=True, capture_output=True)
+        # docker cp keeps host ownership; the user must own the files so that
+        # `cp -a` and later `pip install -e .` work without sudo.
+        subprocess.run([*root, "chown", "-R", "ubuntu:ubuntu", "/opt/unrot"],
+                       check=True, capture_output=True)
+        if co.slug:
+            self._send(f"__unrot_slug={shlex.quote(co.slug)}")
+            self._send(_GIT_WRAPPER)
+        if self.start_in_repo:
+            dest = shlex.quote(co.name)
+            self._send(f"cp -a {TEMPLATE_DIR} ~/{dest} && cd ~/{dest}")
 
     def close(self) -> None:
         self._dead = True

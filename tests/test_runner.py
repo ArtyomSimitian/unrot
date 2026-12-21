@@ -106,3 +106,45 @@ def test_image_is_a_new_users_laptop(shell: ShellSession) -> None:
     assert lines[1] == "sudo-ok"
     assert lines[2].startswith("Python 3.12")
     assert lines[3:] == ["pip-ok", "False", "tools-ok"]
+
+
+# -- repo checkout and the git clone wrapper ------------------------------
+
+def _repo(tmp_path):
+    from tests.test_checkout import _make_repo
+    from unrot.checkout import from_local
+    repo = _make_repo(tmp_path)
+    (repo / "uncommitted.txt").write_text("wip\n")  # T1: copied as-is
+    return from_local(repo)
+
+
+def test_starts_inside_repo(base_image: str, tmp_path) -> None:
+    with ShellSession(base_image, checkout=_repo(tmp_path)) as s:
+        r = s.run("pwd\ncat hello.txt uncommitted.txt\ngit log --oneline | wc -l\ntouch new && echo writable\n")
+    assert r.ok, r.output
+    assert r.output == "/home/ubuntu/demo\nhello\nwip\n1\nwritable\n"
+
+
+def test_readme_clone_becomes_copy(base_image: str, tmp_path) -> None:
+    # example/demo does not exist on GitHub, so passing proves no network clone.
+    with ShellSession(base_image, checkout=_repo(tmp_path), start_in_repo=False) as s:
+        r = s.run("pwd\ngit clone --depth 1 https://github.com/example/demo.git\ncd demo\ncat hello.txt\n")
+        assert r.ok, r.output
+        assert r.output == "/home/ubuntu\nCloning into 'demo'...\nhello\n"
+        r = s.run("cd ~\ngit clone git@github.com:Example/Demo my-copy && ls my-copy\n")
+        assert r.ok, r.output
+        assert "hello.txt" in r.output
+        r = s.run("git clone https://github.com/example/demo\n")
+    assert r.exit_code == 128
+    assert "already exists" in r.output
+
+
+def test_other_clones_use_real_git(base_image: str, tmp_path) -> None:
+    with ShellSession(base_image, checkout=_repo(tmp_path), start_in_repo=False) as s:
+        # -b is not intercepted (T3); a local path is not this repo. Both reach real git.
+        r = s.run("git clone -b main /opt/unrot/repo other\ncat other/hello.txt\n")
+        assert r.ok, r.output
+        assert "Cloning into 'other'..." in r.output
+        r = s.run("git --version\n")
+    assert r.ok
+    assert r.output.startswith("git version")
