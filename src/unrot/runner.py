@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from typing import IO, Self
 
 from unrot.checkout import Checkout
-from unrot.image import default_tag
+from unrot.image import check_name, default_tag
 
 BLOCK_DIR = "/tmp/unrot"
 TEMPLATE_DIR = "/opt/unrot/repo"  # clean copy of the repo under test; never modified
@@ -266,7 +266,10 @@ class BlockResult:
 
     failed_line: int | None
     """1-based line of the *script* the runner was given where the first
-    failing command is, if bash said. Only set when the block failed. For
+    failing command is: from the ERR trap, or else from the first unhandled
+    `path: line N:` error message bash printed (for a syntax error, the
+    line `bash -n` named). None when the block passed, or failed without
+    bash naming a line (e.g. a non-zero exit with no trap). For
     prompt-style blocks the script is not the README text, so map it back
     with select.Step.readme_line()."""
 
@@ -314,9 +317,11 @@ class ShellSession:
         start_in_repo, it is also copied to ~/<name> and the shell starts
         there; otherwise the shell starts in ~ and the README's own
         `git clone` creates it via the wrapper."""
-        self.image = image or default_tag()
+        self.image = default_tag() if image is None else check_name(image)
         self.home = ""
-        """The image user's home directory, where the shell starts."""
+        """The image user's home directory, read from the container in
+        start(). The shell starts here, or in ~/<repo> with start_in_repo
+        and a checkout."""
         self.docker = docker
         self.checkout = checkout
         self.start_in_repo = start_in_repo

@@ -25,7 +25,9 @@ build-backend = "hatchling.build"
 
 # The sdist carries what's needed to build and test unrot, nothing else.
 [tool.hatch.build.targets.sdist]
-include = ["src", "tests", "docs", "README.md", "LICENSE", "pyproject.toml", "uv.lock"]
+# Leading "/" anchors each entry at the project root, so e.g. a stray
+# tests/docs/ folder doesn't match "docs".
+include = ["/src", "/tests", "/docs", "/README.md", "/LICENSE", "/pyproject.toml", "/uv.lock"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

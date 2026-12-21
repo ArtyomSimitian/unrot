@@ -199,7 +199,7 @@ def test_long_unclosed_quote_is_fast() -> None:
     md = "```console\n$ echo \"" + "\nx" * 20000 + "\n```\n"
     start = time.monotonic()
     _steps(md)
-    assert time.monotonic() - start < 1.0
+    assert time.monotonic() - start < 3.0  # loose: shared CI runners are slow; quadratic would take minutes
 
 
 def test_indented_output_is_not_a_prompt() -> None:

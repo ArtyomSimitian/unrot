@@ -21,7 +21,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04]
-        python: ["3.11", "3.13"]
+        python: ["3.11", "3.12", "3.13"]
         include:
           # Exercises the aarch64 branch of the Dockerfile.
           - os: ubuntu-24.04-arm
@@ -30,14 +30,17 @@ jobs:
       # Docker is part of the test: if it's broken here, fail, don't skip.
       UNROT_REQUIRE_DOCKER: "1"
     steps:
-      - uses: actions/checkout@v7
+      # Pinned to commits: a moved tag can't change what runs here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7.6.0
         with:
           python-version: ${{ matrix.python }}
       - name: Lockfile is up to date
         run: uv lock --check
+      # Lint only: `ruff format` isn't adopted (it would reformat most
+      # files for no behavior change).
       - name: Lint
         run: uv run --locked ruff check src tests
       - name: Type check
@@ -45,11 +48,19 @@ jobs:
           uv run --locked mypy --strict src
           uv run --locked mypy src tests
       - name: Tests
-        run: uv run --locked pytest -q -W all -m "not network"
+        run: uv run --locked pytest -q -W error -m "not network"
       # Kept apart so a PyPI or GitHub outage shows up as its own step.
       - name: Tests that download from PyPI or GitHub
-        run: uv run --locked pytest -q -W all -m network
+        run: uv run --locked pytest -q -W error -m network
       - name: Build
         run: |
           uv build --out-dir dist
           unzip -l dist/*.whl | grep -q 'unrot/docker/Dockerfile'
+      # The wheel on its own, outside the project: catches a missing
+      # dependency or package file that the source tree hides.
+      - name: Install the wheel and run it
+        run: |
+          uv venv /tmp/wheel-venv
+          uv pip install --python /tmp/wheel-venv dist/*.whl
+          cd /tmp && /tmp/wheel-venv/bin/unrot --help
+          /tmp/wheel-venv/bin/python -c "from importlib.resources import files; assert (files('unrot') / 'docker' / 'Dockerfile').is_file()"

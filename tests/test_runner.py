@@ -114,7 +114,7 @@ def _repo(tmp_path):
     from tests.test_checkout import _make_repo
     from unrot.checkout import from_local
     repo = _make_repo(tmp_path)
-    (repo / "uncommitted.txt").write_text("wip\n")  # T1: copied as-is
+    (repo / "uncommitted.txt").write_text("wip\n")  # uncommitted files are copied as-is
     return from_local(repo)
 
 
@@ -298,19 +298,24 @@ def test_close_removes_container_and_reaps_process(base_image: str) -> None:
     with warnings.catch_warnings():
         warnings.simplefilter("error", ResourceWarning)
         s = ShellSession(base_image)
-        s.start()
-        cid = s.container_id
-        assert cid in _containers()
-        s.close()
+        try:
+            s.start()
+            cid = s.container_id
+            assert cid in _containers()
+        finally:
+            s.close()
     assert s._proc is None
     assert cid not in _containers()
 
 
 def test_timeout_removes_container(base_image: str) -> None:
     s = ShellSession(base_image)
-    s.start()
-    cid = s.container_id
-    assert s.run("sleep 30\n", timeout=1).timed_out
+    try:
+        s.start()
+        cid = s.container_id
+        assert s.run("sleep 30\n", timeout=1).timed_out
+    finally:
+        s.close()
     assert cid not in _containers()
 
 
@@ -371,19 +376,22 @@ def test_tools_present_and_uv_absent(shell: ShellSession) -> None:
 
 
 @pytest.mark.parametrize(
-    "text",
+    ("text", "output"),
     [
-        "test -n '' || echo empty\n",
-        "yes | head -n 1\n",  # no pipefail, as in a new user's terminal
-        "false | cat\n",
-        "if false; then echo no; fi\n",
-        "x=$(grep -q nope /dev/null; echo fallback)\n(false; echo still-here)\n",  # subshells as in bash
+        ("test -n '' || echo empty\n", "empty\n"),
+        ("yes | head -n 1\n", "y\n"),  # no pipefail, as in a new user's terminal
+        ("false | cat\n", ""),
+        ("if false; then echo no; fi\n", ""),
+        # subshells as in bash: they carry on after a failure
+        ("x=$(grep -q nope /dev/null; echo fallback)\necho $x\n(false; echo still-here)\n",
+         "fallback\nstill-here\n"),
     ],
 )
-def test_handled_or_harmless_failures_pass(shell: ShellSession, text: str) -> None:
+def test_handled_or_harmless_failures_pass(shell: ShellSession, text: str, output: str) -> None:
     r = shell.run(text)
     assert r.ok, r.output
     assert r.failed_line is None
+    assert r.output == output
 
 
 @pytest.mark.parametrize(
@@ -533,7 +541,10 @@ def test_background_noise_between_blocks_stays_bounded(shell: ShellSession) -> N
 
     time.sleep(2)
     with shell._cond:
+        # The noise really arrived (and was trimmed), and stayed bounded.
+        assert shell._dropped and shell._base > _BUFFER_LIMIT
         assert len(shell._buf) <= _BUFFER_LIMIT
+    shell.run("pkill yes || true\n")
 
 
 def test_set_u_death_blames_the_last_error(shell: ShellSession) -> None:
@@ -650,10 +661,19 @@ def test_image_with_an_entrypoint(base_image: str, tmp_path) -> None:
     import subprocess
 
     (tmp_path / "Dockerfile").write_text(f'FROM {base_image}\nENTRYPOINT ["false"]\n')
-    tag = "unrot-test-entrypoint"
+    import secrets
+    tag = f"unrot-test-entrypoint-{secrets.token_hex(4)}"  # unique: tests may run in parallel
     subprocess.run(["docker", "build", "-q", "-t", tag, str(tmp_path)], check=True, capture_output=True)
     try:
         with ShellSession(tag) as s:
             assert s.run("echo ok\n").output == "ok\n"
     finally:
         subprocess.run(["docker", "rmi", "-f", tag], capture_output=True, check=False)
+
+
+@pytest.mark.parametrize("image", ["--help", "BAD IMAGE", ""])
+def test_session_refuses_bad_image_names(image: str) -> None:
+    from unrot.image import ImageError
+
+    with pytest.raises(ImageError, match="not a valid image name"):
+        ShellSession(image)

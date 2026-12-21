@@ -19,12 +19,15 @@ def _docker_works() -> bool:
     return r.returncode == 0
 
 
+# trylast: run after other plugins' hooks (e.g. -m deselection), so only
+# docker tests that will actually run decide whether Docker is needed.
+@pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     needs_docker = [item for item in items if "docker" in item.keywords]
     if not needs_docker or _docker_works():
         return
-    if os.environ.get(REQUIRE_DOCKER) == "1":
-        raise pytest.UsageError(f"{REQUIRE_DOCKER}=1 but Docker is not available (`docker info` failed)")
+    if os.environ.get(REQUIRE_DOCKER, "").strip().lower() in {"1", "true", "yes"}:
+        raise pytest.UsageError(f"{REQUIRE_DOCKER} is set but Docker is not available (`docker info` failed)")
     skip = pytest.mark.skip(reason="Docker is not available")
     for item in needs_docker:
         item.add_marker(skip)
