@@ -59,46 +59,69 @@ _BUFFER_LIMIT = 4 * MAX_OUTPUT
 #    its call site here, and that line is recorded.
 #  - In a script the README sources, under its own `set -e`: return from it,
 #    so the failure lands on the block's `source` line instead of killing
-#    the session.
+#    the session. `set +e` (needed, or bash exits anyway) would leave the
+#    rest of that script without `set -e`, so __unrot_e remembers it was on
+#    and later failures there return the same way, until the block ends.
 #  - On the control line (the block's `source` returned non-zero): turn off
 #    a `set -e` the block left on, or bash would end the whole session.
-# `set +e` before returning has the same purpose; the block's options are
-# restored right after. Plumbing uses \builtin, so a README's aliases and
-# functions can't replace it, and hides itself from `set -x`.
-_TRAP = (
-    r"{ __unrot_rc=$?; __unrot_x=${-//[^x]/}; \builtin set +x; } 2>/dev/null; "
+# The block's options are restored right after it. The logic lives in a
+# read-only function, so `set -v` echoes only the short trap line, and the
+# trap returns (stopping the block or the sourced script) when the function
+# says so, with the failing command's status. Plumbing uses \builtin, so a
+# README's aliases can't replace it (a README function named `builtin` is
+# removed first), hides itself from `set -x`, and keeps its variables out of
+# the environment under `set -a`. Inside the function, BASH_SOURCE[1] and
+# BASH_LINENO[0] are the file and line the trap fired on.
+_ON_ERROR = (
+    "__unrot_on_error() { "
+    r"__unrot_rc=$?; \unset -f builtin; __unrot_x=${-//[^xv]/}; \builtin set +xv; "
     "if (( BASH_SUBSHELL == 0 )); then "
-    '  case ${BASH_SOURCE[0]-} in '
+    "  case ${BASH_SOURCE[1]-} in "
     f"    {BLOCK_DIR}/*) "
-    '      [[ -n $__unrot_line || ${BASH_SOURCE[0]} != "$__unrot_block" ]] || __unrot_line=$LINENO; '
-    r"      \builtin set +e; \builtin return $__unrot_rc ;; "
+    '      [[ -n $__unrot_line || ${BASH_SOURCE[1]} != "$__unrot_block" ]] || '
+    "        __unrot_line=${BASH_LINENO[0]}; "
+    r"      \builtin set +e; __unrot_quiet; \builtin return $__unrot_rc ;; "
     r'    "") \builtin set +e ;; '
-    r'    *) if [[ $- == *e* ]]; then \builtin set +e; \builtin return $__unrot_rc 2>/dev/null; fi ;; '
+    r"    *) if [[ $- == *e* || -n $__unrot_e ]]; then "
+    r"         __unrot_e=1; \builtin set +e; __unrot_quiet; \builtin return $__unrot_rc; fi ;; "
     "  esac; "
     "fi; "
-    r"[[ -z $__unrot_x ]] || \builtin set -x"
+    "__unrot_quiet; "
+    r"[[ -z $__unrot_x ]] || \builtin set -$__unrot_x; "
+    r"\builtin return 0; "
+    "}; "
+    r"__unrot_quiet() { \builtin export -n __unrot_rc __unrot_x __unrot_line __unrot_e 2>/dev/null; }; "
+    "readonly -f __unrot_on_error __unrot_quiet"
 )
+_TRAP = r"{ __unrot_on_error; } 2>/dev/null || \builtin return"
+
 
 # One block, as sent to the control shell. The block's file is first checked
 # with `bash -n` (with extglob, which a block may turn on before using it),
 # so a syntax error fails clearly and nothing in the block runs.
-# Shell options (`set -e`, `set -x`, `set -u`, `shopt`) and DEBUG/RETURN
-# traps last only for the block that sets them: a `set -e` left on would
-# kill the session at the next failing command, which no README means to do.
-# cd, variables, functions, aliases and an activated venv carry over, as in
-# one terminal. No pipefail: a new user's terminal doesn't have it either.
+# `set` options (`set -e`, `-x`, `-u`, ...), extdebug, BASH_XTRACEFD and
+# DEBUG/RETURN traps last only for the block that sets them: a `set -e` left
+# on would kill the session at the next failing command, which no README
+# means to do. cd, variables, functions, aliases, an activated venv and other
+# `shopt` options (extglob, nullglob, ...) carry over, as in one terminal.
+# No pipefail: a new user's terminal doesn't have it either.
+# The saved options are re-run with \builtin in front of each line, so a
+# README's `set` or `shopt` function can't intercept the restore.
 _RUN_BLOCK = (
-    "__unrot_line=; __unrot_block={path}; "
-    r"__unrot_opts=$(\builtin set +o; \builtin shopt -p); "
+    r"\builtin unset -f builtin 2>/dev/null; "
+    "__unrot_line= __unrot_e=; __unrot_block={path}; "
+    r"__unrot_opts=$(\builtin set +o; \builtin shopt -p extdebug); "
+    r"__unrot_opts=\\builtin\ ${{__unrot_opts//$'\n'/$'\n'\\builtin }}; "
     r'if __unrot_syntax=$("$__unrot_bash" -O extglob -n {path} 2>&1); then '
     r'  \builtin set -E; \builtin trap -- "$__unrot_trap" ERR; '
     rf"  \builtin source {{path}} </dev/null >&{OUT_FD} 2>&1; "
-    r"  {{ __unrot_rc=$?; \builtin set +xv; }} 2>/dev/null; "
-    r'  \builtin trap - ERR DEBUG RETURN; \builtin eval "$__unrot_opts"; '
+    r"  {{ __unrot_rc=$?; \unset -f builtin; \builtin set +xv; }} 2>/dev/null; "
+    r'  \builtin trap - ERR DEBUG RETURN; \builtin unset BASH_XTRACEFD; \builtin eval "$__unrot_opts"; '
     "else "
     rf"""  __unrot_rc=2; __unrot_line=syntax; \builtin printf '%s\n' "$__unrot_syntax" >&{OUT_FD}; """
     "fi; "
-    r"\builtin export -n __unrot_rc __unrot_x __unrot_line __unrot_block __unrot_opts __unrot_syntax"
+    r"\builtin export -n __unrot_rc __unrot_x __unrot_line __unrot_e __unrot_block __unrot_opts "
+    "__unrot_syntax"
 )
 
 
@@ -297,6 +320,8 @@ class ShellSession:
         self._base = 0
         self._dropped = False
         self._eof = False
+        self._error_pattern: re.Pattern[bytes] | None = None
+        self._dropped_errors: list[tuple[int, bytes]] = []
         self._count = 0
         self._dead = False
 
@@ -374,6 +399,7 @@ class ShellSession:
 
         setup = [
             f"exec {OUT_FD}>&1",
+            _ON_ERROR,
             f"__unrot_trap={shlex.quote(_TRAP)}",
             'declare -r __unrot_bash="$BASH"',
             "readonly __unrot_trap",
@@ -435,11 +461,16 @@ class ShellSession:
         self._count += 1
         path = f"{BLOCK_DIR}/block_{self._count}_{secrets.token_hex(4)}.sh"
         start = time.monotonic()
+        text = text.replace("\r\n", "\n")
         self._docker(
             "exec", "-i", "-u", "root", self.container_id, "sh", "-c",
             'umask 022 && cat > "$1" && chmod 444 "$1"', "sh", path,
-            input=text.replace("\r\n", "\n").encode(), timeout=min(timeout, 60),
+            input=text.encode(), timeout=min(timeout, 60),
         )
+        with self._cond:
+            # Output past the buffer limit is dropped, but bash's error
+            # messages in it are still needed for the verdict.
+            self._error_pattern, self._dropped_errors = _error_pattern(path), []
 
         try:
             rc, out, truncated, ended = self._control(
@@ -448,22 +479,27 @@ class ShellSession:
                 status='"$__unrot_rc $__unrot_line"',
             )
         except _ShellGone:
-            rc, out, truncated, ended = None, self._take_all(), False, True
+            with self._cond:
+                truncated = self._dropped
+                rc, out, ended = None, self._take_all_locked(), True
         duration = time.monotonic() - start
         output = _tail(out, truncated)
+        with self._cond:
+            errors = self._dropped_errors + _bash_errors(path, out)
+            self._error_pattern = None
         if ended:  # the block ran `exit` (or bash died)
             assert self._proc is not None
             code = self._proc.wait()
             self._dead = True
             # bash names the line when it dies on an error (`set -u`). The
             # last mention is the fatal one; earlier ones were survived.
-            found = _bash_errors(path, out)
-            return BlockResult(code, output, int(found[-1][0]) if found else None, duration,
+            fatal = [n for n, msg in errors if not msg.startswith(b"warning:")]
+            return BlockResult(code, output, fatal[-1] if fatal else None, duration,
                                shell_exited=True)
         if rc is None:
             self.close()
             return BlockResult(None, output, None, duration, timed_out=True)
-        return _result(rc, path, out, output, duration)
+        return _result(rc, text, errors, output, duration)
 
     # -- plumbing --------------------------------------------------------
 
@@ -562,43 +598,78 @@ class ShellSession:
                 self._buf += chunk
                 if len(self._buf) > _BUFFER_LIMIT:
                     cut = len(self._buf) - _BUFFER_LIMIT // 2
+                    if self._error_pattern is not None:
+                        self._dropped_errors += _matches(self._error_pattern, bytes(self._buf[:cut]))
                     del self._buf[:cut]
                     self._base += cut
                     self._dropped = True
                 self._cond.notify_all()
 
 
-def _result(rc: str, path: str, raw: bytes, output: str, duration: float) -> BlockResult:
+def _result(rc: str, script: str, errors: list[tuple[int, bytes]], output: str,
+            duration: float) -> BlockResult:
     """Turn the sentinel's "<exit code> <failing line>" into a result.
 
     A block passes only with exit code 0, no command failing under `set -e`
     rules, and no error message from bash itself about one of its lines
     ("command not found", "readonly variable", "bad substitution", ...).
     bash carries on after those, so the exit code alone would hide them, as
-    it hides a failed `a` in `a && b` that the block then moves on from.
+    it hides a failed `cd repo` in `cd repo && make` that the block then
+    moves on from. An error on a line that handles failure itself (`||`,
+    `if`, `while`, `until`, `!`), as in `cd build || mkdir build`, doesn't
+    count: the README expects it.
     """
     rc_text, _, line = rc.partition(" ")
     try:
         code = int(rc_text)
     except ValueError:  # a block overwrote unrot's variables
         code = 1
-    errors = [int(n) for n, kind in _bash_errors(path, raw) if not kind.startswith(b"warning:")]
+    lines = script.split("\n")
+    real = [n for n, msg in errors if not msg.startswith(b"warning:") and not _handled(lines, n)]
     if line == "syntax":
-        return BlockResult(2, output, errors[0] if errors else None, duration)
+        found = [n for n, _ in errors]
+        return BlockResult(2, output, found[0] if found else None, duration)
     try:
         failed: int | None = int(line) if line else None
     except ValueError:
         failed = None
-    if failed is None and errors:
-        failed = errors[0]
+    if failed is None and real:
+        failed = real[0]
     if code == 0 and failed is None and not line:
         return BlockResult(0, output, None, duration)
     return BlockResult(code or 1, output, failed, duration)
 
 
-def _bash_errors(path: str, raw: bytes) -> list[tuple[bytes, bytes]]:
+_CONTINUES = re.compile(r"(\\|\|\||&&|\|)\s*$")
+_HANDLING = re.compile(r"\|\||^\s*(?:if|elif|while|until|!)\s")
+
+
+def _handled(lines: list[str], n: int) -> bool:
+    """Whether the command on 1-based line n handles its own failure. The
+    command is the line plus the lines it continues from or onto."""
+    if not 1 <= n <= len(lines):
+        return False
+    first = last = n - 1
+    while first > 0 and _CONTINUES.search(lines[first - 1]):
+        first -= 1
+    while last < len(lines) - 1 and _CONTINUES.search(lines[last]):
+        last += 1
+    return any(_HANDLING.search(text) for text in lines[first:last + 1])
+
+
+def _error_pattern(path: str) -> re.Pattern[bytes]:
+    # At the start of a line, as bash prints it; a `set -x` trace starts
+    # with PS4 ("+ ") instead.
+    return re.compile(rb"(?:^|\n)" + re.escape(path.encode()) + rb": line (\d+): ([^\n]*)")
+
+
+def _matches(pattern: re.Pattern[bytes], raw: bytes) -> list[tuple[int, bytes]]:
+    return [(int(n), msg) for n, msg in pattern.findall(raw)]
+
+
+def _bash_errors(path: str, raw: bytes) -> list[tuple[int, bytes]]:
     """(line, message) for each "<path>: line N: message" bash printed."""
-    return re.findall(re.escape(path.encode()) + rb": line (\d+): ([^\n]*)", raw)
+    return _matches(_error_pattern(path), raw)
 
 
 def _decode(data: bytes) -> str:

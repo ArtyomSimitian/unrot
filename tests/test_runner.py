@@ -530,6 +530,84 @@ def test_set_u_death_blames_the_last_error(shell: ShellSession) -> None:
     assert r.shell_exited and r.failed_line == 3
 
 
+# -- third audit: handled errors, set -e emulation, restore, carry-over --------
+
+
+@pytest.mark.parametrize("text", [
+    "cd missing || mkdir missing\necho ok\n",
+    "type no_such_tool || echo 'no tool'\n",
+    "source .env 2>&1 || true\n",
+    "kill 999999 || true\n",
+])
+def test_handled_errors_pass(shell: ShellSession, text: str) -> None:
+    r = shell.run(text)
+    assert r.ok, r.output
+
+
+def test_unhandled_error_in_a_chain_still_fails(shell: ShellSession) -> None:
+    r = shell.run("cd missing && make\necho next\n")
+    assert not r.ok and r.failed_line == 1
+
+
+def test_set_e_stays_on_after_a_failure_in_a_sourced_function(shell: ShellSession) -> None:
+    # third audit, item 2: the return used to leave set -e off, so the rest
+    # of the sourced script ran and the block passed.
+    script = "set -e\ng() { false; }\nf() { g; echo AFTER-G; }\nf\necho END\n"
+    r = shell.run(f"printf '%s' '{script}' > s.sh\nsource ./s.sh\necho block-after\n")
+    assert not r.ok and r.failed_line == 7, r.output  # the `source` line
+    assert "AFTER-G" not in r.output and "END" not in r.output
+
+
+def test_readme_functions_cannot_hijack_the_restore(shell: ShellSession) -> None:
+    # third audit, item 3
+    assert shell.run("set() { echo hijacked; }\nshopt() { :; }\nbuiltin() { sleep 100; }\n").ok
+    r = shell.run("echo fine\n", timeout=20)
+    assert r.ok and r.output == "fine\n", r.output
+    assert shell.run("unset -f set shopt\n").ok
+    r = shell.run("set -e\nfalse\n", timeout=20)
+    assert not r.ok and not r.shell_exited
+    assert shell.run("case $- in *e*) echo e ;; *) echo no-e ;; esac\n").output == "no-e\n"
+
+
+def test_shopt_options_carry_over_like_a_terminal(shell: ShellSession) -> None:
+    assert shell.run("shopt -s extglob\n").ok
+    r = shell.run("touch a b\necho !(a)\n")
+    assert r.ok and r.output == "b\n", r.output
+
+
+def test_set_v_prints_only_the_short_trap_line(shell: ShellSession) -> None:
+    r = shell.run("set -v\nls /nope\n")
+    assert not r.ok and r.failed_line == 2
+    after = r.output.split("No such file or directory\n", 1)[-1]
+    # bash echoes the one-line trap command; the logic behind it stays hidden
+    assert "BASH_SOURCE" not in after and "__unrot_rc" not in after, after
+
+
+def test_errors_in_dropped_output_still_count(shell: ShellSession) -> None:
+    r = shell.run("cd /missing && true\nhead -c 600000 /dev/zero | tr '\\0' x\necho\n")
+    assert not r.ok and r.failed_line == 1
+    assert "truncated" in r.output
+
+
+def test_xtracefd_does_not_carry_over(shell: ShellSession) -> None:
+    assert shell.run("exec 5>/tmp/trace\nBASH_XTRACEFD=5\n").ok
+    r = shell.run("echo ${BASH_XTRACEFD-unset}\n")
+    assert r.output == "unset\n"
+
+
+@pytest.mark.parametrize("text", [
+    # third audit, item 4: these end the shell, as they would close a
+    # user's terminal; what matters is that they fail, never pass.
+    "set -e\nset +E\nf() { false; echo in-f; }\nf\n",
+    "printf 'if then\\n' > bad.sh\nset -e\nsource ./bad.sh\n",
+])
+def test_set_e_edge_cases_fail(base_image: str, text: str) -> None:
+    with ShellSession(base_image) as s:
+        r = s.run(text)
+    assert not r.ok, r.output
+    assert "in-f" not in r.output
+
+
 def test_shell_killed_between_blocks(base_image: str) -> None:
     import subprocess
 
