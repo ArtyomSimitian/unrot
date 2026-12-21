@@ -745,3 +745,62 @@ def test_session_refuses_bad_image_names(image: str) -> None:
 
     with pytest.raises(ImageError, match="not a valid image name"):
         ShellSession(image)
+
+
+# -- dev servers (week 2) ---------------------------------------------------
+
+def test_server_starts_in_background_and_later_blocks_reach_it(shell: ShellSession) -> None:
+    r = shell.run_server("mkdir site && cd site\necho hi > index.html\npython3 -m http.server 8123\n", 2,
+                         timeout=60)
+    assert r.ok, r.output
+    assert r.port == 8123
+    assert r.output == ""  # the server's own output went to its log
+    r = shell.run("curl -s localhost:8123/index.html\n", timeout=30)
+    assert r.ok and r.output == "hi\n", r.output
+    # its access log doesn't mix into later blocks either
+    r = shell.run("curl -s localhost:8123/ >/dev/null\nsleep 0.5\necho next\n", timeout=30)
+    assert r.output == "next\n", r.output
+    r = shell.run("grep -c 'GET /index.html' /tmp/unrot-bg/1.log\n", timeout=30)
+    assert r.output == "1\n", r.output
+
+
+def test_server_that_crashes_fails_with_its_log(shell: ShellSession) -> None:
+    r = shell.run_server("python3 -c 'import sys; print(\"boom: no config\"); sys.exit(3)'\n", 0, timeout=60)
+    assert not r.ok
+    assert r.server_error == "exited with 3 before listening"
+    assert "boom: no config" in r.output
+    assert shell.run("echo alive\n").output == "alive\n"  # the session goes on
+
+
+def test_server_that_never_listens_fails_and_is_stopped(shell: ShellSession) -> None:
+    r = shell.run_server("echo starting; sleep 300\n", 0, timeout=60, wait=1.5)
+    assert not r.ok
+    assert r.server_error == "never listened on a port within 1.5s"
+    assert "starting" in r.output
+    assert r.duration < 20
+
+
+def test_failure_before_the_server_line_is_a_normal_failure(shell: ShellSession) -> None:
+    r = shell.run_server("false\npython3 -m http.server 8124\n", 1, timeout=60)
+    assert not r.ok and r.failed_line == 1 and r.server_error is None
+    assert 8124 not in shell._listening(timeout=10)
+
+
+def test_server_sees_the_shell_state(shell: ShellSession) -> None:
+    assert shell.run("export GREETING=hey\ncd /tmp\n").ok
+    r = shell.run_server(
+        "python3 -c \"import os,http.server as h; print(os.environ['GREETING'], os.getcwd(), flush=True);"
+        " h.HTTPServer(('', 8125), h.SimpleHTTPRequestHandler).serve_forever()\"\n", 0, timeout=60)
+    assert r.ok and r.port == 8125, r.output
+    assert shell.run("cat /tmp/unrot-bg/2.log\n").output == "hey /tmp\n"
+
+
+def test_server_dies_with_the_session(base_image: str) -> None:
+    s = ShellSession(base_image)
+    try:
+        s.start()
+        cid = s.container_id
+        assert s.run_server("python3 -m http.server 8126\n", 0, timeout=60).ok
+    finally:
+        s.close()
+    assert cid not in _containers()

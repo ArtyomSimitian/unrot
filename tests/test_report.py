@@ -41,7 +41,7 @@ def test_json_shape() -> None:
     assert ok == {"index": 0, "start_line": 2, "end_line": 2, "lang": "sh", "info": "sh",
                   "status": "pass", "detail": "0.5s", "skip_reason": None, "line": None,
                   "exit_code": 0, "timed_out": False, "shell_exited": False, "duration": 0.5,
-                  "output_tail": "hi"}
+                  "port": None, "output_tail": "hi"}
     assert bad["line"] == 6 and bad["exit_code"] == 1
     assert bad["output_tail"] == "boom\n::error::x"  # control characters gone
     assert skipped["skip_reason"] == "not shell (python)" and skipped["output_tail"] is None

@@ -71,6 +71,15 @@ class Step:
 
     skip_reason: str | None = None
 
+    server_line: int | None = None
+    """0-based script line where a dev server's command starts, if the
+    block's last command is one (see SERVERS): the runner starts it in the
+    background and waits for it to listen."""
+
+    @property
+    def background(self) -> bool:
+        return self.server_line is not None
+
     def readme_line(self, script_line: int | None) -> int:
         """README line for a 1-based script line. Past the end (bash reports
         a missing `fi` on the line after the last) means the last line; no
@@ -153,7 +162,7 @@ def prepare(block: Block) -> Step:
     if lang in _PROMPT_LANGS or (m and (m.group("cmd") or "").strip()):
         return _from_prompts(block, lines)
     numbers = tuple(block.start_line + i for i in range(len(lines)))
-    return Step(block, text, numbers)
+    return _with_server(Step(block, text, numbers))
 
 
 def _from_prompts(block: Block, lines: list[str]) -> Step:
@@ -197,7 +206,62 @@ def _from_prompts(block: Block, lines: list[str]) -> Step:
         numbers.append(readme_line)
     if not script:
         return Step(block, None, (), "no commands after prompts")
-    return Step(block, "\n".join(script) + "\n", tuple(numbers))
+    return _with_server(Step(block, "\n".join(script) + "\n", tuple(numbers)))
+
+
+# Dev servers: commands that run until stopped, which a new user starts and
+# leaves running in another terminal (design doc, 3.2 rule 8). Matched
+# against the block's last command, after env assignments and a runner
+# prefix (`uv run`, `poetry run`, `npx`, ...). Kept short on purpose: grow
+# it from what the study finds.
+SERVERS: tuple[str, ...] = (
+    r"(?:uvicorn|gunicorn|hypercorn|daphne)\b",
+    r"(?:python3?\s+-m\s+)?flask\s+run\b",
+    r"python3?\s+-m\s+http\.server\b",
+    r"python3?\s+(?:\./)?manage\.py\s+runserver\b",
+    r"(?:npm|yarn|pnpm)\s+(?:run\s+)?(?:dev|serve)\b",
+    r"(?:npm|yarn|pnpm)\s+start\b",
+    r"(?:docker\s+compose|docker-compose)\s+up\b(?!.*\s(?:-d|--detach)\b)",
+    r"jekyll\s+serve\b",
+    r"hugo\s+serv(?:er|e)\b",
+    r"mkdocs\s+serve\b",
+    r"streamlit\s+run\b",
+)
+_SERVER = re.compile(
+    r"(?:[A-Za-z_]\w*=\S*\s+)*"  # FLASK_APP=app PORT=8000
+    r"(?:(?:uv|poetry|pipenv|pdm|hatch|rye)\s+run\s+|bundle\s+exec\s+|npx\s+|exec\s+)?"
+    r"(?:" + "|".join(SERVERS) + r")"
+)
+
+# A list or pipeline (`cd app && uvicorn`, `uvicorn | tee`), or a server the
+# README already sends to the background with `&`.
+_NOT_ALONE = re.compile(r"[;|]|&&|(?<![>&])&(?!>)")
+
+
+def _with_server(step: Step) -> Step:
+    """Mark the step as starting a dev server if its last command is one.
+    Only the last: a server in the middle of a block would leave the rest
+    of the block waiting on it, as it would in a terminal, and a block that
+    starts its server with `&` already runs it in the background."""
+    assert step.script is not None
+    lines = _lines(step.script)
+    start: int | None = None
+    scan: _Scanner | None = None
+    for i, line in enumerate(lines):
+        if scan is not None and scan.needs_more():
+            scan.feed(line)
+            continue
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        start = i
+        scan = _Scanner()
+        scan.feed(line)
+    if start is None:
+        return step
+    command = " ".join(ln.rstrip("\\").strip() for ln in lines[start:] if not ln.lstrip().startswith("#"))
+    if not _SERVER.match(command) or _NOT_ALONE.search(command):
+        return step
+    return Step(step.block, step.script, step.line_map, step.skip_reason, server_line=start)
 
 
 _OPENERS = {"if": "fi", "case": "esac", "do": "done", "{": "}"}

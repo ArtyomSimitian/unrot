@@ -342,3 +342,55 @@ def test_common_prompts(line: str) -> None:
 def test_hash_alone_is_a_comment_not_a_root_prompt() -> None:
     [s] = _steps("```console\n# install it\n$ make\n```\n")
     assert s.script == "make\n"
+
+
+# -- dev servers (week 2: background blocks) ---------------------------------
+
+@pytest.mark.parametrize("text", [
+    "uvicorn main:app --reload\n",
+    "pip install -e .\ngunicorn app:app\n",
+    "FLASK_APP=hello flask run\n",
+    "python -m flask run --port 5000\n",
+    "python3 -m http.server 8000\n",
+    "python manage.py runserver\n",
+    "npm install\nnpm run dev\n",
+    "npm start\n",
+    "yarn dev\n",
+    "pnpm run serve\n",
+    "docker compose up\n",
+    "docker-compose up --build\n",
+    "bundle exec jekyll serve\n",
+    "hugo server -D\n",
+    "uv run mkdocs serve\n",
+    "poetry run uvicorn app:app\n",
+    "streamlit run app.py\n",
+    "uvicorn app:app \\\n  --host 0.0.0.0 \\\n  --port 8000\n",
+    "flask run\n# then open http://localhost:5000\n",
+])
+def test_last_command_that_starts_a_server_is_background(text: str) -> None:
+    [s] = _steps(f"```bash\n{text}```\n")
+    assert s.background
+
+
+@pytest.mark.parametrize("text", [
+    "uvicorn main:app &\n",  # already in the background
+    "docker compose up -d\n",
+    "docker compose up --detach\n",
+    "uvicorn main:app\ncurl localhost:8000\n",  # not the last command
+    "cd app && uvicorn main:app\n",  # one command with a cd: not supported
+    "npm run build\n",
+    "npm install\n",
+    "echo uvicorn\n",
+    "pip install uvicorn\n",
+])
+def test_other_commands_are_not_background(text: str) -> None:
+    [s] = _steps(f"```bash\n{text}```\n")
+    assert not s.background and s.script is not None
+
+
+def test_server_line_of_multiline_and_prompt_blocks() -> None:
+    [s] = _steps("```bash\npip install x\nuvicorn app \\\n  --port 8000\n```\n")
+    assert s.server_line == 1
+    [s] = _steps("```console\n$ pip install x\nok\n$ python -m http.server\nServing HTTP\n```\n")
+    assert s.script == "pip install x\npython -m http.server\n"
+    assert s.server_line == 1 and s.readme_line(2) == 4

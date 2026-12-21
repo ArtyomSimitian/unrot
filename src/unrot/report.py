@@ -46,6 +46,8 @@ class BlockReport:
     duration: float | None = None
     output: str | None = None
     """The block's output, as the runner kept it (None if it didn't run)."""
+    port: int | None = None
+    """For a dev server started in the background: the port it listens on."""
 
 
 @dataclass(frozen=True)
@@ -102,7 +104,14 @@ def block_report(step: Step, result: BlockResult | None, out_of_time: bool = Fal
     ran: dict[str, Any] = dict(exit_code=result.exit_code, timed_out=result.timed_out,
                                shell_exited=result.shell_exited, duration=result.duration,
                                output=result.output)
+    if result.server_error is not None:
+        at = step.readme_line((step.server_line or 0) + 1)
+        return BlockReport(**base, **ran, status="fail", line=at,
+                           detail=f"server {result.server_error} (line {at})")
     if result.ok:
+        if result.port is not None:
+            return BlockReport(**base, **ran, status="pass", port=result.port,
+                               detail=f"server listening on port {result.port} ({result.duration:.1f}s)")
         return BlockReport(**base, **ran, status="pass", detail=f"{result.duration:.1f}s")
     if result.timed_out:
         return BlockReport(**base, **ran, status="fail", detail=f"timed out after {result.duration:.0f}s")
@@ -207,6 +216,7 @@ def to_json(report: RunReport) -> dict[str, Any]:
             "timed_out": b.timed_out,
             "shell_exited": b.shell_exited,
             "duration": None if b.duration is None else round(b.duration, 3),
+            "port": b.port,
             "output_tail": _tail(b.output),
         } for b in report.blocks],
     }
