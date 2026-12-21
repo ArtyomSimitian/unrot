@@ -159,3 +159,108 @@ def test_other_clones_use_real_git(base_image: str, tmp_path) -> None:
         r = s.run("git --version\n")
     assert r.ok
     assert r.output.startswith("git version")
+
+
+# -- robustness (audit 1.7, 1.8, M8, M9, M10, M13) ------------------------
+
+def _containers() -> set[str]:
+    import subprocess
+    from unrot.runner import LABEL
+    out = subprocess.run(["docker", "ps", "-aq", "--no-trunc", "--filter", f"label={LABEL}"],
+                         capture_output=True, text=True, check=True).stdout
+    return set(out.split())
+
+
+def test_failed_start_leaves_no_container(base_image: str, tmp_path) -> None:
+    from unrot.checkout import Checkout
+    from unrot.runner import SessionError
+    before = _containers()
+    missing = Checkout(path=tmp_path / "does-not-exist", name="x", slug=None, sha=None)
+    with pytest.raises(SessionError):
+        with ShellSession(base_image, checkout=missing):
+            pass
+    assert _containers() == before
+
+
+def test_repo_name_clash_in_home_is_a_setup_error(base_image: str, tmp_path) -> None:
+    from unrot.checkout import Checkout
+    from unrot.runner import SessionError
+    (tmp_path / "f").write_text("x")
+    clash = Checkout(path=tmp_path, name=".bashrc", slug=None, sha=None)
+    with pytest.raises(SessionError):
+        with ShellSession(base_image, checkout=clash):
+            pass
+
+
+def test_close_removes_container_and_reaps_process(base_image: str) -> None:
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", ResourceWarning)
+        s = ShellSession(base_image)
+        s.start()
+        cid = s.container_id
+        assert cid in _containers()
+        s.close()
+    assert s._proc is None
+    assert cid not in _containers()
+
+
+def test_timeout_removes_container(base_image: str) -> None:
+    s = ShellSession(base_image)
+    s.start()
+    cid = s.container_id
+    assert s.run("sleep 30\n", timeout=1).timed_out
+    assert cid not in _containers()
+
+
+def test_huge_output_is_bounded_and_fast(shell: ShellSession) -> None:
+    from unrot.runner import MAX_OUTPUT
+    r = shell.run("head -c 20000000 /dev/zero | tr '\\0' 'x'\necho END\n", timeout=60)
+    assert r.ok
+    assert r.output.startswith("[... output truncated ...]\n")
+    assert r.output.endswith("END\n")
+    assert len(r.output) <= MAX_OUTPUT + 100
+    assert r.duration < 20
+
+
+def test_non_utf8_output(shell: ShellSession) -> None:
+    r = shell.run("printf '\\377\\376 ok\\n'\n")
+    assert r.ok
+    assert r.output.endswith(" ok\n") and "\ufffd" in r.output
+
+
+def test_background_child_then_exit_is_detected_quickly(shell: ShellSession) -> None:
+    r = shell.run("sleep 60 &\nexit 4\n", timeout=30)
+    assert r.shell_exited and r.exit_code == 4
+    assert r.duration < 10
+
+
+# -- the image behaves like a new user's laptop ---------------------------
+
+@pytest.mark.network
+def test_pip_install_then_run(shell: ShellSession) -> None:
+    r = shell.run("pip install -q --disable-pip-version-check cowsay\ncowsay -t hi >/dev/null && echo ran\n",
+                  timeout=300)
+    assert r.ok, r.output
+    assert r.output.endswith("ran\n")
+
+
+@pytest.mark.network
+def test_pip_install_user_then_run(shell: ShellSession) -> None:
+    r = shell.run("pip install -q --user --disable-pip-version-check cowsay\n"
+                  "command -v cowsay\n", timeout=300)
+    assert r.ok, r.output
+    assert r.output.strip().endswith("/home/ubuntu/.local/bin/cowsay")
+
+
+def test_venv_activation_carries_over(shell: ShellSession) -> None:
+    assert shell.run("python -m venv .venv\nsource .venv/bin/activate\n", timeout=120).ok
+    r = shell.run("command -v python\n")
+    assert r.output == "/home/ubuntu/.venv/bin/python\n"
+
+
+def test_tools_present_and_uv_absent(shell: ShellSession) -> None:
+    r = shell.run("command -v curl git ssh make gcc >/dev/null && echo tools\n"
+                  "command -v uv uvx pipx poetry || echo no-extra-tools\n")
+    assert r.ok, r.output
+    assert r.output == "tools\nno-extra-tools\n"

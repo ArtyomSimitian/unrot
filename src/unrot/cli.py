@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import math
 import re
+import signal
 import subprocess
+import threading
 import sys
 import tempfile
 import time
@@ -14,7 +16,7 @@ from pathlib import Path
 from unrot.checkout import Checkout, clone, clones_itself, from_local, github_slug
 from unrot.image import DEFAULT_TAG, ensure_image
 from unrot.parser import parse
-from unrot.runner import BlockResult, ShellSession
+from unrot.runner import BlockResult, SessionError, ShellSession
 from unrot.select import Step, prepare
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # C3
@@ -28,12 +30,18 @@ def main(argv: list[str] | None = None) -> int:
     """Exit 1 must only ever mean "the README is broken", because CI and the
     study key on it. Every other problem, expected or not, exits 2."""
     args = _parser().parse_args(argv)
+    if threading.current_thread() is threading.main_thread():
+        # SIGTERM (CI cancel, `kill`) unwinds like Ctrl-C, so the container
+        # is removed by ShellSession.__exit__ instead of being left behind.
+        signal.signal(signal.SIGTERM, _interrupt)
     try:
         return _run(args)
     except UnrotError as e:
         print(f"unrot: {e}", file=sys.stderr)
     except FileNotFoundError as e:
         print(f"unrot: {e.filename or e}: not found (is Docker installed?)", file=sys.stderr)
+    except SessionError as e:
+        print(f"unrot: {e}", file=sys.stderr)
     except subprocess.CalledProcessError as e:
         detail = (e.stderr or "").strip() if isinstance(e.stderr, str) else ""
         print(f"unrot: command failed: {' '.join(map(str, e.cmd))}"
@@ -60,6 +68,10 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--block-timeout", type=_seconds, default=600, metavar="SECONDS")
     run.add_argument("--total-timeout", type=_seconds, default=1800, metavar="SECONDS")
     return p
+
+
+def _interrupt(signum: int, frame: object) -> None:
+    raise KeyboardInterrupt
 
 
 def _seconds(text: str) -> float:

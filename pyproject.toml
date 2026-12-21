@@ -27,6 +27,7 @@ build-backend = "hatchling.build"
 testpaths = ["tests"]
 markers = [
     "docker: needs a working Docker daemon (skipped otherwise)",
+    "network: downloads from PyPI or GitHub",
 ]
 
 [tool.ruff]

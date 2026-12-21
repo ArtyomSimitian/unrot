@@ -25,7 +25,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 @pytest.fixture(scope="session")
 def base_image() -> str:
     """Build src/unrot/docker/Dockerfile once per test run (cached by Docker after that)."""
-    tag = "unrot-base:dev"
+    from unrot.image import DEFAULT_TAG as tag
     subprocess.run(["docker", "build", "-q", "-t", tag, str(ROOT / "src" / "unrot" / "docker")],
                    check=True, capture_output=True)
     return tag
