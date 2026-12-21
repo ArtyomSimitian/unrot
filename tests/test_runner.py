@@ -69,6 +69,12 @@ def test_output_mentioning_the_marker_prefix(shell: ShellSession) -> None:
     assert r.output == "__UNROT_deadbeef 0 \n"
 
 
+def test_exit_after_a_handled_error_does_not_blame_it(shell: ShellSession) -> None:
+    r = shell.run("nope_cmd || true\nexit 1\n")
+    assert r.shell_exited and r.exit_code == 1
+    assert r.failed_line is None, r.output
+
+
 def test_exit_kills_the_shell(shell: ShellSession) -> None:
     r = shell.run("echo bye\nexit 3\n")
     assert r.shell_exited
@@ -209,11 +215,19 @@ def test_self_clone_with_common_options(base_image: str, tmp_path) -> None:
         assert r.ok, r.output
         assert "missing" not in r.output and r.output.endswith("done\n")
         # malformed options are real git's to reject (third audit, item 5)
-        for bad in ("--depth=0", "-j abc", "--filter=bogus"):
+        for bad in ("--depth=0", "-j abc", "--filter=bogus", "-qvfoo", "-qqbar"):
             r = s.run(f"git clone {bad} https://github.com/example/demo c6\n", timeout=60)
             assert not r.ok and not r.timed_out, (bad, r.output)
         r = s.run("git -Cx clone https://github.com/example/demo c8\n", timeout=60)
     assert r.exit_code == 129  # git's own usage error
+
+
+def test_empty_destination_goes_to_real_git_from_the_start_folder(base_image: str, tmp_path) -> None:
+    # The wrapper used to cd for -C and then hand real git the -C again.
+    with ShellSession(base_image, checkout=_repo(tmp_path), start_in_repo=False) as s:
+        r = s.run('mkdir sub\ngit -C sub clone https://github.com/example/demo ""\n', timeout=60)
+    assert not r.ok
+    assert "cannot change to" not in r.output, r.output
 
 
 def test_copied_git_config_has_no_credentials(base_image: str, tmp_path) -> None:
@@ -238,11 +252,26 @@ def test_copied_git_config_has_no_credentials(base_image: str, tmp_path) -> None
     cfg("http.cookiefile", f"/tmp/{token}")
     cfg("http.proxy", f"http://me:{token}@proxy.example:3128")
     cfg("--add", "remote.origin.url", f"https://me:{token}@example.com/mirror.git")
+    # polish audit, item 5: "@" in the user name, [http "<url>"] sections
+    # with userinfo, submodule URLs, and the other files git keeps URLs in
+    cfg("submodule.lib.url", f"https://alice@example.com:{token}@github.com/org/lib.git")
+    cfg(f"http.https://me:{token}@github.com/.sslVerify", "false")
+    git_dir = repo / ".git"
+    (git_dir / "FETCH_HEAD").write_text(f"abc\t\tbranch 'main' of https://me:{token}@github.com/x\n")
+    (git_dir / "modules" / "lib").mkdir(parents=True)
+    (git_dir / "modules" / "lib" / "config").write_text(
+        f'[remote "origin"]\n\turl = https://me:{token}@github.com/org/lib.git\n')
+    (git_dir / "config.worktree").write_text(f'[remote "fork"]\n\turl = https://me:{token}@github.com/me/x\n')
     cfg("core.editor", "vi")  # ordinary settings stay
     with ShellSession(base_image, checkout=from_local(repo)) as s:
-        r = s.run("cat .git/config /opt/unrot/repo/.git/config\ngit config --get-all remote.origin.url\n")
+        r = s.run("grep -r . .git /opt/unrot/repo/.git --include='*config*' --include=FETCH_HEAD || true\n"
+                  "test ! -e .git/FETCH_HEAD && test ! -e /opt/unrot/repo/.git/FETCH_HEAD\n"
+                  "git config --get submodule.lib.url\n"
+                  "git config --get-all remote.origin.url\n")
     assert r.ok, r.output
-    assert token not in r.output
+    assert token not in r.output and "alice" not in r.output
+    assert "https://github.com/org/lib.git" in r.output
+    assert "https://github.com/me/x" in r.output
     assert r.output.rstrip().endswith(
         "https://github.com/Example/Demo.git\nhttps://example.com/mirror.git")
     assert "editor = vi" in r.output
@@ -578,6 +607,22 @@ def test_set_e_stays_on_after_a_failure_in_a_sourced_function(shell: ShellSessio
     r = shell.run(f"printf '%s' '{script}' > s.sh\nsource ./s.sh\necho block-after\n")
     assert not r.ok and r.failed_line == 7, r.output  # the `source` line
     assert "AFTER-G" not in r.output and "END" not in r.output
+
+
+def test_function_from_an_earlier_block_keeps_set_e_in_a_sourced_script(shell: ShellSession) -> None:
+    # polish audit, item 4: the failing command is in block 1's file, which
+    # used to turn -e off without remembering it, so s.sh ran on.
+    assert shell.run("f() { false; }\nprintf 'f\\necho BUG\\n' > s.sh\n").ok
+    r = shell.run("set -e\nsource ./s.sh\necho after\n")
+    assert not r.ok and r.failed_line == 2, r.output
+    assert "BUG" not in r.output and "after" not in r.output
+
+
+def test_nocasematch_does_not_turn_set_E_into_set_e(shell: ShellSession) -> None:
+    # polish audit, item 4: `[[ $- == *e* ]]` matched the "E" of set -E.
+    assert shell.run("shopt -s nocasematch\nprintf 'false\\necho still-here\\n' > s.sh\n").ok
+    r = shell.run("set -E\nsource ./s.sh\n")
+    assert r.ok and r.output == "still-here\n", r.output
 
 
 def test_readme_functions_cannot_hijack_the_restore(shell: ShellSession) -> None:

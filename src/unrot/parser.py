@@ -199,7 +199,9 @@ def _html_shape(html: str) -> tuple[bool, str | None, bool]:
                 summary = []
             continue
         if summary is not None:
-            continue  # markup inside <summary>: its text still counts
+            if not (value == "details" and closing):
+                continue  # markup inside <summary>: its text still counts
+            summary = None  # </details> closes an unclosed <summary> with it
         if value == "details" and not closing:
             details = True
         if closing or self_closing or value in _ENDS_SECTION:

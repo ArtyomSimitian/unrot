@@ -14,7 +14,7 @@ def _docker_works() -> bool:
         return False
     try:
         r = subprocess.run(["docker", "info"], capture_output=True, check=False, timeout=10)
-    except subprocess.TimeoutExpired:
+    except (subprocess.TimeoutExpired, OSError):  # e.g. docker on PATH but not executable
         return False
     return r.returncode == 0
 

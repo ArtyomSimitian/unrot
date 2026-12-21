@@ -129,7 +129,8 @@ def _run(args: argparse.Namespace) -> int:
         rel = Path(_clean(str(rel)))  # from here on only printed
 
         sha = f" @ {checkout.sha[:12]}" if checkout.sha else ""
-        print(f"unrot: {where}{sha}, {rel}: {len(runnable)} of {len(steps)} blocks to run", file=sys.stderr)
+        print(f"unrot: {_clean(where)}{sha}, {rel}: {len(runnable)} of {len(steps)} blocks to run",
+              file=sys.stderr)
         if not runnable:
             _print_table(rel, steps, {}, None)
             return EXIT_PASS
@@ -177,15 +178,20 @@ def _resolve(target: str, ref: str | None, tmp: Path) -> Checkout:
     if not target.strip():
         raise UnrotError("no target given: pass a folder, owner/repo, or GitHub URL")
     local = Path(target).expanduser()
-    if local.is_symlink() and not local.exists():
-        raise UnrotError(f"{target!r} is a broken link")
-    if local.exists():
-        if not local.is_dir():
-            raise UnrotError(
-                f"{target!r} is a file; pass the repo folder (and --file for another markdown file)")
-        if ref is not None:
-            raise UnrotError("--ref only works with remote targets")
-        return from_local(local)
+    try:
+        if local.is_symlink() and not local.exists():
+            raise UnrotError(f"{target!r} is a broken link")
+        if local.exists():
+            if not local.is_dir():
+                raise UnrotError(
+                    f"{target!r} is a file; pass the repo folder (and --file for another markdown file)")
+            if ref is not None:
+                raise UnrotError("--ref only works with remote targets")
+            return from_local(local)
+    except OSError as e:
+        # A folder we may not read (or a parent we may not search): the
+        # user's problem to fix, not an internal error.
+        raise UnrotError(f"can't read {target!r}: {e.strerror or e}") from None
     # The URL keeps the target's case: it's the case of the folder name.
     path = github_path(target, browser=True)
     if path is None and _OWNER_REPO.fullmatch(target):
