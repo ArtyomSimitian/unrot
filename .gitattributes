@@ -1,1 +1,2 @@
 tests/fixtures/crlf/README.md -text
+src/unrot/docker/Dockerfile text eol=lf

@@ -62,7 +62,7 @@ def test_readme_line_falls_back_to_block_start() -> None:
     assert s.readme_line(99) == 3
 
 
-# -- prompt style (D4; audit 1.6) ------------------------------------------
+# -- prompt style (audit 1.6) ------------------------------------------------
 
 
 def test_dollar_line_inside_bash_block_is_not_a_prompt() -> None:
@@ -102,7 +102,7 @@ def test_prompt_forms(prompt: str) -> None:
     assert s.script == "pip list\n"
 
 
-# -- directives, languages, empty blocks (D6; audit 7 and section 4) -------
+# -- directives, languages, empty blocks (audit 7 and section 4) -------------
 
 
 @pytest.mark.parametrize(

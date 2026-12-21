@@ -61,7 +61,7 @@ Non-goals for the MVP:
 ```
 README.md
   -> Parser    markdown -> code blocks (text, fence info, line numbers, nearby prose)
-  -> Planner   each block -> run / background / skip, with a reason
+  -> Planner   each block -> run / background / couldn't-verify / skip, with a reason
   -> Runner    one container, one persistent bash, block by block, with timeouts
   -> Checker   exit code always; shown output when the README shows it
   -> Reporter  terminal table, JSON, GitHub annotations on README lines
@@ -73,7 +73,8 @@ tested alone and the study can cache stage outputs.
 ### 3.1 Parser
 
 Input: a markdown file. Output: a list of `Block(index, lang, info, text,
-start_line, end_line, prose_before, headings, directive, indented)`.
+start_line, end_line, prose_before, headings, heading_levels, directive,
+indented)`.
 
 - Use a real CommonMark parser (`markdown-it-py`), not regexes. Fences inside
   lists, indented fences, `~~~` fences and HTML comments all break regex
@@ -142,23 +143,65 @@ One Docker container per README, one `bash` process inside it that lives for
 the whole run, so `cd`, `export`, `source .venv/bin/activate` and `alias`
 carry over between blocks, as they do for a human in one terminal.
 
-How a block runs (accepted Dec 21):
+How a block runs (accepted Dec 21, revised after the second audit):
 
-1. Write the block's commands into the container as `/tmp/unrot/block_N.sh`.
-2. Send the shell `source /tmp/unrot/block_N.sh </dev/null` followed by a
-   sentinel line `echo "__UNROT_<nonce>_DONE $?"`, and read output until the
-   sentinel appears.
-3. `source` (not `bash block_N.sh`) is what keeps state. Redirecting stdin
-   from `/dev/null` stops a command like `pip` or `apt` from reading the next
-   commands out of our control channel, and makes prompts get EOF instead of
-   hanging.
-4. A bash `ERR` trap records the failing line number inside the block, which
-   maps back to the exact README line. The trap follows the same rules as
-   `set -e`, so `cmd || true` and `if cmd` don't count as failures.
-5. Timeout per block (default 10 min) and per README (default 30 min). On
-   timeout, kill the process group, mark the block, and stop.
-6. If a block runs `exit`, the shell dies; that block fails with
-   `shell exited` and the run stops.
+1. The container is started with `sleep`, its entrypoint cleared and its
+   log driver off; one `bash --noprofile --norc` is attached with
+   `docker exec -i` and lives for the whole run.
+2. Each block is written as root to `/tmp/unrot/block_<n>_<random>.sh`,
+   mode 0444, in a root-owned directory, so a block can't replace a later
+   block's file (a FIFO or a link to `/dev/null` would hang it or fake a
+   pass).
+3. The shell checks it with `"$BASH" -O extglob -n`, then runs
+   `\builtin source FILE </dev/null`. `source`, not `bash FILE`, is what
+   keeps state. stdin from `/dev/null` stops `pip` or `apt` from reading
+   our control channel and makes prompts get EOF instead of hanging. Our
+   plumbing uses `\builtin` everywhere, so a README's functions or aliases
+   can't take it over.
+4. After the block, the shell prints a sentinel line with a random nonce,
+   the exit status and the failing line on a file descriptor of its own
+   (87), so a block's `exec >/dev/null` can't hide it. The shell options
+   are restored, so `set -e`, `set -x` and friends stay inside the block
+   that set them.
+5. A block **fails** if it ends with a non-zero status, if an `ERR` trap
+   (top-level commands only, the same rules as `set -e`, so `cmd || true`
+   and `if cmd` don't count) recorded a failing line, or if bash printed an
+   error for one of its lines (`FILE: line N: ...`, warnings aside). A
+   block's `set -e` makes the block stop, never the shell. pipefail is not
+   forced: `curl ... | head` is fine, as in a real terminal.
+   (This reverses two week-1 choices, a pass for a block that ends on a
+   failed `a && b` and forced pipefail, after the second audit showed
+   `git clone ... && cd ... && pip install -e .` passing when the clone
+   failed. Known gap: a failure in the middle of `a && b` that prints
+   nothing, followed by more lines that succeed, is not caught.)
+6. Output is stdout and stderr merged; the last 64 KB of each block is
+   kept, and a background process can't fill the host's memory.
+7. Timeout per block (default 10 min) and per README (default 30 min),
+   counted from when the container is up. On timeout the block is
+   interrupted and the run stops. If a block runs `exit`, the shell dies;
+   that block fails with `shell exited` and the run stops.
+
+**The repo in the container.** The host's checkout (a local folder as it
+is, or unrot's own blobless clone at a pinned commit) is copied to
+`/opt/unrot/repo`. Before any block runs, its `.git/config` is scrubbed of
+credentials: `http.*.extraheader` (where `actions/checkout` keeps its
+token), `credential.*`, `include*`, `url.*.insteadOf` rules with a user,
+and `user:token@` in remote URLs. unrot's own clone on the host ignores the
+user's git config, credential helpers, hooks and SSH agent.
+
+**The git wrapper.** `/opt/unrot/bin/git`, first on `PATH`, turns a
+`git clone` of this same repo over https into a copy of `/opt/unrot/repo`,
+so the README is tested at the pinned commit and offline. It accepts git's
+`-C` and `-c` options and the clone options that don't change what lands on
+disk (`--depth`, `-q`, `--single-branch`, `--filter`, `--recursive`, ...).
+Anything else (other repos, `-b`, SSH or `git://` URLs, unknown options)
+runs the real git. `sudo git clone` also gets the real git, because sudo's
+`PATH` leaves the wrapper out.
+
+**Where the shell starts.** Inside the repo, unless the README clones the
+repo in the same top-level section as its first runnable block (then in
+`~`, so the clone has somewhere to go). The top-level section is a block's
+first heading below the title; the title is a `#` heading over every block.
 
 Alternatives I rejected:
 
@@ -178,7 +221,9 @@ background server's child processes on timeout.
 they see the same env. Readiness = a new port starts listening (polled with
 `ss -ltn`) or a timeout of 60 s. Later blocks like `curl localhost:8000` then
 work. Decided: ship this minimal port-based version in week 2 and grow it
-only if the study shows many READMEs need more.
+only if the study shows many READMEs need more. A background process's output goes to a log
+file (`/tmp/unrot/bg_N.log`), not the shell's pipe, so a server's logs
+can't mix into later blocks' output.
 
 ### 3.4 Checker
 
@@ -202,10 +247,20 @@ positive in the study, so those failures get extra manual review.
 - Terminal: one table, one line per block: README line, action, verdict,
   reason.
 - `--json`: the full plan and results, which the study consumes.
-- GitHub Action: a Docker container action that runs `unrot run` and emits
+- GitHub Action: runs `unrot run` and emits
   `::error file=README.md,line=42::` annotations, so failures show up on the
   exact README line in the PR diff. Decided: annotations only for the
-  MVP; a sticky PR comment can come later.
+  MVP; a sticky PR comment can come later. It must be a composite action
+  on a Linux runner (a `docker` action has no Docker socket), and it should
+  check out with `persist-credentials: false`.
+- Exit codes: `0` every block that ran passed (or nothing could run), `1`
+  the README is broken (a block failed, or the README ran out of time),
+  `2` unrot itself couldn't do the job (bad target, no Docker, image build
+  failed, a bug). CI and the study key on these, so `1` never means
+  anything but a broken README.
+- Escape sequences and control characters in output and README text are
+  stripped before printing, so a block can't rewrite the user's terminal or
+  inject GitHub workflow commands.
 
 ## 4. Verdicts
 
@@ -259,12 +314,15 @@ Decided details, because they change the study's numbers:
   on `PATH`, and `python` points to `python3`. The study's method section
   states this choice.
 - **User.** A normal user with passwordless `sudo`, the way a new developer's
-  laptop works, not root.
+  laptop works, not root. sudo's `PATH` includes the image's Python, so
+  `sudo pip install ...` and the tools it installs work.
 - **No extra tools such as `uv`, `pipx` or `poetry`.** Decided (Dec 21):
   adding tools the README tells users to install would hide genuine errors.
-  READMEs that use one without installing it in a code block (ruff,
-  FastAPI) are reported as "assumes a tool the README doesn't install", a
-  category of its own rather than plain "broken".
+  (The image build uses uv to fetch the standalone Python, then deletes it
+  with its cache.) READMEs that use one with no install step for it, in a
+  code block or in prose (ruff, FastAPI), are reported as "assumes a tool
+  the README doesn't install", a category of its own rather than plain
+  "broken". An install step that is only in prose is run (see 3.2).
 - **Network** is on (installs need it). No credentials of any kind are in the
   image or the environment.
 
@@ -344,10 +402,11 @@ Docker SDK, which keeps the install small; tradeoff: parsing CLI output).
 
 ## 9. Week plan
 
-- **Week 1:** this doc; parser with fixture tests; runner that runs 3 to 5
-  real READMEs in the container.
-- **Week 2:** state across blocks, timeouts, output checks, minimal background
-  servers; GitHub Action with annotations.
+- **Week 1 (done):** this doc; parser with fixture tests; base image;
+  persistent-shell runner with state across blocks and timeouts; pinned
+  checkout and the git wrapper; a minimal `unrot run`; two audit passes.
+- **Week 2:** output checks, `--json`, minimal background servers, GitHub
+  Action with annotations, Node, Go and Rust in the image.
 - **Week 3:** the classifier rules, `unrot plan`, and the hand-labeled block set.
 - **Week 4:** study on 500 Python repos; hand checks; fix PRs start.
 - **Week 5:** README GIF, unrot passes its own README, launch post.

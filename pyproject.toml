@@ -20,8 +20,12 @@ dev = [
 ]
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.26"]  # 1.26: PEP 639 `license = "MIT"`
 build-backend = "hatchling.build"
+
+# The sdist carries what's needed to build and test unrot, nothing else.
+[tool.hatch.build.targets.sdist]
+include = ["src", "tests", "docs", "README.md", "LICENSE", "pyproject.toml", "uv.lock"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -39,3 +43,12 @@ select = ["E", "F", "W", "B", "UP", "PLW1510", "PYI"]
 
 [tool.mypy]
 python_version = "3.11"
+strict = true
+
+# Tests are type-checked too (`mypy src tests`), but pytest fixtures and
+# parametrized arguments don't need full annotations.
+[[tool.mypy.overrides]]
+module = ["tests", "tests.*"]
+disallow_untyped_defs = false
+disallow_incomplete_defs = false
+disallow_untyped_calls = false

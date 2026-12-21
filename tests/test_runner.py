@@ -239,7 +239,7 @@ def test_copied_git_config_has_no_credentials(base_image: str, tmp_path) -> None
 
 def test_other_clones_use_real_git(base_image: str, tmp_path) -> None:
     with ShellSession(base_image, checkout=_repo(tmp_path), start_in_repo=False) as s:
-        # -b is not intercepted (T3); a local path is not this repo. Both reach real git.
+        # -b is not intercepted; a local path is not this repo. Both reach real git.
         r = s.run("git clone -b main /opt/unrot/repo other\ncat other/hello.txt\n")
         assert r.ok, r.output
         assert "Cloning into 'other'..." in r.output
@@ -356,7 +356,7 @@ def test_tools_present_and_uv_absent(shell: ShellSession) -> None:
     assert r.output == "tools\nno-extra-tools\n"
 
 
-# -- shell semantics (D1-D3; audit 1.10, M2-M5) ---------------------------
+# -- shell semantics (audit 1.10, M2-M5) ----------------------------------
 
 
 @pytest.mark.parametrize(

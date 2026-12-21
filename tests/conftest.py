@@ -1,25 +1,33 @@
+import os
 import shutil
 import subprocess
-from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parent.parent
+# Set in CI: there, a broken Docker must fail the run, not quietly skip
+# every docker-marked test and pass green.
+REQUIRE_DOCKER = "UNROT_REQUIRE_DOCKER"
 
 
 def _docker_works() -> bool:
     if shutil.which("docker") is None:
         return False
-    return subprocess.run(["docker", "info"], capture_output=True, check=False).returncode == 0
+    try:
+        r = subprocess.run(["docker", "info"], capture_output=True, check=False, timeout=10)
+    except subprocess.TimeoutExpired:
+        return False
+    return r.returncode == 0
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    if _docker_works():
+    needs_docker = [item for item in items if "docker" in item.keywords]
+    if not needs_docker or _docker_works():
         return
+    if os.environ.get(REQUIRE_DOCKER) == "1":
+        raise pytest.UsageError(f"{REQUIRE_DOCKER}=1 but Docker is not available (`docker info` failed)")
     skip = pytest.mark.skip(reason="Docker is not available")
-    for item in items:
-        if "docker" in item.keywords:
-            item.add_marker(skip)
+    for item in needs_docker:
+        item.add_marker(skip)
 
 
 @pytest.fixture(scope="session")
