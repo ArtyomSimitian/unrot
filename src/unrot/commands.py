@@ -1,0 +1,169 @@
+"""Does an untagged code block hold shell commands? READMEs leave the
+language off citations, file trees, config and program output as often as
+off commands, so a block counts only if every line of it does."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Collection, Iterable
+
+from unrot.script import Scanner, prompt, split_lines
+
+# Commands a README's reader types. macOS and Windows installers are here
+# too: they are commands, and the planner says why they don't run.
+KNOWN = frozenset("""
+    alias apk apt apt-get awk aws az bash brew bun bundle bunx cargo cat cd celery chmod choco chown clang
+    cmake conda corepack cp curl deno df django-admin dnf docker docker-compose dotnet du echo emerge
+    export ffmpeg find flask gcc gcloud gem gh git go gradle grep gunicorn gunzip hatch helm hf
+    huggingface-cli jupyter jupyter-lab just kill kubectl ln ls make mamba micromamba minikube mkdir mv
+    mvn mypy mysql nix nix-env nix-shell node npm npx nvm open pacman pdm pip pip2 pip3 pipenv pipx
+    pixi pkill pnpm podman poetry pre-commit prek printf psql pushd popd py.test pyenv pytest python
+    python2 python3 rm rsync ruby ruff rustup rye scoop scp screen sed set sh snap source sqlite3 ssh
+    streamlit systemctl tar tee tmux torchrun touch tox tree uname unset unzip uv uvicorn uvx
+    vim virtualenv wandb wget which winget xcode-select yarn yay yum zcat zsh zypper
+    . if for while case
+""".split())
+
+# What may come before the command's name.
+_ASSIGN = re.compile(r"[A-Za-z_]\w*\+?=")
+_WRAPPERS = {"sudo", "time", "env", "nohup", "exec", "command"}
+_PYTHON = re.compile(r"python\d\.\d+$")
+# A program by its path: "./run.sh", "~/x/bin/tool", ".venv/bin/pip", but not
+# "src/app/" or "src/main.py", which are how file trees list things.
+_PATH = re.compile(r"\.{1,2}/[^\s:]*[^\s:/]$|(?:[^\s:/]*/)*bin/[^\s:/]+$")
+_NAME = re.compile(r"[a-z][a-z0-9_.-]*[a-z0-9]$")
+_VERSION = re.compile(r"[<>=~^]+v?\d|v?\d+(?:\.\d+)+\+?,?$")
+_OPERATOR = re.compile(r"[<>=~^]+$")
+# A second word that makes the line a config line, a diagram or a synopsis
+# ("demo [options]").
+_NOT_AN_ARGUMENT = re.compile(r"[=:(,\[→│├└]|<?-+>|<-+|\|(?!\|)[^|]*$")
+_PROSE = frozenset("""
+    an and are as at be been but by can could does for from had has have in into is it its let may might must
+    not of on or should so sure that the their them then there these this those to was we were when which
+    will with without would you your
+""".split())
+
+
+def looks_like_commands(lines: Iterable[str], names: Collection[str] = ()) -> bool:
+    """Whether every command in the block is one a shell user would type:
+    it starts with a KNOWN command, one of `names` (see readme_commands),
+    or a path to a program. A block whose first command follows a `$ `
+    prompt needs no more proof: the other lines are its output."""
+    found = False
+    scan: Scanner | None = None
+    for line in lines:
+        if scan is not None and scan.needs_more():
+            scan.feed(line)
+            continue
+        text = line.strip()
+        if not text or text.startswith("#"):
+            continue
+        m = prompt(line)
+        if m and not found and (m["cmd"] or "").strip():
+            command = m["cmd"].strip()
+            # "% " also starts a LaTeX comment, and "$ 100" is a price.
+            return _is_command(command, names) if m["sym"] == "%" else not command[0].isdigit()
+        scan = Scanner()
+        scan.feed(line)
+        word = _command_word(text)
+        if word is None:
+            continue  # only assignments, as in a .env file: no proof either way
+        if not _is_command(text, names):
+            return False
+        found = True
+    # Still open at the end: an apostrophe in prose, or Python's `for x in y:`.
+    return found and not (scan is not None and scan.needs_more())
+
+
+def _split(command: str) -> list[str]:
+    """The words after assignments and wrappers; [] if there are none."""
+    words = command.split()
+    i = 0
+    while i < len(words) and (_ASSIGN.match(words[i]) or words[i] in _WRAPPERS):
+        if m := _ASSIGN.match(words[i]):
+            i = _value_end(words, i, m.end())
+        else:
+            i += 1
+            while i < len(words) and words[i].startswith("-"):
+                i += 1  # sudo -H
+    return words[i:]
+
+
+def _value_end(words: list[str], i: int, start: int) -> int:
+    """The index after the assignment at words[i], whose value begins at
+    `start` in that word: X="a b" and X=$(curl a) go on over more words."""
+    value = words[i][start:]
+    end = {'"': '"', "'": "'"}.get(value[:1]) or (")" if value.startswith("$(") else "")
+    if not end or (len(value) > 1 and value.endswith(end)):
+        return i + 1
+    return next((n + 1 for n in range(i + 1, len(words)) if words[n].endswith(end)), len(words))
+
+
+def _command_word(command: str) -> str | None:
+    words = _split(command)
+    return words[0].rstrip(";") if words else None
+
+
+def _is_command(command: str, names: Collection[str]) -> bool:
+    words = _split(command)
+    if not words:
+        return False
+    word, args = words[0].rstrip(";"), words[1:4]
+    comment = next((i for i, a in enumerate(args) if a.startswith("#")), len(args))
+    args = args[:comment]
+    if not (word in KNOWN or word in names or _PYTHON.match(word) or _PATH.match(word)
+            or any(word.startswith((f"{n}-", f"{n}_")) for n in names if len(n) > 3)):
+        return False
+    if word == "echo" or not args:
+        return True
+    if args[0] == "version" and len(args) > 1 and _VERSION.match(args[1]):
+        return False  # "git version 2.43.0"
+    version = args[1] if _OPERATOR.match(args[0]) and len(args) > 1 else args[0]
+    if word != "sleep" and _VERSION.match(version):
+        return False  # "python >= 3.10", "demo 1.0"
+    if word in ("if", "for", "while", "case"):
+        return True  # `for f in ...`; the scanner checks that it is closed
+    return not _NOT_AN_ARGUMENT.match(args[0]) and not any(a.rstrip(".,") in _PROSE for a in args)
+
+
+# `pip install x`, `uv tool install x`, `brew install x`, ... in code or prose.
+_INSTALL = re.compile(
+    r"\b(?:pip[\d.]*|pipx|uv(?:[ \t]+tool)?|conda|mamba|poetry|pdm|brew|npm|yarn|pnpm|cargo|apt|apt-get)"
+    r"[ \t]+(?:install|add|i)[ \t]+([^\n`;&|#<]+)"
+)
+
+
+def readme_commands(scripts: Iterable[str], markdown: str) -> frozenset[str]:
+    """Names that are commands in this README: what its shell-tagged blocks
+    (`scripts`) run, and the packages it installs, as a package's command
+    usually has its name."""
+    names: set[str] = set()
+    for script in scripts:
+        scan: Scanner | None = None
+        for line in split_lines(script):
+            if scan is not None and scan.needs_more():
+                scan.feed(line)
+                continue
+            scan = Scanner()
+            scan.feed(line)
+            word = _command_word(line.strip())
+            if word:
+                names.add(word)
+    for m in _INSTALL.finditer(markdown):
+        for word in m[1].split()[:8]:
+            if word in _PROSE:
+                break  # "pip install x and then ..."
+            if not word.startswith("-"):
+                names.add(_package(word))
+    # Package my-tool has the command my-tool or my_tool.
+    names |= {n.replace(a, b) for n in names for a, b in ("-_", "_-")}
+    return frozenset(n for n in names if _NAME.match(n) and n not in _PROSE)
+
+
+def _package(word: str) -> str:
+    """'"demo[all]>=1.0"' and git+https://host/owner/demo.git@main -> demo."""
+    word = word.strip("\"'")
+    if "://" in word:
+        word = word.split("://", 1)[1].split("@")[0].split("#")[0].rstrip("/").rsplit("/", 1)[-1]
+        word = word.removesuffix(".git")
+    return re.split(r"[\[<>=~!@,]", word, maxsplit=1)[0].lower()

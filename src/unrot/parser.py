@@ -58,6 +58,19 @@ class Block:
     """True for 4-space indented code blocks, False for fenced ones."""
 
 
+@dataclass(frozen=True)
+class InlineCode:
+    """A `code span` in a paragraph."""
+
+    text: str
+    line: int
+    """1-based README line it starts on."""
+    prose: str
+    """Raw markdown of its paragraph."""
+    headings: tuple[str, ...]
+    heading_levels: tuple[int, ...]
+
+
 _DIRECTIVE = re.compile(r"unrot\s*:(.*)", re.DOTALL | re.IGNORECASE)
 
 # "commonmark" rather than the default preset, so what counts as a code block
@@ -224,6 +237,36 @@ def _plain_text(inline: Token) -> str:
         ):
             parts.append(" ")
     return " ".join("".join(parts).split())
+
+
+def inline_code(text: str) -> list[InlineCode]:
+    """Every code span in a paragraph (also in lists and quotes; not in
+    tables, headings, code blocks or HTML), in order."""
+    tokens = _md.parse(text.removeprefix("\ufeff"))
+    out: list[InlineCode] = []
+    headings: list[tuple[int, str]] = []
+    for i, tok in enumerate(tokens):
+        if tok.type == "heading_open" and tok.level == 0:
+            level = int(tok.tag[1])
+            while headings and headings[-1][0] >= level:
+                headings.pop()
+            headings.append((level, _plain_text(tokens[i + 1])))
+        elif tok.type == "paragraph_open" and tok.map is not None:
+            paragraph = tokens[i + 1]
+            path = [(n, h) for n, h in headings if h]
+            pos = newlines = 0
+            for child in paragraph.children or []:
+                if child.type != "code_inline":
+                    continue
+                # The token has no position: find its backticks, in order.
+                at = paragraph.content.find(child.markup, pos)
+                newlines += paragraph.content.count("\n", pos, at)
+                end = paragraph.content.find(child.markup, at + len(child.markup))
+                out.append(InlineCode(child.content.strip(), tok.map[0] + 1 + newlines, paragraph.content,
+                                      tuple(h for _, h in path), tuple(n for n, _ in path)))
+                newlines += paragraph.content.count("\n", at, end)
+                pos = end + len(child.markup)
+    return out
 
 
 def parse(text: str) -> list[Block]:

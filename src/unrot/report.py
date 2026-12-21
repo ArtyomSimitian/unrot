@@ -17,7 +17,7 @@ from typing import Any
 
 from unrot.check import Mismatch
 from unrot.runner import BlockResult
-from unrot.planner import BACKGROUND, RUN, SKIP, Step
+from unrot.planner import BACKGROUND, IN_PROSE, RUN, SKIP, Step, notes
 from unrot.script import language
 from unrot.verdict import (ASSUMES_TOOL, COULDNT_VERIFY, MAY_DEPEND, SSH_KEY, before_tool, command_at,
                            installs, missing_tool, readme_verdict, ssh_key_missing)
@@ -39,6 +39,8 @@ class BlockReport:
     info: str
     headings: tuple[str, ...]
     """The headings the block sits under, outermost first."""
+    in_prose: bool
+    """Not a code block, but an install command found in prose."""
     status: str
     """pass, fail, couldn't-verify, skipped or not reached."""
     detail: str
@@ -144,7 +146,7 @@ def _block_report(step: Step, result: BlockResult | None, out_of_time: bool, tot
     b = step.block
     lang = language(b.info) if b.info else ""
     base: dict[str, Any] = dict(index=b.index, start_line=b.start_line, end_line=b.end_line,
-                                lang=lang, info=b.info, headings=b.headings)
+                                lang=lang, info=b.info, headings=b.headings, in_prose=step.in_prose)
     unverified: dict[str, Any] = dict(status=COULDNT_VERIFY, line=step.stop_line, reason=step.unverified,
                                       detail=step.reason)
     if step.script is None and step.unverified is not None:
@@ -231,14 +233,14 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                             detail=f"may depend on line {unverified_line} ({b.detail})")
             stopped = b.status
         blocks.append(b)
-    return RunReport(readme=str(readme), blocks=blocks)
+    return RunReport(readme=str(readme), blocks=blocks, notes=notes(steps))
 
 
 def _text_before(step: Step, steps: list[Step], markdown: str) -> str:
     """The README above a block's first content line."""
     if markdown:
         return "\n".join(re.split(r"\r\n?|\n", markdown)[:step.block.start_line - 1])
-    earlier = [s.block for s in steps if s.block.index < step.block.index]
+    earlier = [s.block for s in steps if s.block.start_line < step.block.start_line]
     return "\n".join([*(f"{b.prose_before or ''}\n{b.text}" for b in earlier), step.block.prose_before or ""])
 
 
@@ -266,6 +268,8 @@ def print_plan(readme: Path | str, steps: list[Step], start_in_repo: bool) -> No
     if counts[RUN] or counts[BACKGROUND]:
         print("The shell starts " + ("inside the repo." if start_in_repo
                                      else "in the home folder, because the README clones the repo."))
+    for note in notes(steps):
+        print(f"Note: {clean(note)}")
 
 
 def print_table(report: RunReport) -> None:
@@ -275,8 +279,8 @@ def print_table(report: RunReport) -> None:
         return
     # The one line here that starts with repo-controlled text (a file may be
     # named "::error::x.md"); every other one starts with unrot's own.
-    rows = [(_quote(clean(f"{rel}:{b.start_line}")), clean(b.lang or "-"), b.status, clean(b.detail))
-            for b in report.blocks]
+    rows = [(_quote(clean(f"{rel}:{b.start_line}")), clean(b.lang or "-"), b.status,
+             clean(f"{b.detail} ({IN_PROSE})" if b.in_prose else b.detail)) for b in report.blocks]
     counts: dict[str, int] = {}
     for b in report.blocks:
         counts[b.status] = counts.get(b.status, 0) + 1
@@ -289,6 +293,8 @@ def print_table(report: RunReport) -> None:
         print("Nothing was verified: no block could be run.")
     else:
         print(f"README: {report.verdict}")
+    for note in report.notes:
+        print(f"Note: {clean(note)}")
 
     # The block the run stopped at is the last that went wrong. One whose
     # commands passed up to a placeholder has nothing to show.
@@ -352,6 +358,7 @@ def to_json(report: RunReport) -> dict[str, Any]:
             "lang": clean(b.lang),
             "info": clean(b.info),
             "headings": [clean(h) for h in b.headings],
+            "in_prose": b.in_prose,
             "status": b.status,
             "detail": clean(b.detail),
             "skip_reason": text(b.skip_reason),
@@ -378,6 +385,7 @@ def plan_json(readme: Path | str, steps: list[Step], target: Target, start_in_re
         "target": _target_json(target),
         "readme": clean(str(readme)),
         "start_in_repo": start_in_repo,
+        "notes": [clean(n) for n in notes(steps)],
         "blocks": [{
             "index": s.block.index,
             "start_line": s.block.start_line,
@@ -385,8 +393,10 @@ def plan_json(readme: Path | str, steps: list[Step], target: Target, start_in_re
             "lang": clean(language(s.block.info)),
             "info": clean(s.block.info),
             "headings": [clean(h) for h in s.block.headings],
+            "in_prose": s.in_prose,
             "action": s.action,
             "reason": clean(s.reason),
+            "left_out": [{"line": line, "reason": clean(why)} for line, why in s.left_out],
             "script": None if s.script is None else clean(s.script, one_line=False),
         } for s in steps],
     }

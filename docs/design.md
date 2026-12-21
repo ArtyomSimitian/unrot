@@ -110,22 +110,57 @@ Rules run in order; the first match wins, and the match is the reason:
 
 1. Override from config or HTML comment.
 2. Language: `bash`, `sh`, `shell`, `zsh`, `console`, `shell-session` are
-   candidates. Untagged blocks are candidates only if every line looks like a
-   command (starts with a known command name and isn't prose). Everything
-   else is skipped as `not shell`.
+   candidates. Untagged fences, 4-space indented blocks and console fences
+   without prompts are candidates only if every command in them looks like
+   one (`commands.py`): it starts with a well-known command, a path to a
+   program, or a name the README itself shows to be a command (its
+   shell-tagged blocks run it, or it installs a package of that name), and
+   its next words aren't those of a sentence, a version list or a config
+   line. A first line with a `$ ` prompt is proof enough. Otherwise they are
+   skipped as `no language tag, not commands` (or `indented block`, `no
+   prompts`). An output fence (3.4) right after a runnable block stays one
+   unless its lead-in says otherwise (`Then run:`), the block above is an
+   installer, or it uses a well-known command. Everything else is skipped as
+   `not shell`.
 3. Prompt style: in `console` blocks or blocks where lines start with `$ ` or
    `% `, only prompt lines are commands; the other lines are the expected
    output shown in the README.
-4. Other OS: `brew`, `choco`, `winget`, PowerShell syntax, or prose right
-   before like "On macOS" / "Windows" -> `skip: other OS`.
-5. Placeholders: `<your-...>`, `YOUR_API_KEY`, `$TOKEN` that is never set
-   earlier, `your-project-name`, `...` -> `couldn't-verify: placeholder`.
-6. Secrets and services: `export OPENAI_API_KEY=`, `aws configure`, `docker
-   login`, `gh auth login` -> `couldn't-verify: secret`.
-7. GPU: `nvidia-smi`, `--gpus`, `cuda` packages -> `couldn't-verify: GPU`.
-8. Server patterns: `uvicorn`, `flask run`, `python -m http.server`, `npm run
-   dev`, `docker compose up` (no `-d`) -> `background`.
-9. Otherwise -> `run`.
+4. Other OS: `brew`, `choco`, `winget`, `dnf`, `pacman`, PowerShell and the
+   like, or a comment such as `# Windows`, drop the command. A label right
+   before the block ("On macOS:") or the innermost heading that names an OS
+   drops the block. Nothing left, or only commands that use what a dropped
+   one installs -> `skip: other OS`. Text that also names Linux doesn't count.
+   If the README's first sentence says the project itself is for another OS
+   ("... on Apple silicon", "Arch Linux installer", "the Windows operating
+   system"), every block is skipped.
+5. Then command by command (`rules.py`); the first one that needs something
+   the machine lacks ends the block there, `couldn't-verify` with the first
+   reason that fits:
+   - `needs Docker`: `docker`, `docker-compose`, `podman`.
+   - `secret`: a key or token set to a stand-in (`OPENAI_API_KEY=sk-...`) or
+     never set (`$HF_TOKEN`), and `x login`, `aws configure`, `git push`,
+     `twine upload`, `x deploy`, also behind a runner (`uvx x login`). A
+     real value (`PGPASSWORD=postgres`) is fine. So does a comment between
+     two commands that tells the reader to fill in an API key.
+   - `placeholder`: `<your-...>`, `YOUR_ID`, `your-project-name`,
+     `path/to/x`, `DATA_PATH`, `[options]`, `...`, or a `$VAR` the README
+     never sets above. Not in echoed text, quoted prose, heredocs or
+     comments, nor as the name of something being made (`mkdir your-app`).
+   - `GPU`: `nvidia-smi`, `--gpus`, `--device cuda`, `CUDA_VISIBLE_DEVICES=0`,
+     a build with `-DGGML_CUDA=on`. Installing CUDA builds of a package
+     works without a GPU, so that runs.
+   - `needs your file`: a script, app module or config that the repo doesn't
+     have and no earlier command writes or downloads. Without the README
+     saying "create `main.py`", only for a bare name: a missing
+     `tools/demo.py` is more likely a file the repo moved, which is the
+     README's mistake. After a clone, `init` or `cd` to a folder unrot can't
+     look into, only for names like `my_script.py` or `input.mp4`.
+6. Server patterns: `uvicorn`, `flask run`, `python -m http.server`, `npm run
+   dev`, `docker compose up` (no `-d`); any `x serve`, `x server` or
+   `x-server` with a `--port`; or a command whose own comment ends in a
+   `http://localhost:5000` address -> `background`. A bare `x serve` runs as
+   it is: many talk over stdin and would never listen.
+7. Otherwise -> `run`.
 
 Decided (Dec 21): **install commands written in prose are run too.** Black's
 README says "can be installed by running `pip install black`" in a sentence,
@@ -141,6 +176,18 @@ READMEs:
 - **Alternatives:** when a README offers the same package through several
   installers (`pip install x`, then `conda install x`), the first one the
   image can run is run and the others are skipped as `alternative to line N`.
+  "Can run" means the tool is in the image or an earlier block installs it.
+  It must be the same package (extras included: `x[dev]` is another one) in
+  the same part of the README, where all sections about installing are one
+  part. The same package from a git URL or from source (`git clone`, `cd`,
+  `pip install [-e] .` or `python setup.py install`; also without the clone,
+  for the package the README is about) is another way too, even with the same
+  tool, but not in a contributor section, and not if a later block goes into
+  the clone. `curl .../x/install.sh | sh` counts as a way to install `x`, and
+  so do `uvx x` and `docker run x`, but only in a section about installing.
+  Inside a block only the lines of the other option are left out; if the rest
+  of the block needs an install that comes later in the README, that one runs
+  in its place. `plan` shows each line left out (`left_out` in the JSON).
   A new user picks one. The cost: a broken second option goes unnoticed, so
   the report lists what was skipped. If the only way offered needs a tool the
   image lacks, it still runs and fails with "assumes a tool".
@@ -162,7 +209,10 @@ READMEs:
 - **Untagged and indented blocks**, and console blocks without prompts, run
   only if every line looks like a command.
 - **An install command in prose** runs only if no code block installs
-  anything, and only a plain install, not an optional extra. The README gets
+  anything, and only a plain install, not an optional extra. Of several, the
+  project's own package is preferred (named in the title, else the one the
+  README mentions most). It is a step of its own, `install command in prose`
+  (`in_prose` in the JSON, with the first free `index`). The README gets
   the "not copy-pasteable" note even if it has no code blocks.
 - **Contributor sections still run.** The JSON has each block's headings, so
   the study can count user and contributor steps apart.
@@ -376,9 +426,10 @@ what counts as shown output):
   reason.
 - `unrot plan`: the planner's decisions, one line per block (README line,
   language, action, reason), without Docker. `--json` prints them as one
-  object: `schema`, `unrot`, `target`, `readme`, `start_in_repo`, and
+  object: `schema`, `unrot`, `target`, `readme`, `start_in_repo`, `notes`, and
   `blocks` with `index`, `start_line`, `end_line`, `lang`, `info`,
-  `headings`, `action`, `reason` and `script` (null if skipped). The exit
+  `headings`, `in_prose`, `action`, `reason`, `left_out` and `script` (null if
+  skipped). The exit
   code is 0, or 2 if unrot itself fails: a plan has no verdict.
 - `unrot run --json`: the full plan and results, which the study consumes. stdout
   holds one JSON object and nothing else (progress stays on stderr):
@@ -386,7 +437,7 @@ what counts as shown output):
   time), `unrot` (version), `target` (`kind` github/local, `slug`, `path`,
   `ref`, `sha`), `readme`, `verdict` (fail, couldn't-verify, pass, or
   none when nothing ran), `exit_code`, `duration`, `notes`, and `blocks`: one entry per code
-  block with `index`, `start_line`, `end_line`, `lang`, `info`, `headings`, `status`
+  block with `index`, `start_line`, `end_line`, `lang`, `info`, `headings`, `in_prose`, `status`
   (pass, fail, couldn't-verify, skipped, not reached), `detail` (the table's column),
   `skip_reason`, `reason`, `missing_tool`, `server_error`, `line` (README
   line a failure, or a step that can't be verified, points at), `exit_code`,
@@ -566,7 +617,13 @@ DATABASE_URL = "postgres://localhost/test"
 
 ```markdown
 <!-- unrot: skip "needs a running Postgres" -->
+<!-- unrot: run -->
+<!-- unrot: background -->
 ```
+
+`run` runs a block that a rule would skip or mark `couldn't-verify`;
+`background` does too, and starts its last command as a server. Neither
+turns a block tagged as another language into shell.
 
 Tradeoff: the hash keeps the README clean but goes stale when the block is
 edited; `plan` prints stale hashes as warnings. The HTML comment survives edits
@@ -606,6 +663,8 @@ so free runners are probably out. To be settled before week 4.
 src/unrot/
   parser.py      # markdown -> Block
   planner.py     # Block -> Step: run, background or skip, and why
+  rules.py       # commands this machine can't run: other OS, placeholder, ...
+  installs.py    # install commands: alternatives, installs in prose
   script.py      # a block's text -> bash script: fence language, prompts
   runner.py      # container + persistent shell
   check.py       # output matching (shown output vs real)

@@ -1,0 +1,770 @@
+"""Which commands a new user on the fresh Linux machine can't run: ones for
+another OS (dropped), and ones that need something unrot doesn't have (a
+value of the reader's own, an account, a GPU, Docker, a file the reader
+writes), which make the block couldn't-verify from there on.
+
+Both mistakes cost something: a wrong couldn't-verify hides a broken step, a
+wrong run accuses a working README. So every rule looks at parsed commands
+(quotes, comments, heredocs and redirections known), not at raw text, and
+keeps to patterns that real READMEs use (docs/design.md, 3.2).
+
+Everything here is linear in the README's size.
+"""
+
+from __future__ import annotations
+
+import posixpath
+import re
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+
+from unrot.parser import Block
+from unrot.script import SHELL_LANGS, Scanner, language, split_lines
+
+PLACEHOLDER, SECRET, GPU, DOCKER, YOUR_FILE = (
+    "placeholder", "secret", "GPU", "needs Docker", "needs your file")
+OTHER_OS = "other OS"
+
+Exists = Callable[[str], bool]
+"""Whether the repo has this path, relative to its root."""
+
+
+# -- reading commands -----------------------------------------------------------
+
+
+@dataclass
+class Word:
+    text: str = ""
+    """Without its quotes."""
+    quoted: bool = False
+    """Part of it was in quotes."""
+    angle: bool = False
+    """It has an unquoted <placeholder>, which bash would read as redirections."""
+    variables: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Simple:
+    """One simple command: `A=1 sudo docker run x >log` has the assignment
+    A=1, the words docker, run and x, and writes log."""
+    assigns: list[tuple[str, Word]] = field(default_factory=list)
+    words: list[Word] = field(default_factory=list)
+    writes: list[str] = field(default_factory=list)
+    reads: list[str] = field(default_factory=list)
+    """`<file`."""
+
+    @property
+    def name(self) -> str:
+        return self.words[0].text if self.words else ""
+
+    def args(self) -> list[str]:
+        return [w.text for w in self.words[1:]]
+
+
+# What an unquoted <...> must look like to be a placeholder and not two
+# redirections: `sort <in >out` has a space before the ">".
+_ANGLE = re.compile(r"<(?![\s<(&=-])[^<>\n|;&()`\"']{0,59}[^<>\n|;&()`\"'\s]>(?!\w)")
+_HEREDOC = re.compile(r"<<(-?)[ \t]*(?:'([^']*)'|\"([^\"]*)\"|\\?([^\s;&|<>()'\"]+))")
+_REDIRECT = re.compile(r"&?(?:<<<|>>|>\||>&|<&|<>|<|>)&?")
+_VARIABLE = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
+_ASSIGN = re.compile(r"([A-Za-z_]\w*)\+?=")
+# Words before the command itself.
+_PREFIXES = {"sudo", "if", "then", "else", "elif", "do", "while", "until", "!", "{", "time", "exec",
+             "command", "env", "nohup"}
+
+
+def simple_commands(text: str) -> tuple[list[Simple], str]:
+    """The simple commands in a script and its last trailing comment.
+    Heredoc bodies are dropped; the inside of `$(...)` counts as commands."""
+    out: list[Simple] = []
+    current: list[Word] = []
+    writes: list[str] = []
+    reads: list[str] = []
+    word: Word | None = None
+    redirect = ""  # the operator whose target the next word is
+    heredocs: list[tuple[str, bool]] = []
+    comment = ""
+    i, n = 0, len(text)
+
+    def end_word() -> None:
+        nonlocal word, redirect
+        if word is None:
+            return
+        if redirect:
+            if ">" in redirect:
+                writes.append(word.text)
+            elif redirect == "<":
+                reads.append(word.text)
+            redirect = ""
+        else:
+            current.append(word)
+        word = None
+
+    def end_command() -> None:
+        nonlocal current, writes, reads, redirect
+        end_word()
+        redirect = ""
+        if current or writes or reads:
+            out.append(_simple(current, writes, reads))
+        current, writes, reads = [], [], []
+
+    while i < n:
+        c = text[i]
+        if c == "\n":
+            end_command()
+            i += 1
+            for delim, tabs in heredocs:
+                while i < n:
+                    end = text.find("\n", i)
+                    end = n if end < 0 else end
+                    line = text[i:end]
+                    i = end + 1
+                    if (line.lstrip("\t") if tabs else line) == delim:
+                        break
+            heredocs = []
+            continue
+        if c in " \t\r":
+            end_word()
+            i += 1
+            continue
+        if c == "#" and word is None:
+            end = text.find("\n", i)
+            end = n if end < 0 else end
+            comment = text[i:end]
+            i = end
+            continue
+        if c == "\\":
+            if text.startswith("\\\n", i):
+                i += 2
+                continue
+            if _ANGLE.match(text, i + 1):
+                i += 1  # C:\Users\<user>
+                continue
+            word = word or Word()
+            word.text += text[i + 1 : i + 2]
+            i += 2
+            continue
+        if c in "'\"" or text.startswith("$'", i):
+            word = word or Word()
+            word.quoted = True
+            single = c == "'"
+            i += 1 if c != "$" else 2
+            start = i
+            while i < n and text[i] != ('"' if c == '"' else "'"):
+                i += 2 if text[i] == "\\" and not single else 1
+            inner = text[start:min(i, n)]
+            word.text += inner
+            if c == '"':
+                word.variables += [a or b for a, b in _VARIABLE.findall(inner)]
+            i += 1
+            continue
+        if c == "<" and (m := _HEREDOC.match(text, i)) and not text.startswith("<<<", i):
+            end_word()
+            heredocs.append((m.group(2) if m.group(2) is not None else m.group(3) or m.group(4) or "",
+                             m.group(1) == "-"))
+            i = m.end()
+            continue
+        if c == "<" and (m := _ANGLE.match(text, i)):
+            word = word or Word()
+            word.angle = True
+            word.text += m.group()
+            i = m.end()
+            continue
+        if c in "<>" or text.startswith("&>", i):
+            if word is not None and word.text.isdigit() and not word.quoted:
+                word = None  # 2>file: the file descriptor
+            end_word()
+            m = _REDIRECT.match(text, i)
+            assert m is not None
+            redirect = m.group()
+            i = m.end()
+            continue
+        if c in ";&|()`":
+            end_command()
+            i += 1
+            continue
+        if c == "$":
+            word = word or Word()
+            if m := _VARIABLE.match(text, i):
+                word.variables.append(m.group(1) or m.group(2))
+                word.text += m.group()
+                i = m.end()
+            elif text.startswith("$(", i):
+                i += 1  # the "(" starts a new command
+                word.text += "$"
+            else:
+                word.text += c
+                i += 1
+            continue
+        word = word or Word()
+        start = i
+        while i < n and text[i] not in " \t\r\n\\'\"<>;&|()`$":
+            i += 1
+        word.text += text[start:i]
+    end_command()
+    return out, comment
+
+
+def _simple(words: list[Word], writes: list[str], reads: list[str]) -> Simple:
+    s = Simple(writes=writes, reads=reads)
+    i = 0
+    while i < len(words):
+        w = words[i]
+        if m := _ASSIGN.match(w.text):
+            s.assigns.append((m.group(1), Word(w.text[m.end():], w.quoted, w.angle, w.variables)))
+        elif w.text in _PREFIXES and not w.quoted:
+            while w.text == "sudo" and i + 1 < len(words) and words[i + 1].text.startswith("-"):
+                i += 2 if words[i + 1].text in ("-u", "-g") else 1
+        else:
+            break
+        i += 1
+    s.words = words[i:]
+    if s.name in ("export", "set", "setx"):
+        for w in s.words[1:]:
+            if m := _ASSIGN.match(w.text):
+                s.assigns.append((m.group(1), Word(w.text[m.end():], w.quoted, w.angle, w.variables)))
+    return s
+
+
+# -- another OS -----------------------------------------------------------------
+
+_OS = (r"(?:mac ?os(?: ?x)?|os ?x|mac|macbook|homebrew|windows|win(?:32|64|1[01])|powershell|freebsd"
+       r"|fedora|centos|rhel|red ?hat|rocky(?: linux)?|arch(?: ?linux)?|manjaro|alpine|opensuse|gentoo"
+       r"|nixos)(?![-\w])")
+# The reader's own system, or everyone's.
+_OURS = re.compile(r"\b(?:linux|ubuntu|debian|unix|wsl2?|posix|any (?:os|platform)|all platforms)\b", re.I)
+_NOT_OURS = re.compile(r"\b(?:arch|alpine|rocky|void|calculate) linux\b", re.I)
+# A label: "macOS", "On Windows:", "For Mac users", "macOS (Homebrew)",
+# "If you're on a Mac, run".
+_LABEL = re.compile(
+    r"[^\w<]*(?:\d+[.)]\s*)?(?:(?:on|for|in|via|using|with|if (?:you are|you're) (?:on|using|running))"
+    r"\s+)?"
+    rf"(?:an?\s+|the\s+)?{_OS}", re.I)
+_LABEL_END = re.compile(
+    r"\s*(?:$|[(:,/&|+–—.-]|\d|(?:only|users?|or|and|with|via|setup|install\w*|powershell|cmd|terminal)\b)",
+    re.I)
+# In a heading it may also come last: "Installation (macOS)", "Install on Windows".
+_IN_HEADING = re.compile(
+    rf"(?:\b(?:on|for|in|under)\s+|[(:/|–—]\s*){_OS}|\b(?:mac ?os(?: x)?|osx|freebsd)\W*$", re.I)
+
+_OTHER_OS_COMMANDS = {
+    "brew", "choco", "winget", "scoop", "port", "pacman", "yay", "paru", "dnf", "yum", "zypper", "apk",
+    "pacman-key", "makepkg", "urpmi", "emerge", "nix", "nix-env", "nix-shell", "xbps-install", "pkg", "rpm",
+    "xcode-select",
+    "softwareupdate", "launchctl", "defaults", "powershell", "pwsh",
+    "irm", "iwr", "invoke-webrequest",
+    "invoke-restmethod", "set-executionpolicy", "new-item", "remove-item", "copy-item", "setx",
+}
+_WINDOWS = re.compile(r"(?i)\$env:|\.(?:exe|bat|cmd|ps1)$|scripts\\?activate|^[a-z]:\\")
+
+
+def _names_ours(text: str) -> bool:
+    return bool(_OURS.search(_NOT_OURS.sub("", text)))
+
+
+def _labels_other_os(text: str) -> bool:
+    """Whether a comment or a lead-in says its commands are only for
+    another OS."""
+    m = _LABEL.match(text)
+    # "# macOS needs 3.12 or later" is a note, not a label.
+    return m is not None and bool(_LABEL_END.match(text, m.end())) and not _names_ours(text)
+
+
+# How a project's first sentence says it is only for one system: "a package
+# for X on Apple silicon", "Arch Linux installer", "the Windows operating
+# system". Case matters: "sliding windows", "a new arch".
+_ONLY_OS = r"(?:macOS|Mac OS X|OS X|Apple [Ss]ilicon|Windows|Arch Linux|Fedora|NixOS|FreeBSD)"
+_ONLY = re.compile(
+    rf"\b(?:on|for|under) (?:the )?{_ONLY_OS}\b|\b{_ONLY_OS} (?:operating system|installer|desktop|apps?\b)")
+_MARKUP = re.compile(r"!?\[([^\[\]\n]{0,300})\]\([^()\n]{0,500}\)|<[^<>\n]{1,500}>")
+
+
+def project_for_other_os(markdown: str) -> bool:
+    """Whether the README's first sentence of prose says the project itself is
+    for another OS: then none of its commands are for this machine."""
+    headings = 0
+    for paragraph in re.split(r"\n[ \t]*\n", markdown[:20_000].replace("\r\n", "\n")):
+        lines = [ln.strip() for ln in paragraph.split("\n")]
+        prose = []
+        for line in lines:
+            headings += line.startswith("#")
+            if headings > 1 or line.startswith(("```", "~~~")):
+                return False
+            # Badges and logos have no words of their own; "English | Deutsch"
+            # and "Docs · Blog" are links, not prose.
+            text = line[:2000]
+            for _ in range(2):  # a badge is an image inside a link
+                text = _MARKUP.sub(lambda m: "" if m[0].startswith(("!", "<")) else m[1], text)
+            if not line.startswith(("#", "- ", "* ")) and not re.search(r"[|·•]", text):
+                prose.append(text)
+        sentence = re.split(r"[.!?](?:\s|$)", " ".join(prose))[0]
+        if len(re.findall(r"[^\W\d_]{2,}", sentence)) >= 6:
+            # Several systems is a list of what works, not a limit.
+            return bool(_ONLY.search(sentence)) and not _names_ours(sentence)
+    return False
+
+
+def for_other_os(block: Block) -> bool:
+    """Whether the text around a block says so: the paragraph before it, or
+    the innermost heading that names any OS ("Windows" > "Option 2: WSL" is
+    ours)."""
+    prose = (block.prose_before or "").strip()
+    if _names_ours(prose):
+        return False
+    # Only text that introduces the block: a label ("**macOS**"), or a
+    # paragraph that ends in a colon and starts, or whose last sentence
+    # starts, with the OS. "On macOS, MPS was tested with 2.3." isn't one.
+    if len(prose) <= 60 or prose.endswith((":", "：")):
+        last = re.split(r"[.!?]\s+", prose)[-1]
+        if _LABEL.match(prose) or _LABEL.match(last):
+            return True
+    for h in reversed(block.headings[1:] or block.headings):
+        if _names_ours(h):
+            return False
+        if _LABEL.match(h) or _IN_HEADING.search(h):
+            return True
+    return False
+
+
+def _needs_other_os(command: Simple) -> bool:
+    name = command.name.lower()
+    if name in _OTHER_OS_COMMANDS:
+        # `port`, `pkg`, `defaults`, `nix` are also plausible names of the README's own tool.
+        return name != "port" or "install" in command.args()
+    return bool(_WINDOWS.search(command.name)) or bool(
+        name in ("source", ".") and command.args() and _WINDOWS.search(command.args()[0]))
+
+
+# -- what this machine doesn't have -----------------------------------------------
+
+_DOCKER = {"docker", "docker-compose", "podman", "podman-compose", "nvidia-docker", "nerdctl"}
+
+_SECRET_NAME = re.compile(r"(?i)(?:api_?key|token|secret|passw(?:or)?d|credential|_pat|_key)s?$")
+_SECRET_FLAG = re.compile(r"(?i)^--?(?:[a-z]+[-_])*(?:api[-_]?key|key|token|secret|password)$")
+# NAME=value inside a longer word: echo "OPENAI_API_KEY=sk-..." >> .env
+_SECRET_PAIR = re.compile(r"(?i)(?<![\w-])([a-z]\w{0,60})\s?=\s?[\"']?([^\s\"']{0,200})")
+# What a README writes where a key goes.
+_FAKE = re.compile(
+    r"(?i)\.\.\.|…|\*\*\*|^<|x{3,}|(?<![a-z])your|here$|^\[|^\{|你的|您的|替换|填")
+# The same for a key or token, but not for a password: PASSWORD=password works on a database of one's own.
+_FAKE_KEY = re.compile(
+    r"(?i)^\W*$|^my[-_]?(?:api|key|token|secret)"
+    r"|^(?:sk|pk|ghp|gho|hf|key|token|api[-_]?key|secret|password|github_pat|nvapi|gsk)[-_]?\w{0,12}$")
+# Commands that need an account, besides `x login` and `x auth login`.
+_LOGINS: dict[str, tuple[str, ...]] = {
+    "aws": ("configure", "sso"), "gcloud": ("init", "auth"), "gh": ("auth",), "git": ("push",),
+    "npm": ("adduser", "publish"), "yarn": ("publish",), "pnpm": ("publish",), "cargo": ("publish",),
+    "poetry": ("publish",), "uv": ("publish",), "twine": ("upload",), "modal": ("setup", "token"),
+}
+
+_RUN_A_TOOL = {"uvx", "npx", "pipx", "bunx", "uv", "poetry", "pdm", "pipenv", "hatch", "rye",
+               "python", "python3"}
+_BUILDS = {"make", "just", "task", "npm", "yarn", "pnpm", "mvn", "gradle", "ansible-playbook", *_RUN_A_TOOL}
+# "# Edit config.py and fill in your LLM API key": a step between two
+# commands that only the reader can do.
+_KEY_STEP = re.compile(
+    r"(?i)(?<!\w)(?:(?:add|set|fill in|paste|enter|put|edit|insert|replace)\b|填入|填写|设置).{0,60}"
+    r"(?:api[ _-]?keys?|access token|auth token|api token)(?![\w-])")
+_NOT_NEEDED = re.compile(r"(?i)\b(?:optional\w*|no|without|if|not)\b|可选")
+
+# Only uses of a GPU. Installing CUDA builds of packages works without one.
+_GPU_COMMANDS = {"nvidia-smi", "nvcc", "rocm-smi", "nvidia-ctk"}
+_GPU_WORD = re.compile(r"(?i)^--gpus?(?:=|$)|^--(?:use[-_])?cuda$|^(?:--?[\w-]*device[\w-]*=)?cuda(?::\d+)?$"
+                       r"|-D\w{0,40}CUDA\w{0,20}=(?:on|1|true)\b")
+
+# -- placeholders
+
+_HTML = {"a", "b", "body", "br", "button", "code", "div", "em", "form", "h1", "h2", "h3", "head", "html", "i",
+         "img", "input", "li", "link", "meta", "p", "pre", "script", "span", "strong", "style", "svg",
+         "table", "title", "ul"}
+_QUOTED_ANGLE = re.compile(r"(?<![A-Za-z<])<(?![\s<(&=/!?])([^<>\n]{1,60})>")
+_ASKS = re.compile(r"(?i)your|key|token|secret|password|path|name|url|\bid\b|[_-]")
+_YOURS = re.compile(
+    r"(?i)(?<![a-z])your(?:[-_.]?[a-z]\w*|$)|(?<![\w.])/?path[/\\]to\b|(?<![\w.])path_to_"
+    r"|(?<![a-z0-9])x{3,}(?![a-z0-9])"
+    r"|(?<![\w-])(?:user|username|me|root)@(?:host|hostname|server|remote|ip|your)\b"
+    r"|(?<![\w-])(?:user|username|owner|org|organization)/(?:repo|repository|project|private-repo)\b"
+    r"|github\.com/(?:username|user|owner)/|你的|您的|替换|填入")
+_YOUR_WORDS = re.compile(
+    r"(?i)^(?:your|enter) (?:\w+ ){0,3}(?:key|token|secret|password|path|url|name|id|email|username)\b")
+_DOTS = re.compile(r"(?:^|[\w=:?&-])(?:\.\.\.|…)$")
+_BRACKETS = re.compile(
+    r"(?i)^\[(?:--?[\w-]+|(?:[-\w]{1,40}[-_ ])?(?:options?|args?|arguments?|flags?|commands?|files?|paths?"
+    r"|file_name\.\w+)(?:\.\.\.)?)\]")
+# {name}, but not the brace expansions {a,b} and {1..5}.
+_CURLY = re.compile(r"(?<![$\w{])\{(?!\w+\.\.\w+\})[A-Za-z_][\w./-]{0,80}\}")
+# FILE, MODEL_PATH, SCRIPT.py, IP_ADDRESS:PORT, --data=DIR
+_CAPS = re.compile(
+    r"(?:^|^--?[\w-]+=)(?:(?:[A-Z0-9]+_){0,5}(?:APIKEY|KEY|SECRET|TOKEN|PASSWORD|FILENAME|FILE|NAME|SCRIPT"
+    r"|DIRECTORY|DIR|PATH|USERNAME|URL|IP|ADDRESS|DEVICE)|(?:[A-Z0-9]+_){1,5}ID|HOST(?=:))(?=$|[/:]|\.[a-z]{1,5}$)"
+    r"|^(?:PATH_TO|MY|YOUR)_[A-Z_]+$")
+# Commands whose arguments are free text, or that make what they name.
+_SAYS = {"echo", "printf"}
+_MAKES = {"mkdir", "touch", "startproject", "startapp", "init", "new", "create"}
+
+_STANDARD = {
+    "HOME", "PATH", "USER", "LOGNAME", "PWD", "OLDPWD", "SHELL", "HOSTNAME", "LANG", "TERM", "TMPDIR", "UID",
+    "EUID", "RANDOM", "SECONDS", "BASH", "BASH_VERSION", "BASH_SOURCE", "OSTYPE", "HOSTTYPE", "MACHTYPE",
+    "IFS", "PPID",
+    "LINENO", "EDITOR", "VISUAL", "PAGER", "DISPLAY", "SHLVL", "PYTHONPATH", "LD_LIBRARY_PATH",
+    "PKG_CONFIG_PATH", "CPATH", "LIBRARY_PATH", "MANPATH", "VIRTUAL_ENV", "CONDA_PREFIX", "GOPATH", "GOROOT",
+    "GOBIN", "CARGO_HOME", "RUSTUP_HOME", "NVM_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
+    "XDG_RUNTIME_DIR", "SUDO_USER", "SSH_AUTH_SOCK", "PYENV_ROOT",
+}
+
+
+def _is_placeholder(w: Word, command: Simple, makes: bool, flag: str) -> bool:
+    if w.angle:
+        return True
+    text = w.text
+    if makes:
+        return False
+    says = command.name in _SAYS
+    for inner in _QUOTED_ANGLE.findall(text):
+        tag = inner.split()[0].strip("/").lower()
+        if tag not in _HTML and (not says or _ASKS.search(inner)):
+            return True
+    if " " in text.strip():
+        # Prose in quotes: `git commit -m "your message"` works as it is.
+        return bool(_YOUR_WORDS.match(text)) and not says
+    if _YOURS.search(text):
+        return True
+    if says:
+        return False
+    if _DOTS.search(text) and command.name != "go":
+        return True
+    if w.quoted:
+        return False
+    if flag in ("-e", "--env") or command.name in ("export", "unset", "read", "for", "make"):
+        return False
+    return bool(_BRACKETS.match(text) or _CURLY.search(text) or _CAPS.match(text))
+
+
+# -- files the reader writes
+
+_FILE_NAME = re.compile(r"[\w./-]+")
+_SCRIPTS = {"py", "js", "mjs", "ts", "sh", "rb"}
+_CONFIGS = {"yaml", "yml", "json", "toml", "ini", "cfg", "conf", "env"}
+_BROUGHT = {"pdf", "docx", "pptx", "xlsx", "mp3", "mp4", "wav", "png", "jpg", "jpeg", "gif", "webp", "mov",
+            "mkv", "csv"}
+_EXTENSIONS = _SCRIPTS | _CONFIGS | _BROUGHT | {"jsonl", "txt", "ipynb", "html", "xml", "sql", "md", "zip"}
+_RUNS_A_FILE = {"python", "python3", "py", "node", "bash", "sh", "ruby", "deno", "bun", "tsx", "ts-node",
+                "ipython", "pytest", "streamlit", "chainlit", "gradio", "manim", "locust"}
+_CONFIG_FLAGS = {"-c", "--config", "--config-file", "--config_file", "--file", "-f", "--env-file"}
+_RUNNERS = {"uv", "poetry", "pipenv", "pdm", "hatch", "rye", "pixi"}
+_APPS = {"uvicorn", "gunicorn", "hypercorn", "daphne", "granian"}
+_APP = re.compile(r"^([A-Za-z_][\w.]*):[A-Za-z_]\w*(?:\(\))?$")
+_OUTPUT_FLAG = re.compile(r"(?i)^(?:-o|--?[\w-]*(?:out|write|save|export|dest|log)[\w-]*)$")
+# A name that stands for "the one you have".
+_BRING = re.compile(
+    r"(?i)^(?:my|your|input|in|file|document|doc|audio|video|image|photo|picture|recording|speech|song|movie|report"
+    r"|book|paper|resume|invoice|manual)(?:[-_ ]?\w*)?$")
+_MINE = re.compile(r"(?i)^(?:my|your)[-_]?\w+$")
+_WRITE_IT = re.compile(
+    r"(?i)\b(?:creat(?:e|ing)|sav(?:e|ed|ing)|writ(?:e|ing)|past(?:e|ing)|put|named|called|following|contents?)\b")
+# After one of these the folder may hold files the README didn't mention.
+_GENERATES = {"init", "new", "create", "startproject", "startapp", "generate", "scaffold", "quickstart",
+              "download", "setup", "bootstrap"}
+_UNPACKS = {"tar", "unzip", "cookiecutter", "copier", "7z", "gunzip"}
+
+
+def _stands_for_yours(name: str) -> bool:
+    stem, ext = posixpath.splitext(name)[0], _extension(name)
+    if ext in _BROUGHT and _BRING.match(stem):
+        return True
+    return ext in _SCRIPTS | _CONFIGS | _BROUGHT and bool(_MINE.match(stem))
+
+
+def _extension(name: str) -> str:
+    base = posixpath.basename(name)
+    return base.rsplit(".", 1)[1].lower() if "." in base else ""
+
+
+class Rules:
+    """The rules for one README. Call `check` on its blocks in order: what
+    earlier blocks set, write and download decides about later ones."""
+
+    def __init__(self, blocks: list[Block], markdown: str, exists: Exists | None = None) -> None:
+        self._exists = exists
+        self._set_at: dict[str, int] = {}
+        for b in blocks:
+            for j, line in enumerate(split_lines(b.text)):
+                for m in _SETS.finditer(line):
+                    self._set_at.setdefault(m.group(1) or m.group(2), b.start_line + j)
+        self._sourced = False
+        self._known: set[str] = set()
+        """File names an earlier command wrote or used without trouble."""
+        self._yours: set[str] = set()
+        # What makes a missing file less surprising: the README cloned a
+        # repo, or went to a folder (or made one) we can't look into.
+        self._cloned: set[str] = set()
+        self._elsewhere = False
+        self._folder = ""
+        self._asked = self._asked_for(blocks, markdown)
+
+    @staticmethod
+    def _asked_for(blocks: list[Block], markdown: str) -> dict[str, int]:
+        """File names the README tells the reader to write, with the line
+        that says so: "create a file `main.py`", or a non-shell block titled
+        or introduced with the name."""
+        found: dict[str, int] = {}
+
+        def add(text: str, at: int) -> None:
+            for token in _FILE_NAME.findall(text):
+                name = posixpath.basename(token.rstrip("."))
+                if _extension(name) in _EXTENSIONS:
+                    found.setdefault(name, at)
+
+        inside: set[int] = set()
+        for b in blocks:
+            inside.update(range(b.start_line - 1, b.end_line + 2))
+            if b.indented or language(b.info) in SHELL_LANGS | {""}:
+                continue
+            add(b.info, b.start_line)
+            first = split_lines(b.text)[0].strip()
+            if first.startswith(("#", "//", "<!--", "/*")) and len(first) < 80:
+                add(first, b.start_line)
+            prose = b.prose_before or ""
+            if len(prose) <= 200 and (_WRITE_IT.search(prose) or prose.rstrip().endswith(":")):
+                add(prose, b.start_line)
+        for i, line in enumerate(split_lines(markdown.replace("\r\n", "\n")), 1):
+            if i not in inside and re.search(r"(?i)\b(?:creat|sav|writ|past)(?:e|ing|ed)\b", line):
+                add(line[:2000], i)
+        return found
+
+    # -- one command ----------------------------------------------------------
+
+    def missing(self, commands: list[Simple], line: int) -> str | None:
+        """What this machine lacks for a command at README line `line`."""
+        for c in commands:
+            if reason := self._missing(c, line):
+                return reason
+        return None
+
+    def _missing(self, c: Simple, line: int) -> str | None:
+        if c.name in _DOCKER:
+            return DOCKER
+        if self._secret(c, line):
+            return SECRET
+        makes = any(w in _MAKES for w in [c.name, *c.args()[:2]])
+        flag = ""
+        for w in [*(w for _, w in c.assigns), *c.words]:
+            if _is_placeholder(w, c, makes, flag):
+                return PLACEHOLDER
+            flag = w.text
+        own = {name for name, _ in c.assigns}
+        for w in [*(w for _, w in c.assigns), *c.words]:
+            if any(self._unset(v, line) and v not in own for v in w.variables):
+                return PLACEHOLDER
+        if c.name in _GPU_COMMANDS or any(_GPU_WORD.search(w.text) for w in c.words) or any(
+                _GPU_WORD.search(w.text) or (name == "CUDA_VISIBLE_DEVICES" and w.text not in ("", "-1"))
+                for name, w in c.assigns):
+            return GPU
+        # Deploying puts something on somebody's cloud.
+        if c.args()[:1] == ["deploy"] and c.name not in _BUILDS and "--help" not in c.args():
+            return SECRET
+        if any(self._is_yours(name, line) for name in _files(c)):
+            return YOUR_FILE
+        return None
+
+    def _unset(self, name: str, line: int) -> bool:
+        return not (self._sourced or name in _STANDARD or name.startswith(("XDG_", "BASH_", "LC_"))
+                    or self._set_at.get(name, line + 1) <= line)
+
+    def _secret(self, c: Simple, line: int) -> bool:
+        args = c.args()
+        if c.name in _RUN_A_TOOL:  # `uvx tool login`, `uv run tool deploy`
+            words = list(c.words)
+            verbs = ("tool", "run") if c.name == "uv" else ("run", "exec")
+            del words[0]
+            while words and (words[0].text in verbs or words[0].text.startswith("-")):
+                del words[0]
+            inner = Simple(words=words)
+            if inner.words and inner.name not in _RUN_A_TOOL and (
+                    inner.args()[:1] == ["deploy"] or self._secret(inner, line)):
+                return True
+        if args and args[0] in _LOGINS.get(c.name, ()):
+            return "--dry-run" not in args and "--help" not in args
+        login = args[1:2] if args[:1] in (["auth"], ["account"], ["user"], ["cloud"]) else args[:1]
+        if login == ["login"] and c.name not in _SAYS:
+            return "--help" not in args
+        if any(_SECRET_NAME.search(name) and _is_fake(name, w.text) for name, w in c.assigns):
+            return True
+        flag = ""
+        for w in c.words:
+            key, eq, value = w.text.partition("=")
+            if _SECRET_FLAG.match(flag) and _is_fake(flag, w.text):
+                return True
+            if eq and _SECRET_FLAG.match(key) and _is_fake(key, value):
+                return True
+            if w.quoted and any(_SECRET_NAME.search(k) and _is_fake(k, v)
+                                for k, v in _SECRET_PAIR.findall(w.text)):
+                return True
+            if any(_SECRET_NAME.search(v) and self._unset(v, line) for v in w.variables):
+                return True
+            flag = w.text
+        return False
+
+    def _is_yours(self, path: str, line: int) -> bool:
+        name = posixpath.basename(path)
+        if name in self._yours:
+            return True
+        if name in self._known:
+            return False
+        here = posixpath.join(self._folder, path)
+        if self._exists is not None and (self._exists(path) or self._exists(here)):
+            return False
+        asked = self._asked.get(name, line + 1) <= line
+        # Without the README saying so, only a bare name: a missing
+        # `tools/demo.py` is more likely a file the repo has moved. In a
+        # cloned repo or a generated folder, only a name like my_script.py.
+        bare = "/" not in path.removeprefix("./")
+        if _stands_for_yours(name):
+            guess = bare and (self._exists is not None or not self._elsewhere)
+        else:
+            guess = bare and self._exists is not None and not self._elsewhere and not self._cloned
+        if asked or guess:
+            self._yours.add(name)
+            return True
+        return False
+
+    def ran(self, commands: list[Simple]) -> None:
+        """Remember what a command leaves behind, whether unrot runs it or
+        the reader would."""
+        for c in commands:
+            args = c.args()
+            if c.name in ("source", ".", "eval") or c.name == "set" and args[:1] == ["-a"]:
+                self._sourced = True
+            if c.name == "git" and "clone" in args:
+                self._cloned.update(posixpath.basename(a.rstrip("/")).removesuffix(".git") for a in args)
+            elif c.name in _UNPACKS or any(a in _GENERATES for a in [c.name, *args[:3]]):
+                self._elsewhere = True
+            if c.name == "cd" and args and args[0].rstrip("/") not in self._cloned:
+                folder = posixpath.normpath(posixpath.join(self._folder, args[0]))
+                if self._exists is not None and self._exists(folder):
+                    self._folder = folder
+                else:
+                    self._elsewhere = True
+            for text in [*args, *c.writes]:
+                name = posixpath.basename(text)
+                if _extension(name) in _EXTENSIONS and name not in self._yours:
+                    self._known.add(name)
+
+    # -- one block --------------------------------------------------------------
+
+    def check(self, script: str, line_map: tuple[int, ...]) -> tuple[int, str] | None:
+        """The 0-based script line of the first command that needs something
+        this machine doesn't have, and what; None if all can run."""
+        lines = split_lines(script)
+        stop: tuple[int, str] | None = None
+        needs_key = False
+        for first, last in _spans(lines):
+            if last == first:
+                text = lines[first][:300]
+                needs_key |= bool(_KEY_STEP.search(text)) and not _NOT_NEEDED.search(text)
+                continue
+            if stop is None and needs_key:
+                stop = first, SECRET
+            commands, _ = simple_commands("\n".join(lines[first:last]))
+            if stop is None and (reason := self.missing(commands, line_map[first])) is not None:
+                stop = first, reason
+            self.ran(commands)
+        return stop
+
+
+def for_this_os(lines: list[str]) -> list[int]:
+    """The 0-based script lines that are left without the commands for
+    another OS; empty if nothing is left to run."""
+    keep: list[int] = []
+    dropped: set[str] = set()  # words of the dropped commands
+    used: set[str] = set()  # names of the kept ones
+    installed: set[str] = set()  # words of the kept installs
+    label = False  # under a "# Windows" comment, up to a blank line or the next comment
+    for first, last in _spans(lines):
+        if last == first:  # a blank line or a comment, not a command
+            label = _labels_other_os(lines[first].strip())
+            if not label:
+                keep.append(first)
+            continue
+        commands, comment = simple_commands("\n".join(lines[first:last]))
+        compound = lines[first].split()[0] in ("if", "for", "while", "until", "case")
+        either = "||" in "".join(lines[first:last])
+        if label or _labels_other_os(comment) or (
+                not compound and not either and any(_needs_other_os(c) for c in commands)):
+            for c in commands:
+                if "install" in c.args() or c.name in ("pacman", "yay", "paru", "apk"):
+                    dropped.update([c.name, *c.args()])
+            continue
+        keep.extend(range(first, last))
+        used.update(c.name for c in commands)
+        installed.update(w for c in commands if "install" in c.args() for w in c.args())
+    if any(name in dropped and not any(name in w for w in installed) for name in used):
+        return []  # what's left uses what only the dropped commands install
+    return keep if used or len(keep) == len(lines) else []
+
+
+# X=1, export X, read X, for X in
+_SETS = re.compile(
+    r"(?<![\w$-])(?:([A-Za-z_]\w{0,80})\+?=|(?:export|read(?: -\w{1,9}){0,3}|for) ([A-Za-z_]\w{0,80})\b)")
+
+
+def _is_fake(name: str, value: str) -> bool:
+    """Whether a key's value only stands for a real one. Not $OTHER_KEY or
+    $(openssl rand -hex 32)."""
+    if value.startswith("$"):
+        return False
+    password = "passw" in name.lower()
+    return bool(_FAKE.search(value) or (not password and _FAKE_KEY.search(value)))
+
+
+def _spans(lines: list[str]) -> Iterator[tuple[int, int]]:
+    """(first, end) of each command, end exclusive; a blank or comment line
+    between commands is (i, i)."""
+    i = 0
+    while i < len(lines):
+        if not lines[i].strip() or lines[i].lstrip().startswith("#"):
+            yield i, i
+            i += 1
+            continue
+        first = i
+        scan = Scanner()
+        scan.feed(lines[i])
+        i += 1
+        while i < len(lines) and scan.needs_more():
+            scan.feed(lines[i])
+            i += 1
+        yield first, i
+
+
+def _files(c: Simple) -> Iterator[str]:
+    """The files a command reads that a reader could be the one to write."""
+    yield from (r for r in c.reads if _FILE_NAME.fullmatch(r) and _extension(r) in _EXTENSIONS)
+    words = c.words
+    if c.name in _RUNNERS and len(words) > 2 and words[1].text == "run":
+        words = words[2:]
+        if words[0].text.endswith(".py"):
+            yield words[0].text
+            return
+    if not words:
+        return
+    name, args = words[0].text, [w.text for w in words[1:]]
+    if name in _APPS:
+        for a in args:
+            if m := _APP.match(a):
+                yield m.group(1).replace(".", "/") + ".py"
+        return
+    if name in ("source", ".") and args[:1] and posixpath.basename(args[0]) == ".env":
+        yield args[0]
+    runs = name in _RUNS_A_FILE and not any(a in ("-m", "-c", "-e") for a in args[:2])
+    flag = ""
+    for a in args:
+        ext = _extension(a)
+        if not a.startswith("-") and "://" not in a and _FILE_NAME.fullmatch(a):
+            if flag in _CONFIG_FLAGS and ext in _CONFIGS:
+                yield a
+            elif runs and ext in _SCRIPTS:
+                yield a
+                runs = False
+            elif not _OUTPUT_FLAG.match(flag) and _stands_for_yours(posixpath.basename(a)):
+                yield a
+        flag = a

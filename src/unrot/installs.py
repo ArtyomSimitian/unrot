@@ -1,0 +1,667 @@
+"""Install commands: which package a command installs with which tool.
+
+Two planner rules use it (docs/design.md, 3.2):
+
+- a README that offers one package through several installers gets the first
+  one the image can run; the others are left out as alternatives;
+- an install command that is only in prose is run, and the README is noted
+  as not copy-pasteable.
+
+Pure functions over the README's text. Every pattern here is linear: a
+README can be 5 MiB of anything.
+"""
+
+from __future__ import annotations
+
+import re
+import shlex
+from collections.abc import Iterator
+from dataclasses import dataclass, replace
+
+from unrot.parser import Block, InlineCode
+from unrot.script import Scanner, split_lines
+from unrot.verdict import installs as mentions_install
+
+# What the image has out of the box (design doc, section 5). Anything else
+# (uv, conda, brew, docker, ...) counts only once the README installs it.
+IN_IMAGE = {"pip", "npm", "cargo", "go", "apt", "source", "script"}
+OTHER_OS_TOOLS = {"brew", "choco", "winget", "scoop", "dnf", "yum", "pacman", "zypper", "apk", "urpmi"}
+
+_MAX_COMMAND = 4000  # longer ones aren't install commands anyone types
+
+
+@dataclass(frozen=True)
+class Install:
+    tool: str
+    packages: frozenset[str]
+    """Normalized names, extras included: "x", "x[cli]", or for the project
+    itself "." and "-r requirements.txt"."""
+    runs: bool = False
+    """It also runs the package: uvx, `pipx run`, `docker run`."""
+    origin: str = ""
+    """Where from, if not the tool's own index: "git" for a URL, "source"
+    for a folder. The same package from another place is another option."""
+
+    @property
+    def way(self) -> tuple[str, str]:
+        # From a clone, pip and `python setup.py install` are one way.
+        return ("", self.origin) if self.origin == "source" else (self.tool, self.origin)
+
+
+@dataclass(frozen=True)
+class _Command:
+    """One command of a script, with the lines it spans."""
+    first: int  # 0-based script lines, inclusive
+    last: int
+    parts: tuple[tuple[str, ...], ...]
+    """The words of each part between && ; and ||. Empty: not understood."""
+
+
+# -- parsing ---------------------------------------------------------------------
+
+
+def _name(package: str) -> str:
+    return re.sub(r"[-_.]+", "-", package).strip("-").lower()
+
+
+def _from_url(url: str) -> str | None:
+    """The repo name in a git or archive URL, or an #egg= name."""
+    url, _, fragment = url.partition("#")
+    for item in fragment.split("&"):
+        if item.startswith("egg="):
+            return _requirement(item[4:])
+    segments = [s for s in url.split("://", 1)[-1].split("/") if s]
+    if len(segments) < 3:
+        return None
+    return _name(segments[2].split("@", 1)[0].removesuffix(".git")) or None
+
+
+_REQUIREMENT = re.compile(r"([A-Za-z0-9][\w.-]*)\s*(?:\[([\w\s,.-]*)\])?\s*(?:$|[=<>~!;@ ])")
+
+
+def _requirement(word: str) -> str | None:
+    """`Foo_Bar[b,a]>=1` -> "foo-bar[a,b]"; "./x[dev]" -> ".[dev]"."""
+    if word.startswith("."):
+        path, bracket, extras = word.partition("[")
+        if path not in (".", "./"):
+            return None
+        return "." + (f"[{_extras(extras.rstrip(']'))}]" if bracket else "")
+    if "://" in word:
+        name, at, url = word.partition("@ ")
+        return _requirement(name) if at else _from_url(word)
+    m = _REQUIREMENT.match(word)
+    if not m:
+        return None
+    return _name(m[1]) + (f"[{_extras(m[2])}]" if m[2] else "")
+
+
+def _extras(text: str) -> str:
+    return ",".join(sorted(_name(e.strip()) for e in text.split(",") if e.strip()))
+
+
+# Options that take the next word as their value, per tool.
+_VALUES: dict[str, set[str]] = {
+    "pip": {"-i", "--index-url", "--extra-index-url", "-f", "--find-links", "-c", "--constraint", "-t",
+            "--target", "--prefix", "--root", "--platform", "--python-version", "--only-binary",
+            "--no-binary", "--progress-bar", "--trusted-host", "--timeout", "--retries", "--proxy"},
+    "uv": {"-i", "--index-url", "--extra-index-url", "--index", "--default-index", "-f", "--find-links",
+           "-c", "--constraint", "-p", "--python", "--with", "--torch-backend", "--prerelease",
+           "--resolution", "--from", "--index-strategy", "--refresh-package", "--directory", "--project"},
+    "pipx": {"--python", "--pip-args", "-i", "--index-url", "--preinstall", "--suffix", "--spec"},
+    "conda": {"-c", "--channel", "-n", "--name", "-p", "--prefix", "--solver"},
+    "npm": {"--prefix", "--registry", "--tag", "-w", "--workspace"},
+    "poetry": {"-G", "--group", "-E", "--extras", "--source", "--python"},
+    "pdm": {"-G", "--group", "-p", "--project"},
+    "pixi": {"-c", "--channel", "-f", "--feature", "--platform", "-e", "--environment"},
+    "cargo": {"--git", "--branch", "--tag", "--rev", "--path", "--version", "--vers", "-F", "--features",
+              "--profile", "--root", "--target", "--registry", "-j", "--jobs", "--bin"},
+    "go": {"-tags", "-ldflags", "-o"},
+    "apt": {"-t", "-o"},
+    "docker": {"-v", "--volume", "-p", "--publish", "-e", "--env", "--name", "--gpus", "--network", "--net",
+               "--shm-size", "--ipc", "-u", "--user", "-w", "--workdir", "--entrypoint", "--mount",
+               "--platform", "--restart", "--env-file", "-h", "--hostname", "-l", "--label", "-m", "--memory",
+               "--cpus", "--add-host", "--device", "--runtime", "--security-opt", "--cap-add", "--ulimit",
+               "--tmpfs", "--pid", "--expose", "--dns", "--link", "--volumes-from", "--log-driver"},
+}
+# (words after the tool) that install the packages named next.
+_VERBS: dict[str, tuple[tuple[str, ...], ...]] = {
+    "pip": (("install",),),
+    "uv": (("pip", "install"), ("tool", "install"), ("tool", "run"), ("add",)),
+    "pipx": (("install",), ("run",)),
+    "conda": (("install",),),
+    "npm": (("install",), ("i",), ("add",)),
+    "yarn": (("global", "add"), ("add",)),
+    "pnpm": (("add",), ("install",), ("i",)),
+    "bun": (("add",), ("install",), ("i",)),
+    "poetry": (("add",),),
+    "pdm": (("add",),),
+    "pixi": (("global", "install"), ("add",)),
+    "cargo": (("install",),),
+    "go": (("install",), ("get",)),
+    "brew": (("install",),),
+    "docker": (("run",), ("pull",)),
+    "apt": (("install",),),
+    "snap": (("install",),),
+    "choco": (("install",),),
+    "winget": (("install",),),
+    "scoop": (("install",),),
+    "dnf": (("install",),),
+    "yum": (("install",),),
+    "zypper": (("install",), ("in",)),
+    "apk": (("add",),),
+    "urpmi": ((),),
+    "pacman": (("-S",), ("-Sy",), ("-Syu",)),
+}
+_SAME_TOOL = {"pip3": "pip", "apt-get": "apt", "micromamba": "mamba"}
+_PIP = re.compile(r"pip3?(?:\.\d+)?$")
+_PYTHON = re.compile(r"python[\d.]*$")
+_ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
+# A variable, a placeholder, a redirection: not a package we can name.
+_NOT_A_NAME = re.compile(r"[$*{}`]|^[<>]+$|<[A-Za-z]|\.\.\.")
+
+
+def _unwrap(words: tuple[str, ...]) -> tuple[str, ...]:
+    """Without `sudo`, env assignments and `python -m`."""
+    i = 0
+    while i < len(words):
+        if _ASSIGNMENT.match(words[i]):
+            i += 1
+        elif words[i] == "sudo":
+            i += 1
+            while i < len(words) and words[i].startswith("-"):
+                i += 1
+        elif _PYTHON.match(words[i]) and words[i + 1 : i + 2] == ("-m",):
+            i += 2
+        else:
+            break
+    return words[i:]
+
+
+def _tool(words: tuple[str, ...]) -> str:
+    word = words[0] if words else ""
+    return "pip" if _PIP.match(word) else _SAME_TOOL.get(word, word)
+
+
+def parse_install(words: tuple[str, ...]) -> Install | None:
+    """The install a command does, or None if it isn't one we can name."""
+    if script := _piped_script(words):
+        return Install("script", script)
+    words = _unwrap(words)
+    if words[1:2] == ("setup.py",) and _PYTHON.match(words[0]) and {"install", "develop"} & set(words):
+        return Install("pip", frozenset({"."}), origin="source")
+    tool = _tool(words)
+    if tool == "uvx":
+        tool, words = "uv", ("uv", "tool", "run", *words[1:])
+    values = _VALUES.get("conda" if tool == "mamba" else tool, set())
+    args = list(words[1:])
+    while args and args[0].startswith("-") and tool != "pacman":  # `apt-get -y install`
+        del args[: 2 if args[0] in values else 1]
+    verb = next((v for v in _VERBS.get("conda" if tool == "mamba" else tool, ())
+                 if tuple(args[: len(v)]) == v), None)
+    if verb is None:
+        return None
+    one = verb[-1:] == ("run",)  # only the first word is the package, the rest is its arguments
+    packages: set[str] = set()
+    i = len(verb)
+    while i < len(args):
+        word = args[i]
+        i += 1
+        if tool in ("pip", "uv") and word in ("-r", "--requirement", "--requirements") and i < len(args):
+            packages.add(f"-r {args[i]}")
+            i += 1
+        elif tool == "cargo" and word == "--git" and i < len(args):
+            packages.add(_from_url(args[i]) or "")
+            i += 1
+        elif word.startswith("-"):
+            i += word in values
+        else:
+            if _NOT_A_NAME.search(word):
+                return None
+            packages.add(_package(tool, word) or "")
+            if one:
+                break
+    if "" in packages or not packages:
+        return None
+    origin = ""
+    if all(p.startswith(".") for p in packages):
+        origin = "source"
+    elif tool in ("pip", "uv", "pipx") and any("://" in w for w in _targets(args, values)):
+        origin = "git"
+    return Install(tool, frozenset(packages), runs=one, origin=origin)
+
+
+def _targets(args: list[str], values: set[str]) -> Iterator[str]:
+    """The arguments that aren't options or their values. `-e` has one, but
+    it is a target: `pip install -e git+https://...`."""
+    skip = False
+    for word in args:
+        if not skip and not word.startswith("-"):
+            yield word
+        skip = word in values
+
+
+def _package(tool: str, word: str) -> str | None:
+    if tool in ("pip", "uv", "pipx", "poetry", "pdm"):
+        return _requirement(word.split("@", 1)[0] if tool == "uv" and "://" not in word else word)
+    if tool in ("conda", "mamba", "pixi"):
+        return _requirement(word.rsplit("::", 1)[-1])
+    if tool in ("npm", "yarn", "pnpm", "bun"):
+        scope, slash, name = word.rpartition("/")
+        return f"{scope}{slash}{name.split('@', 1)[0]}".lower() if name else None
+    if tool == "docker":
+        return _name(word.rsplit("/", 1)[-1].split("@", 1)[0].split(":", 1)[0])
+    if tool == "go":
+        return _name(word.split("@", 1)[0].rstrip("/").rsplit("/", 1)[-1])
+    return _name(word.rsplit("/", 1)[-1].split("=", 1)[0])  # brew taps, apt, cargo, ...
+
+
+def _piped_script(words: tuple[str, ...]) -> frozenset[str] | None:
+    """`curl https://.../tool/install.sh | sh`: every name in the URL, any
+    of which may be what it installs. Only used to match a name another
+    installer gives, so the extra ones do no harm."""
+    if not words or words[0] not in ("curl", "wget") or "|" not in words:
+        return None
+    after = _unwrap(words[words.index("|") + 1 :])
+    if not after or after[0].rsplit("/", 1)[-1] not in ("sh", "bash", "zsh"):
+        return None
+    url = next((w for w in words if w.startswith(("https://", "http://"))), None)
+    if url is None:
+        return None
+    names = {_name(s) for s in re.split(r"[/.:?=&]+", url.split("://", 1)[1])}
+    return frozenset(names - {"", "install", "sh", "com", "org", "io", "dev", "main", "master", "www"})
+
+
+_SEPARATORS = {"&&", ";", "||", "&"}
+
+
+def _words(text: str) -> tuple[tuple[str, ...], ...]:
+    """The words of each part of a one-line command; () if it isn't plain
+    enough to understand (a loop, a heredoc, a subshell)."""
+    text = text.replace("\\\n", " ").strip()
+    if "\n" in text or len(text) > _MAX_COMMAND:
+        return ()
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""  # a "#" inside a word (git+https://...#egg=x) isn't a comment
+    parts: list[tuple[str, ...]] = []
+    part: list[str] = []
+    try:
+        for word in lexer:
+            if word.startswith("#"):
+                break
+            if word in _SEPARATORS:
+                parts.append(tuple(part))
+                part = []
+            elif word in ("(", ")", ";;"):
+                return ()
+            else:
+                part.append(word)
+    except ValueError:
+        return ()
+    parts.append(tuple(part))
+    return tuple(p for p in parts if p)
+
+
+def commands(script: str) -> Iterator[_Command]:
+    """The script's commands; comments and blank lines between them aren't."""
+    lines = split_lines(script)
+    first = 0
+    scan: Scanner | None = None
+    for i, line in enumerate(lines):
+        if scan is None:
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            first, scan = i, Scanner()
+        scan.feed(line)
+        if not scan.needs_more() or i == len(lines) - 1:
+            yield _Command(first, i, _words("\n".join(lines[first : i + 1])))
+            scan = None
+
+
+# -- alternatives ----------------------------------------------------------------
+
+
+def _is_setup(words: tuple[str, ...]) -> bool:
+    """Commands that only prepare an install: pointless without it."""
+    bare = _unwrap(words)
+    if not bare:
+        return True
+    if bare[0] in ("cd", "mkdir", "source", ".", "echo", "venv", "virtualenv", "ensurepip"):
+        return True
+    if bare[:2] in (("uv", "venv"), ("brew", "update"), ("apt", "update"), ("apt-get", "update"),
+                    ("conda", "create"), ("conda", "activate"), ("git", "pull"), ("git", "checkout"),
+                    ("git", "submodule"), ("gh", "repo")):
+        return True
+    found = parse_install(words)
+    return found is not None and found.tool == "pip" and found.packages <= {"pip", "setuptools", "wheel"}
+
+
+def _from_source(cmds: list[_Command]) -> Install | None:
+    """A block that is only `git clone URL`, `cd`, `pip install .`: another
+    way to install that repo's package."""
+    cloned: str | None = None
+    found: Install | None = None
+    for command in cmds:
+        for words in command.parts or [("?",)]:
+            bare = _unwrap(words)
+            if bare[:2] == ("git", "clone") and cloned is None:
+                url = next((w for w in bare[2:] if "://" in w or w.startswith("git@")), "")
+                cloned = _from_url(url.replace(":", "/", 1) if url.startswith("git@") else url)
+                if url.startswith("git@"):
+                    cloned = _name(url.rsplit("/", 1)[-1].removesuffix(".git"))
+                if not cloned:
+                    return None
+            elif cloned and (i := parse_install(words)) and all(map(_LOCAL.match, i.packages)):
+                if i.origin == "source":
+                    found = i
+            elif not _is_setup(words):
+                return None
+    if not cloned or found is None:
+        return None
+    return replace(found, packages=frozenset(cloned + p[1:] for p in found.packages if p.startswith(".")))
+
+
+def _clones(cmds: list[_Command]) -> set[str]:
+    """The folder names this block's `git clone`s make."""
+    return {w.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git").lower() for c in cmds for words in c.parts
+            if _unwrap(words)[:2] == ("git", "clone") for w in words[2:] if "/" in w}
+
+
+@dataclass(frozen=True)
+class _Option:
+    step: int
+    command: int
+    """Position among the step's commands."""
+    line: int  # README line
+    install: Install
+    available: bool
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """What a block runs, as this module needs it."""
+    text: str
+    lines: tuple[int, ...]
+    """README line of each script line."""
+    headings: tuple[str, ...]
+    prose: str = ""
+    """The paragraph before it."""
+
+
+@dataclass(frozen=True)
+class LeftOut:
+    first: int  # 0-based script lines, inclusive
+    last: int
+    instead: int
+    """README line of the install that is run instead."""
+    run: tuple[tuple[str, int], ...] | None = None
+    """That install's lines, as (text, README line), if it comes later in
+    the README but the rest of this block already needs it."""
+
+
+# Headings under which a README describes ways to install; "" is the text
+# above its first section.
+_INSTALLING = re.compile(r"install|set ?up|getting[ -]started|quick[ -]?start|requirements|docker|conda"
+                         r"|安装|快速开始", re.IGNORECASE)
+# "The project itself", in whatever folder the shell is in: only the same
+# thing within one section.
+_LOCAL = re.compile(r"[.]|-r ")
+# Where an install from source is a contributor's step of its own, not one
+# more way to install.
+_CONTRIBUTING = re.compile(r"contribut|\bdevelop(?:ment|ers?|ing)?\b(?! version| on )|\bhacking\b|开发|贡献",
+                           re.IGNORECASE)
+
+
+def _parts_of(scripts: list[Candidate | None], all_headings: list[tuple[str, ...]]) -> list[str]:
+    """The part of the README each script is in: its top-level section below
+    the title, with all sections about installing taken as one."""
+    tops = {h[:1] for h in all_headings}
+    below = 1 if len(tops) == 1 and tops != {()} else 0
+    out = []
+    for script in scripts:
+        section = script.headings[below : below + 1] if script else ()
+        name = section[0] if section else ""
+        out.append("" if _INSTALLING.search(name) else name)
+    return out
+
+
+def alternatives(scripts: list[Candidate | None],
+                 all_headings: list[tuple[str, ...]]) -> dict[int, list[LeftOut]]:
+    """The commands to leave out, by position in `scripts`, because the
+    README already installs the same package another way. Of several ways,
+    the first whose tool the image has (or an earlier block installs) is
+    kept, else the first one that isn't for another OS."""
+    parts = _parts_of(scripts, all_headings)
+    parsed = [list(commands(s.text)) if s else [] for s in scripts]
+    options: list[_Option] = []
+    ran: list[str] = []  # the commands so far
+    looked: dict[str, int] = {}  # how many of them were searched for each tool
+    installed = set(IN_IMAGE)
+
+    def available(tool: str) -> bool:
+        if tool not in installed and mentions_install(tool, "\n".join(ran[looked.get(tool, 0):])):
+            installed.add(tool)
+        looked[tool] = len(ran)
+        return tool in installed
+
+    own = _own_name(parsed, parts, all_headings)
+    entered = _entered(parsed)
+
+    def needed_later(n: int) -> bool:
+        return any(entered.get(folder, -1) > n for folder in _clones(parsed[n]))
+
+    for n, script in enumerate(scripts):
+        if script is None:
+            continue
+        lines = split_lines(script.text)
+        # From source is one of the ways to install only where the README
+        # lists them, and only if no later step goes into the clone.
+        listed = not parts[n] and not _CONTRIBUTING.search(" / ".join([*script.headings, script.prose]))
+        whole = _from_source(parsed[n]) if listed and not needed_later(n) else None
+        if whole is not None:
+            first = parsed[n][0]
+            options.append(_Option(n, -1, script.lines[first.first], whole, available(whole.tool)))
+        else:
+            for c, command in enumerate(parsed[n]):
+                for words in command.parts:
+                    if (found := parse_install(words)) is not None:
+                        if found.origin == "source" and listed and own and not _clones(parsed[n]):
+                            found = replace(found, packages=frozenset(own + p[1:] for p in found.packages))
+                        options.append(_Option(n, c, script.lines[command.first], found,
+                                               available(found.tool)))
+                ran.append("\n".join(lines[command.first : command.last + 1]))
+
+    groups: dict[tuple[object, str], list[_Option]] = {}
+    for o in options:
+        if o.install.tool == "script" or (o.install.runs and parts[o.step]):
+            continue  # `uvx x serve` under "Usage" is how to use x, not to install it
+        for package in o.install.packages:
+            local = _LOCAL.match(package)
+            where: object = scripts[o.step].headings if local else parts[o.step]  # type: ignore[union-attr]
+            groups.setdefault((where, package), []).append(o)
+    for o in options:  # an install script joins the packages its URL names
+        if o.install.tool == "script":
+            for package in o.install.packages:
+                if group := groups.get((parts[o.step], package)):
+                    group.append(o)
+                    group.sort(key=lambda x: (x.step, x.command))
+
+    kept: set[_Option] = set()
+    instead: dict[_Option, _Option] = {}
+    for group in groups.values():
+        if len({o.install.way for o in group}) == 1:
+            kept.update(group)
+            continue
+        chosen = next((o for o in group if o.available),
+                      next((o for o in group if o.install.tool not in OTHER_OS_TOOLS), group[0]))
+        for o in group:
+            if o.install.way == chosen.install.way:
+                kept.add(o)
+            else:
+                instead.setdefault(o, chosen)
+
+    dropped: dict[int, list[tuple[_Option, _Option]]] = {}
+    for o, chosen in instead.items():
+        if o not in kept:
+            dropped.setdefault(o.step, []).append((o, chosen))
+    keep: dict[int, set[int]] = {}
+    for o in kept:
+        keep.setdefault(o.step, set()).add(o.command)
+    out: dict[int, list[LeftOut]] = {}
+    for n, pairs in dropped.items():
+        left = _left_out(parsed[n], pairs, keep.get(n, set()))
+        chosen = pairs[0][1]
+        source = scripts[chosen.step]
+        if (left and len(left) < len(parsed[n]) and chosen.step > n and chosen.command >= 0
+                and chosen.install.tool in IN_IMAGE and source is not None):
+            # `brew install x`, then `x serve`, and only later `pip install x`.
+            install = parsed[chosen.step][chosen.command]
+            text = split_lines(source.text)
+            run = tuple((text[i], source.lines[i]) for i in range(install.first, install.last + 1))
+            left[0] = replace(left[0], run=run)
+        if left:
+            out[n] = left
+            # `git clone x` in the block before was for this one.
+            here, before = scripts[n], scripts[n - 1] if n else None
+            if (here and before and here.headings == before.headings and n - 1 not in out
+                    and pairs[0][0].install.origin == "source" and len(left) == len(parsed[n])
+                    and _only_clones(parsed[n - 1]) and not needed_later(n - 1)):
+                out[n - 1] = [LeftOut(c.first, c.last, chosen.line) for c in parsed[n - 1]]
+    return out
+
+
+def _only_clones(cmds: list[_Command]) -> bool:
+    return bool(_clones(cmds)) and all(_unwrap(w)[:2] == ("git", "clone") or _is_setup(w)
+                                       for c in cmds for w in c.parts or [("?",)])
+
+
+def _own_name(parsed: list[list[_Command]], parts: list[str],
+              all_headings: list[tuple[str, ...]]) -> str | None:
+    """The package this README is about, if it installs it by name: the one
+    that is in the title or has the name of a repo it clones."""
+    title = _slug(all_headings[0][0]).replace("-", "") if all_headings and all_headings[0] else ""
+    repos = {_name(r) for cmds in parsed for r in _clones(cmds)}
+    installs = [i for cmds, part in zip(parsed, parts, strict=True) if not part
+                for c in cmds for words in c.parts if (i := parse_install(words)) and i.origin != "source"]
+    names = [p for i in installs for p in sorted(i.packages) if not _LOCAL.match(p) and "[" not in p]
+    git = {p for i in installs if i.origin == "git" for p in i.packages}
+    return next((p for p in names
+                 if p in repos or p in git or (len(p) > 2 and p.replace("-", "") in title)), None)
+
+
+def _entered(parsed: list[list[_Command]]) -> dict[str, int]:
+    """For each folder a block goes into without cloning it itself, the
+    last such block."""
+    last: dict[str, int] = {}
+    for n, cmds in enumerate(parsed):
+        folders = {words[1].removeprefix("./").split("/")[0].lower()
+                   for c in cmds for words in c.parts if words[0] == "cd" and words[1:]}
+        last.update(dict.fromkeys(folders - _clones(cmds), n) if folders else {})
+    return last
+
+
+def _left_out(cmds: list[_Command], dropped: list[tuple[_Option, _Option]], keep: set[int]) -> list[LeftOut]:
+    chosen = dropped[0][1]
+    if dropped[0][0].command == -1:  # from source: the whole block
+        return [LeftOut(cmds[0].first, cmds[-1].last, chosen.line)]
+    by_command = {o.command: c.line for o, c in dropped}
+    # A tool the README never installs can't run its other commands either
+    # (`uv add x`, then `uv run x`): they belong to the option left out.
+    missing = {o.install.tool for o, _ in dropped if not o.available}
+    left: list[LeftOut] = []
+    rest: list[_Command] = []
+    for i, command in enumerate(cmds):
+        found = [parse_install(words) for words in command.parts]
+        optional = all(f is not None or _is_setup(w) for f, w in zip(found, command.parts, strict=True))
+        if i in by_command and i not in keep and optional:
+            left.append(LeftOut(command.first, command.last, by_command[i]))
+        elif i not in keep and command.parts and all(
+                _tool(_unwrap(w)) in missing or (_tool(_unwrap(w)) == "uvx" and "uv" in missing)
+                for w in command.parts):
+            left.append(LeftOut(command.first, command.last, chosen.line))
+        else:
+            rest.append(command)
+    if left and all(c.parts and all(map(_is_setup, c.parts)) for c in rest):
+        left += [LeftOut(c.first, c.last, chosen.line) for c in rest]  # nothing left to set up for
+    return sorted(left, key=lambda x: x.first)
+
+
+# -- installs in prose -------------------------------------------------------------
+
+_OTHER_OS = re.compile(r"\b(?:mac ?os|os ?x|windows|powershell|wsl|fedora|centos|rhel|arch|termux|android)\b",
+                       re.IGNORECASE)
+# Among a line's first words: an install, also of something we can't name
+# (`make install`, `python setup.py install`, `docker compose up`).
+_INSTALLS = {"install", "setup.py", "sync", "bootstrap", "./install.sh", "install.sh", "up"}
+
+
+def install_in_blocks(blocks: list[Block]) -> bool:
+    """Whether any code block, run or not, shows how to install something."""
+    for block in blocks:
+        for line in split_lines(block.text):
+            text = line.strip().lstrip("$%!> ")
+            if len(text) > _MAX_COMMAND or text.startswith("#"):
+                continue
+            if not _INSTALLS.isdisjoint(text.split(maxsplit=5)[:5]):
+                return True
+            if any(parse_install(words) or ("|" in words and words[-1] in ("sh", "bash"))
+                   for words in _words(text)):
+                return True
+    return False
+
+
+_INSTALL_WORD = re.compile(r"\s(?:install|add|get|i)\s")
+
+
+def _slug(text: str) -> str:
+    """Prose as a package name would be written: "Silero VAD" -> "silero-vad"."""
+    return _name(re.sub(r"[^\w.-]+", "-", text))
+
+
+def install_in_prose(codes: list[InlineCode], markdown: str) -> InlineCode | None:
+    """The install command to run when no code block has one: a plain one
+    for a package its paragraph is about. Of several, the project's own
+    first: the one named in the title, else the name the README uses most;
+    and a tool the image has before one it lacks."""
+    found: list[tuple[bool, bool, int, int, InlineCode]] = []
+    title = _slug(codes[0].headings[0]).replace("-", "") if codes and codes[0].headings else ""
+    text = markdown.lower()
+    # The first ones are enough, and looking at every one would be quadratic.
+    for i, code in enumerate([c for c in codes if _INSTALL_WORD.search(c.text)][:50]):
+        parts = _words(code.text)
+        install = parse_install(parts[0]) if len(parts) == 1 else None
+        if (install is None or install.runs or install.tool in {"script", "docker", "apt"} | OTHER_OS_TOOLS
+                or any("[" in p or _LOCAL.match(p) for p in install.packages)):
+            continue
+        if _OTHER_OS.search(" ".join(code.headings)):
+            continue
+        own = any(p.replace("-", "") in title for p in install.packages)
+        about = _slug(code.prose.replace(code.text, ""))
+        mentions = max(text.count(p) for p in install.packages)
+        if not own and mentions < 5 and not any(p in about for p in install.packages):
+            continue  # a dependency or a tip, not "Black can be installed by running ..."
+        found.append((not own, install.tool not in IN_IMAGE, -mentions, i, code))
+    return min(found, key=lambda f: f[:4])[4] if found else None
+
+
+def prose_block(code: InlineCode, index: int) -> Block:
+    """An inline command as a block of its own. It isn't a code block, so it
+    has no language, and takes the first index no code block has."""
+    return Block(index=index, lang=None, info="", text=code.text + "\n", start_line=code.line,
+                 end_line=code.line, prose_before=code.prose, headings=code.headings,
+                 heading_levels=code.heading_levels, directive=None, indented=False)
+
+
+def without(text: str, lines: tuple[int, ...], left: list[LeftOut]) -> tuple[str, tuple[int, ...]]:
+    """A script and its line map, without the commands left out and with
+    what runs in their place."""
+    gone = {i for part in left for i in range(part.first, part.last + 1)}
+    kept: list[tuple[str, int]] = []
+    instead = {part.first: part.run for part in left if part.run is not None}
+    for i, (line, number) in enumerate(zip(split_lines(text), lines, strict=True)):
+        if i in instead:
+            kept += instead[i]
+        elif i not in gone:
+            kept.append((line, number))
+    return "".join(f"{line}\n" for line, _ in kept), tuple(number for _, number in kept)
+

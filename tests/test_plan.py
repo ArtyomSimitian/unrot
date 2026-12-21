@@ -72,6 +72,15 @@ def test_readme_without_blocks(repo, capsys) -> None:
     assert capsys.readouterr().out == "No code blocks in README.md.\n"
 
 
+def test_files_are_looked_up_in_the_repo_only(repo, tmp_path) -> None:
+    (tmp_path / "outside.py").write_text("")
+    (repo / "link.py").symlink_to(tmp_path / "outside.py")
+    exists = cli._repo_files(repo)
+    assert exists("README.md") and exists("./README.md")
+    assert not any(map(exists, ["missing.py", "../outside.py", str(tmp_path / "outside.py"), "link.py",
+                                "a\0b", "x" * 5000]))
+
+
 def test_errors_exit_2_and_stay_json(repo, capsys) -> None:
     assert main(["plan", str(repo), "--file", "missing.md", "--json"]) == EXIT_ERROR
     error = json.loads(capsys.readouterr().out)
