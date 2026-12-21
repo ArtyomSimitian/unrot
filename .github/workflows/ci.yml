@@ -8,22 +8,48 @@ on:
 permissions:
   contents: read
 
+# A new push to a PR cancels the run for the old commit.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-24.04]
         python: ["3.11", "3.13"]
+        include:
+          # Exercises the aarch64 branch of the Dockerfile.
+          - os: ubuntu-24.04-arm
+            python: "3.13"
+    env:
+      # Docker is part of the test: if it's broken here, fail, don't skip.
+      UNROT_REQUIRE_DOCKER: "1"
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
         with:
           python-version: ${{ matrix.python }}
+      - name: Lockfile is up to date
+        run: uv lock --check
       - name: Lint
-        run: uv run ruff check .
+        run: uv run --locked ruff check src tests
       - name: Type check
-        run: uv run mypy src
-      # The runner has Docker, so the docker-marked tests run here too.
+        run: |
+          uv run --locked mypy --strict src
+          uv run --locked mypy src tests
       - name: Tests
-        run: uv run pytest -q
+        run: uv run --locked pytest -q -W all -m "not network"
+      # Kept apart so a PyPI or GitHub outage shows up as its own step.
+      - name: Tests that download from PyPI or GitHub
+        run: uv run --locked pytest -q -W all -m network
+      - name: Build
+        run: |
+          uv build --out-dir dist
+          unzip -l dist/*.whl | grep -q 'unrot/docker/Dockerfile'

@@ -9,17 +9,22 @@ from unrot import image
 from unrot.image import ImageError, default_tag, ensure_image
 
 
-def _fake_docker(tmp_path: Path, have: set[str], pull_ok: bool = True) -> tuple[str, Path]:
+def _fake_docker(tmp_path: Path, have: set[str], pull_ok: bool = True, build_ok: bool = True,
+                 daemon_up: bool = True) -> tuple[str, Path]:
     log = tmp_path / "calls"
     script = tmp_path / "docker"
     script.write_text(
         "#!/bin/sh\n"
         f'echo "$*" >> {log}\n'
-        'case "$1" in\n'
-        f'  image) for t in {" ".join(have) or "none"}; do [ "$3" = "$t" ] && exit 0; done; exit 1 ;;\n'
+        + ("" if daemon_up else
+           'echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock." >&2; exit 1\n')
+        + 'case "$1" in\n'
+        f'  image) for t in {" ".join(have) or "none"}; do [ "$3" = "$t" ] && exit 0; done\n'
+        '         echo "Error response from daemon: No such image: $3" >&2; exit 1 ;;\n'
         f"  pull) exit {0 if pull_ok else 1} ;;\n"
-        "  build) exit 0 ;;\n"
-        "esac\n"
+        + ("  build) exit 0 ;;\n" if build_ok else
+           '  build) echo "#7 ERROR: process \\"apt-get install nope\\" did not complete" >&2; exit 1 ;;\n')
+        + "esac\n"
     )
     script.chmod(script.stat().st_mode | stat.S_IEXEC)
     return str(script), log
@@ -30,16 +35,45 @@ def test_default_tag_tracks_the_dockerfile(monkeypatch: pytest.MonkeyPatch) -> N
     tag = default_tag()
     assert tag.startswith("unrot-base:") and len(tag.split(":")[1]) == 12
     monkeypatch.setattr(image, "_dockerfile", lambda: b"FROM scratch\n")
-    assert default_tag() != tag  # audit 1.4: an edited Dockerfile means a new image
+    edited = default_tag()
+    assert edited != tag  # audit 1.4: an edited Dockerfile means a new image
     monkeypatch.setenv(image.BASE_ENV, "my-ubuntu")
-    assert default_tag() != tag
+    assert default_tag() not in (tag, edited)  # so does another base
 
 
 def test_default_image_is_built_when_missing(tmp_path: Path) -> None:
     docker, log = _fake_docker(tmp_path, have=set())
     assert ensure_image(docker=docker) == default_tag()
     calls = log.read_text().splitlines()
-    assert calls[-1].startswith(f"build -q -t {default_tag()}")
+    assert calls[-1].startswith(f"build --progress=plain -t {default_tag()} ")
+
+
+def test_build_passes_the_base_and_keeps_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(image.BASE_ENV, "my-ubuntu")
+    docker, log = _fake_docker(tmp_path, have=set(), build_ok=False)
+    with pytest.raises(ImageError, match=r'(?s)failed:.*apt-get install nope'):
+        ensure_image(docker=docker)
+    assert "--build-arg BASE=my-ubuntu" in log.read_text().splitlines()[-1]
+
+
+@pytest.mark.parametrize("tag", ["", " ", "--help", "-q"])
+def test_option_like_image_names_are_refused(tmp_path: Path, tag: str) -> None:
+    docker, log = _fake_docker(tmp_path, have=set())
+    with pytest.raises(ImageError, match="not a valid image name"):
+        ensure_image(tag, docker=docker)
+    assert not log.exists()
+
+
+def test_daemon_down_is_not_a_missing_image(tmp_path: Path) -> None:
+    docker, log = _fake_docker(tmp_path, have=set(), daemon_up=False)
+    with pytest.raises(ImageError, match="can't reach Docker: Cannot connect"):
+        ensure_image(docker=docker)
+    assert [c.split()[0] for c in log.read_text().splitlines()] == ["image"]  # no build attempt
+
+
+def test_missing_docker_binary(tmp_path: Path) -> None:
+    with pytest.raises(ImageError, match="not found"):
+        ensure_image(docker=str(tmp_path / "no-docker"))
 
 
 def test_existing_image_is_left_alone(tmp_path: Path) -> None:
@@ -63,9 +97,11 @@ def test_custom_image_that_cannot_be_pulled(tmp_path: Path) -> None:
 
 
 @pytest.mark.docker
-def test_custom_image_without_ubuntu_user(tmp_path: Path, base_image: str) -> None:
+@pytest.mark.parametrize(("user", "home"), [("root", "/root"), ("dev", "/home/dev")])
+def test_custom_image_without_ubuntu_user(tmp_path: Path, base_image: str, user: str, home: str) -> None:
     # Audit 1.4: the checkout used to be chowned to ubuntu, which only
-    # exists in unrot-base. Run as root in a derived image instead.
+    # exists in unrot-base. A derived image runs as root, or as a non-root
+    # user with another uid, and the copy must still be theirs to write.
     import subprocess
 
     from tests.test_checkout import _make_repo
@@ -74,10 +110,14 @@ def test_custom_image_without_ubuntu_user(tmp_path: Path, base_image: str) -> No
 
     ctx = tmp_path / "ctx"
     ctx.mkdir()
-    (ctx / "Dockerfile").write_text(f"FROM {base_image}\nUSER root\nWORKDIR /root\n")
-    tag = "unrot-test-root"
+    setup = "" if user == "root" else f"RUN useradd -m -u 1234 {user}\n"
+    (ctx / "Dockerfile").write_text(f"FROM {base_image}\nUSER root\n{setup}USER {user}\nWORKDIR {home}\n")
+    tag = f"unrot-test-user-{user}"
     subprocess.run(["docker", "build", "-q", "-t", tag, str(ctx)], check=True, capture_output=True)
-    with ShellSession(tag, checkout=from_local(_make_repo(tmp_path))) as s:
-        r = s.run("pwd\nid -un\ncat hello.txt\n")
+    try:
+        with ShellSession(tag, checkout=from_local(_make_repo(tmp_path))) as s:
+            r = s.run("pwd\nid -un\ncat hello.txt\ntouch new && echo writable\n")
+    finally:
+        subprocess.run(["docker", "rmi", "-f", tag], capture_output=True, check=False)
     assert r.ok, r.output
-    assert r.output == "/root/demo\nroot\nhello\n"
+    assert r.output == f"{home}/demo\n{user}\nhello\nwritable\n"

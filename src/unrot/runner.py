@@ -104,7 +104,7 @@ _RUN_BLOCK = (
 
 # Installed as an executable at WRAPPER_DIR/git, first on PATH, when the repo
 # has a GitHub slug. A `git clone` of this same repo over https/http becomes
-# a copy of TEMPLATE_DIR, so the README is tested at the pinned commit (T3).
+# a copy of TEMPLATE_DIR, so the README is tested at the pinned commit.
 # Anything else (other repos, -b, unknown flags, extra arguments) runs the
 # real git. Being a file rather than a shell function, it also covers clones
 # from scripts, `sh -c`, `make` and `git -C dir clone`; `sudo git clone`

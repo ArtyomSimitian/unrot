@@ -64,7 +64,7 @@ def github_slug(url: str) -> str | None:
 
 
 def from_local(path: str | Path) -> Checkout:
-    """Use a folder as it is, uncommitted changes included (T1)."""
+    """Use a folder as it is, uncommitted changes included."""
     p = Path(path).resolve()
     if not p.is_dir():
         raise FileNotFoundError(p)
@@ -113,7 +113,7 @@ def _git_env() -> dict[str, str]:
 
 
 def clone(url: str, dest: str | Path, ref: str | None = None) -> Checkout:
-    """Blobless clone (T2): full history and tags, so tools that read the
+    """Blobless clone: full history and tags, so tools that read the
     version from git (setuptools-scm) work, but file contents are only
     downloaded for the commit that is checked out. With a ref, nothing is
     checked out until that ref is."""
@@ -222,7 +222,7 @@ def _clone_args(words: list[str]) -> list[str] | None:
 
 def clones_itself(block_text: str, slug: str | None) -> bool:
     """True if the block runs `git clone` on this repo, by any URL form,
-    SSH included (T4). This only decides where the shell starts: whether
+    SSH included. This only decides where the shell starts: whether
     the clone is turned into a copy of the pinned commit is up to the
     wrapper in runner.py. An SSH clone counts so that it fails on the
     missing key, not on "destination already exists" inside the repo."""

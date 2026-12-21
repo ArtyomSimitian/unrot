@@ -1,5 +1,5 @@
 """The unrot-base image: built locally from the Dockerfile in this package
-the first time it's needed (C5). Publishing it to ghcr comes later.
+the first time it's needed. Publishing it to ghcr comes later.
 
 The default tag carries a hash of the Dockerfile, so upgrading unrot (or
 editing the Dockerfile) builds a fresh image instead of reusing a stale one.
@@ -41,24 +41,50 @@ def is_default(tag: str) -> bool:
     return tag == default_tag()
 
 
+# Timeouts for docker itself: a hung daemon or registry must not hang unrot.
+INSPECT_TIMEOUT = 60
+PULL_TIMEOUT = 30 * 60
+BUILD_TIMEOUT = 30 * 60
+
+
 def ensure_image(tag: str | None = None, docker: str = "docker") -> str:
     """Make sure `tag` (default: the bundled image) exists; return it."""
+    if tag is not None and (not tag.strip() or tag.startswith("-")):
+        # "--help" would be read by docker as an option, not an image.
+        raise ImageError(f"not a valid image name: {tag!r}")
     tag = tag or default_tag()
-    exists = subprocess.run([docker, "image", "inspect", tag], capture_output=True, check=False)
+    exists = _docker(docker, ["image", "inspect", tag], INSPECT_TIMEOUT)
     if exists.returncode == 0:
         return tag
+    if "no such image" not in exists.stderr.lower():
+        # The daemon is down, or we may not talk to it: say so now, rather
+        # than "building..." and a second, more confusing failure.
+        raise ImageError(f"can't reach Docker: {exists.stderr.strip() or 'docker image inspect failed'}")
     if not is_default(tag):
         print(f"unrot: pulling {tag}...", file=sys.stderr)
-        r = subprocess.run([docker, "pull", "-q", tag], capture_output=True, text=True, check=False)
+        r = _docker(docker, ["pull", "-q", tag], PULL_TIMEOUT)
         if r.returncode != 0:
             raise ImageError(f"image {tag!r} not found locally and could not be pulled: {r.stderr.strip()}")
         return tag
     print(f"unrot: building {tag} (first run only, about a minute)...", file=sys.stderr)
-    args = [docker, "build", "-q", "-t", tag]
+    # --progress=plain rather than -q: the output is captured either way,
+    # and on failure it holds the failing step's own error messages.
+    args = ["build", "--progress=plain", "-t", tag]
     if base := os.environ.get(BASE_ENV):
         args += ["--build-arg", f"BASE={base}"]
     with as_file(files("unrot") / "docker") as context:
-        r = subprocess.run([*args, str(context)], capture_output=True, text=True, check=False)
+        r = _docker(docker, [*args, str(context)], BUILD_TIMEOUT)
     if r.returncode != 0:
-        raise ImageError(f"building {tag} failed:\n{r.stderr.strip()[-2000:]}")
+        log = (r.stderr.strip() + "\n" + r.stdout.strip()).strip()  # the legacy builder logs to stdout
+        raise ImageError(f"building {tag} failed:\n{log[-3000:]}")
     return tag
+
+
+def _docker(docker: str, args: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run([docker, *args], capture_output=True, text=True, check=False,
+                              stdin=subprocess.DEVNULL, timeout=timeout)
+    except FileNotFoundError:
+        raise ImageError(f"{docker}: not found (is Docker installed?)") from None
+    except subprocess.TimeoutExpired:
+        raise ImageError(f"docker {args[0]} took longer than {timeout:g}s") from None

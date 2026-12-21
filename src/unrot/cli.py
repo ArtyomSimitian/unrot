@@ -19,7 +19,7 @@ from unrot.parser import parse
 from unrot.runner import DEFAULT_LIFETIME, BlockResult, SessionError, ShellSession
 from unrot.select import Step, prepare
 
-EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # C3
+EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
 _README_NAMES = ("readme.md", "readme.markdown")  # in order of preference
 MAX_README_BYTES = 5 * 1024 * 1024
 # owner/repo as typed; github_slug then normalizes it and rejects "." and
