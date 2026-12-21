@@ -23,3 +23,6 @@ build-backend = "hatchling.build"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "docker: needs a working Docker daemon (skipped otherwise)",
+]
