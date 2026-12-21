@@ -11,3 +11,11 @@
    ```sh
    pip install -e .
    ```
+
+3. Optional extras:
+
+   - With the CLI:
+
+     ```bash
+     pip install -e ".[cli]"
+     ```

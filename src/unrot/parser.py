@@ -23,21 +23,26 @@ class Block:
     """The whole fence info string, stripped. "" for indented blocks."""
 
     text: str
-    """Block content with fence indentation removed, ending in a newline."""
+    """Block content with fence indentation removed, ending in a newline
+    ("" for an empty block)."""
 
     start_line: int
     """1-based line of the first content line (not the opening fence)."""
 
     end_line: int
-    """1-based line of the last content line, inclusive."""
+    """1-based line of the last content line, inclusive. For an empty block
+    there is none, and end_line is start_line - 1."""
 
     prose_before: str | None
     """Raw markdown of the paragraph directly before the block, if the token
-    right before it (HTML comments aside) is a paragraph. None otherwise, so a
-    block that directly follows another block has None here."""
+    right before it (HTML comments and opening tags aside) is a paragraph.
+    The text of a <summary> right before it counts too, so
+    <details><summary>On macOS</summary> gives "On macOS". None otherwise,
+    so a block that directly follows another block has None here."""
 
     headings: tuple[str, ...]
-    """Heading path above the block, e.g. ("Installation", "macOS")."""
+    """Heading path above the block, e.g. ("Installation", "macOS"). Only
+    top-level headings count, not ones inside quotes or lists."""
 
     directive: str | None
     """Text after "unrot:" in an <!-- unrot: ... --> comment that sits right
@@ -47,28 +52,39 @@ class Block:
     """True for 4-space indented code blocks, False for fenced ones."""
 
 
-_DIRECTIVE = re.compile(r"<!--\s*unrot:\s*(.*?)\s*-->", re.DOTALL)
+_COMMENT = re.compile(r"<!--(.*?)-->", re.DOTALL)
+_DIRECTIVE = re.compile(r"\s*unrot\s*:\s*(.*?)\s*", re.DOTALL | re.IGNORECASE)
 
-# "commonmark" rather than the default preset: no tables or other extensions,
-# so what counts as a code block matches the spec GitHub builds on.
-_md = MarkdownIt("commonmark")
+# "commonmark" rather than the default preset, so what counts as a code block
+# matches the spec GitHub builds on, plus GitHub's tables: without them a
+# table above a block (an OS support matrix, say) would read as its prose.
+_md = MarkdownIt("commonmark").enable("table")
 
-
-_SUMMARY = re.compile(r"<summary\b.*?</summary>", re.DOTALL | re.IGNORECASE)
+_SUMMARY = re.compile(r"<summary\b[^>]*>(.*?)</summary\s*>", re.DOTALL | re.IGNORECASE)
 _TAG = re.compile(r"<[^>]*>")
+_OPENING_TAG = re.compile(r"<(?!/)(?!(?:hr|img|br|input|picture|source)\b)[a-z][^>]*(?<!/)>", re.IGNORECASE)
+_BREAK = re.compile(r"<br\s*/?>", re.IGNORECASE)
 
 
-def _is_comment(token: Token) -> bool:
-    body = token.content.strip()
-    return body.startswith("<!--") and body.endswith("-->")
+def _comments_only(html: str) -> list[str] | None:
+    """The comments' texts if the HTML block is only comments, else None."""
+    if _COMMENT.sub("", html).strip():
+        return None
+    return _COMMENT.findall(html)
 
 
-def _is_wrapper(token: Token) -> bool:
-    """True for HTML blocks that only open or close elements, such as
-    <div class="termy">, </div>, or <details><summary>...</summary>.
-    These wrap a code block without being prose themselves."""
-    body = _SUMMARY.sub("", token.content)
-    return _TAG.sub("", body).strip() == ""
+def _summary_text(html: str) -> str | None:
+    found = [" ".join(_TAG.sub(" ", m).split()) for m in _SUMMARY.findall(html)]
+    return found[-1] if found and found[-1] else None
+
+
+def _only_opens(html: str) -> bool:
+    """True for HTML blocks that only open elements, such as
+    <div class="termy"> or <details><summary>...</summary>. These wrap a
+    code block without being prose themselves. Closing tags, <hr>, images
+    and any other text end the section they're in (D5)."""
+    body = _SUMMARY.sub("", html)
+    return _OPENING_TAG.sub("", body).strip() == ""
 
 
 def _plain_text(inline: Token) -> str:
@@ -78,9 +94,11 @@ def _plain_text(inline: Token) -> str:
     for child in inline.children or []:
         if child.type in ("text", "code_inline"):
             parts.append(child.content)
-        elif child.type in ("softbreak", "hardbreak"):
+        elif child.type in ("softbreak", "hardbreak") or (
+            child.type == "html_inline" and _BREAK.fullmatch(child.content.strip())
+        ):
             parts.append(" ")
-    return "".join(parts).strip()
+    return " ".join("".join(parts).split())
 
 
 def parse(text: str) -> list[Block]:
@@ -90,7 +108,7 @@ def parse(text: str) -> list[Block]:
     state: the heading path, the paragraph just before the current
     position, and a pending <!-- unrot: ... --> directive.
     """
-    tokens = _md.parse(text)
+    tokens = _md.parse(text.removeprefix("\ufeff"))
     blocks: list[Block] = []
 
     headings: list[tuple[int, str]] = []  # (level, text)
@@ -101,7 +119,7 @@ def parse(text: str) -> list[Block]:
         if tok.type == "inline":
             continue  # read through its parent's _open token below
 
-        if tok.type == "heading_open":
+        if tok.type == "heading_open" and tok.level == 0:
             level = int(tok.tag[1])  # "h2" -> 2
             while headings and headings[-1][0] >= level:
                 headings.pop()
@@ -115,16 +133,19 @@ def parse(text: str) -> list[Block]:
         elif tok.type == "paragraph_close":
             pass  # keep prev_para for a block right after this paragraph
 
-        elif tok.type == "html_block" and _is_comment(tok):
+        elif tok.type == "html_block" and (comments := _comments_only(tok.content)) is not None:
             # Comments don't break the link between a paragraph and the next
             # block; a directive comment additionally attaches to that block.
-            match = _DIRECTIVE.fullmatch(tok.content.strip())
-            if match:
-                directive = match.group(1)
+            for body in comments:
+                match = _DIRECTIVE.fullmatch(body)
+                if match:
+                    directive = match.group(1)
 
-        elif tok.type == "html_block" and _is_wrapper(tok):
-            # Wrappers let the paragraph above reach the block inside them,
-            # but a directive must still sit directly on top of its fence.
+        elif tok.type == "html_block" and _only_opens(tok.content):
+            # Opening tags let the paragraph above reach the block inside
+            # them, or a <summary> takes its place; but a directive must
+            # still sit directly on top of its fence.
+            prev_para = _summary_text(tok.content) or prev_para
             directive = None
 
         elif tok.type in ("fence", "code_block"):
@@ -136,7 +157,9 @@ def parse(text: str) -> list[Block]:
             # The end is counted from the content, not from map[1], because
             # map[1] includes the closing fence only when there is one.
             start = tok.map[0] + (2 if fenced else 1)
-            n_lines = len(tok.content.splitlines())
+            # Count "\n" only: splitlines() would also split on \f, \u2028
+            # and others, which neither CommonMark nor bash treat as lines.
+            n_lines = tok.content.count("\n")
             blocks.append(
                 Block(
                     index=len(blocks),
@@ -153,8 +176,14 @@ def parse(text: str) -> list[Block]:
             )
             prev_para = directive = None
 
+        elif tok.type == "html_block":
+            # Closing tags, <hr>, images, mixed text: the section ends. A
+            # <summary> here still names the block that follows.
+            prev_para = _summary_text(tok.content)
+            directive = None
+
         else:
-            # Anything else (list or quote boundaries, other HTML, rules)
+            # Anything else (list or quote boundaries, tables, rules)
             # separates the next block from earlier prose and directives.
             prev_para = directive = None
 

@@ -20,7 +20,7 @@
     "text": "winget install demo\n",
     "start_line": 19,
     "end_line": 19,
-    "prose_before": "On Windows:",
+    "prose_before": "Windows steps",
     "headings": [
       "Install"
     ],
