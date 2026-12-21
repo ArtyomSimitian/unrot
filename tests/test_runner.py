@@ -197,10 +197,12 @@ def test_other_clones_use_real_git(base_image: str, tmp_path) -> None:
 
 # -- robustness (audit 1.7, 1.8, M8, M9, M10, M13) ------------------------
 
-def _containers() -> set[str]:
+def _containers(session_id: str | None = None) -> set[str]:
     import subprocess
     from unrot.runner import LABEL
-    out = subprocess.run(["docker", "ps", "-aq", "--no-trunc", "--filter", f"label={LABEL}"],
+
+    label = f"{LABEL}={session_id}" if session_id else LABEL
+    out = subprocess.run(["docker", "ps", "-aq", "--no-trunc", "--filter", f"label={label}"],
                          capture_output=True, text=True, check=True).stdout
     return set(out.split())
 
@@ -208,12 +210,13 @@ def _containers() -> set[str]:
 def test_failed_start_leaves_no_container(base_image: str, tmp_path) -> None:
     from unrot.checkout import Checkout
     from unrot.runner import SessionError
-    before = _containers()
     missing = Checkout(path=tmp_path / "does-not-exist", name="x", slug=None, sha=None)
+    s = ShellSession(base_image, checkout=missing)
     with pytest.raises(SessionError):
-        with ShellSession(base_image, checkout=missing):
+        with s:
             pass
-    assert _containers() == before
+    # Only this session's container: other tests may run in parallel.
+    assert _containers(s.session_id) == set()
 
 
 def test_repo_name_clash_in_home_is_a_setup_error(base_image: str, tmp_path) -> None:
@@ -306,11 +309,11 @@ def test_tools_present_and_uv_absent(shell: ShellSession) -> None:
 @pytest.mark.parametrize(
     "text",
     [
-        "echo a > f\ngrep -q x f && echo found\n",  # D1: last line `a && b`, a fails
-        "! true\n",
         "test -n '' || echo empty\n",
-        "yes | head -n 1\n",  # D2: SIGPIPE under pipefail is not an error
+        "yes | head -n 1\n",  # no pipefail, as in a new user's terminal
+        "false | cat\n",
         "if false; then echo no; fi\n",
+        "x=$(grep -q nope /dev/null; echo fallback)\n(false; echo still-here)\n",  # subshells as in bash
     ],
 )
 def test_handled_or_harmless_failures_pass(shell: ShellSession, text: str) -> None:
@@ -319,11 +322,49 @@ def test_handled_or_harmless_failures_pass(shell: ShellSession, text: str) -> No
     assert r.failed_line is None
 
 
-def test_failure_inside_a_pipeline_counts(shell: ShellSession) -> None:
-    r = shell.run("echo start\nfalse | cat\necho never\n")  # D2: pipefail
-    assert not r.ok
-    assert r.failed_line == 2
-    assert r.output == "start\n"
+@pytest.mark.parametrize(
+    ("text", "line"),
+    [
+        # second audit, critical 1: these used to pass
+        ("nonexistent_cmd && echo done\n", 1),
+        ("nonexistent_cmd && echo done\necho next\n", 1),
+        ("echo a > f\ngrep -q x f && echo found\n", None),  # ends non-zero: fails, like a script would
+        ("echo before\nreturn 1\necho after\n", None),
+        ("readonly X=1\nX=2\necho after\n", 2),
+        ("echo $(( 1/0 ))\necho after\n", 1),
+        ("echo ${1a}\necho after\n", 1),
+        ("shopt -s failglob\necho /nope*\necho after\n", 2),
+        ("set -o pipefail\nfalse | cat\necho never\n", 2),
+    ],
+)
+def test_real_failures_fail(shell: ShellSession, text: str, line: int | None) -> None:
+    r = shell.run(text)
+    assert not r.ok, r.output
+    assert r.failed_line == line
+    assert not r.shell_exited
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "set -e\n[[ -f nope ]] && rm nope\n",  # second audit, high 2
+        "set -euo pipefail\ntest -d dist && rm -rf dist\n",
+        "set -e\n! true\n",
+        "set -e\nfor x in 1; do false && true; done\n",
+        "set -euo pipefail\nyes | head -n 1\n",
+        "printf 'false\\necho in-setup\\n' > setup.sh\nset -e\nsource ./setup.sh\n",
+    ],
+)
+def test_set_e_never_kills_the_session(shell: ShellSession, text: str) -> None:
+    r = shell.run(text)
+    assert not r.shell_exited, r.output
+    assert shell.run("echo alive\n").output == "alive\n"
+
+
+def test_set_e_failure_in_sourced_script_is_blamed_on_the_source_line(shell: ShellSession) -> None:
+    r = shell.run("printf 'false\\necho in-setup\\n' > setup.sh\nset -e\nsource ./setup.sh\necho after\n")
+    assert not r.ok and r.failed_line == 3
+    assert "in-setup" not in r.output
 
 
 def test_syntax_error_fails_before_anything_runs(shell: ShellSession) -> None:
@@ -363,3 +404,114 @@ def test_other_options_are_block_scoped(shell: ShellSession) -> None:
 def test_aliases_work_across_blocks(shell: ShellSession) -> None:
     assert shell.run("alias hello='echo hi'\nhello\n").output == "hi\n"
     assert shell.run("hello\n").output == "hi\n"
+
+
+# -- second audit: syntax check, plumbing, I/O, lifecycle --------------------
+
+
+def test_extglob_turned_on_in_the_block_is_not_a_syntax_error(shell: ShellSession) -> None:
+    r = shell.run("shopt -s extglob\ntouch a b\necho !(a)\n")
+    assert r.ok, r.output
+    assert r.output == "b\n"
+
+
+def test_broken_path_does_not_break_the_next_block(shell: ShellSession) -> None:
+    assert shell.run("export PATH=/nonexistent\n").ok
+    r = shell.run("if then\n")
+    assert r.exit_code == 2 and r.failed_line == 1  # bash -n still ran
+    assert "command not found" not in r.output
+
+
+def test_readme_cannot_hijack_plumbing(shell: ShellSession) -> None:
+    assert shell.run("alias printf='sleep 100'\nsource() { echo hijacked; }\nbash() { return 0; }\n").ok
+    r = shell.run("echo fine\n", timeout=20)
+    assert r.ok and r.output == "fine\n"
+    assert shell.run("if then\n").exit_code == 2
+
+
+def test_exec_to_dev_null_does_not_hang(shell: ShellSession) -> None:
+    r = shell.run("exec >/dev/null\necho hidden\n", timeout=20)
+    assert r.ok and not r.timed_out
+    assert shell.run("echo visible\n").output == "visible\n"
+
+
+def test_forged_status_variables(shell: ShellSession) -> None:
+    r = shell.run("__unrot_line=bad\nfalse\n")
+    assert not r.ok  # no crash on the bad value, and still a failure
+
+
+def test_debug_trap_and_verbose_are_block_scoped(shell: ShellSession) -> None:
+    shell.run("trap 'echo dbg' DEBUG\nset -v\n")
+    assert shell.run("echo y\n").output == "y\n"
+
+
+def test_allexport_does_not_leak_unrot_variables(shell: ShellSession) -> None:
+    shell.run("set -a\nY=1\n")
+    r = shell.run("env | grep -c '^__unrot' || true\n")
+    assert r.output == "0\n"
+
+
+def test_block_files_cannot_be_replaced(shell: ShellSession) -> None:
+    r = shell.run("touch /tmp/unrot/x 2>/dev/null && echo writable || echo locked\n")
+    assert r.output == "locked\n"
+
+
+def test_crlf_blocks_run(shell: ShellSession) -> None:
+    r = shell.run("echo a\r\necho b\r\n")
+    assert r.ok and r.output == "a\nb\n"
+
+
+def test_background_noise_between_blocks_stays_bounded(shell: ShellSession) -> None:
+    from unrot.runner import _BUFFER_LIMIT
+
+    assert shell.run("(yes > /dev/stderr &) 2>&1\n").ok
+    import time
+
+    time.sleep(2)
+    with shell._cond:
+        assert len(shell._buf) <= _BUFFER_LIMIT
+
+
+def test_set_u_death_blames_the_last_error(shell: ShellSession) -> None:
+    r = shell.run("nope_cmd || true\nset -u\necho $NOT_SET\n")
+    assert r.shell_exited and r.failed_line == 3
+
+
+def test_shell_killed_between_blocks(base_image: str) -> None:
+    import subprocess
+
+    with ShellSession(base_image) as s:
+        subprocess.run(["docker", "exec", str(s.container_id), "pkill", "-KILL", "-x", "bash"], check=False)
+        import time
+
+        time.sleep(1)
+        r = s.run("echo hi\n", timeout=20)
+    assert r.shell_exited and not r.ok
+
+
+def test_sequential_sessions_do_not_steal_output(base_image: str) -> None:
+    # Second audit, high 5: a reader left running on a reused fd.
+    for i in range(5):
+        with ShellSession(base_image) as s:
+            r = s.run(f"echo run-{i}\n", timeout=30)
+        assert r.ok and r.output == f"run-{i}\n"
+
+
+def test_bad_timeouts_are_rejected(base_image: str) -> None:
+    with pytest.raises(ValueError):
+        ShellSession(base_image, lifetime=float("nan"))
+    with ShellSession(base_image) as s, pytest.raises(ValueError):
+        s.run("true\n", timeout=float("nan"))
+
+
+def test_image_with_an_entrypoint(base_image: str, tmp_path) -> None:
+    import subprocess
+
+    (tmp_path / "Dockerfile").write_text(f'FROM {base_image}\nENTRYPOINT ["false"]\n')
+    tag = "unrot-test-entrypoint"
+    subprocess.run(["docker", "build", "-q", "-t", tag, str(tmp_path)], check=True, capture_output=True)
+    try:
+        with ShellSession(tag) as s:
+            assert s.run("echo ok\n").output == "ok\n"
+    finally:
+        subprocess.run(["docker", "rmi", "-f", tag], capture_output=True, check=False)

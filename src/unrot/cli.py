@@ -16,7 +16,7 @@ from pathlib import Path
 from unrot.checkout import Checkout, clone, clones_itself, from_local, github_slug
 from unrot.image import ImageError, ensure_image
 from unrot.parser import parse
-from unrot.runner import BlockResult, SessionError, ShellSession
+from unrot.runner import DEFAULT_LIFETIME, BlockResult, SessionError, ShellSession
 from unrot.select import Step, prepare
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # C3
@@ -125,8 +125,11 @@ def _run(args: argparse.Namespace) -> int:
         image = ensure_image(args.image)
         results: dict[int, BlockResult] = {}
         out_of_time: int | None = None  # index of the first block the total budget didn't reach
-        deadline = time.monotonic() + args.total_timeout
-        with ShellSession(image, checkout=checkout, start_in_repo=start_in_repo) as shell:
+        lifetime = max(DEFAULT_LIFETIME, args.total_timeout + 300)
+        with ShellSession(image, checkout=checkout, start_in_repo=start_in_repo, lifetime=lifetime) as shell:
+            # The README's budget starts once the container is up: building
+            # or pulling the image and copying the repo aren't its fault.
+            deadline = time.monotonic() + args.total_timeout
             for step in runnable:
                 budget = min(args.block_timeout, deadline - time.monotonic())
                 if budget <= 0:
@@ -199,7 +202,12 @@ def _status(step: Step, result: BlockResult | None, out_of_time: bool,
     if result.timed_out:
         return "fail", f"timed out after {result.duration:.0f}s"
     if result.shell_exited:
-        return "fail", f"shell exited with {result.exit_code}"
+        where = f" at line {step.readme_line(result.failed_line)}" if result.failed_line is not None else ""
+        return "fail", f"shell exited with {result.exit_code}{where}"
+    if result.failed_line is None:
+        # Non-zero exit without a failing command bash could point at,
+        # e.g. a last line `a && b` where `a` failed: the block's end.
+        return "fail", f"exit {result.exit_code} at the end of the block (line {step.block.end_line})"
     return "fail", f"exit {result.exit_code} at line {step.readme_line(result.failed_line)}"
 
 

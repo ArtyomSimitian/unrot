@@ -174,3 +174,34 @@ CLONE = "```bash\ngit clone https://github.com/example/demo\ncd demo\n```\n"
 )
 def test_start_dir_rule(md: str, in_repo: bool) -> None:
     assert cli._start_in_repo(_steps(md), "example/demo") is in_repo
+
+
+# -- pure Python: result parsing and output tails ---------------------------
+
+
+def test_result_parsing() -> None:
+    from unrot.runner import _result
+
+    path = "/tmp/unrot/block_1_ab.sh"
+    assert _result("0 ", path, b"", "", 0).ok
+    assert _result("1 ", path, b"", "", 0).exit_code == 1  # ends non-zero
+    r = _result("0 ", path, f"{path}: line 3: x: command not found\n".encode(), "", 0)
+    assert (r.ok, r.failed_line) == (False, 3)
+    r = _result("0 ", path, f"{path}: line 3: warning: something\n".encode(), "", 0)
+    assert r.ok
+    r = _result("0 ", path, b"/tmp/unrot/block_0_zz.sh: line 9: old noise\n", "", 0)
+    assert r.ok  # another block's messages don't count
+    assert _result("x y", path, b"", "", 0).exit_code == 1  # forged: no crash
+    r = _result("2 syntax", path, f"noise: line 99: x\n{path}: line 4: syntax error\n".encode(), "", 0)
+    assert (r.exit_code, r.failed_line) == (2, 4)
+
+
+def test_tail_cuts_on_character_boundaries() -> None:
+    from unrot.runner import MAX_OUTPUT, _decode, _tail
+
+    data = b"x" + "é".encode() * MAX_OUTPUT
+    out = _tail(data)
+    assert out.startswith("[... output truncated ...]\n")
+    assert "\ufffd" not in out
+    assert _decode(b"\xff") == "\ufffd"
+    assert _tail(b"short") == "short"
