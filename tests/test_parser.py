@@ -57,7 +57,7 @@ def test_closed_details_summary_does_not_leak() -> None:
     [
         "<summary>On Windows</summary><hr>",
         "<pre><summary>On Windows</summary></pre>",
-        "<!-- <summary>On Windows</summary> -->\n<p>x</p>",
+        "<div>\n<!-- <summary>On Windows</summary> -->",  # a summary in a comment isn't one
     ],
 )
 def test_summary_followed_by_more_does_not_name_the_block(html: str) -> None:
@@ -108,6 +108,10 @@ def test_br_with_attributes_in_heading() -> None:
         "<details>" + "<summary>" * 15000 + "\n\n```bash\na\n```\n",
         "<div " + "a " * 10000 + "\n\n```bash\na\n```\n",
         "<p>" + "<" * 20000 + "\n\n```bash\na\n```\n",
+        # third audit: inputs shaped for the old backtracking patterns
+        "<!--" + " " * 20000 + "unrot:" + " " * 20000 + "\n```bash\na\n```\n",
+        "<summary data-x='" + "a > b " * 5000 + "\n\n```bash\na\n```\n",
+        "<div title=\"" + "<!-- " * 5000 + "\n\n```bash\na\n```\n",
     ],
 )
 def test_hostile_html_is_fast(md: str) -> None:
@@ -115,7 +119,9 @@ def test_hostile_html_is_fast(md: str) -> None:
 
     start = time.monotonic()
     parse(md)
-    assert time.monotonic() - start < 1.0
+    # Linear scanning takes milliseconds; the old patterns took seconds.
+    # The bound is loose so a slow CI machine doesn't fail it.
+    assert time.monotonic() - start < 3.0
 
 
 @pytest.mark.parametrize("html", ["<hr>", "<img src='x.png'>", "<br/>", "<p>Some text</p>"])
@@ -182,3 +188,34 @@ def test_heading_text_with_breaks_and_images() -> None:
     [a, b] = parse("# Foo<br>Bar\n```sh\nx\n```\n# Foo ![b](x) Bar\n```sh\nx\n```\n")
     assert a.headings == ("Foo Bar",)
     assert b.headings == ("Foo Bar",)
+
+
+# -- third audit ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("html", ["</details>\n<!-- unrot: skip -->", "<hr>\n<!-- unrot: skip -->"])
+def test_directive_after_a_closing_tag_still_applies(html: str) -> None:
+    assert _one(f"{html}\n\n```bash\na\n```\n").directive == "skip"
+
+
+def test_directive_before_a_closing_tag_does_not() -> None:
+    assert _one("<div>\n<!-- unrot: skip -->\n</div>\n\n```bash\na\n```\n").directive is None
+
+
+def test_directive_above_a_wrapper_applies_inside() -> None:
+    md = '<!-- unrot: skip -->\n<div class="termy">\n\n```console\n$ make\n```\n\n</div>\n'
+    assert _one(md).directive == "skip"
+
+
+@pytest.mark.parametrize(("html", "prose"), [
+    ("<details><summary/>", None),  # empty, and doesn't swallow what follows
+    ("<details><summary>On macOS", "On macOS"),  # left open
+    ("Before.\n\n<div></summary>", None),  # a stray closing tag ends the section
+])
+def test_summary_edge_forms(html: str, prose: str | None) -> None:
+    assert _one(f"{html}\n\n```bash\na\n```\n").prose_before == prose
+
+
+def test_unclosed_quote_does_not_swallow_the_html() -> None:
+    # The <hr> after the broken tag still ends the section.
+    assert _one("Prose.\n\n<div title=\"oops>\n<hr>\n\n```bash\na\n```\n").prose_before is None

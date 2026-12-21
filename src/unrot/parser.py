@@ -80,25 +80,40 @@ def _split_comments(html: str) -> tuple[str, list[str]]:
     rest: list[str] = []
     bodies: list[str] = []
     pos = 0
-    while (start := html.find("<!--", pos)) != -1:
+    for start, body, end in _comments(html):
         rest.append(html[pos:start])
-        if html.startswith("<!-->", start):
-            pos = start + 5
-            bodies.append("")
-            continue
-        if html.startswith("<!--->", start):
-            pos = start + 6
-            bodies.append("")
-            continue
-        end = html.find("-->", start + 4)
-        if end == -1:
-            bodies.append(html[start + 4 :])
-            pos = len(html)
-            break
-        bodies.append(html[start + 4 : end])
-        pos = end + 3
+        bodies.append(body)
+        pos = end
     rest.append(html[pos:])
     return "".join(rest), bodies
+
+
+def _comments(html: str) -> list[tuple[int, str, int]]:
+    """(start, body, end) of each comment, in order."""
+    out: list[tuple[int, str, int]] = []
+    pos = 0
+    while (start := html.find("<!--", pos)) != -1:
+        if html.startswith("<!-->", start):
+            out.append((start, "", start + 5))
+        elif html.startswith("<!--->", start):
+            out.append((start, "", start + 6))
+        elif (end := html.find("-->", start + 4)) == -1:
+            out.append((start, html[start + 4 :], len(html)))
+        else:
+            out.append((start, html[start + 4 : end], end + 3))
+        pos = out[-1][2]
+    return out
+
+
+def _trailing_directive(html: str) -> str | None:
+    """The last directive in an HTML block, if only opening tags (or
+    nothing) follow it: `</details>\n<!-- unrot: skip -->` still sits right
+    on top of the next fence, `<!-- unrot: skip -->\n<hr>` doesn't."""
+    for _, body, end in reversed(_comments(html)):
+        if (found := _directive(body)) is not None:
+            after, _ = _split_comments(html[end:])
+            return found if not after.strip() or _html_shape(after)[0] else None
+    return None
 
 
 def _directive(body: str) -> str | None:
@@ -136,6 +151,13 @@ def _tags(html: str) -> list[tuple[str, str, bool, bool]]:
             elif ch == ">":
                 break
             i += 1
+        if i >= n:
+            # No ">" outside quotes: an unclosed quote must not swallow the
+            # rest of the HTML, so end the tag at the next ">" if any.
+            i = html.find(">", m.end())
+            if i == -1:
+                out.append(("text", html[lt:], False, False))
+                break
         out.append(("tag", m.group(1).lower(), html[lt + 1] == "/", html[i - 1 : i] == "/"))
         pos = i + 1
     return out
@@ -166,7 +188,12 @@ def _html_shape(html: str) -> tuple[bool, str | None, bool]:
                 last_summary = " ".join("".join(summary).split()) or None
                 summary = None
                 after_summary = False
-            elif not closing:
+            elif closing:  # a stray </summary> closes something: the section ends
+                only_opens = False
+                after_summary = True
+            elif self_closing:  # <summary/>: empty
+                last_summary, after_summary = None, False
+            else:
                 summary = []
             continue
         if summary is not None:
@@ -176,6 +203,8 @@ def _html_shape(html: str) -> tuple[bool, str | None, bool]:
         if closing or self_closing or value in _ENDS_SECTION:
             only_opens = False
             after_summary = True
+    if summary is not None:  # <summary> left open at the end: its text so far
+        last_summary, after_summary = " ".join("".join(summary).split()) or None, False
     return only_opens, (None if after_summary else last_summary), details
 
 
@@ -238,15 +267,15 @@ def parse(text: str) -> list[Block]:
             if only_opens:
                 # Opening tags let the paragraph above reach the block inside
                 # them, or a <summary> takes its place; a <details> with an
-                # empty one starts afresh. Only a directive inside the same
-                # HTML still sits right on top of the fence.
+                # empty one starts afresh. A directive just above the
+                # wrapper, or inside it, still applies to the fence inside.
                 prev_para = summary if (summary or details) else prev_para
-                directive = found[-1] if found else None
+                directive = found[-1] if found else directive
             else:
-                # The section ends; a <summary> at the very end still names
-                # the block that follows.
+                # The section ends; a <summary> or a directive at the very
+                # end still belongs to the block that follows.
                 prev_para = summary
-                directive = None
+                directive = _trailing_directive(tok.content)
 
         elif tok.type in ("fence", "code_block"):
             assert tok.map is not None

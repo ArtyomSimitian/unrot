@@ -57,9 +57,9 @@ def test_skips_with_reasons() -> None:
 
 
 def test_readme_line_falls_back_to_block_start() -> None:
-    [s] = _steps("\n```sh\nfalse\n```\n")
-    assert s.readme_line(None) == 3
-    assert s.readme_line(99) == 3
+    [s] = _steps("\n```sh\nfalse\ntrue\n```\n")
+    assert s.readme_line(None) == 3  # no line: the block's first
+    assert s.readme_line(99) == 4  # past the end: the last
 
 
 # -- prompt style (audit 1.6) ------------------------------------------------
@@ -235,6 +235,7 @@ def test_file_names_are_not_shell(info: str) -> None:
 def test_no_run_modifiers(info: str) -> None:
     [s] = _steps(f"```{info}\nmake\n```\n")
     assert s.script is None
+    assert s.skip_reason == f"marked not to run ({info})"
 
 
 @pytest.mark.parametrize("directive", ["skip-output", "skip=false"])
@@ -251,5 +252,76 @@ def test_directive_reason_quotes_and_whitespace() -> None:
 
 
 def test_readme_line_past_the_end_is_the_last_line() -> None:
-    [s] = _steps("```bash\nif true; then\n  echo\n```\n")
-    assert s.readme_line(3) == 3
+    [s] = _steps("\n\n```bash\nif true; then\n  echo\n```\n")
+    assert s.readme_line(3) == 5
+
+
+# -- third audit, item 9 and select Medium items --------------------------------
+
+
+def test_indented_prompts_strip_their_ps2() -> None:
+    [s] = _steps("```console\n  $ pip install \\\n  >   requests\n```\n")
+    assert s.script == "pip install \\\n  requests\n"
+
+
+def test_output_or_bare_prompt_before_the_first_prompt() -> None:
+    [s] = _steps("```console\n    $ 100.00 total\n$\n$ ls\nfile\n```\n")
+    assert s.script == "ls\n"
+    assert s.line_map == (4,)
+
+
+@pytest.mark.parametrize("info", ['bash title="Add to git ignore list"', "bash title='no-run'"])
+def test_no_run_words_inside_quoted_values_do_not_count(info: str) -> None:
+    [s] = _steps(f"```{info}\nmake\n```\n")
+    assert s.script == "make\n"
+
+
+@pytest.mark.parametrize(("info", "runs"), [
+    ("{.numberLines .bash}", True),
+    ("bash{1,3}", True),
+    ("{bash}", True),
+    ("{.python .numberLines}", False),
+])
+def test_more_info_string_forms(info: str, runs: bool) -> None:
+    [s] = _steps(f"```{info}\nmake\n```\n")
+    assert (s.script is not None) is runs, s.skip_reason
+
+
+def test_blank_info_and_crlf_from_direct_callers() -> None:
+    from dataclasses import replace
+
+    from unrot.select import prepare
+    [b] = parse("```bash\nmake\n```\n")
+    assert prepare(replace(b, info="   ", lang=None)).skip_reason == "no language tag"
+    assert prepare(replace(b, text="echo a\r\necho b\r\n")).script == "echo a\necho b\n"
+
+
+@pytest.mark.parametrize(("directive", "reason"), [
+    ("no_run", "directive: skip"),
+    ('skip "a" and "b"', 'directive: skip ("a" and "b")'),
+])
+def test_more_skip_directives(directive: str, reason: str) -> None:
+    [s] = _steps(f"<!-- unrot: {directive} -->\n```bash\nmake\n```\n")
+    assert s.skip_reason == reason
+
+
+def test_comment_only_block_is_skipped_not_passed() -> None:
+    [s] = _steps("```bash\n# Run this in your own terminal\n\n```\n")
+    assert s.script is None and s.skip_reason == "only comments"
+
+
+@pytest.mark.parametrize("line", [
+    "user@host ~ % ls",
+    "root@host:~# ls",
+    "bash-5.2$ ls",
+    "[user@host ~]$ ls",
+    "(venv) user@host:~/app$ ls",
+])
+def test_common_prompts(line: str) -> None:
+    [s] = _steps(f"```console\n{line}\nfile\n```\n")
+    assert s.script == "ls\n"
+
+
+def test_hash_alone_is_a_comment_not_a_root_prompt() -> None:
+    [s] = _steps("```console\n# install it\n$ make\n```\n")
+    assert s.script == "make\n"
