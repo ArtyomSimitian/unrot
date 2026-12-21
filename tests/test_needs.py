@@ -1,0 +1,156 @@
+"""What a failed command's error says it needs (docs/design.md, section 4)."""
+
+import time
+
+import pytest
+
+from tests.test_checkout import _make_repo
+from unrot import report
+from unrot.cli import EXIT_FAIL, EXIT_PASS, main
+from unrot.needs import missing_need
+from unrot.parser import parse
+from unrot.planner import prepare_all
+from unrot.runner import BlockResult
+
+TRACE = 'Traceback (most recent call last):\n  File "a.py", line 1\n    raise X("no API key found")\n'
+
+
+def _need(output: str) -> str | None:
+    return missing_need(report.screen_lines(output))
+
+
+@pytest.mark.parametrize(("need", "output"), [
+    # Printed by the real programs in the base image.
+    ("secret", TRACE + "openai.OpenAIError: Missing credentials. Please pass an `api_key`, "
+               "`workload_identity`, `admin_api_key`, "
+               "or set the `OPENAI_API_KEY` or `OPENAI_ADMIN_KEY` environment variable."),
+    ("secret", TRACE + 'TypeError: "Could not resolve authentication method. Expected one of api_key, '
+               'auth_token, or credentials to be set."'),
+    ("secret", TRACE + "botocore.exceptions.NoCredentialsError: Unable to locate credentials"),
+    ("secret", TRACE + "google.auth.exceptions.DefaultCredentialsError: Your default credentials were not "
+               "found. To set up Application Default Credentials, see https://x for more information."),
+    ("secret", TRACE + "KeyError: 'OPENAI_API_KEY'"),
+    ("secret", TRACE + "cohere.core.api_error.ApiError: headers: None, status_code: None, body: The "
+               "client must be instantiated be either passing in token or setting CO_API_KEY"),
+    ("secret", "Option A: Environment variable\n  export KAGGLE_API_TOKEN=xxxx  # from the settings page"),
+    ("secret", "\x1b[1m\x1b[31mError: Not logged in. Run `hf auth login` first.\x1b[0m"),
+    ("display", TRACE + "_tkinter.TclError: no display name and no $DISPLAY environment variable"),
+    ("prompt", "Name: " + TRACE + "EOFError: EOF when reading a line"),
+    ("prompt", "go [y/N]: " + TRACE + "click.exceptions.Abort"),
+    ("prompt", "Name: Aborted!"),
+    ("prompt", "After this operation, 1140 kB of additional disk space will be used.\n"
+               "Do you want to continue? [Y/n] Abort."),
+    # Known messages of other tools.
+    ("secret", "Error: ANTHROPIC_API_KEY environment variable is not set"),
+    ("secret", "ERROR: please export HF_TOKEN first"),
+    ("secret", "Error: No API key provided."),
+    ("secret", TRACE + "litellm.AuthenticationError: AuthenticationError: OpenAIException"),
+    ("secret", TRACE + "pydantic_core.ValidationError: 1 validation error for Settings\nopenai_api_key\n"
+               "  Field required [type=missing, input_value={}, input_type=dict]"),
+    ("GPU", TRACE + "RuntimeError: Found no NVIDIA driver on your system."),
+    ("GPU", TRACE + "AssertionError: Torch not compiled with CUDA enabled"),
+    ("GPU", TRACE + "ImportError: libcuda.so.1: cannot open shared object file: No such file or directory"),
+    ("GPU", "  Traceback (most recent call last):\n      OSError: CUDA_HOME environment variable is not set."
+            "\n  [end of output]\nerror: metadata-generation-failed"),
+    ("GPU", "Error: this model requires a GPU"),
+    ("display", "qt.qpa.xcb: could not connect to display\nAborted (core dumped)"),
+    ("rate limit", "curl: (22) The requested URL returned error: 429 Too Many Requests"),
+    ("rate limit", '{"message":"API rate limit exceeded for 1.2.3.4."}'),
+])
+def test_an_error_that_names_the_need(need: str, output: str) -> None:
+    assert _need(output + "\n") == need
+
+
+@pytest.mark.parametrize("output", [
+    "",
+    # The README's mistakes, or the project's.
+    TRACE + "ModuleNotFoundError: No module named 'token'",
+    TRACE + "ImportError: cannot import name 'AuthenticationError' from 'openai'",
+    TRACE + "NameError: name 'OPENAI_API_KEY' is not defined",
+    TRACE + "KeyError: 'token'",
+    TRACE + "AttributeError: 'Settings' object has no attribute 'api_key'",
+    TRACE + "TypeError: Client.__init__() got an unexpected keyword argument 'api_key'",
+    TRACE + "TypeError: Client.__init__() missing 1 required positional argument: 'api_key'",
+    TRACE + "ImportError: libGL.so.1: cannot open shared object file: No such file or directory",
+    TRACE + "EOFError: Ran out of input",
+    TRACE + "django.core.exceptions.ImproperlyConfigured: The SECRET_KEY setting must not be empty.",
+    "Usage: tool [OPTIONS]\nError: Missing option '--api-key'.",
+    "tool: error: the following arguments are required: --api-key",
+    "tool: error: unrecognized arguments: --api-key x",
+    "Error: No such option: --token",
+    "Error: POSTGRES_PASSWORD is not set",
+    "Error: config.toml not found\nAborted!",
+    "make: *** [Makefile:3: test] Aborted",
+    "fatal: could not read Username for 'https://github.com': No such device or address",
+    "psql: error: connection to server failed: Connection refused",
+    "ERROR: Could not find a version that satisfies the requirement gpu-tool==9",
+    "E: Unable to locate package jq",
+    "curl: (22) The requested URL returned error: 404",
+    # The need was only a warning, and something else went wrong.
+    "WARNING: HF_TOKEN is not set\nError: no such file: data.csv",
+    "No GPU found, using CPU\nError: no such file: data.csv",
+    "No GPU detected.\n" + TRACE + "FileNotFoundError: data.csv",
+    "Error: OPENAI_API_KEY is not set\n" + "line\n" * 20 + "Error: no such file",
+    "SKIPPED [2] tests/test_a.py: OPENAI_API_KEY not set\nFAILED tests/test_b.py::test_x - assert 1 == 2",
+    "FAILED tests/a.py::test_x - KeyError: 'OPENAI_API_KEY'\nFAILED tests/b.py::test_y - assert 1 == 2",
+])
+def test_an_error_that_stays_a_failure(output: str) -> None:
+    assert _need(output + "\n") is None
+
+
+def test_tests_that_all_need_the_same_thing() -> None:
+    line = "FAILED tests/a.py::test_{} - KeyError: 'OPENAI_API_KEY'\n"
+    assert _need(line.format(1) + line.format(2) + "2 failed, 3 passed in 1s\n") == "secret"
+
+
+def _block(md: str, result: BlockResult) -> report.BlockReport:
+    return report.build("README.md", prepare_all(parse(md), md), {0: result}, markdown=md).blocks[0]
+
+
+NO_KEY = "Error: OPENAI_API_KEY is not set\n"
+
+
+def test_report() -> None:
+    b = _block("```sh\ndemo ask\n```\n", BlockResult(1, NO_KEY, 1, 0.1))
+    assert (b.status, b.reason, b.detail, b.line, b.exit_code) == (
+        "couldn't-verify", "secret", "secret (exit 1 at line 2)", 2, 1)
+
+
+def test_a_server_that_needs_a_key() -> None:
+    md = "```sh\ndemo serve --port 8000\n```\n"
+    b = _block(md, BlockResult(1, NO_KEY, None, 0.1, server_error="exited with 1 before listening"))
+    assert (b.status, b.reason) == ("couldn't-verify", "secret")
+    assert b.detail == "secret (server exited with 1 before listening (line 2))"
+
+
+@pytest.mark.parametrize("result", [
+    BlockResult(None, NO_KEY, None, 9, timed_out=True),
+    BlockResult(1, NO_KEY, None, 0.1, shell_exited=True),
+    BlockResult(127, NO_KEY + "/tmp/unrot/block_1_ab.sh: line 1: demo: command not found\n", 1, 0.1),
+])
+def test_other_failures_are_not_excused(result: BlockResult) -> None:
+    assert _block("```sh\ndemo ask\n```\n", result).status == "fail"
+
+
+@pytest.mark.parametrize("output", [
+    "A_" * 500_000, "no " * 300_000, "API_KEY " * 100_000, "x\n" * 500_000, "? " * 300_000 + "Abort",
+    "FAILED a::b - " + "KEY_" * 200_000, "Traceback (most recent call last):\n" * 20_000])
+def test_long_output_is_quick(output: str) -> None:
+    start = time.monotonic()
+    missing_need(output.split("\n"))
+    assert time.monotonic() - start < 2
+
+
+@pytest.mark.docker
+def test_run_goes_on_after_a_missing_key(tmp_path, base_image, capsys) -> None:
+    repo = _make_repo(tmp_path)
+    (repo / "README.md").write_text(
+        "```sh\npython3 -c 'import os; os.environ[\"DEMO_API_KEY\"]'\n```\n\n"  # 2
+        "```sh\necho fine\n```\n\n"                                            # 6
+        "```sh\npython3 -c 'input(\"Name: \")'\n```\n")                          # 10
+    assert main(["run", str(repo)]) == EXIT_PASS
+    out = capsys.readouterr().out
+    assert "secret (exit 1 at line 2)" in out and "1 pass, 2 couldn't-verify" in out
+    assert "prompt (exit 1 at line 10)" in out
+    (repo / "README.md").write_text("```sh\npython3 -c 'import demo_api_key'\n```\n")
+    assert main(["run", str(repo)]) == EXIT_FAIL
