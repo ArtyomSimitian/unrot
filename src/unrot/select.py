@@ -8,8 +8,9 @@ blocks into scripts. Everything else is skipped with a reason.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
+from unrot.check import is_installer
 from unrot.parser import Block
 
 SHELL_LANGS = {"bash", "sh", "shell", "zsh", "console", "shell-session", "shellsession", "sh-session"}
@@ -80,6 +81,11 @@ class Step:
     def background(self) -> bool:
         return self.server_line is not None
 
+    expected: tuple[tuple[int, str], ...] = ()
+    """Output the README shows for this block, as (README line, text), in
+    order: the non-prompt lines of a prompt-style block, or an output fence
+    right after the block (see prepare_all). Empty: nothing to compare."""
+
     def readme_line(self, script_line: int | None) -> int:
         """README line for a 1-based script line. Past the end (bash reports
         a missing `fi` on the line after the last) means the last line; no
@@ -125,6 +131,52 @@ def _unquote(text: str) -> str:
     if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'" and text[0] not in text[1:-1]:
         return text[1:-1]
     return text
+
+
+# Fences that hold output, not code: no language, or one that says so. A
+# console block without prompts is shown output too.
+_OUTPUT_LANGS = {"", "text", "txt", "output", "plaintext", "plain", "stdout", "console", "shell-session"}
+# What may sit between a block and its output fence: nothing but blank
+# lines, or one short lead-in sentence ending in a colon ("Output:",
+# "You should see:"). Anything longer is prose about something else.
+_LEAD_IN = re.compile(r"^[^\n]{1,80}:[*_`\s]*$")
+
+
+def prepare_all(blocks: list[Block], markdown: str) -> list[Step]:
+    """prepare() for every block, then attach output fences: a block with
+    no shown output of its own, followed directly by an output fence, gets
+    that fence's lines as its expected output, and the fence is skipped as
+    output. Installer blocks keep the fence as output but aren't compared."""
+    steps = [prepare(b) for b in blocks]
+    lines_md = _lines(markdown.replace("\r\n", "\n"))
+    for i in range(len(steps) - 1):
+        step, nxt = steps[i], steps[i + 1]
+        if step.script is None or step.expected or not _is_output_fence(step.block, nxt.block, lines_md):
+            continue
+        shown_from = f"output shown for line {step.block.start_line}"
+        if any(is_installer(line) for line in step.script.split("\n")):
+            steps[i + 1] = replace(nxt, skip_reason=f"{shown_from} (installer output, not compared)")
+            continue
+        lines = _lines(nxt.block.text.replace("\r\n", "\n"))
+        steps[i] = replace(step, expected=tuple((nxt.block.start_line + j, ln) for j, ln in enumerate(lines)))
+        steps[i + 1] = replace(nxt, skip_reason=shown_from)
+    return steps
+
+
+def _is_output_fence(block: Block, nxt: Block, markdown: list[str]) -> bool:
+    if block.indented or nxt.indented or nxt.directive is not None:
+        return False
+    lang = language(nxt.info)
+    if lang not in _OUTPUT_LANGS or not nxt.text.strip():
+        return False
+    # A console fence with prompts in it is code, not output.
+    if lang in _PROMPT_LANGS and any(_prompt(ln) for ln in _lines(nxt.text)):
+        return False
+    # The lines between the first block's closing fence and the second's
+    # opening fence (README lines are 1-based).
+    between = markdown[block.end_line + 1 : max(block.end_line + 1, nxt.start_line - 2)]
+    text = " ".join(ln.strip() for ln in between if ln.strip())
+    return not text or bool(_LEAD_IN.match(text))
 
 
 def prepare(block: Block) -> Step:
@@ -174,9 +226,15 @@ def _from_prompts(block: Block, lines: list[str]) -> Step:
     Prompts must match the block's prompt: the least indented prompt with a
     command, and its symbol, so indented output such as curl's "  % Total"
     or "  $ 100.00" isn't run, even when it comes first. PS2 prompts are
-    removed at that same indentation."""
+    removed at that same indentation.
+
+    Shown output lines after a command become the step's expected output,
+    except after an installer (its output is illustrative) and lines that
+    look like comments ("# ..."), which READMEs use to annotate."""
     script: list[str] = []
     numbers: list[int] = []
+    expected: list[tuple[int, str]] = []
+    compare = False  # whether output lines here belong to a compared command
     prompts = [m for m in map(_prompt, lines) if m and (m.group("cmd") or "").strip()]
     if not prompts:
         return Step(block, None, (), "no commands after prompts")
@@ -189,24 +247,29 @@ def _from_prompts(block: Block, lines: list[str]) -> Step:
             m2 = _PS2.match(line[len(indent):]) if line.startswith(indent) else None
             text = m2.group("rest") or "" if m2 else line
             scan.feed(text)
+            compare = compare and not is_installer(text)
             script.append(text)
             numbers.append(readme_line)
             continue
         m = _prompt(line)
         if not m or m.group("indent") != indent or m.group("sym") != symbol:
             scan = None
+            if compare and not _COMMENT.match(line):
+                expected.append((readme_line, line))
             continue  # shown output
         command = m.group("cmd") or ""
         if not command.strip():
             scan = None
+            compare = False
             continue  # a bare prompt
+        compare = not is_installer(command)
         scan = _Scanner()
         scan.feed(command)
         script.append(command)
         numbers.append(readme_line)
     if not script:
         return Step(block, None, (), "no commands after prompts")
-    return _with_server(Step(block, "\n".join(script) + "\n", tuple(numbers)))
+    return _with_server(Step(block, "\n".join(script) + "\n", tuple(numbers), expected=tuple(expected)))
 
 
 # Dev servers: commands that run until stopped, which a new user starts and
@@ -261,8 +324,10 @@ def _with_server(step: Step) -> Step:
     command = " ".join(ln.rstrip("\\").strip() for ln in lines[start:] if not ln.lstrip().startswith("#"))
     if not _SERVER.match(command) or _NOT_ALONE.search(command):
         return step
-    return Step(step.block, step.script, step.line_map, step.skip_reason, server_line=start)
+    return replace(step, server_line=start)
 
+
+_COMMENT = re.compile(r"^\s*#(?:\s|$)")
 
 _OPENERS = {"if": "fi", "case": "esac", "do": "done", "{": "}"}
 _CLOSERS = set(_OPENERS.values())

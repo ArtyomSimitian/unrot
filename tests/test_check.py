@@ -1,0 +1,251 @@
+"""Output checks (design doc 3.4), without Docker."""
+
+from __future__ import annotations
+
+import pytest
+
+from unrot.check import NEAR_LINES, compare, is_installer, normalize
+from unrot.parser import parse
+from unrot.select import prepare_all
+
+
+def _shown(*lines: str) -> list[tuple[int, str]]:
+    return [(10 + i, line) for i, line in enumerate(lines)]
+
+
+# -- masking -------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        ("requests 2.31.0", "requests 2.32.3"),
+        ("Python 3.12.1", "Python 3.13.0rc1"),
+        ("tool v1.2", "tool v10.20.30"),
+        ("pkg-2.0.0-beta.1 installed", "pkg-3.1.4 installed"),
+        ("Saved to /home/alice/project/out.txt", "Saved to /tmp/unrot-x/out.txt"),
+        ("cd ~/src/demo", "cd ~/work/demo"),
+        ("commit 3f2a9c1", "commit 0b7e44d1aa"),
+        ("id 123e4567-e89b-12d3-a456-426614174000", "id 00000000-0000-4000-8000-0000000000ab"),
+        ("built 2024-01-02T03:04:05Z", "built 2026-12-21 19:40"),
+        ("Sun Dec 21 19:40:00 UTC 2026", "Mon Jan  5 08:01:02 UTC 2026"),
+        ("at 12:30", "at 9:05:59"),
+        ("done in 0.12s", "done in 3 ms"),
+        ("took 1m2s", "took 45s"),
+        ("added 3 packages in 2 seconds", "added 3 packages in 10s"),
+        ("download (62 kB)", "download (1.2 MB)"),
+        ("a   b\t c  ", "a b c"),
+    ],
+)
+def test_masked_lines_compare_equal(a: str, b: str) -> None:
+    assert normalize(a) == normalize(b)
+
+
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        ("Hello, world!", "Hello, World!"),
+        ("2", "3"),  # plain numbers are real output
+        ("12345678", "87654321"),  # all digits: not a hex id
+        ("defaced", "effaced"),  # all letters: a word, not a hex id
+        ("see https://example.com/docs", "see https://example.com/blog"),  # URL paths stay
+        ("passed", "failed"),
+    ],
+)
+def test_real_differences_stay(a: str, b: str) -> None:
+    assert normalize(a) != normalize(b)
+
+
+# -- compare -------------------------------------------------------------
+
+
+def test_shown_lines_must_appear_in_order() -> None:
+    out = "warning: something\nhello\nprogress\nworld\n"
+    assert compare(_shown("hello", "world"), out) is None
+    m = compare(_shown("world", "hello"), out)
+    assert m is not None and m.readme_line == 11 and m.shown == "hello"
+
+
+def test_extra_real_lines_and_blank_lines_are_fine() -> None:
+    assert compare(_shown("", "a", "", "b"), "x\n\na\ny\n\nb\nz\n") is None
+
+
+def test_wildcards_and_comments_skip() -> None:
+    assert compare(_shown("start", "...", "…", "[...]", "end"), "start\nlots\nend\n") is None
+
+
+def test_progress_bars_are_not_required() -> None:
+    shown = _shown(
+        "Downloading requests-2.31.0-py3-none-any.whl (62 kB)",
+        "   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 62.6/62.6 kB 1.2 MB/s eta 0:00:00",
+        "100%|██████████| 10/10 [00:01<00:00]",
+        "done",
+    )
+    out = "Downloading requests-2.32.3-py3-none-any.whl (64 kB)\ndone\n"
+    assert compare(shown, out) is None
+
+
+def test_carriage_return_redraws_and_escapes() -> None:
+    out = "working 10%\rworking 100%\r\n\x1b[32mok\x1b[0m\n"
+    assert compare(_shown("working 100%", "ok"), out) is None
+
+
+def test_mismatch_shows_nearby_real_lines() -> None:
+    out = "".join(f"line {i}\n" for i in range(20))
+    m = compare(_shown("line 2", "nope"), out)
+    assert m is not None
+    assert m.readme_line == 11 and m.shown == "nope"
+    assert m.near == tuple(f"line {i}" for i in range(3, 3 + NEAR_LINES))
+    diff = m.diff()
+    assert diff[0].startswith("- nope") and "README line 11" in diff[0]
+    assert diff[1:] == [f"+ line {i}" for i in range(3, 3 + NEAR_LINES)]
+
+
+def test_mismatch_at_the_end_of_output() -> None:
+    m = compare(_shown("a", "b"), "a\n")
+    assert m is not None and m.near == () and m.diff()[-1] == "+ (no more output)"
+
+
+def test_diff_lines_are_bounded() -> None:
+    m = compare(_shown("y" * 1000), "x" * 1000 + "\n")
+    assert m is not None
+    assert all(len(line) < 260 for line in m.diff())
+
+
+def test_nothing_shown_is_nothing_to_check() -> None:
+    assert compare([], "anything\n") is None
+    assert compare(_shown("", "  "), "") is None
+
+
+# -- installers ----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "pip install requests",
+        "pip3 install -U black",
+        "python -m pip install -e .",
+        "python3.12 -m pip install x",
+        "sudo apt-get install -y curl",
+        "npm install",
+        "npm i -g pnpm",
+        "yarn add react",
+        "cargo install ripgrep",
+        "go install example.com/x@latest",
+        "uv sync",
+        "uv pip install x",
+        "poetry install",
+        "cd app && npm ci",
+        "PIP_NO_CACHE=1 pip install x",
+    ],
+)
+def test_installers(cmd: str) -> None:
+    assert is_installer(cmd)
+
+
+@pytest.mark.parametrize("cmd", ["python app.py", "npm test", "npm run build", "go build ./...", "pip list",
+                                 "echo pip install x", "cargo run"])
+def test_not_installers(cmd: str) -> None:
+    assert not is_installer(cmd)
+
+
+# -- what select hands over ----------------------------------------------
+
+
+def _steps(md: str):
+    return prepare_all(parse(md), md)
+
+
+def test_prompt_block_output_is_expected() -> None:
+    md = "```console\n$ echo hi\nhi\n$ echo a; echo b\na\nb\n```\n"
+    [s] = _steps(md)
+    assert s.expected == ((3, "hi"), (5, "a"), (6, "b"))
+
+
+def test_prompt_block_skips_installer_output_and_comments() -> None:
+    md = (
+        "```console\n"
+        "$ pip install requests\n"
+        "Collecting requests\n"
+        "Successfully installed requests-2.31.0 urllib3-2.0.7\n"
+        "$ python -c 'print(1)'\n"
+        "# prints one\n"
+        "1\n"
+        "```\n"
+    )
+    [s] = _steps(md)
+    assert s.expected == ((7, "1"),)
+
+
+def test_output_fence_after_a_block() -> None:
+    md = "```bash\necho hi\n```\n\nOutput:\n\n```\nhi\n```\n"
+    steps = _steps(md)
+    assert steps[0].expected == ((8, "hi"),)
+    assert steps[1].script is None and steps[1].skip_reason == "output shown for line 2"
+
+
+@pytest.mark.parametrize("lead", ["", "You should see:\n\n", "**Output:**\n\n"])
+@pytest.mark.parametrize("lang", ["", "text", "output", "console"])
+def test_output_fence_forms(lead: str, lang: str) -> None:
+    md = f"```sh\necho hi\n```\n\n{lead}```{lang}\nhi\n```\n"
+    first = _steps(md)[0]
+    assert [t for _, t in first.expected] == ["hi"]
+
+
+@pytest.mark.parametrize(
+    "between",
+    [
+        "Now build the docs, which takes a while and needs network access:\n\n" * 2,  # too much prose
+        "## Usage\n\n",  # another section
+        "- a list item\n\n",
+        "Then run this.\n\n",  # no colon: not a lead-in
+    ],
+)
+def test_not_an_output_fence(between: str) -> None:
+    md = f"```sh\necho hi\n```\n\n{between}```\nhi\n```\n"
+    steps = _steps(md)
+    assert steps[0].expected == ()
+    assert steps[1].skip_reason == "no language tag"
+
+
+def test_code_fences_are_not_output() -> None:
+    for md in ("```sh\necho hi\n```\n\n```python\nprint(1)\n```\n",
+               "```sh\necho hi\n```\n\n```console\n$ echo again\nagain\n```\n"):
+        assert _steps(md)[0].expected == ()
+
+
+def test_block_with_its_own_output_keeps_it() -> None:
+    md = "```console\n$ echo hi\nhi\n```\n\n```\nsomething else\n```\n"
+    steps = _steps(md)
+    assert steps[0].expected == ((3, "hi"),)
+    assert steps[1].skip_reason == "no language tag"
+
+
+def test_installer_block_output_fence_is_not_compared() -> None:
+    md = "```sh\nnpm install\n```\n\n```\nadded 57 packages in 3s\n```\n"
+    steps = _steps(md)
+    assert steps[0].expected == ()
+    assert steps[1].skip_reason == "output shown for line 2 (installer output, not compared)"
+
+
+def test_realistic_pip_install_snippet_passes() -> None:
+    # False-positive guard: a README's pip output from years ago vs today's.
+    md = (
+        "```console\n"
+        "$ python -m pip install requests\n"
+        "Collecting requests\n"
+        "  Downloading requests-2.28.1-py3-none-any.whl (62 kB)\n"
+        "     |████████████████████████████████| 62 kB 1.1 MB/s\n"
+        "Installing collected packages: urllib3, idna, charset-normalizer, certifi, requests\n"
+        "Successfully installed certifi-2022.9.24 charset-normalizer-2.1.1 idna-3.4 requests-2.28.1\n"
+        "$ python -c 'import requests; print(requests.__version__)'\n"
+        "2.28.1\n"
+        "```\n"
+    )
+    [s] = _steps(md)
+    real = (
+        "Collecting requests\n  Downloading requests-2.32.3-py3-none-any.whl.metadata (4.6 kB)\n"
+        "Successfully installed certifi-2026.1.1 requests-2.32.3 urllib3-2.6.0\n2.32.3\n"
+    )
+    assert compare(s.expected, real) is None

@@ -1,0 +1,130 @@
+"""Output checks: does the output a README shows appear in the real output?
+
+Design doc 3.4. Only output the README shows right after a command is
+checked (select.py decides which lines those are). Both sides are masked
+first (versions, paths, hex ids, UUIDs, dates and times, durations, sizes)
+and whitespace is normalized, then the shown lines must appear in the real
+output in order: extra real lines (warnings, progress) are fine. The first
+shown line that can't be found is the mismatch.
+
+Pure functions, no Docker.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+# Order matters: paths first (they hold versions and hex), then the
+# date and time forms (they hold digits a version or duration would eat).
+_MASKS: list[tuple[re.Pattern[str], str]] = [
+    # /abs/path, ~/path; not the path part of a URL (after ":" or "/").
+    (re.compile(r"(?<![\w.:/~-])(?:~?/[\w.@+%=-]+)+/?"), "<path>"),
+    (re.compile(r"\b[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\b"), "<uuid>"),
+    (re.compile(r"\b\d{4}-\d{2}-\d{2}(?:[T ]\d{1,2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?"),
+     "<date>"),
+    (re.compile(r"\b(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*,?\s+)?"
+                r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}\b(?:,?\s+\d{4}\b)?"),
+     "<date>"),
+    (re.compile(r"\b\d{1,2}/\d{1,2}/\d{2,4}\b"), "<date>"),
+    (re.compile(r"\b\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d+)?(?:\s?[AP]M)?\b"), "<time>"),
+    # 0.12s, 3 ms, 1m2s, 1h 2m, 5 seconds
+    (re.compile(r"\b(?:\d+(?:\.\d+)?\s?(?:ns|us|µs|ms|s|sec|secs|seconds?|m|mins?|minutes?|h|hrs?|hours?)\s?)+\b"),
+     "<duration> "),
+    (re.compile(r"\b\d+(?:\.\d+)?\s?(?:[kKMGT]i?B|B|bytes)\b"), "<size>"),
+    # 1.2.3, v1.2, 1.2.3rc1, 2.0.0-beta.1, 1.2.3+local
+    (re.compile(r"\bv?\d+(?:\.\d+)+(?:[-.]?(?:a|b|c|rc|alpha|beta|pre|preview|dev|post)\.?\d*)*"
+                r"(?:\+[\w.]+)?\b"), "<version>"),
+    # git and docker ids: 7+ hex characters with at least one digit and one
+    # letter, so plain numbers and words like "defaced" stay.
+    (re.compile(r"\b(?=[0-9a-fA-F]*\d)(?=[0-9a-fA-F]*[a-fA-F])[0-9a-fA-F]{7,}\b"), "<hex>"),
+]
+
+_ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b.?")
+
+# Shown lines that stand for "something here": skipped, which the in-order
+# rule already allows.
+_WILDCARD = re.compile(r"^(?:\.\.\.|…|\[\.\.\.\]|\[…\])$")
+# A progress bar or download meter as a terminal draws it. With no
+# terminal (unrot's case) tools print none or a different one, so such a
+# shown line is never required.
+_PROGRESS = re.compile(r"[━█▏▎▍▌▋▊▉░▒▓]|\d+%\s*\||\[[=#>\- ]{5,}\]|\beta\b|^\s*\d+%\s*$")
+
+# Commands whose shown output is illustrative: what gets downloaded, how
+# many packages, in what order, changes with every release. Their output
+# isn't compared (design doc 3.4).
+_INSTALLER = re.compile(
+    r"^(?:sudo\s+(?:-\S+\s+)*)?(?:\w+=\S*\s+)*"
+    r"(?:python[\d.]*\s+-m\s+)?"
+    r"(?:pip[\d.]*|pipx|npm|yarn|pnpm|bun|apt|apt-get|brew|cargo|go|gem|conda|mamba|micromamba|poetry|uv|"
+    r"composer|bundle|dnf|yum|apk|pacman|choco|winget)"
+    r"(?:\s+pip)?\s+(?:-\S+\s+)*(?:install|i|add|sync|ci|update|upgrade|get|-S|bootstrap|env\s+create)\b"
+)
+_SEGMENTS = re.compile(r"&&|\|\||;|\|")
+
+
+def is_installer(command: str) -> bool:
+    """Whether any command on this line installs packages."""
+    return any(_INSTALLER.match(part.strip()) for part in _SEGMENTS.split(command))
+
+
+def normalize(line: str) -> str:
+    """A line as compared: masked, whitespace collapsed, ends stripped."""
+    for pattern, repl in _MASKS:
+        line = pattern.sub(repl, line)
+    return " ".join(line.split())
+
+
+def _screen(output: str) -> list[str]:
+    """Real output lines as a terminal would leave them: only the last state
+    of a line redrawn with \\r, no escape sequences."""
+    lines = []
+    for line in output.replace("\r\n", "\n").split("\n"):
+        line = _ANSI.sub("", line.rstrip("\r").rsplit("\r", 1)[-1])
+        lines.append(line)
+    return lines
+
+
+@dataclass(frozen=True)
+class Mismatch:
+    readme_line: int
+    """README line of the first shown line that wasn't found."""
+
+    shown: str
+    """That line, as the README shows it."""
+
+    near: tuple[str, ...]
+    """Real output lines from where the search for it started, at most
+    NEAR_LINES of them."""
+
+    def diff(self) -> list[str]:
+        """A small diff for the report: the missing line, then the real
+        lines found where it was expected."""
+        out = [f"- {_cut(self.shown)}    (README line {self.readme_line})"]
+        out += [f"+ {_cut(line)}" for line in self.near] or ["+ (no more output)"]
+        return out
+
+
+NEAR_LINES = 5
+_MAX_LINE = 200
+
+
+def _cut(line: str) -> str:
+    return line if len(line) <= _MAX_LINE else line[: _MAX_LINE - 3] + "..."
+
+
+def compare(shown: tuple[tuple[int, str], ...] | list[tuple[int, str]], output: str) -> Mismatch | None:
+    """Check shown output, as (README line, text) pairs in order, against
+    the real output. None if every shown line is found, in order."""
+    real_raw = [line for line in _screen(output) if line.strip()]
+    real = [normalize(line) for line in real_raw]
+    pos = 0
+    for line_no, text in shown:
+        want = normalize(text)
+        if not want or _WILDCARD.match(want) or _PROGRESS.search(text):
+            continue
+        try:
+            pos = real.index(want, pos) + 1
+        except ValueError:
+            return Mismatch(line_no, text.strip(), tuple(real_raw[pos : pos + NEAR_LINES]))
+    return None

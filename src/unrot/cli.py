@@ -18,7 +18,8 @@ from unrot.image import ImageError, ensure_image
 from unrot.parser import parse
 from unrot.runner import DEFAULT_LIFETIME, BlockResult, SessionError, ShellSession
 from unrot import report
-from unrot.select import Step, prepare
+from unrot.check import Mismatch, compare
+from unrot.select import Step, prepare_all
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
 _README_NAMES = ("readme.md", "readme.markdown")  # in order of preference
@@ -130,7 +131,8 @@ def _run(args: argparse.Namespace) -> int:
         checkout = _resolve(args.target, args.ref, Path(tmp))
         where = checkout.slug or str(checkout.path)
         rel = _find_readme(checkout.path, args.file, where)
-        steps = [prepare(b) for b in parse(_read_markdown(checkout.path, rel))]
+        markdown = _read_markdown(checkout.path, rel)
+        steps = prepare_all(parse(markdown), markdown)
         runnable = [s for s in steps if s.script is not None]
         start_in_repo = _start_in_repo(steps, checkout.slug)
         rel = Path(_clean(str(rel)))  # from here on only printed
@@ -143,8 +145,9 @@ def _run(args: argparse.Namespace) -> int:
                                path=None if cloned else str(checkout.path), ref=args.ref,
                                sha=checkout.sha)
 
-        def finish(results: dict[int, BlockResult], out_of_time: int | None = None) -> int:
-            r = report.build(rel, steps, results, out_of_time, args.total_timeout)
+        def finish(results: dict[int, BlockResult], out_of_time: int | None = None,
+                   mismatches: dict[int, Mismatch] | None = None) -> int:
+            r = report.build(rel, steps, results, out_of_time, args.total_timeout, mismatches)
             r.target, r.duration = target, time.monotonic() - started
             if args.json:
                 report.print_json(report.to_json(r))
@@ -157,6 +160,7 @@ def _run(args: argparse.Namespace) -> int:
 
         image = ensure_image(args.image)
         results: dict[int, BlockResult] = {}
+        mismatches: dict[int, Mismatch] = {}
         out_of_time: int | None = None  # index of the first block the total budget didn't reach
         lifetime = max(DEFAULT_LIFETIME, args.total_timeout + 300)
         with ShellSession(image, checkout=checkout, start_in_repo=start_in_repo, lifetime=lifetime) as shell:
@@ -176,8 +180,14 @@ def _run(args: argparse.Namespace) -> int:
                 results[step.block.index] = result
                 if not result.ok:
                     break  # a new user stops at the first failure (design doc, section 4)
+                # Exit 0, but not what the README says you'll see: a failure too.
+                # A background server's own output goes to its log, not here.
+                if step.expected and not step.background and (
+                        mismatch := compare(step.expected, result.output)):
+                    mismatches[step.block.index] = mismatch
+                    break
 
-        return finish(results, out_of_time)
+        return finish(results, out_of_time, mismatches)
 
 
 def _read_markdown(root: Path, rel: Path) -> str:
@@ -272,9 +282,10 @@ def _inside(root: Path, path: Path, label: str) -> Path:
 
 
 def _print_table(rel: Path, steps: list[Step], results: dict[int, BlockResult],
-                 out_of_time: int | None, total_timeout: float = 0) -> bool:
+                 out_of_time: int | None, total_timeout: float = 0,
+                 mismatches: dict[int, Mismatch] | None = None) -> bool:
     """Print the table; return True if any block failed."""
-    r = report.build(rel, steps, results, out_of_time, total_timeout)
+    r = report.build(rel, steps, results, out_of_time, total_timeout, mismatches)
     report.print_table(r)
     return r.failed
 

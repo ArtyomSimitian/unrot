@@ -284,6 +284,33 @@ Decided: when exit code is 0 but shown output doesn't match, the verdict
 is `fail: output differs`, with a small diff. That is the most likely false
 positive in the study, so those failures get extra manual review.
 
+Built in week 2 (`check.py`, pure functions; `select.prepare_all` decides
+what counts as shown output):
+
+- **Prompt blocks:** the non-prompt lines after each command, in order.
+  The step runs as one script, so all shown lines of the block are checked,
+  in order, against the block's whole output. Lines that look like comments
+  (`# ...`) aren't compared.
+- **Output fence:** a fence with no language, or `text`, `txt`, `output`,
+  `plaintext`, `stdout`, or `console` without prompts, right after a
+  runnable block with no shown output of its own. Only blank lines, or one
+  short lead-in ending in a colon (`Output:`, `**You should see:**`, at most
+  80 characters), may sit between them. The fence is then listed as
+  `skipped: output shown for line N`.
+- **Installers aren't compared** (`pip install`, `npm install`/`ci`/`i`,
+  `apt-get install`, `cargo install`, `uv sync`, `poetry install`, ...):
+  which packages and versions get downloaded changes with every release, so
+  their shown output is illustrative. In a prompt block only that command's
+  output is dropped; a block with an installer doesn't take an output fence.
+- **Masks** (both sides): absolute and `~/` paths (not URL paths), UUIDs,
+  dates and times (ISO, `Dec 21`, `12:30:05`), durations (`0.12s`, `3 ms`,
+  `1m2s`), sizes (`62 kB`), versions (`1.2.3`, `v1.2`, `1.2.3rc1`) and hex ids
+  (7+ characters with a digit and a letter). Plain numbers are compared.
+- **Skipped shown lines:** `...`, `…`, `[...]`, and progress bars or meters
+  (`━━━`, `|████|`, `eta`), which a run without a terminal never prints.
+- **Diff:** the first shown line that wasn't found (its README line is the
+  failing line) and up to 5 real lines from where the search for it started.
+
 ### 3.5 Reporter
 
 - Terminal: one table, one line per block: README line, action, verdict,
@@ -297,7 +324,7 @@ positive in the study, so those failures get extra manual review.
   block with `index`, `start_line`, `end_line`, `lang`, `info`, `status`
   (pass, fail, skipped, not reached), `detail` (the table's column),
   `skip_reason`, `line` (README line a failure points at), `exit_code`,
-  `timed_out`, `shell_exited`, `duration`, `port` (a background dev server's port, else null) and `output_tail` (last 50
+  `timed_out`, `shell_exited`, `duration`, `port` (a background dev server's port, else null), `output_diff` (for `output differs`: the missing shown line and nearby real lines) and `output_tail` (last 50
   lines, at most 8000 characters, control characters stripped). When unrot
   itself fails (exit 2), stdout is `{"schema", "unrot", "error",
   "exit_code"}`. Both the table and the JSON render from one `RunReport`
@@ -450,7 +477,7 @@ src/unrot/
   parser.py      # markdown -> Block
   planner.py     # Block -> PlannedBlock (action + reason)
   runner.py      # container + persistent shell
-  checker.py     # exit code + output matching
+  check.py       # output matching (shown output vs real)
   report.py      # table, JSON, annotations
   checkout.py    # repo on the host + "does this block clone it?"
   select.py      # stand-in for the planner until week 3: which blocks run
