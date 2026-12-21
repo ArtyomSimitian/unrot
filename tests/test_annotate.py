@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import json
+import os
 from pathlib import Path
 
 import pytest
 
 from tests.test_checkout import _make_repo
-from unrot import cli
+from unrot import cli, report
 from unrot.annotate import command, escape_data, escape_property
+from unrot.check import Mismatch
 from unrot.checkout import Checkout
 from unrot.cli import EXIT_ERROR, EXIT_FAIL, EXIT_PASS, main
 from unrot.parser import parse
@@ -37,6 +40,8 @@ def test_long_messages_keep_their_start_and_end() -> None:
     assert len(short) <= MAX_MESSAGE
     assert short.startswith("building failed:") and short.endswith("ERROR: the real reason")
     assert shorten("short") == "short"
+    for limit in range(12):
+        assert len(shorten("x" * 50, limit)) <= limit
 
 
 def test_readme_text_cannot_start_a_second_command() -> None:
@@ -86,6 +91,31 @@ def test_passing_and_skipped_blocks_get_none() -> None:
     assert cli._annotations("README.md", steps, {1: BlockResult(0, "", None, 0.1)}, None, 60) == []
 
 
+def test_couldnt_verify_gets_none() -> None:
+    steps = _steps("```sh\ngit clone git@github.com:example/x.git\n```\n")
+    output = "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n"
+    results = {0: BlockResult(128, output, 1, 0.1)}
+    assert report.build("README.md", steps, results).blocks[0].status == "couldn't-verify"
+    assert cli._annotations("README.md", steps, results, None, 60) == []
+
+
+def test_output_differs_shows_the_diff_not_the_tail() -> None:
+    steps = _steps("```console\n$ demo\nhello world\n```\n")
+    mismatch = Mismatch(3, "hello \x1b[1mworld", ("goodbye",))
+    noise = "goodbye\n" + "noise\n" * 20  # pushes the difference out of the tail
+    [line] = cli._annotations("README.md", steps, {0: BlockResult(0, noise, None, 0.1)}, None, 60,
+                              {0: mismatch})
+    assert line == ("::error file=README.md,line=3,title=unrot::This step fails for a new user: "
+                    "output differs at line 3%0A- hello world    (README line 3)%0A+ goodbye")
+
+
+def test_escape_sequences_in_the_reason_leave_nothing_behind() -> None:
+    block = report.BlockReport(index=0, start_line=2, end_line=2, lang="sh", info="sh", status="fail",
+                               detail="assumes a tool: \x1b[31muv\x1b[0m")
+    [line] = cli._github_annotations("README.md", report.RunReport("README.md", [block]))
+    assert line.endswith("new user: assumes a tool: uv")
+
+
 def test_annotation_path_is_relative_to_the_workspace(tmp_path, monkeypatch) -> None:
     site = tmp_path / "ws" / "docs-site"
     site.mkdir(parents=True)
@@ -128,3 +158,27 @@ def test_cli_prints_annotations_after_the_table(tmp_path, base_image, capsys, mo
     ]
     assert out[-1] == commands[0]  # after the table and the output tail
     assert "  | ::error::from the readme" in out  # the tail itself can't run as a command
+
+
+def test_json_keeps_stdout_pure_when_unrot_fails(capsys) -> None:
+    assert main(["run", "not a repo!", "--json", "--annotations"]) == EXIT_ERROR
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["exit_code"] == EXIT_ERROR
+    assert "\n::error title=unrot::unrot couldn't run: " in captured.err
+
+
+@pytest.mark.docker
+def test_json_sends_annotations_to_stderr(tmp_path, base_image, capsys, monkeypatch) -> None:
+    monkeypatch.delenv("GITHUB_WORKSPACE", raising=False)
+    repo = _make_repo(tmp_path)
+    (repo / "README.md").write_text("```bash\nfalse\n```\n")
+    assert main(["run", str(repo), "--image", base_image, "--json", "--annotations"]) == EXIT_FAIL
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["verdict"] == "fail"
+    assert [line for line in captured.err.splitlines() if line.startswith("::")] == [
+        "::error file=README.md,line=2,title=unrot::This step fails for a new user: exit 1 at line 2"]
+
+
+def test_a_file_name_that_is_not_utf8_can_be_printed() -> None:
+    line = command("error", "x", file=os.fsdecode(b"READ\xffME.md"), line=1)
+    assert line.encode().decode() == "::error file=READ\ufffdME.md,line=1::x"

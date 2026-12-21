@@ -30,5 +30,5 @@ jobs:
 ```
 
 The step fails when a README step fails (exit 1), or when unrot itself can't
-run (exit 2). From the command line, `unrot run --annotations PATH` prints the
+run (exit 2); the action's `exit-code` output says which. From the command line, `unrot run --annotations PATH` prints the
 same `::error` lines after its table.

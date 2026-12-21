@@ -86,11 +86,26 @@ jobs:
         with:
           path: tests/action/fail
           block-timeout: "120"
-      - name: The broken README really failed
+      # Exit 1 is "the README is broken"; a bad flag or a uv error is 2.
+      - name: It failed because the README is broken
         env:
           OUTCOME: ${{ steps.broken.outcome }}
+          CODE: ${{ steps.broken.outputs.exit-code }}
         run: |
-          if [[ $OUTCOME != failure ]]; then
-            echo "::error::expected the action to fail on tests/action/fail, got $OUTCOME"
+          if [[ $OUTCOME != failure || $CODE != 1 ]]; then
+            echo "::error::expected failure with exit code 1, got $OUTCOME with '$CODE'"
+            exit 1
+          fi
+      # A step can't read another step's log, so run the same command again
+      # and look at what it prints.
+      - name: The annotation is on the broken line
+        run: |
+          code=0
+          uv run --no-dev --locked unrot run --annotations tests/action/fail > "$RUNNER_TEMP/out.txt" || code=$?
+          want='::error file=tests/action/fail/README.md,line=8,title=unrot::This step fails for a new user: exit 2 at line 8'
+          if [[ $code != 1 || $(grep -c '^::' "$RUNNER_TEMP/out.txt") != 1 ]] ||
+            ! grep -qF "$want" "$RUNNER_TEMP/out.txt"; then
+            sed 's/^/| /' "$RUNNER_TEMP/out.txt"  # indented, so nothing in it runs as a command
+            echo "::error::exit code $code, or not the expected annotation"
             exit 1
           fi

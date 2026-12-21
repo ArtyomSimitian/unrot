@@ -20,6 +20,13 @@ inputs:
     description: Seconds the whole README may run (default 1800).
     default: ""
 
+outputs:
+  exit-code:
+    description: >-
+      1 when the README is broken, 2 when unrot itself couldn't do the job
+      (no Docker, bad input), 0 otherwise.
+    value: ${{ steps.unrot.outputs.exit-code }}
+
 # Composite, not a `docker` action: a docker action runs without the
 # runner's Docker socket, and unrot needs Docker to start its container.
 runs:
@@ -30,6 +37,7 @@ runs:
       with:
         enable-cache: false
     - name: Run the README
+      id: unrot
       shell: bash
       # Inputs reach the script only through the environment, never pasted
       # into it with ${{ }}, so a value can't become shell code.
@@ -38,10 +46,20 @@ runs:
         UNROT_FILE: ${{ inputs.file }}
         UNROT_BLOCK_TIMEOUT: ${{ inputs.block-timeout }}
         UNROT_TOTAL_TIMEOUT: ${{ inputs.total-timeout }}
+        # Nothing is written into the action's checkout: with `uses: ./`
+        # that is the repo being tested.
+        PYTHONDONTWRITEBYTECODE: "1"
       run: |
         args=(run --annotations)
-        [[ -z $UNROT_FILE ]] || args+=(--file "$UNROT_FILE")
-        [[ -z $UNROT_BLOCK_TIMEOUT ]] || args+=(--block-timeout "$UNROT_BLOCK_TIMEOUT")
-        [[ -z $UNROT_TOTAL_TIMEOUT ]] || args+=(--total-timeout "$UNROT_TOTAL_TIMEOUT")
-        # unrot from this action's own checkout, so @<ref> pins its version.
-        uvx --from "$GITHUB_ACTION_PATH" unrot "${args[@]}" -- "$UNROT_TARGET"
+        # `=`, so a value that starts with a dash isn't read as an option.
+        [[ -z $UNROT_FILE ]] || args+=(--file="$UNROT_FILE")
+        [[ -z $UNROT_BLOCK_TIMEOUT ]] || args+=(--block-timeout="$UNROT_BLOCK_TIMEOUT")
+        [[ -z $UNROT_TOTAL_TIMEOUT ]] || args+=(--total-timeout="$UNROT_TOTAL_TIMEOUT")
+        # unrot from this action's own checkout with the dependencies in its
+        # uv.lock, so @<ref> pins both. --project keeps the working directory.
+        export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/unrot-venv"
+        code=0
+        uv run --project "$GITHUB_ACTION_PATH" --no-dev --locked \
+          unrot "${args[@]}" -- "$UNROT_TARGET" || code=$?
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+        exit "$code"

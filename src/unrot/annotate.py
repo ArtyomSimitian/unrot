@@ -14,11 +14,13 @@ import re
 # Other control characters (escape sequences) don't break a command, but
 # they'd recolor the log; tab stays.
 _CONTROLS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+# How Python holds a byte of a file name that isn't UTF-8; stdout can't encode it.
+_SURROGATES = re.compile("[\ud800-\udfff]")
 
 
 def escape_data(text: str) -> str:
     """The message part, after the second `::`."""
-    text = _CONTROLS.sub("", text)
+    text = _SURROGATES.sub("\ufffd", _CONTROLS.sub("", text))
     return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
 
@@ -34,6 +36,8 @@ def shorten(message: str, limit: int = MAX_MESSAGE) -> str:
     """The start (what failed) and the end (why) of a long message."""
     if len(message) <= limit:
         return message
+    if limit < 7:  # no room for a start, "\n...\n" and an end
+        return message[:limit]
     head = limit // 4
     return f"{message[:head]}\n...\n{message[-(limit - head - 5):]}"
 

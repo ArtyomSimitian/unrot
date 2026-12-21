@@ -367,21 +367,25 @@ what counts as shown output):
   on a Linux runner (a `docker` action has no Docker socket), and it should
   check out with `persist-credentials: false`. Built (week 2): `action.yml`
   at the repo root sets up uv (pinned by SHA) and runs
-  `uvx --from "$GITHUB_ACTION_PATH" unrot run --annotations`, so the
-  action's ref pins unrot's version; inputs (`path`, `file`,
-  `block-timeout`, `total-timeout`) reach the script only through env
-  vars. `--annotations` is an explicit flag, not switched on by
-  `GITHUB_ACTIONS=true`, so unrot's output in someone else's CI job stays
-  what they asked for. After the table it prints one `::error` per failed
-  block, on the line the table blames, with the last 5 output lines; an
-  unrot error (exit 2) gets one `::error` with no file. The file is relative
-  to `GITHUB_WORKSPACE` when the target is inside it. Not-reached and
-  skipped blocks get none. Everything README- or container-controlled in a
-  command is escaped (`%`, CR, LF; and `:` `,` in properties) and control
+  `uv run --project "$GITHUB_ACTION_PATH" --no-dev --locked unrot run
+  --annotations`, so the action's ref pins unrot and, through `uv.lock`, its
+  dependencies; the environment goes to `$RUNNER_TEMP`, not into the
+  checkout. Inputs (`path`, `file`, `block-timeout`, `total-timeout`) reach
+  the script only through env vars. The `exit-code` output tells a broken
+  README (1) from unrot failing (2). `--annotations` is an explicit flag,
+  not switched on by `GITHUB_ACTIONS=true`, so unrot's output in someone
+  else's CI job stays what they asked for. After the table it prints one `::error` per failed
+  block, on the line the table blames, with the last 5 output lines (the
+  diff instead, for `output differs`); an unrot error (exit 2) gets one
+  `::error` with no file. The file is relative to `GITHUB_WORKSPACE` when
+  the target is inside it. Not-reached, couldn't-verify and skipped blocks
+  get none. Everything README- or container-controlled in a command is escaped (`%`, CR, LF; and `:` `,` in properties) and control
   characters are dropped, so it can't end the command and start another;
   messages over 4000 characters keep their start and end. CI runs the
-  action (`uses: ./`) on a passing and a failing fixture README. With `--json`, annotations go to stderr
-  (the runner reads workflow commands there too), so stdout stays pure JSON.
+  action (`uses: ./`) on a passing and a failing fixture README and checks
+  the failing one's exit code and annotation. With `--json`, annotations go
+  to stderr (the runner reads workflow commands there too), so stdout stays
+  pure JSON.
 - Exit codes: `0` every block that ran passed (or nothing could run, or the
   run stopped at a block that couldn't be verified), `1`
   the README is broken (a block failed, or the README ran out of time),
@@ -547,7 +551,9 @@ src/unrot/
   planner.py     # Block -> PlannedBlock (action + reason)
   runner.py      # container + persistent shell
   check.py       # output matching (shown output vs real)
-  report.py      # table, JSON, annotations
+  verdict.py     # why a block failed: SSH key, a tool never installed
+  report.py      # one run report -> table, JSON
+  annotate.py    # GitHub ::error lines, escaped
   checkout.py    # repo on the host + "does this block clone it?"
   select.py      # stand-in for the planner until week 3: which blocks run
   image.py       # build unrot-base on first use
@@ -566,7 +572,7 @@ Docker SDK, which keeps the install small; tradeoff: parsing CLI output).
 - **Week 1 (done):** this doc; parser with fixture tests; base image;
   persistent-shell runner with state across blocks and timeouts; pinned
   checkout and the git wrapper; a minimal `unrot run`; four audit passes.
-- **Week 2:** output checks, `--json`, minimal background servers, GitHub
+- **Week 2 (done):** output checks, `--json`, minimal background servers, GitHub
   Action with annotations, Node, Go and Rust in the image.
 - **Week 3:** the classifier rules, `unrot plan`, and the hand-labeled block set.
 - **Week 4:** study on 500 Python repos; hand checks; fix PRs start.
