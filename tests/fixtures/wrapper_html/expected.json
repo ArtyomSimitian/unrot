@@ -1,0 +1,44 @@
+[
+  {
+    "index": 0,
+    "lang": "console",
+    "info": "console",
+    "text": "$ uv add demo\n",
+    "start_line": 8,
+    "end_line": 8,
+    "prose_before": "First, install uv:",
+    "headings": [
+      "Install"
+    ],
+    "directive": null,
+    "indented": false
+  },
+  {
+    "index": 1,
+    "lang": "powershell",
+    "info": "powershell",
+    "text": "winget install demo\n",
+    "start_line": 19,
+    "end_line": 19,
+    "prose_before": "On Windows:",
+    "headings": [
+      "Install"
+    ],
+    "directive": null,
+    "indented": false
+  },
+  {
+    "index": 2,
+    "lang": "bash",
+    "info": "bash",
+    "text": "echo hi\n",
+    "start_line": 28,
+    "end_line": 28,
+    "prose_before": null,
+    "headings": [
+      "Install"
+    ],
+    "directive": null,
+    "indented": false
+  }
+]
