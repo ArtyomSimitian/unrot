@@ -36,10 +36,85 @@ def _one(md: str):
 
 
 def test_closing_tag_ends_the_section() -> None:
-    md = "<details>\n\nInside.\n\n```bash\na\n```\n\n</details>\n\n```bash\nb\n```\n"
-    first, second = parse(md)
-    assert first.prose_before == "Inside."
-    assert second.prose_before is None  # audit 1: "Inside." used to leak out
+    # Prose only inside <details>: without the closing-tag rule it would
+    # reach the block after </details>.
+    md = "<details>\n\nInside.\n\n</details>\n\n```bash\nb\n```\n"
+    assert _one(md).prose_before is None
+
+
+def test_closed_details_summary_does_not_leak() -> None:
+    # Second audit, parser high 6.
+    md = (
+        "<details><summary>On Windows</summary>\n```powershell\nwinget x\n```\n</details>\n\n"
+        "```bash\npip install demo\n```\n"
+    )
+    assert parse(md)[-1].prose_before is None
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<summary>On Windows</summary><hr>",
+        "<pre><summary>On Windows</summary></pre>",
+        "<!-- <summary>On Windows</summary> -->\n<p>x</p>",
+    ],
+)
+def test_summary_followed_by_more_does_not_name_the_block(html: str) -> None:
+    assert _one(f"{html}\n\n```bash\na\n```\n").prose_before is None
+
+
+def test_empty_summary_does_not_reach_outside_details() -> None:
+    md = "Outside.\n\n<details><summary><img src='x.png'></summary>\n\n```bash\na\n```\n"
+    assert _one(md).prose_before is None
+
+
+def test_quoted_angle_brackets_in_attributes() -> None:
+    md = 'Run:\n\n<div title="a > b">\n\n```bash\na\n```\n'
+    assert _one(md).prose_before == "Run:"
+    md = '<details><summary data-x="a > b">On macOS</summary>\n\n```bash\na\n```\n'
+    assert _one(md).prose_before == "On macOS"
+
+
+def test_comments_inside_a_wrapper() -> None:
+    assert _one('Run:\n\n<div class="termy">\n<!-- note -->\n\n```bash\na\n```\n').prose_before == "Run:"
+    assert _one('<div class="termy">\n<!-- unrot: skip -->\n\n```bash\na\n```\n').directive == "skip"
+
+
+@pytest.mark.parametrize("comment", ["<!-- unrot:   -->", "<!-->", "<!--->"])
+def test_empty_and_short_comments(comment: str) -> None:
+    b = _one(f"Para.\n\n{comment}\n```bash\na\n```\n")
+    assert b.directive is None and b.prose_before == "Para."
+
+
+def test_unclosed_fence_at_end_of_file() -> None:
+    b = _one("```bash\necho a")
+    assert (b.start_line, b.end_line, b.text) == (2, 2, "echo a\n")
+
+
+def test_image_only_heading_adds_no_empty_heading() -> None:
+    assert _one("# ![Logo](x.png)\n## Install\n```bash\na\n```\n").headings == ("Install",)
+
+
+def test_br_with_attributes_in_heading() -> None:
+    assert _one('# Foo<br class="x">Bar\n```sh\nx\n```\n').headings == ("Foo Bar",)
+
+
+@pytest.mark.parametrize(
+    "md",
+    [
+        "<!-- unrot:" + " " * 20000 + "x\n```bash\na\n```\n",
+        "<!--" * 10000 + "\n```bash\na\n```\n",
+        "<details>" + "<summary>" * 15000 + "\n\n```bash\na\n```\n",
+        "<div " + "a " * 10000 + "\n\n```bash\na\n```\n",
+        "<p>" + "<" * 20000 + "\n\n```bash\na\n```\n",
+    ],
+)
+def test_hostile_html_is_fast(md: str) -> None:
+    import time
+
+    start = time.monotonic()
+    parse(md)
+    assert time.monotonic() - start < 1.0
 
 
 @pytest.mark.parametrize("html", ["<hr>", "<img src='x.png'>", "<br/>", "<p>Some text</p>"])
