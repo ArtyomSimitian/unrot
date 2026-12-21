@@ -114,6 +114,29 @@ def test_image_is_a_new_users_laptop(shell: ShellSession) -> None:
     assert lines[3:] == ["pip-ok", "False", "tools-ok"]
 
 
+def test_image_has_node_go_and_rust(shell: ShellSession) -> None:
+    # Week 2: the common toolchains, on PATH in a fresh non-login shell, and
+    # usable offline for a first build.
+    r = shell.run("node --version\nnpm --version\ngo version\nrustc --version\ncargo --version\n", timeout=60)
+    assert r.ok, r.output
+    node, npm, go, rustc, cargo = r.output.splitlines()
+    assert node.startswith("v26.") and npm[0].isdigit()
+    assert go.startswith("go version go1.27.")
+    assert rustc.startswith("rustc 1.100.") and cargo.startswith("cargo 1.100.")
+    script = r"""mkdir -p /tmp/smoke && cd /tmp/smoke
+mkdir js && (cd js && npm init -y >/dev/null && test -f package.json && echo npm-ok)
+# `npm install -g` works without sudo, as with nvm
+test -w "$(npm root -g)" && echo npm-global-ok
+mkdir gohello && cd gohello && go mod init example.com/hello 2>/dev/null
+printf 'package main\nimport "fmt"\nfunc main() { fmt.Println("go-ok") }\n' > main.go
+GOPROXY=off go build -o hello . && ./hello
+cd /tmp/smoke && cargo new -q rshello && cd rshello && cargo build -q --offline && ./target/debug/rshello
+"""
+    r = shell.run(script, timeout=300)
+    assert r.ok, r.output
+    assert r.output.splitlines() == ["npm-ok", "npm-global-ok", "go-ok", "Hello, world!"], r.output
+
+
 # -- repo checkout and the git clone wrapper ------------------------------
 
 def _repo(tmp_path):
