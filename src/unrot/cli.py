@@ -229,7 +229,7 @@ def _run(args: argparse.Namespace) -> int:
                 results[step.block.index] = result
                 if not result.ok:
                     if report.block_report(step, result).status == COULDNT_VERIFY:
-                        continue  # no SSH key: later blocks may still work
+                        continue  # no SSH key, API key, GPU, ...: later blocks may still work
                     break  # a new user stops at the first failure (design doc, section 4)
                 # Exit 0, but not what the README says you'll see: a failure too.
                 # A background server's own output goes to its log, not here.

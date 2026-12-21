@@ -508,7 +508,9 @@ what counts as shown output):
   name is in `missing_tool`), `SSH key`, `may depend on an earlier step`
   (what went wrong is in `detail` and the other fields), or for a step unrot
   doesn't run `placeholder`, `secret`, `GPU`, `needs Docker` or `needs your
-  file`; null for any other status.
+  file`. `secret`, `GPU`, `display`, `prompt` and `rate limit` can also come
+  from a failed command's error (section 4); then `exit_code` isn't 0. Null
+  for any other status.
   `README timeout` is a block that never started because
   `--total-timeout` was used up, so its `timed_out` is false: that means a
   block ran and hung. A new reason may be added without bumping `schema`.
@@ -558,7 +560,7 @@ Decided: three verdicts, always with a reason.
 |---|---|
 | `pass` | exit 0, shown output matched |
 | `fail` | exit 1 at README line 42; output differs; timed out; shell exited; assumes a tool the README doesn't install |
-| `couldn't-verify` | placeholder, secret, GPU, needs Docker, needs your file, SSH key, may depend on an earlier step |
+| `couldn't-verify` | placeholder, secret, GPU, needs Docker, needs your file, SSH key, display, prompt, rate limit, may depend on an earlier step |
 
 `SSH key`: a `git clone git@github.com:...` is never intercepted, so real git
 runs and fails, as it would for a new user. The block is `couldn't-verify:
@@ -571,8 +573,29 @@ repository` when the line names an SSH URL). So `cd missing && git clone
 git@...` and a bad git option stay `fail`. Timeouts and `exit` are never
 reclassified.
 
-After a `couldn't-verify` block, whether the planner stopped it or the SSH
-key was missing, the run goes on. A later block that passes is a `pass`. One
+**What the error says is missing** (`needs.py`). Decided (Dec 21): the
+planner can't see every need in the README (3.2), so each failure is checked
+again after the run. A failed command is `couldn't-verify` when its own error
+names something only this machine lacks:
+
+| Reason | Errors such as |
+|---|---|
+| `secret` | `KeyError: 'OPENAI_API_KEY'`; `Unable to locate credentials`; `Not logged in` |
+| `GPU` | `Found no NVIDIA driver`; `Torch not compiled with CUDA enabled` |
+| `display` | `no display name and no $DISPLAY environment variable` |
+| `prompt` | `EOF when reading a line`; apt's `Do you want to continue? [Y/n] Abort.` |
+| `rate limit` | `API rate limit exceeded`; `429 Too Many Requests` |
+
+A wrong match would hide a broken README, so only the last 15 lines of the
+output count, or the last exception of a Python traceback; warnings don't;
+and in a pytest summary every failure must have the same reason. A missing
+module, file, option or system library stays a `fail`, and so do a repo that
+is gone (git asks for a password then), a password the reader makes up, a
+refused connection, a timeout and an `exit`. Every failure left is reviewed
+before the study counts it (section 7).
+
+After a `couldn't-verify` block, whether the planner stopped it or a failed
+command needed something missing here, the run goes on. A later block that passes is a `pass`. One
 that goes wrong in any way (including a timeout, and `--total-timeout`
 running out) is `couldn't-verify: may depend on line N`, with what happened
 in parentheses and N the last line that couldn't be verified; the run stops
@@ -702,8 +725,10 @@ How it runs:
 3. Run `unrot run --json` per repo with the default timeouts (10 min per
    block, 30 min per README), and keep the raw
    JSON and logs.
-4. Hand-check a random sample of 50 `fail` results before publishing any percentage, and publish the measured false-positive
-   rate with the number.
+4. Decided (Dec 21): Claude reviews every `fail` that is left, with the
+   README and the output, before it counts as the README's mistake. Then
+   Artyom hand-checks a random sample of 50 before any percentage is
+   published, and the measured false-positive rate goes with the number.
 5. Publish the leaderboard as static JSON plus a small page.
 
 **Open: where the study runs and how it is sandboxed.** Running strangers'
@@ -724,6 +749,7 @@ src/unrot/
   runner.py      # container + persistent shell
   check.py       # output matching (shown output vs real)
   verdict.py     # why a block failed: SSH key, a tool never installed
+  needs.py       # what a failed command's error says is missing: API key, GPU, ...
   report.py      # one run report -> table, JSON
   annotate.py    # GitHub ::error lines, escaped
   checkout.py    # repo on the host + "does this block clone it?"

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from unrot.check import Mismatch
+from unrot.needs import missing_need
 from unrot.runner import BlockResult
 from unrot.planner import BACKGROUND, IN_PROSE, RUN, SKIP, Step, notes
 from unrot.script import language
@@ -63,8 +64,9 @@ class BlockReport:
     """Why the block failed or couldn't be verified, as one of a fixed set of
     words (docs/design.md, 3.5), so nobody has to parse `detail`: `exit code`,
     `timed out`, `shell exited`, `output differs`, `server error`,
-    `README timeout`, `assumes a tool`, `SSH key`, `may depend on an earlier
-    step`, or the planner's reason (Step.unverified). None otherwise."""
+    `README timeout`, `assumes a tool`, `SSH key`, what the error says is
+    missing (needs.py), `may depend on an earlier step`, or the planner's
+    reason (Step.unverified). None otherwise."""
     missing_tool: str | None = None
     """For `assumes a tool`: the command that wasn't found."""
     server_error: str | None = None
@@ -127,18 +129,28 @@ def block_report(step: Step, result: BlockResult | None, out_of_time: bool = Fal
         if tool is not None and not installs(tool, "\n".join([before, *lines[:server - 1]])):
             return replace(r, detail=f"{ASSUMES_TOOL}: {tool} ({r.detail})", reason="assumes a tool",
                            missing_tool=tool)
-        return r
+        return r if tool is not None else _unless_needs(r, result)
     # The failing command, or the block's last one if bash didn't say.
     first, command = command_at(lines, result.failed_line)
     if ssh_key_missing(command, result.output):
         return replace(r, status=COULDNT_VERIFY, detail=f"{SSH_KEY} ({r.detail})", reason=SSH_KEY)
     tool = missing_tool(result.output, result.failed_line, result.exit_code)
-    if tool is not None:
-        earlier = "\n".join([before, *lines[:first], before_tool(command, tool)])
-        if not installs(tool, earlier):
-            return replace(r, detail=f"{ASSUMES_TOOL}: {tool} ({r.detail})", reason="assumes a tool",
-                           missing_tool=tool)
+    if tool is None:
+        return _unless_needs(r, result)
+    earlier = "\n".join([before, *lines[:first], before_tool(command, tool)])
+    if not installs(tool, earlier):
+        return replace(r, detail=f"{ASSUMES_TOOL}: {tool} ({r.detail})", reason="assumes a tool",
+                       missing_tool=tool)
     return r
+
+
+def _unless_needs(r: BlockReport, result: BlockResult) -> BlockReport:
+    """The failure, or couldn't-verify if its error asks for something only
+    this machine lacks."""
+    need = missing_need(screen_lines(result.output))
+    if need is None:
+        return r
+    return replace(r, status=COULDNT_VERIFY, detail=f"{need} ({r.detail})", reason=need)
 
 
 def _block_report(step: Step, result: BlockResult | None, out_of_time: bool, total_timeout: float,
