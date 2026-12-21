@@ -438,6 +438,12 @@ class ShellSession:
         # or replace the next block's file.
         self._docker("exec", "-u", "root", cid, "sh", "-c",
                      f"mkdir -p {BLOCK_DIR} /opt/unrot && chmod 755 {BLOCK_DIR} /opt/unrot")
+        # Nobody is there to press Y when apt asks, as a reader would. In the
+        # container, not the image, so it holds for --image too. apt still
+        # refuses what it wants typed out, such as removing itself.
+        self._docker("exec", "-u", "root", cid, "sh", "-c",
+                     "[ ! -d /etc/apt/apt.conf.d ] || "
+                     """echo 'APT::Get::Assume-Yes "true";' > /etc/apt/apt.conf.d/99unrot""")
         workdir = self.home
         co = self.checkout
         if co is not None:

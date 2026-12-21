@@ -583,7 +583,7 @@ names something only this machine lacks:
 | `secret` | `KeyError: 'OPENAI_API_KEY'`; `Unable to locate credentials`; `Not logged in` |
 | `GPU` | `Found no NVIDIA driver`; `Torch not compiled with CUDA enabled` |
 | `display` | `no display name and no $DISPLAY environment variable` |
-| `prompt` | `EOF when reading a line`; apt's `Do you want to continue? [Y/n] Abort.` |
+| `prompt` | `EOF when reading a line`; click's `Name: Aborted!` |
 | `rate limit` | `API rate limit exceeded`; `429 Too Many Requests` |
 
 A wrong match would hide a broken README, so only the last 15 lines of the
@@ -658,6 +658,12 @@ Decided details, because they change the study's numbers:
 - **User.** A normal user with passwordless `sudo`, the way a new developer's
   laptop works, not root. sudo's `PATH` includes the image's Python, so
   `sudo pip install ...` and the tools it installs work.
+- **apt answers Y.** Decided (Dec 21): the runner sets apt's `Assume-Yes`
+  in every container, also with `--image`, since nobody is there to press Y
+  and `sudo apt install x` without `-y` works for a reader. Other prompts are
+  not answered (section 4), and apt still refuses to remove essential
+  packages. The image has no package lists, so an `apt install` with no `apt
+  update` before it fails with `Unable to locate package`.
 - **Toolchains where their installers put them.** Node in `/opt/node`, owned
   by the user like an nvm install, so `npm install -g` works without sudo.
   Go in `/usr/local/go` with `~/go/bin` on `PATH`, as go.dev's install
