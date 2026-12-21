@@ -27,11 +27,16 @@ from dataclasses import dataclass
 from typing import Self
 
 from unrot.checkout import Checkout
+from unrot.image import DEFAULT_TAG as DEFAULT_IMAGE
 
-DEFAULT_IMAGE = "unrot-base:dev"
 BLOCK_DIR = "/tmp/unrot"
 TEMPLATE_DIR = "/opt/unrot/repo"  # clean copy of the repo under test; never modified
 MAX_OUTPUT = 64 * 1024  # bytes kept per block, from the end
+HOME = "/home/ubuntu"
+# Containers delete themselves after this long even if unrot is killed with
+# SIGKILL and never gets to `docker rm` them. Longer than any total timeout.
+DEFAULT_LIFETIME = 4 * 3600
+LABEL = "dev.unrot.session"  # `docker ps --filter label=dev.unrot.session` finds strays
 
 # Runs when a command fails under set -e rules (so `cmd || true` and
 # `if cmd` don't count). Inside block files it records the first failing
@@ -111,8 +116,9 @@ class BlockResult:
     """Merged stdout and stderr, at most MAX_OUTPUT bytes from the end."""
 
     failed_line: int | None
-    """1-based line inside the block where the first failing command is.
-    Add it to Block.start_line - 1 to get the README line."""
+    """1-based line of the *script* the runner was given where the first
+    failing command is. For prompt-style blocks the script is not the
+    README text, so map it back with select.Step.readme_line()."""
 
     duration: float
     timed_out: bool = False
@@ -121,6 +127,11 @@ class BlockResult:
     @property
     def ok(self) -> bool:
         return self.exit_code == 0 and not self.timed_out and not self.shell_exited
+
+
+class SessionError(RuntimeError):
+    """The container or shell could not be set up. A problem with unrot or
+    Docker, never with the README."""
 
 
 class ShellSession:
@@ -137,6 +148,7 @@ class ShellSession:
         docker: str = "docker",
         checkout: Checkout | None = None,
         start_in_repo: bool = True,
+        lifetime: float = DEFAULT_LIFETIME,
     ) -> None:
         """With a checkout, the repo is copied in as a template. If
         start_in_repo, it is also copied to ~/<name> and the shell starts
@@ -146,10 +158,12 @@ class ShellSession:
         self.docker = docker
         self.checkout = checkout
         self.start_in_repo = start_in_repo
+        self.lifetime = lifetime
         self.container_id: str | None = None
         self._proc: subprocess.Popen[bytes] | None = None
         self._chunks: queue.Queue[bytes | None] = queue.Queue()
-        self._buffer = b""
+        self._buffer = bytearray()
+        self._eof = False
         self._count = 0
         self._dead = False
 
@@ -163,47 +177,65 @@ class ShellSession:
         self.close()
 
     def start(self) -> None:
-        self.container_id = subprocess.run(
-            [self.docker, "run", "-d", "--rm", self.image, "sleep", "infinity"],
-            check=True, capture_output=True, text=True,
-        ).stdout.strip()
-        # Created here, synchronously, so the first block can be written
-        # before the control shell has read anything.
-        subprocess.run([self.docker, "exec", self.container_id, "mkdir", "-p", BLOCK_DIR],
-                       check=True, capture_output=True)
+        """Start the container and shell. If anything fails, the container
+        is removed before the error propagates, so nothing leaks."""
+        try:
+            self._start()
+        except BaseException:
+            self.close()
+            raise
+
+    def _start(self) -> None:
+        self.container_id = self._docker(
+            "run", "-d", "--rm", "--label", LABEL, self.image,
+            "sleep", str(int(self.lifetime)),
+        ).strip()
+        cid = self.container_id
+        self._docker("exec", "-u", "root", cid, "sh", "-c",
+                     f"mkdir -p {BLOCK_DIR} /opt/unrot && chown ubuntu:ubuntu {BLOCK_DIR}")
+        workdir = HOME
+        co = self.checkout
+        if co is not None:
+            # `docker cp SRC/. cid:/opt/unrot/repo` creates repo/ with SRC's contents.
+            self._docker("cp", f"{co.path}/.", f"{cid}:{TEMPLATE_DIR}")
+            # docker cp keeps host ownership; the user must own the files so
+            # that `cp -a` and later `pip install -e .` work without sudo.
+            self._docker("exec", "-u", "root", cid, "chown", "-R", "ubuntu:ubuntu", "/opt/unrot")
+            if self.start_in_repo:
+                workdir = f"{HOME}/{co.name}"
+                # Done here, synchronously and checked, so a failure is a
+                # setup error and its time isn't charged to the first block.
+                self._docker("exec", cid, "sh", "-c",
+                             f'test ! -e "$1" && cp -a {TEMPLATE_DIR} "$1"', "sh", workdir)
+
         self._proc = subprocess.Popen(
-            [self.docker, "exec", "-i", self.container_id,
-             "bash", "--noprofile", "--norc"],
+            [self.docker, "exec", "-i", "-w", workdir, cid, "bash", "--noprofile", "--norc"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
         threading.Thread(target=self._read_loop, daemon=True).start()
-        self._send(f"__unrot_trap={shlex.quote(_TRAP)}")
-        if self.checkout is not None:
-            self._install_checkout(self.checkout)
 
-    def _install_checkout(self, co: Checkout) -> None:
-        assert self.container_id is not None
-        cid = self.container_id
-        root = [self.docker, "exec", "-u", "root", cid]
-        subprocess.run([*root, "mkdir", "-p", "/opt/unrot"], check=True, capture_output=True)
-        # `docker cp SRC cid:/opt/unrot/repo` creates repo/ with SRC's contents.
-        subprocess.run([self.docker, "cp", f"{co.path}/.", f"{cid}:{TEMPLATE_DIR}"],
-                       check=True, capture_output=True)
-        # docker cp keeps host ownership; the user must own the files so that
-        # `cp -a` and later `pip install -e .` work without sudo.
-        subprocess.run([*root, "chown", "-R", "ubuntu:ubuntu", "/opt/unrot"],
-                       check=True, capture_output=True)
-        if co.slug:
-            self._send(f"__unrot_slug={shlex.quote(co.slug)}")
-            self._send(_GIT_WRAPPER)
-        if self.start_in_repo:
-            dest = shlex.quote(co.name)
-            self._send(f"cp -a {TEMPLATE_DIR} ~/{dest} && cd ~/{dest}")
+        setup = [f"__unrot_trap={shlex.quote(_TRAP)}"]
+        if co is not None and co.slug:
+            setup += [f"__unrot_slug={shlex.quote(co.slug)}", _GIT_WRAPPER]
+        # Wait for the setup to finish and check it printed nothing, so a
+        # broken wrapper can't leak errors into the first block's output.
+        rc, out, _, ended = self._control("\n".join(setup), timeout=60)
+        if ended or rc != "0" or out.strip():
+            raise SessionError(f"shell setup failed (exit {rc}): {_decode(out)[-500:]}")
 
     def close(self) -> None:
         self._dead = True
-        if self._proc and self._proc.poll() is None:
-            self._proc.kill()
+        proc, self._proc = self._proc, None
+        if proc is not None:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+            for pipe in (proc.stdin, proc.stdout):
+                if pipe is not None:
+                    try:
+                        pipe.close()
+                    except OSError:
+                        pass
         if self.container_id:
             subprocess.run([self.docker, "rm", "-f", self.container_id],
                            capture_output=True, check=False)
@@ -216,58 +248,104 @@ class ShellSession:
             raise RuntimeError("session is not running")
         self._count += 1
         path = f"{BLOCK_DIR}/block_{self._count}.sh"
-        subprocess.run(
-            [self.docker, "exec", "-i", self.container_id, "sh", "-c", f"cat > {path}"],
-            input=text.encode(), check=True,
-        )
-
-        # The nonce keeps a README that happens to print "__UNROT_" from
-        # faking the end of a block.
-        marker = f"__UNROT_{secrets.token_hex(8)}".encode()
-        self._send(
-            f"__unrot_line=; __unrot_block={path}; set -E; trap \"$__unrot_trap\" ERR; "
-            f"source {path} </dev/null 2>&1; "
-            "__unrot_rc=$?; trap - ERR; set +E; "
-            # The leading \n puts the sentinel on its own line even when the
-            # block's output doesn't end in a newline; it is not part of output.
-            f"printf '\\n%s %s %s\\n' {marker.decode()} \"$__unrot_rc\" \"$__unrot_line\""
-        )
-        sentinel = re.compile(b"\n" + re.escape(marker) + rb" (\d+) (\d*)\n")
+        self._docker("exec", "-i", self.container_id, "sh", "-c", f"cat > {path}",
+                     input=text.encode())
 
         start = time.monotonic()
-        deadline = start + timeout
-        while True:
-            match = sentinel.search(self._buffer)
-            if match:
-                out = self._buffer[: match.start()]
-                self._buffer = self._buffer[match.end():]
-                line = match.group(2)
-                return BlockResult(
-                    exit_code=int(match.group(1)),
-                    output=_tail(out),
-                    failed_line=int(line) if line else None,
-                    duration=time.monotonic() - start,
-                )
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                out, self._buffer = self._buffer, b""
-                self.close()
-                return BlockResult(None, _tail(out), None,
-                                   time.monotonic() - start, timed_out=True)
-            try:
-                chunk = self._chunks.get(timeout=remaining)
-            except queue.Empty:
-                continue
-            if chunk is None:  # EOF: the block ran `exit` (or bash died)
-                assert self._proc is not None
-                code = self._proc.wait()
-                out, self._buffer = self._buffer, b""
-                self._dead = True
-                return BlockResult(code, _tail(out), None,
-                                   time.monotonic() - start, shell_exited=True)
-            self._buffer += chunk
+        rc, out, truncated, ended = self._control(
+            f"__unrot_line=; __unrot_block={path}; set -E; trap \"$__unrot_trap\" ERR; "
+            f"source {path} </dev/null 2>&1; "
+            "__unrot_rc=$?; trap - ERR; set +E",
+            timeout=timeout, status='"$__unrot_rc $__unrot_line"',
+        )
+        duration = time.monotonic() - start
+        output = _tail(out, truncated)
+        if ended:  # the block ran `exit` (or bash died)
+            assert self._proc is not None
+            code = self._proc.wait()
+            self._dead = True
+            return BlockResult(code, output, None, duration, shell_exited=True)
+        if rc is None:
+            self.close()
+            return BlockResult(None, output, None, duration, timed_out=True)
+        rc_text, _, line = rc.partition(" ")
+        return BlockResult(int(rc_text), output, int(line) if line else None, duration)
 
     # -- plumbing --------------------------------------------------------
+
+    def _control(self, command: str, timeout: float, status: str = '"$?"',
+                 ) -> tuple[str | None, bytes, bool, bool]:
+        """Send a command, then a sentinel line carrying `status`, and wait.
+
+        Returns (status text or None on timeout, output, output truncated?,
+        shell ended?). The sentinel's nonce keeps a README that prints
+        "__UNROT_" from faking the end of a block.
+        """
+        marker = f"__UNROT_{secrets.token_hex(8)}".encode()
+        # The leading \n puts the sentinel on its own line even when the
+        # output doesn't end in a newline; it is not part of the output.
+        self._send(f"{command}\nprintf '\\n%s %s\\n' {marker.decode()} {status}")
+        sentinel = re.compile(b"\n" + re.escape(marker) + rb" ([^\n]*)\n")
+
+        buf = self._buffer
+        deadline = time.monotonic() + timeout
+        scan_from = 0
+        truncated = False
+        while True:
+            match = sentinel.search(buf, scan_from)
+            if match:
+                # Read everything out of the match before touching buf: a match
+                # on a bytearray reads its groups from the live buffer.
+                out = bytes(buf[: match.start()])
+                status_text = bytes(match.group(1)).decode(errors="replace")
+                del buf[: match.end()]  # anything after belongs to the next command
+                return status_text, out, truncated, False
+            if self._eof:
+                out = bytes(buf)
+                buf.clear()
+                return None, out, truncated, True
+            # Only the last few bytes can still be the start of a sentinel, so
+            # the next search starts there (linear, not quadratic, in output).
+            scan_from = max(0, len(buf) - len(marker) - 64)
+            # Keep memory bounded on noisy blocks: only the tail is reported.
+            if len(buf) > 2 * MAX_OUTPUT:
+                cut = len(buf) - MAX_OUTPUT
+                del buf[:cut]
+                scan_from = max(0, scan_from - cut)
+                truncated = True
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                out = bytes(buf)
+                buf.clear()
+                return None, out, truncated, False
+            try:
+                chunk = self._chunks.get(timeout=min(remaining, 1.0))
+            except queue.Empty:
+                # No output for a second: make sure the shell is still there.
+                if self._proc is not None and self._proc.poll() is not None:
+                    self._drain()
+                    self._eof = True
+                continue
+            if chunk is None:
+                self._eof = True
+            else:
+                buf += chunk
+
+    def _drain(self) -> None:
+        while True:
+            try:
+                chunk = self._chunks.get_nowait()
+            except queue.Empty:
+                return
+            if chunk:
+                self._buffer += chunk
+
+    def _docker(self, *args: str, input: bytes | None = None) -> str:
+        r = subprocess.run([self.docker, *args], input=input, capture_output=True, check=False)
+        if r.returncode != 0:
+            raise SessionError(f"docker {args[0]} failed (exit {r.returncode}): "
+                               f"{_decode(r.stderr).strip()[-500:]}")
+        return _decode(r.stdout)
 
     def _send(self, line: str) -> None:
         assert self._proc is not None and self._proc.stdin is not None
@@ -275,24 +353,32 @@ class ShellSession:
         self._proc.stdin.flush()
 
     def _read_loop(self) -> None:
-        assert self._proc is not None and self._proc.stdout is not None
-        fd = self._proc.stdout.fileno()
+        proc = self._proc
+        assert proc is not None and proc.stdout is not None
+        fd = proc.stdout.fileno()
         while True:
-            chunk = _read(fd)
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError:
+                chunk = b""
             if not chunk:
                 self._chunks.put(None)
                 return
             self._chunks.put(chunk)
 
 
-def _read(fd: int) -> bytes:
-    try:
-        return os.read(fd, 65536)
-    except OSError:
-        return b""
-
-
-def _tail(data: bytes) -> str:
-    if len(data) > MAX_OUTPUT:
-        data = b"[... output truncated ...]\n" + data[-MAX_OUTPUT:]
+def _decode(data: bytes) -> str:
     return data.decode("utf-8", errors="replace")
+
+
+def _tail(data: bytes, truncated: bool = False) -> str:
+    if len(data) > MAX_OUTPUT:
+        data = data[-MAX_OUTPUT:]
+        truncated = True
+    if truncated:
+        # Don't start in the middle of a multi-byte UTF-8 character.
+        i = 0
+        while i < min(4, len(data)) and 0x80 <= data[i] < 0xC0:
+            i += 1
+        data = b"[... output truncated ...]\n" + data[i:]
+    return _decode(data)

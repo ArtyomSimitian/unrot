@@ -32,9 +32,10 @@ RUN curl -fsSL "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/
  && chown -R ubuntu:ubuntu /opt/python \
  && rm /usr/local/bin/uv /usr/local/bin/uvx
 
-# Console scripts from `pip install` (e.g. `ruff`) land here, so it must be
-# on PATH, as it is with pyenv or the python.org installer.
-ENV PATH=/opt/python/current/bin:$PATH
+# Console scripts from `pip install` (e.g. `ruff`) land in the first one, and
+# from `pip install --user` or user-level installers in ~/.local/bin, so both
+# are on PATH, as Ubuntu's ~/.profile would do for a login shell.
+ENV PATH=/home/ubuntu/.local/bin:/opt/python/current/bin:$PATH
 
 USER ubuntu
 WORKDIR /home/ubuntu
