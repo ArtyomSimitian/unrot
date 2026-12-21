@@ -84,13 +84,31 @@ def _seconds(text: str) -> float:
     return value
 
 
+def _section(headings: tuple[str, ...], title: tuple[str, ...]) -> tuple[str, ...]:
+    return headings[len(title):][:1]
+
+
+def _start_in_repo(runnable: list[Step], slug: str | None) -> bool:
+    """Start in ~ only if the README clones this repo in the same top-level
+    section as its first runnable block, e.g. "Installation". A clone that
+    only shows up later ("Contributing") shouldn't move the quickstart
+    blocks out of the repo. The top-level section is the first heading
+    under the title, where the title is a heading every block sits under."""
+    first_clone = next((s for s in runnable if clones_itself(s.script or "", slug)), None)
+    if first_clone is None:
+        return True
+    paths = [s.block.headings for s in runnable]
+    title = paths[0][:1] if paths[0] and all(p[:1] == paths[0][:1] for p in paths) else ()
+    return _section(first_clone.block.headings, title) != _section(paths[0], title)
+
+
 def _run(args: argparse.Namespace) -> int:
     with tempfile.TemporaryDirectory(prefix="unrot-") as tmp:
         checkout = _resolve(args.target, args.ref, Path(tmp))
         readme = _find_readme(checkout.path, args.file)
         steps = [prepare(b) for b in parse(_read_markdown(readme))]
         runnable = [s for s in steps if s.script is not None]
-        start_in_repo = not any(clones_itself(s.script or "", checkout.slug) for s in runnable)
+        start_in_repo = _start_in_repo(runnable, checkout.slug)
 
         rel = readme.relative_to(checkout.path)
         where = checkout.slug or str(checkout.path)

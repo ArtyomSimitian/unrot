@@ -140,14 +140,48 @@ def test_readme_clone_becomes_copy(base_image: str, tmp_path) -> None:
     assert "already exists" in r.output
 
 
-def test_ssh_clone_is_not_intercepted(base_image: str, tmp_path) -> None:
-    # A new user has no SSH key, so this must reach real git and fail.
+@pytest.mark.parametrize(
+    "url",
+    [
+        "git@github.com:example/demo.git",  # a new user has no SSH key
+        "ssh://git@github.com/example/demo",
+        "git://github.com/example/demo",  # shut down on GitHub (audit 1.5)
+        "github.com/example/demo",  # a local path to real git (audit 1.5)
+    ],
+)
+def test_broken_clone_urls_reach_real_git(base_image: str, tmp_path, url: str) -> None:
+    # GIT_SSH_COMMAND=false and an unroutable git:// keep this offline: what
+    # matters is that real git ran and failed, not why.
     with ShellSession(base_image, checkout=_repo(tmp_path), start_in_repo=False) as s:
-        r = s.run("git clone git@github.com:example/demo.git\n", timeout=60)
-    assert not r.ok
-    assert not r.timed_out
-    assert "Cloning into 'demo'..." in r.output  # real git's message, then its error
+        r = s.run(
+            f"export GIT_SSH_COMMAND=false GIT_PROXY_COMMAND=false\ngit clone {url}\n", timeout=60
+        )
+    assert not r.ok and not r.timed_out, r.output
     assert r.exit_code == 128
+    assert r.failed_line == 2
+
+
+def test_self_clone_forms(base_image: str, tmp_path) -> None:
+    with ShellSession(base_image, checkout=_repo(tmp_path), start_in_repo=False) as s:
+        script = (
+            "git clone -q https://www.github.com/Example/Demo.git//\n"  # quiet, www, case, slashes
+            "test -f Demo/hello.txt\n"  # real git keeps the URL's case for the folder
+            "mkdir empty && cd empty && git clone https://github.com/example/demo . && cd ~\n"
+            "test -f empty/hello.txt\n"
+            "git clone https://github.com/example/demo a/b/c\n"  # parents are created
+            "test -f a/b/c/hello.txt\n"
+            "git -C a clone https://github.com/example/demo\n"
+            "test -f a/demo/hello.txt\n"
+            "sh -c 'git clone -- https://github.com/example/demo from-sh'\n"  # not just the shell
+            "test -f from-sh/hello.txt\n"
+            "echo done\n"
+        )
+        r = s.run(script)
+        assert r.ok, r.output
+        assert r.output.splitlines()[0] != "Cloning into 'demo'..."  # -q is quiet
+        assert r.output.endswith("done\n")
+        r = s.run("ln -s /nowhere dangling\ngit clone https://github.com/example/demo dangling\n")
+    assert r.exit_code == 128 and "already exists" in r.output
 
 
 def test_other_clones_use_real_git(base_image: str, tmp_path) -> None:
