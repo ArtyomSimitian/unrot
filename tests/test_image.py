@@ -74,6 +74,13 @@ def test_invalid_reference_is_a_bad_name_not_a_docker_outage(tmp_path: Path) -> 
         ensure_image("UPPER", docker=str(docker))
 
 
+def test_every_download_rejects_an_unknown_architecture() -> None:
+    # Without a `*)` branch, the build fails later, on a confusing download error.
+    dockerfile = image._dockerfile().decode()
+    assert dockerfile.count(" aarch64) ") == 4
+    assert dockerfile.count('*) echo "unrot-base: unsupported architecture') == 4
+
+
 def test_daemon_down_is_not_a_missing_image(tmp_path: Path) -> None:
     docker, log = _fake_docker(tmp_path, have=set(), daemon_up=False)
     with pytest.raises(ImageError, match="can't reach Docker: Cannot connect"):

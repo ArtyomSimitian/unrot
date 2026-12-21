@@ -29,7 +29,6 @@ MAX_README_BYTES = 5 * 1024 * 1024
 # owner/repo as typed; github_path then normalizes it and rejects "." and
 # ".." repo names (those are missing local paths, e.g. "foo/..").
 _OWNER_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[\w.-]+")
-TAIL_LINES = report.TAIL_LINES
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -231,15 +230,19 @@ def _annotations(file: str, steps: list[Step], results: dict[int, BlockResult],
 
 def _github_annotations(file: str, r: report.RunReport) -> list[str]:
     """One ::error per failed block, on the README line the table blames,
-    with the last few lines of its output. Only failures: a skipped or
+    with the last few lines of its output, or for `output differs` the diff
+    (the tail may not show the difference). Only failures: a skipped or
     not-reached block is in the table, and a PR diff full of warnings
     would hide the one line that matters."""
     lines = []
     for b in r.blocks:
         if b.status != "fail":
             continue
-        tail = _screen_lines(b.output)[-ANNOTATION_TAIL_LINES:] if b.output is not None else []
-        message = "\n".join([f"This step fails for a new user: {b.detail}", *tail])
+        if b.diff is not None:
+            evidence = [_clean(line) for line in b.diff]
+        else:
+            evidence = _screen_lines(b.output or "")[-ANNOTATION_TAIL_LINES:]
+        message = "\n".join([f"This step fails for a new user: {_clean(b.detail)}", *evidence])
         lines.append(command("error", message, file=file, line=b.line or b.start_line, title="unrot"))
     return lines
 

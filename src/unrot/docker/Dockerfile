@@ -19,8 +19,10 @@ RUN apt-get update \
 
 # A normal user with passwordless sudo, like a developer's laptop.
 # ubuntu:24.04 already ships user "ubuntu" (uid 1000). sudo's PATH gets the
-# Python below too, so `sudo pip ...` and the tools it installs work; it
-# leaves out /opt/unrot/bin, so `sudo git clone` runs the real git.
+# Python, Node and Go below too, so `sudo pip ...`, `sudo npm install -g`
+# and the tools they install work. It leaves out /opt/unrot/bin, so `sudo
+# git clone` runs the real git, and the user's own ~/.local, ~/.cargo and
+# ~/go, as on a real machine.
 RUN printf '%s\n' \
       'Defaults secure_path="/opt/python/current/bin:/opt/node/bin:/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"' \
       'ubuntu ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/ubuntu \
@@ -66,6 +68,7 @@ ARG NODE_SHA256_AARCH64=47740c479c839dec174bfffccda8207540211c4d33031759fa168472
 RUN case $(uname -m) in \
       x86_64) arch=x64 sum=$NODE_SHA256_X86_64 ;; \
       aarch64) arch=arm64 sum=$NODE_SHA256_AARCH64 ;; \
+      *) echo "unrot-base: unsupported architecture $(uname -m) (x86_64 and aarch64 only)" >&2; exit 1 ;; \
     esac \
  && curl -fsSL -o /tmp/node.tar.xz \
       "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${arch}.tar.xz" \
@@ -85,6 +88,7 @@ ARG GO_SHA256_AARCH64=925e6c32e83fc4081e5728484cfb43feefb530e39d38ee355a9753dba7
 RUN case $(uname -m) in \
       x86_64) arch=amd64 sum=$GO_SHA256_X86_64 ;; \
       aarch64) arch=arm64 sum=$GO_SHA256_AARCH64 ;; \
+      *) echo "unrot-base: unsupported architecture $(uname -m) (x86_64 and aarch64 only)" >&2; exit 1 ;; \
     esac \
  && name="v0.0.1-go${GO_VERSION}.linux-${arch}" \
  && curl -fsSL -o /tmp/go.zip "https://proxy.golang.org/golang.org/toolchain/@v/${name}.zip" \
@@ -116,6 +120,7 @@ RUN arch=$(uname -m) \
  && case $arch in \
       x86_64) sum=$RUSTUP_SHA256_X86_64 ;; \
       aarch64) sum=$RUSTUP_SHA256_AARCH64 ;; \
+      *) echo "unrot-base: unsupported architecture $(uname -m) (x86_64 and aarch64 only)" >&2; exit 1 ;; \
     esac \
  && curl -fsSL -o /tmp/rustup-init \
       "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/${arch}-unknown-linux-gnu/rustup-init" \
