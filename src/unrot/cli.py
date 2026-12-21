@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 from unrot.checkout import Checkout, clone, clones_itself, from_local, github_slug
-from unrot.image import DEFAULT_TAG, ensure_image
+from unrot.image import ImageError, ensure_image
 from unrot.parser import parse
 from unrot.runner import BlockResult, SessionError, ShellSession
 from unrot.select import Step, prepare
@@ -40,7 +40,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"unrot: {e}", file=sys.stderr)
     except FileNotFoundError as e:
         print(f"unrot: {e.filename or e}: not found (is Docker installed?)", file=sys.stderr)
-    except SessionError as e:
+    except (SessionError, ImageError) as e:
         print(f"unrot: {e}", file=sys.stderr)
     except subprocess.CalledProcessError as e:
         detail = (e.stderr or "").strip() if isinstance(e.stderr, str) else ""
@@ -64,7 +64,11 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("target", help="local folder, owner/repo, or GitHub URL")
     run.add_argument("--ref", help="commit, tag or branch to check out (remote targets)")
     run.add_argument("--file", help="markdown file to run, relative to the repo (default: README.md)")
-    run.add_argument("--image", default=DEFAULT_TAG, help=f"Docker image (default: {DEFAULT_TAG})")
+    run.add_argument(
+        "--image",
+        default=None,
+        help="Docker image to run in; pulled if missing, never built (default: the bundled unrot-base)",
+    )
     run.add_argument("--block-timeout", type=_seconds, default=600, metavar="SECONDS")
     run.add_argument("--total-timeout", type=_seconds, default=1800, metavar="SECONDS")
     return p
@@ -118,11 +122,11 @@ def _run(args: argparse.Namespace) -> int:
             _print_table(rel, steps, {}, None)
             return EXIT_PASS
 
-        ensure_image(args.image)
+        image = ensure_image(args.image)
         results: dict[int, BlockResult] = {}
         out_of_time: int | None = None  # index of the first block the total budget didn't reach
         deadline = time.monotonic() + args.total_timeout
-        with ShellSession(args.image, checkout=checkout, start_in_repo=start_in_repo) as shell:
+        with ShellSession(image, checkout=checkout, start_in_repo=start_in_repo) as shell:
             for step in runnable:
                 budget = min(args.block_timeout, deadline - time.monotonic())
                 if budget <= 0:

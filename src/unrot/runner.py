@@ -27,12 +27,11 @@ from dataclasses import dataclass
 from typing import Self
 
 from unrot.checkout import Checkout
-from unrot.image import DEFAULT_TAG as DEFAULT_IMAGE
+from unrot.image import default_tag
 
 BLOCK_DIR = "/tmp/unrot"
 TEMPLATE_DIR = "/opt/unrot/repo"  # clean copy of the repo under test; never modified
 MAX_OUTPUT = 64 * 1024  # bytes kept per block, from the end
-HOME = "/home/ubuntu"
 # Containers delete themselves after this long even if unrot is killed with
 # SIGKILL and never gets to `docker rm` them. Longer than any total timeout.
 DEFAULT_LIFETIME = 4 * 3600
@@ -157,7 +156,7 @@ class ShellSession:
 
     def __init__(
         self,
-        image: str = DEFAULT_IMAGE,
+        image: str | None = None,
         docker: str = "docker",
         checkout: Checkout | None = None,
         start_in_repo: bool = True,
@@ -167,7 +166,9 @@ class ShellSession:
         start_in_repo, it is also copied to ~/<name> and the shell starts
         there; otherwise the shell starts in ~ and the README's own
         `git clone` creates it via the wrapper."""
-        self.image = image
+        self.image = image or default_tag()
+        self.home = ""
+        """The image user's home directory, where the shell starts."""
         self.docker = docker
         self.checkout = checkout
         self.start_in_repo = start_in_repo
@@ -204,18 +205,25 @@ class ShellSession:
             "sleep", str(int(self.lifetime)),
         ).strip()
         cid = self.container_id
+        # Whoever the image runs as (ubuntu in unrot-base, maybe root or
+        # someone else with --image) owns the block dir and the template.
+        owner, self.home = self._docker(
+            "exec", cid, "sh", "-c", 'printf "%s:%s %s" "$(id -u)" "$(id -g)" "$HOME"'
+        ).split(" ", 1)
+        if not self.home.startswith("/"):
+            raise SessionError(f"image {self.image!r} has no usable $HOME ({self.home!r})")
         self._docker("exec", "-u", "root", cid, "sh", "-c",
-                     f"mkdir -p {BLOCK_DIR} /opt/unrot && chown ubuntu:ubuntu {BLOCK_DIR}")
-        workdir = HOME
+                     f"mkdir -p {BLOCK_DIR} /opt/unrot && chown {owner} {BLOCK_DIR}")
+        workdir = self.home
         co = self.checkout
         if co is not None:
             # `docker cp SRC/. cid:/opt/unrot/repo` creates repo/ with SRC's contents.
             self._docker("cp", f"{co.path}/.", f"{cid}:{TEMPLATE_DIR}")
             # docker cp keeps host ownership; the user must own the files so
             # that `cp -a` and later `pip install -e .` work without sudo.
-            self._docker("exec", "-u", "root", cid, "chown", "-R", "ubuntu:ubuntu", "/opt/unrot")
+            self._docker("exec", "-u", "root", cid, "chown", "-R", owner, "/opt/unrot")
             if self.start_in_repo:
-                workdir = f"{HOME}/{co.name}"
+                workdir = f"{self.home.rstrip('/')}/{co.name}"
                 # Done here, synchronously and checked, so a failure is a
                 # setup error and its time isn't charged to the first block.
                 self._docker("exec", cid, "sh", "-c",
