@@ -15,7 +15,7 @@ from unrot.parser import Block
 from unrot.script import (PROMPT_LANGS, SHELL_LANGS, Scanner, fence_language, from_prompts, language, prompt,
                           split_lines)
 
-RUN, BACKGROUND, SKIP = "run", "background", "skip"
+RUN, BACKGROUND, SKIP, COULDNT_VERIFY = "run", "background", "skip", "couldn't-verify"
 
 # <!-- unrot: skip -->, "SKIP", "skip: needs db", 'skip "needs db"', "no-run".
 # "skip" must be the whole first word: "skip-output" is another directive.
@@ -26,7 +26,7 @@ _SKIP = re.compile(r"^(?:skip|no[-_]?run)(?=$|[\s:])[\s:]*(.*)$", re.IGNORECASE 
 class Step:
     block: Block
     script: str | None
-    """What the runner sources; None if the block is skipped."""
+    """What the runner sources; None if nothing in the block runs."""
 
     line_map: tuple[int, ...]
     """README line of each script line: line_map[i] is script line i + 1."""
@@ -37,6 +37,14 @@ class Step:
     """0-based script line where a dev server's command starts, if the
     block's last command is one (see SERVERS): the runner starts it in the
     background and waits for it to listen."""
+
+    unverified: str | None = None
+    """Why the block can't be checked here: `placeholder`, `secret`, `GPU`,
+    `needs Docker`, `needs your file`. `script` then holds only the commands
+    before the one that can't run (None if it is the first)."""
+
+    stop_line: int | None = None
+    """With `unverified`: README line of the first command that isn't run."""
 
     @property
     def background(self) -> bool:
@@ -61,6 +69,8 @@ class Step:
 
     @property
     def action(self) -> str:
+        if self.unverified is not None:
+            return COULDNT_VERIFY
         if self.script is None:
             return SKIP
         return BACKGROUND if self.background else RUN
@@ -68,6 +78,8 @@ class Step:
     @property
     def reason(self) -> str:
         """Why the block gets this action, for `unrot plan`."""
+        if self.unverified is not None:
+            return f"{self.unverified} at line {self.stop_line}"
         if self.script is None:
             return self.skip_reason or ""
         why = f"shell block ({language(self.block.info)})"

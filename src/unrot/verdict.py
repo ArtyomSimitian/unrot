@@ -24,6 +24,7 @@ from unrot.runner import BLOCK_DIR
 
 COULDNT_VERIFY = "couldn't-verify"
 SSH_KEY = "SSH key"
+MAY_DEPEND = "may depend on an earlier step"
 ASSUMES_TOOL = "assumes a tool the README doesn't install"
 
 # git subcommands that talk to a remote and need the key.

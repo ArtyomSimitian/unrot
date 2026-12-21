@@ -23,7 +23,7 @@ from unrot.parser import parse
 from unrot.runner import DEFAULT_LIFETIME, BlockResult, SessionError, ShellSession
 from unrot import report
 from unrot.check import Mismatch, compare
-from unrot.planner import Step, prepare_all
+from unrot.planner import COULDNT_VERIFY, Step, prepare_all
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
 _README_NAMES = ("readme.md", "readme.markdown")  # in order of preference
@@ -227,11 +227,16 @@ def _run(args: argparse.Namespace) -> int:
                     result = shell.run(step.script or "", timeout=budget)
                 results[step.block.index] = result
                 if not result.ok:
+                    if report.block_report(step, result).status == COULDNT_VERIFY:
+                        continue  # no SSH key: later blocks may still work
                     break  # a new user stops at the first failure (design doc, section 4)
                 # Exit 0, but not what the README says you'll see: a failure too.
                 # A background server's own output goes to its log, not here.
-                if step.expected and not step.background and (
-                        mismatch := compare(step.expected, result.output, result.truncated)):
+                # Nor can output of commands that didn't run be there.
+                expected = step.expected if step.stop_line is None else tuple(
+                    shown for shown in step.expected if shown[0] < step.stop_line)
+                if expected and not step.background and (
+                        mismatch := compare(expected, result.output, result.truncated)):
                     mismatches[step.block.index] = mismatch
                     break
 
