@@ -1,0 +1,17 @@
+[
+  {
+    "index": 0,
+    "lang": "bash",
+    "info": "bash",
+    "text": "pip install demo\n",
+    "start_line": 6,
+    "end_line": 6,
+    "prose_before": null,
+    "headings": [
+      "Getting Started",
+      "Install demo with pip"
+    ],
+    "directive": null,
+    "indented": false
+  }
+]

@@ -54,9 +54,33 @@ _DIRECTIVE = re.compile(r"<!--\s*unrot:\s*(.*?)\s*-->", re.DOTALL)
 _md = MarkdownIt("commonmark")
 
 
+_SUMMARY = re.compile(r"<summary\b.*?</summary>", re.DOTALL | re.IGNORECASE)
+_TAG = re.compile(r"<[^>]*>")
+
+
 def _is_comment(token: Token) -> bool:
     body = token.content.strip()
     return body.startswith("<!--") and body.endswith("-->")
+
+
+def _is_wrapper(token: Token) -> bool:
+    """True for HTML blocks that only open or close elements, such as
+    <div class="termy">, </div>, or <details><summary>...</summary>.
+    These wrap a code block without being prose themselves."""
+    body = _SUMMARY.sub("", token.content)
+    return _TAG.sub("", body).strip() == ""
+
+
+def _plain_text(inline: Token) -> str:
+    """Heading text without markup: `code` and **bold** keep their text;
+    inline HTML (anchors) and images (badges) are dropped."""
+    parts = []
+    for child in inline.children or []:
+        if child.type in ("text", "code_inline"):
+            parts.append(child.content)
+        elif child.type in ("softbreak", "hardbreak"):
+            parts.append(" ")
+    return "".join(parts).strip()
 
 
 def parse(text: str) -> list[Block]:
@@ -81,7 +105,7 @@ def parse(text: str) -> list[Block]:
             level = int(tok.tag[1])  # "h2" -> 2
             while headings and headings[-1][0] >= level:
                 headings.pop()
-            headings.append((level, tokens[i + 1].content))
+            headings.append((level, _plain_text(tokens[i + 1])))
             prev_para = directive = None
 
         elif tok.type == "paragraph_open":
@@ -97,6 +121,11 @@ def parse(text: str) -> list[Block]:
             match = _DIRECTIVE.fullmatch(tok.content.strip())
             if match:
                 directive = match.group(1)
+
+        elif tok.type == "html_block" and _is_wrapper(tok):
+            # Wrappers let the paragraph above reach the block inside them,
+            # but a directive must still sit directly on top of its fence.
+            directive = None
 
         elif tok.type in ("fence", "code_block"):
             assert tok.map is not None
