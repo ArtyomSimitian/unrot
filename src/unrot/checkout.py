@@ -9,6 +9,7 @@ commit instead of whatever the default branch is that day.
 
 from __future__ import annotations
 
+import os
 import re
 import shlex
 import subprocess
@@ -52,7 +53,7 @@ def github_slug(url: str) -> str | None:
         if u.startswith(prefix):
             rest = u[len(prefix):]
             parts = rest.split("/")
-            if len(parts) == 2 and all(parts):
+            if len(parts) == 2 and all(p not in ("", ".", "..") for p in parts):
                 return rest
     return None
 
@@ -75,14 +76,20 @@ def clone(url: str, dest: str | Path, ref: str | None = None) -> Checkout:
     """Blobless clone (T2): full history and tags, so tools that read the
     version from git (setuptools-scm) work, but file contents are only
     downloaded for the commit that is checked out."""
+    if ref is not None and (not ref or ref.startswith("-")):
+        raise ValueError(f"not a valid ref: {ref!r}")
     dest = Path(dest)
+    # A missing or private repo makes GitHub ask for credentials. Without a
+    # terminal prompt and with no stdin, git fails at once instead of hanging.
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
     subprocess.run(
-        ["git", "clone", "--quiet", "--filter=blob:none", url, str(dest)],
-        check=True, capture_output=True, text=True,
+        ["git", "clone", "--quiet", "--filter=blob:none", "--", url, str(dest)],
+        check=True, capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env,
     )
     if ref:
-        subprocess.run(["git", "-C", str(dest), "checkout", "--quiet", ref],
-                       check=True, capture_output=True, text=True)
+        subprocess.run(["git", "-C", str(dest), "checkout", "--quiet", ref, "--"],
+                       check=True, capture_output=True, text=True,
+                       stdin=subprocess.DEVNULL, env=env)
     slug = github_slug(url)
     name = slug.split("/")[1] if slug else Path(url.rstrip("/")).name.removesuffix(".git")
     return Checkout(path=dest.resolve(), name=name, slug=slug,
@@ -116,5 +123,6 @@ def clones_itself(block_text: str, slug: str | None) -> bool:
 
 
 def _git(path: Path, *args: str) -> str | None:
-    r = subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True)
+    r = subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True,
+                       check=False, stdin=subprocess.DEVNULL)
     return r.stdout.strip() if r.returncode == 0 else None

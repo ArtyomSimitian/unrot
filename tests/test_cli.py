@@ -3,15 +3,16 @@
 import pytest
 
 from tests.test_checkout import _make_repo
+from unrot import cli
 from unrot.cli import EXIT_ERROR, EXIT_FAIL, EXIT_PASS, main
 
-pytestmark = pytest.mark.docker
 
 
 def _write(repo, text):
     (repo / "README.md").write_text(text)
 
 
+@pytest.mark.docker
 def test_all_pass(tmp_path, base_image, capsys) -> None:
     repo = _make_repo(tmp_path)
     _write(repo, "# Demo\n\n```console\n$ cat hello.txt\nhello\n```\n\n```python\nprint(1)\n```\n")
@@ -22,6 +23,7 @@ def test_all_pass(tmp_path, base_image, capsys) -> None:
     assert "1 pass, 1 skipped" in out
 
 
+@pytest.mark.docker
 def test_stops_at_first_failure_and_points_at_line(tmp_path, base_image, capsys) -> None:
     repo = _make_repo(tmp_path)
     _write(repo, (
@@ -51,3 +53,99 @@ def test_stops_at_first_failure_and_points_at_line(tmp_path, base_image, capsys)
 def test_bad_target(capsys) -> None:
     assert main(["run", "not a repo!"]) == EXIT_ERROR
     assert "not a folder" in capsys.readouterr().err
+
+
+# -- errors are exit 2, never exit 1 (exit 1 means "the README is broken") --
+
+@pytest.mark.parametrize("target", ["./missing-dir", "../typo", "nope/.."])
+def test_dot_paths_are_not_github_repos(target, capsys, tmp_path, monkeypatch) -> None:
+    # Missing local paths must never be sent to GitHub as owner/repo.
+    monkeypatch.chdir(tmp_path)
+    assert main(["run", target]) == EXIT_ERROR
+    err = capsys.readouterr().err
+    assert "cloning" not in err
+
+
+def test_file_target(tmp_path, capsys) -> None:
+    repo = _make_repo(tmp_path)
+    _write(repo, "# x\n")
+    assert main(["run", str(repo / "README.md")]) == EXIT_ERROR
+    assert "is a file" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("name", ["../outside.md", "/etc/hostname"])
+def test_file_outside_repo(tmp_path, capsys, name) -> None:
+    repo = _make_repo(tmp_path)
+    (tmp_path / "outside.md").write_text("# x\n")
+    assert main(["run", str(repo), "--file", name]) == EXIT_ERROR
+    assert "inside the repo" in capsys.readouterr().err
+
+
+def test_non_utf8_readme(tmp_path, capsys) -> None:
+    repo = _make_repo(tmp_path)
+    (repo / "README.md").write_bytes(b"# caf\xe9\n")
+    assert main(["run", str(repo)]) == EXIT_ERROR
+    assert "not valid UTF-8" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("value", ["0", "-5", "nan", "inf", "soon"])
+def test_bad_timeouts(tmp_path, value, capsys) -> None:
+    with pytest.raises(SystemExit) as e:
+        main(["run", str(tmp_path), "--block-timeout", value])
+    assert e.value.code == 2  # argparse's usage error
+
+
+def test_docker_missing_is_exit_2(tmp_path, capsys, monkeypatch) -> None:
+    repo = _make_repo(tmp_path)
+    _write(repo, "```bash\necho hi\n```\n")
+    def no_docker(*a, **k):
+        raise FileNotFoundError(2, "No such file or directory", "docker")
+    monkeypatch.setattr(cli, "ensure_image", no_docker)
+    assert main(["run", str(repo)]) == EXIT_ERROR
+    assert "docker: not found" in capsys.readouterr().err
+
+
+def test_unexpected_error_is_exit_2(tmp_path, capsys, monkeypatch) -> None:
+    repo = _make_repo(tmp_path)
+    _write(repo, "```bash\necho hi\n```\n")
+    def boom(*a, **k):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(cli, "ensure_image", boom)
+    assert main(["run", str(repo)]) == EXIT_ERROR
+    assert "internal error: RuntimeError: boom" in capsys.readouterr().err
+
+
+def test_bom_readme_still_parses(tmp_path, capsys) -> None:
+    repo = _make_repo(tmp_path)
+    (repo / "README.md").write_bytes("\ufeff```python\nx\n```\n".encode())
+    assert main(["run", str(repo)]) == EXIT_PASS
+    assert "not shell (python)" in capsys.readouterr().out
+
+
+def test_empty_and_all_skipped_readmes(tmp_path, capsys) -> None:
+    repo = _make_repo(tmp_path)
+    _write(repo, "# Nothing here\n")
+    assert main(["run", str(repo)]) == EXIT_PASS
+    assert "No code blocks in README.md." in capsys.readouterr().out
+    _write(repo, "```python\nx\n```\n")
+    assert main(["run", str(repo)]) == EXIT_PASS
+    assert "Nothing was verified" in capsys.readouterr().out
+
+
+def test_readme_timeout_is_a_failure(capsys) -> None:
+    from pathlib import Path
+    from unrot.parser import parse
+    from unrot.runner import BlockResult
+    from unrot.select import prepare
+    steps = [prepare(b) for b in parse("```sh\ntrue\n```\n\n```sh\ntrue\n```\n\n```sh\ntrue\n```\n")]
+    results = {0: BlockResult(0, "", None, 1.0)}
+    assert cli._print_table(Path("README.md"), steps, results, out_of_time=1, total_timeout=60) is True
+    out = capsys.readouterr().out
+    assert "fail         README timeout: --total-timeout 60s" in out
+    assert "not reached" in out
+
+
+def test_screen_lines_collapse_progress_bars() -> None:
+    assert cli._screen_lines("10%\r50%\r100%\nerror: boom\n") == ["100%", "error: boom"]
+    assert cli._screen_lines("") == []
+    assert cli._screen_lines("a\r\nb\n") == ["a", "b"]

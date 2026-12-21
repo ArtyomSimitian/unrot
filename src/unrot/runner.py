@@ -24,6 +24,7 @@ import subprocess
 import threading
 import time
 from dataclasses import dataclass
+from typing import Self
 
 from unrot.checkout import Checkout
 
@@ -154,7 +155,7 @@ class ShellSession:
 
     # -- lifecycle -------------------------------------------------------
 
-    def __enter__(self) -> ShellSession:
+    def __enter__(self) -> Self:
         self.start()
         return self
 
@@ -205,7 +206,7 @@ class ShellSession:
             self._proc.kill()
         if self.container_id:
             subprocess.run([self.docker, "rm", "-f", self.container_id],
-                           capture_output=True)
+                           capture_output=True, check=False)
             self.container_id = None
 
     # -- running blocks --------------------------------------------------
