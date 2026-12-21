@@ -273,7 +273,20 @@ positive in the study, so those failures get extra manual review.
 
 - Terminal: one table, one line per block: README line, action, verdict,
   reason.
-- `--json`: the full plan and results, which the study consumes.
+- `--json`: the full plan and results, which the study consumes. stdout
+  holds one JSON object and nothing else (progress stays on stderr):
+  `schema` (1; bumped only for a breaking change, new keys may appear any
+  time), `unrot` (version), `target` (`kind` github/local, `slug`, `path`,
+  `ref`, `sha`), `readme`, `verdict` (pass, fail, or none when nothing
+  ran), `exit_code`, `duration`, `notes`, and `blocks`: one entry per code
+  block with `index`, `start_line`, `end_line`, `lang`, `info`, `status`
+  (pass, fail, skipped, not reached), `detail` (the table's column),
+  `skip_reason`, `line` (README line a failure points at), `exit_code`,
+  `timed_out`, `shell_exited`, `duration` and `output_tail` (last 50
+  lines, at most 8000 characters, control characters stripped). When unrot
+  itself fails (exit 2), stdout is `{"schema", "unrot", "error",
+  "exit_code"}`. Both the table and the JSON render from one `RunReport`
+  (`report.py`).
 - GitHub Action: runs `unrot run` and emits
   `::error file=README.md,line=42::` annotations, so failures show up on the
   exact README line in the PR diff. Decided: annotations only for the
