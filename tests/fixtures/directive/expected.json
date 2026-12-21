@@ -1,0 +1,58 @@
+[
+  {
+    "index": 0,
+    "lang": "bash",
+    "info": "bash",
+    "text": "psql -c 'select 1'\n",
+    "start_line": 5,
+    "end_line": 5,
+    "prose_before": null,
+    "headings": [
+      "Run"
+    ],
+    "directive": "skip \"needs a running Postgres\"",
+    "indented": false
+  },
+  {
+    "index": 1,
+    "lang": "bash",
+    "info": "bash",
+    "text": "demo serve\n",
+    "start_line": 11,
+    "end_line": 11,
+    "prose_before": null,
+    "headings": [
+      "Run"
+    ],
+    "directive": "background",
+    "indented": false
+  },
+  {
+    "index": 2,
+    "lang": "bash",
+    "info": "bash",
+    "text": "curl localhost:8000\n",
+    "start_line": 19,
+    "end_line": 19,
+    "prose_before": "Then check it:",
+    "headings": [
+      "Run"
+    ],
+    "directive": null,
+    "indented": false
+  },
+  {
+    "index": 3,
+    "lang": "bash",
+    "info": "bash",
+    "text": "echo hi\n",
+    "start_line": 24,
+    "end_line": 24,
+    "prose_before": null,
+    "headings": [
+      "Run"
+    ],
+    "directive": null,
+    "indented": false
+  }
+]

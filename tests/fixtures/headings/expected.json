@@ -1,0 +1,49 @@
+[
+  {
+    "index": 0,
+    "lang": "bash",
+    "info": "bash",
+    "text": "brew install demo\n",
+    "start_line": 8,
+    "end_line": 8,
+    "prose_before": null,
+    "headings": [
+      "Demo",
+      "Installation",
+      "macOS"
+    ],
+    "directive": null,
+    "indented": false
+  },
+  {
+    "index": 1,
+    "lang": "bash",
+    "info": "bash",
+    "text": "apt install demo\n",
+    "start_line": 14,
+    "end_line": 14,
+    "prose_before": null,
+    "headings": [
+      "Demo",
+      "Installation",
+      "Linux"
+    ],
+    "directive": null,
+    "indented": false
+  },
+  {
+    "index": 2,
+    "lang": "bash",
+    "info": "bash",
+    "text": "demo run\n",
+    "start_line": 20,
+    "end_line": 20,
+    "prose_before": null,
+    "headings": [
+      "Demo",
+      "Usage"
+    ],
+    "directive": null,
+    "indented": false
+  }
+]

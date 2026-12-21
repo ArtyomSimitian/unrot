@@ -1,0 +1,44 @@
+[
+  {
+    "index": 0,
+    "lang": "console",
+    "info": "console",
+    "text": "$ demo hello\nHello, world!\n",
+    "start_line": 4,
+    "end_line": 5,
+    "prose_before": null,
+    "headings": [
+      "Usage"
+    ],
+    "directive": null,
+    "indented": false
+  },
+  {
+    "index": 1,
+    "lang": "bash",
+    "info": "bash",
+    "text": "demo count\n",
+    "start_line": 9,
+    "end_line": 9,
+    "prose_before": null,
+    "headings": [
+      "Usage"
+    ],
+    "directive": null,
+    "indented": false
+  },
+  {
+    "index": 2,
+    "lang": "text",
+    "info": "text",
+    "text": "3\n",
+    "start_line": 13,
+    "end_line": 13,
+    "prose_before": null,
+    "headings": [
+      "Usage"
+    ],
+    "directive": null,
+    "indented": false
+  }
+]

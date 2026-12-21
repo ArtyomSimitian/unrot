@@ -1,0 +1,16 @@
+[
+  {
+    "index": 0,
+    "lang": null,
+    "info": "",
+    "text": "total 3\ndone\n",
+    "start_line": 5,
+    "end_line": 6,
+    "prose_before": "Example output:",
+    "headings": [
+      "Output"
+    ],
+    "directive": null,
+    "indented": true
+  }
+]
