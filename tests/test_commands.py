@@ -233,16 +233,17 @@ def test_many_names_are_fast() -> None:
 
 
 def test_long_lines_are_fast() -> None:
-    start = time.process_time()
     for text in ("a " * 200_000, "./" * 200_000, "bin/" * 200_000, 'X="' + "a " * 200_000,
                  "X=1 " * 100_000, "make " + "| " * 100_000, "a.b-" * 100_000,
                  "a/b" * 100_000, "a (" * 100_000, "x [" * 100_000, "x <a |" * 50_000, "x [a <b " * 50_000,
                  "[a \n" * 100_000, " " * 200_000 + "[", "* " * 100_000, "from a" * 100_000):
+        start = time.process_time()
         _looks(text)
         cannot_be_commands(text.split("\n"))
         usage_syntax(text)
         readme_commands([text], f"pip install {text}")
-    assert time.process_time() - start < 5
+        # Each takes under 0.5 s, on a slow CI machine 1.
+        assert time.process_time() - start < 3, text[:9]
 
 
 def test_a_command_that_cannot_run_is_not_output() -> None:
