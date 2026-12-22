@@ -1152,6 +1152,9 @@ def _keep_cd(parsed: list[list[_Command]], n: int, chosen: _Option, left: list[L
     the clone, entered for the first time."""
     to = [re.sub(r"^(?:\.\.?/)+", "", words[1].rstrip("/")) for c in parsed[n] for words in c.parts
           if words[0] in ("cd", "pushd") and words[1:]]
+    gone = {part.first for part in left}
+    if _clones([c for c in parsed[n] if c.first in gone]):
+        return left  # the clone goes, too
     here = _clones(parsed[n]).intersection(path.lower() for path in to)
     if not here:  # a clone that stays in this block needs its `cd` whatever comes later
         if chosen.step <= n or chosen.command < 0:

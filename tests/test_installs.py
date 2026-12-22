@@ -933,3 +933,15 @@ def test_the_way_into_the_clone_stays(project: str) -> None:
                "### uv\n\n" + _sh(f"{clone}\n{project}") + "### pip\n\n" + _sh(f"{clone}\ncd foo\n{pip}")):
         found = run(md)
         assert found and set(found) == {"foo"}, _scripts(_LIST + md)
+
+
+@pytest.mark.parametrize("clone", [
+    "git clone https://github.com/x/foo.git && cd foo && pip install .",
+    "git clone https://github.com/x/foo.git && cd foo\npip install .",
+    "git clone https://github.com/x/foo.git\ncd foo && uv sync",
+])
+def test_a_clone_that_is_left_out_takes_its_cd_with_it(clone: str) -> None:
+    named = "pip install foo\n"
+    assert _scripts(_LIST + _sh("pip install foo", clone)) == [named, None]
+    if "uv sync" in clone:
+        assert _scripts(_LIST + _sh(clone, "pip install foo")) == [None, named]
