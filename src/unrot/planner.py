@@ -16,7 +16,8 @@ from unrot.commands import cannot_be_commands, looks_like_commands, readme_comma
 from unrot.installs import (Candidate, LeftOut, alternatives, install_in_blocks, install_in_prose,
                             prose_block, without)
 from unrot.parser import Block, inline_code
-from unrot.rules import OTHER_OS, Exists, Rules, for_other_os, for_this_os, project_for_other_os
+from unrot.rules import (OTHER_OS, Exists, Rules, commands_by_line, for_other_os, for_this_os,
+                         project_for_other_os)
 from unrot.script import (PROMPT_LANGS, SHELL_LANGS, Scanner, fence_language, from_prompts, language, prompt,
                           split_lines)
 
@@ -254,8 +255,30 @@ def _with_prose_install(steps: list[Step], markdown: str) -> list[Step]:
 
 def notes(steps: list[Step]) -> list[str]:
     """What the report says about the README as a whole."""
-    return [f"not copy-pasteable: the install command on line {s.block.start_line} is in prose, "
-            "not in a code block" for s in steps if s.in_prose]
+    found = [f"not copy-pasteable: the install command on line {s.block.start_line} is in prose, "
+             "not in a code block" for s in steps if s.in_prose]
+    if (line := apt_without_update(steps)) is not None:
+        found.append(f"no `apt update` before the `apt install` on line {line}: unrot runs one first, "
+                     "but on a fresh server or container the install would fail")
+    return found
+
+
+def apt_without_update(steps: list[Step]) -> int | None:
+    """README line of the first `apt install` that runs with no `apt update`
+    before it. An Ubuntu desktop refreshes its package lists by itself; the
+    image has none, so unrot has to (ShellSession.update_apt)."""
+    for step in steps:
+        for start, commands in commands_by_line(split_lines(step.script or "")):
+            for c in commands:
+                if c.name in ("apt", "apt-get"):
+                    if "update" in c.args():
+                        return None
+                    if "install" in c.args():
+                        return step.line_map[start]
+                # These two update by themselves.
+                elif c.name == "add-apt-repository" or any("deb.nodesource.com" in a for a in c.args()):
+                    return None
+    return None
 
 
 def _for_this_os(step: Step) -> Step:

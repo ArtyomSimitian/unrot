@@ -8,6 +8,7 @@ from tests.test_checkout import _make_repo
 from unrot import cli
 from unrot.cli import EXIT_ERROR, EXIT_FAIL, EXIT_PASS, main
 from unrot.parser import parse
+from unrot.runner import SessionError
 
 
 
@@ -658,3 +659,35 @@ def test_missing_tool_under_sudo_and_in_a_script(tmp_path, base_image, capsys) -
         _write(repo, f"```bash\n{script}\n```\n")
         assert main(["run", str(repo), "--image", base_image]) == EXIT_FAIL
         assert f"assumes a tool the README doesn't install: {tool} (exit" in capsys.readouterr().out
+
+
+@pytest.mark.docker
+def test_apt_install_without_an_update_works(tmp_path, base_image, capsys) -> None:
+    repo = _make_repo(tmp_path)
+    (repo / "README.md").write_text("```sh\nsudo apt install hello\n```\n\n```sh\nhello\n```\n")
+    assert main(["run", str(repo), "--image", base_image]) == EXIT_PASS
+    captured = capsys.readouterr()
+    assert "2 pass" in captured.out
+    assert "Note: no `apt update` before the `apt install` on line 2" in captured.out
+    assert "running apt update first" in captured.err
+
+
+def test_a_failed_apt_update_is_not_the_readmes_fault(tmp_path, monkeypatch, capsys) -> None:
+    class Shell:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc) -> None:
+            pass
+
+        def update_apt(self) -> None:
+            raise SessionError("docker exec failed (exit 100)")
+
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", Shell)
+    repo = _make_repo(tmp_path)
+    (repo / "README.md").write_text("```sh\nsudo apt install hello\n```\n")
+    assert main(["run", str(repo)]) == EXIT_ERROR

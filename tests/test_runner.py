@@ -893,3 +893,11 @@ def test_server_dies_with_the_session(base_image: str) -> None:
     finally:
         s.close()
     assert cid not in _containers()
+
+
+def test_apt_does_not_wait_for_a_yes(base_image: str) -> None:
+    # Removing a package asks too, and needs no network.
+    with ShellSession(base_image) as shell:
+        r = shell.run("sudo apt-get remove unzip\n")
+        assert (r.exit_code, "Abort." in r.output) == (0, False), r.output
+        assert shell.run("sudo apt-get remove apt\n").exit_code != 0  # essential: apt still refuses

@@ -69,8 +69,8 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
         (PROMPT, (
             r"^EOFError: EOF when reading a line$",
             r"^(?:click\.exceptions\.)?Abort$",
-            # The prompt has no line end: `Continue? [Y/n] Abort.` (apt),
-            # `Name: Aborted!` (click). A lone `Aborted!` can be anything.
+            # The prompt has no line end: `Name: Aborted!` (click), `Do you
+            # want to continue? [Y/n] Abort.` (apt, if told to ask). A lone `Aborted!` can be anything.
             r"\S.*[\])?:]\s*Abort(?:ed)?[.!]$",
             r"(?i:\brequires an interactive terminal\b|\b(?:stdin|input) is not a (?:tty|terminal)\b)",
         )),

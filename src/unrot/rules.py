@@ -799,6 +799,13 @@ def _spans(lines: list[str]) -> Iterator[tuple[int, int]]:
         yield first, i
 
 
+def commands_by_line(lines: list[str]) -> Iterator[tuple[int, list[Simple]]]:
+    """The simple commands of a script, with the 0-based line they start at."""
+    for first, last in _spans(lines):
+        if last > first:
+            yield first, simple_commands("\n".join(lines[first:last]))[0]
+
+
 def _files(c: Simple) -> Iterator[str]:
     """The files a command reads that a reader could be the one to write."""
     yield from (r for r in c.reads if _FILE_NAME.fullmatch(r) and _extension(r) in _EXTENSIONS)

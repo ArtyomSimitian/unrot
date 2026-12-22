@@ -24,7 +24,7 @@ from unrot.parser import parse
 from unrot.runner import DEFAULT_LIFETIME, BlockResult, SessionError, ShellSession
 from unrot import report
 from unrot.check import Mismatch, compare
-from unrot.planner import COULDNT_VERIFY, Step, prepare_all
+from unrot.planner import COULDNT_VERIFY, Step, apt_without_update, prepare_all
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
 _README_NAMES = ("readme.md", "readme.markdown")  # in order of preference
@@ -213,6 +213,9 @@ def _run(args: argparse.Namespace) -> int:
         out_of_time: int | None = None  # index of the first block the total budget didn't reach
         lifetime = max(DEFAULT_LIFETIME, args.total_timeout + 300)
         with ShellSession(image, checkout=checkout, start_in_repo=start_in_repo, lifetime=lifetime) as shell:
+            if apt_without_update(steps) is not None:
+                print("unrot: running apt update first ...", file=sys.stderr)
+                shell.update_apt()
             # The README's budget starts once the container is up: building
             # or pulling the image and copying the repo aren't its fault.
             deadline = time.monotonic() + args.total_timeout

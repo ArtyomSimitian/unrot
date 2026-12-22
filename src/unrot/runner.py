@@ -438,6 +438,12 @@ class ShellSession:
         # or replace the next block's file.
         self._docker("exec", "-u", "root", cid, "sh", "-c",
                      f"mkdir -p {BLOCK_DIR} /opt/unrot && chmod 755 {BLOCK_DIR} /opt/unrot")
+        # Nobody is there to press Y when apt asks, as a reader would. In the
+        # container, not the image, so it holds for --image too. apt still
+        # refuses what it wants typed out, such as removing itself.
+        self._docker("exec", "-u", "root", cid, "sh", "-c",
+                     "[ ! -d /etc/apt/apt.conf.d ] || "
+                     """echo 'APT::Get::Assume-Yes "true";' > /etc/apt/apt.conf.d/99unrot""")
         workdir = self.home
         co = self.checkout
         if co is not None:
@@ -484,6 +490,15 @@ class ShellSession:
         rc, out, _, ended = self._control("\n".join(setup), timeout=60)
         if ended or rc != "0" or out.strip():
             raise SessionError(f"shell setup failed (exit {rc}): {_decode(out)[-500:]}")
+
+    def update_apt(self) -> None:
+        """Fetch apt's package lists, for a README that runs `apt install`
+        but not `apt update`. Plumbing: if it fails, the README isn't to
+        blame. Does nothing in an image without apt."""
+        if self._dead or self.container_id is None:
+            raise RuntimeError("session is not running")
+        self._docker("exec", "-u", "root", self.container_id, "sh", "-c",
+                     "! command -v apt-get >/dev/null || apt-get -qq update", timeout=300)
 
     def _install_wrapper(self, slug: str) -> None:
         assert self.container_id is not None
