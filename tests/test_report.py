@@ -44,7 +44,7 @@ def test_json_shape() -> None:
     assert [b["status"] for b in obj["blocks"]] == ["pass", "fail", "skipped", "not reached"]
     ok, bad, skipped, later = obj["blocks"]
     assert ok == {"index": 0, "start_line": 2, "end_line": 2, "lang": "sh", "info": "sh", "headings": [],
-                  "in_prose": False, "status": "pass", "detail": "0.5s", "skip_reason": None,
+                  "in_prose": False, "left_out": [], "status": "pass", "detail": "0.5s", "skip_reason": None,
                   "reason": None, "missing_tool": None, "server_error": None, "line": None,
                   "exit_code": 0, "timed_out": False, "shell_exited": False, "duration": 0.5,
                   "port": None, "output_diff": None, "output_tail": "hi"}
@@ -301,3 +301,83 @@ def test_missing_server_command_is_a_missing_tool() -> None:
     md = "```sh\npip install uvicorn\nuvicorn app:app\n```\n"
     [b] = report.build("README.md", [prepare(b) for b in parse(md)], {0: result}).blocks
     assert b.detail == "server exited with 127 before listening (line 3)"
+
+
+# -- week 3 audit ---------------------------------------------------------------
+
+
+KEY_ERROR = "Traceback (most recent call last):\n  File \"a.py\", line 1\nKeyError: 'OPENAI_API_KEY'\n"
+
+
+def _after_an_error(command: str, output: str, code: int) -> report.BlockReport:
+    """A block whose line 1 printed a bash error, and whose line 2 failed."""
+    md = f"```sh\ncd samples && ls\n{command}\n```\n"
+    result = BlockResult(code, "b.sh: line 1: cd: samples: No such file or directory\n" + output, 2, 0.1,
+                         earlier_error=1)
+    return report.build("README.md", prepare_all(parse(md), md), {0: result}, markdown=md).blocks[0]
+
+
+@pytest.mark.parametrize(("command", "output", "code"), [
+    ("python3 ask.py", KEY_ERROR, 1),
+    ("git clone git@github.com:o/r.git", "git@github.com: Permission denied (publickey).\n", 128),
+    ("make", "make: *** No targets.\n", 2),
+])
+def test_an_earlier_error_is_the_one_to_report(command: str, output: str, code: int) -> None:
+    b = _after_an_error(command, output, code)
+    assert (b.status, b.reason, b.line, b.detail) == ("fail", "exit code", 2, f"exit {code} at line 2")
+
+
+def test_a_missing_tool_is_named_despite_an_earlier_error() -> None:
+    b = _after_an_error("uv sync", _not_found("uv", 2), 127)
+    assert (b.reason, b.missing_tool, b.line) == ("assumes a tool", "uv", 3)
+    # The earlier error may itself be one.
+    md = "```sh\nuv sync && ls\npython3 ask.py\n```\n"
+    result = BlockResult(1, _not_found("uv", 1) + KEY_ERROR, 2, 0.1, earlier_error=1)
+    b = report.build("README.md", prepare_all(parse(md), md), {0: result}, markdown=md).blocks[0]
+    assert (b.status, b.missing_tool, b.line) == ("fail", "uv", 2)
+
+
+def test_a_server_that_exits_0_shows_its_log(capsys: pytest.CaptureFixture[str]) -> None:
+    md = "```sh\nuvicorn app:app\n```\n"
+    result = BlockResult(0, "config broken\n", None, 0.1, server_error="exited with 0 before listening")
+    report.print_table(report.build("README.md", prepare_all(parse(md), md), {0: result}))
+    assert "  | config broken" in capsys.readouterr().out
+
+
+def test_lines_left_out_are_in_the_table_and_the_json(capsys: pytest.CaptureFixture[str]) -> None:
+    md = "## Install\n\n```sh\npip install six\n# or\nconda install six\n```\n"
+    steps = prepare_all(parse(md), md)
+    r = report.build("README.md", steps, {0: BlockResult(0, "", None, 0.5)})
+    [block] = report.to_json(r)["blocks"]
+    assert block["left_out"] == [{"line": 6, "reason": "alternative to line 4"}]
+    assert block["left_out"] == report.plan_json("README.md", steps, _TARGET, True)["blocks"][0]["left_out"]
+    assert (block["detail"], block["headings"]) == ("0.5s", ["Install"])
+    report.print_table(r)
+    assert "pass    0.5s, line 6 left out (alternative to line 4)\n" in capsys.readouterr().out
+
+
+_TARGET = report.Target("local", None, "/src/demo", None, None)
+
+
+def test_an_install_in_prose_is_marked_and_noted(capsys: pytest.CaptureFixture[str]) -> None:
+    md = "# demo\n\nInstall it with `pip install demo`.\n"
+    r = report.build("README.md", prepare_all(parse(md), md), {0: BlockResult(0, "", None, 0.5)})
+    obj = report.to_json(r)
+    assert obj["blocks"][0]["in_prose"] is True and obj["notes"] == r.notes != []
+    report.print_table(r)
+    out = capsys.readouterr().out
+    assert "0.5s (install command in prose)" in out and f"Note: {r.notes[0]}" in out
+
+
+def test_plan_json_has_clean_text() -> None:
+    md = "```sh\necho \x1b[31mred\n```\n"
+    [block] = report.plan_json("README.md", prepare_all(parse(md), md), _TARGET, True)["blocks"]
+    assert block["script"] == "echo red\n"
+
+
+def test_text_cannot_be_reordered_on_screen() -> None:
+    evil = "".join(map(chr, [*range(0x202a, 0x202f), *range(0x2066, 0x206a)]))
+    assert report.clean(f"a{evil}b") == "ab" == report.clean(f"a{evil}b", one_line=False)
+    assert report.screen_lines(f"a{evil}b") == ["ab"]
+    for ok in ("\u05e9\u05dc\u05d5\u05dd\u200f!", "\u200ehi", "\U0001f468\u200d\U0001f4bb"):
+        assert report.clean(ok) == ok

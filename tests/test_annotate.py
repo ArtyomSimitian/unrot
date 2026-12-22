@@ -183,3 +183,9 @@ def test_json_sends_annotations_to_stderr(tmp_path, base_image, capsys, monkeypa
 def test_a_file_name_that_is_not_utf8_can_be_printed() -> None:
     line = command("error", "x", file=os.fsdecode(b"READ\xffME.md"), line=1)
     assert line.encode().decode() == "::error file=READ\ufffdME.md,line=1::x"
+
+
+def test_text_cannot_be_reordered_in_the_log() -> None:
+    evil = "".join(map(chr, [*range(0x202a, 0x202f), *range(0x2066, 0x206a)]))
+    assert escape_data(f"a{evil}b") == escape_property(f"a{evil}b") == "ab"
+    assert escape_data("\u200f\U0001f468\u200d\U0001f4bb") == "\u200f\U0001f468\u200d\U0001f4bb"

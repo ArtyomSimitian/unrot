@@ -15,6 +15,7 @@ Pure functions only; report.py wires them in.
 from __future__ import annotations
 
 import re
+from textwrap import dedent
 
 from unrot.rules import GPU, SECRET
 
@@ -80,14 +81,27 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
         )),
     ))
 
-# Not why it failed: a warning, or a program that went on without it. And a
-# name the code gets wrong, which is a bug wherever it runs.
+# Not why it failed: a warning, or a program that went on without it, or says
+# it needs no key. And a name the code gets wrong or an argument the README
+# leaves out, which is a mistake wherever it runs.
 _NOT_IT = re.compile(
     r"(?i:\bwarn(?:ing)?\b|\w+Warning\b|\bskip|\bfall(?:ing|s)? ?back\b|\busing (?:the )?cpu\b|\boptional"
-    r"|^\W*(?:info|debug|note)\b)|^(?:NameError|AttributeError|SyntaxError|ModuleNotFoundError):")
+    r"|^\W*(?:info|debug|note)\b|^\W*(?:error: )?missing argument\b"
+    r"|\b(?:no|without(?: an?)?) (?:\w+ ){0,2}(?:api[ _-]?key|token)s? (?:is |are )?"
+    r"(?:required|needed|necessary)\b"
+    r"|(?:api[ _-]?key|token)s? (?:is |are )?not (?:required|needed|necessary)\b)"
+    r"|^(?:NameError|ReferenceError|AttributeError|SyntaxError|ModuleNotFoundError):")
 # Not pip's: it prints a build's traceback indented, and goes on after it.
 _TRACEBACK = re.compile(r"^(?!\s).*Traceback \(most recent call last\):\s*$")
-_TEST_FAILED = re.compile(r"^(?:FAILED|ERROR) \S+(?:::| - )")
+# pytest's summary, and the title of a failed test's own section. Tracebacks
+# have rules like "_ _ _ _" between their frames.
+_TEST_FAILED = re.compile(r"^(?:FAILED|ERROR) \S+(?:::| - |\.py$)")
+_TEST_TITLE = re.compile(r"^_+ (?!_ ).+ _+$")
+# unittest's (and Django's) "ERROR: test_x (module.Class.test_x)", below a rule.
+_UNITTEST_RULE = "=" * 70
+_UNITTEST_TITLE = re.compile(r"^(?:ERROR|FAIL): \S+ \(")
+_UNITTEST_SUMMARY = re.compile(r"^FAILED \((.*)\)$")
+_UNITTEST_COUNT = re.compile(r"(?<!expected )(?:failures|errors|unexpected successes)=(\d{1,9})")
 
 
 def missing_need(lines: list[str]) -> str | None:
@@ -95,9 +109,38 @@ def missing_need(lines: list[str]) -> str | None:
     failed_tests = [line for line in lines if _TEST_FAILED.match(line)]
     if failed_tests:
         # pytest's summary: every failure must be for the same need.
-        needs = {_named(line.partition(" - ")[2]) for line in failed_tests}
-        return needs.pop() if len(needs) == 1 else None
+        need = _same_need([line.partition(" - ")[2] for line in failed_tests])
+        if need or not any(" - " not in line or line.endswith("...") for line in failed_tests):
+            return need
+        # Cut to the terminal's width: each test's own section has it whole.
+        tests = _sections(lines, [i for i, line in enumerate(lines) if _TEST_TITLE.match(line)])
+        return _same_need([_test_error(t) for t in tests]) if len(tests) == len(failed_tests) else None
+    tests = _sections(lines, [i for i, line in enumerate(lines)
+                              if i and lines[i - 1] == _UNITTEST_RULE and _UNITTEST_TITLE.match(line)])
+    if tests:
+        # The same for unittest, if its count says that these are all of them.
+        counts = [m[1] for line in lines if (m := _UNITTEST_SUMMARY.match(line))]
+        whole = len(counts) == 1 and sum(map(int, _UNITTEST_COUNT.findall(counts[0]))) == len(tests)
+        return _same_need(["\n".join(_reason(t)) for t in tests]) if whole else None
     return _named("\n".join(_reason(lines)))
+
+
+def _sections(lines: list[str], starts: list[int]) -> list[list[str]]:
+    return [lines[i:j] for i, j in zip(starts, [*starts[1:], len(lines)], strict=False)]
+
+
+def _same_need(errors: list[str]) -> str | None:
+    needs = {_named(error) for error in errors}
+    return needs.pop() if len(needs) == 1 else None
+
+
+def _test_error(section: list[str]) -> str:
+    """The exception in pytest's section of a failed test: its last `E  ` lines."""
+    end = next((i + 1 for i in reversed(range(len(section))) if section[i].startswith("E  ")), 0)
+    start = end
+    while start > 0 and section[start - 1].startswith("E  "):
+        start -= 1
+    return dedent("\n".join(line[1:] for line in section[start:end]))
 
 
 def _reason(lines: list[str]) -> list[str]:

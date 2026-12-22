@@ -226,7 +226,8 @@ def _run(args: argparse.Namespace) -> int:
                     break
                 print(f"unrot: running {rel}:{step.block.start_line} ...", file=sys.stderr)
                 if step.server_line is not None:
-                    result = shell.run_server(step.script or "", step.server_line, timeout=budget)
+                    result = shell.run_server(step.script or "", step.server_line, timeout=budget,
+                                              guessed=step.server_guessed)
                 else:
                     result = shell.run(step.script or "", timeout=budget)
                 results[step.block.index] = result
@@ -235,11 +236,13 @@ def _run(args: argparse.Namespace) -> int:
                         continue  # no SSH key, API key, GPU, ...: later blocks may still work
                     break  # a new user stops at the first failure (design doc, section 4)
                 # Exit 0, but not what the README says you'll see: a failure too.
-                # A background server's own output goes to its log, not here.
+                # A server's own output goes to its log, not here; what was only
+                # taken for one and finished is a command like any other.
                 # Nor can output of commands that didn't run be there.
                 expected = step.expected if step.stop_line is None else tuple(
                     shown for shown in step.expected if shown[0] < step.stop_line)
-                if expected and not step.background and (
+                is_server = step.background and not (step.server_guessed and result.port is None)
+                if expected and not is_server and (
                         mismatch := compare(expected, result.output, result.truncated)):
                     mismatches[step.block.index] = mismatch
                     break
@@ -369,11 +372,16 @@ def _find_readme(root: Path, name: str | None, where: str) -> Path:
     raise UnrotError(f"no README.md in {where}")
 
 
+_MAX_PATH = 4096  # Linux's; resolving a path takes quadratic time
+
+
 def _repo_files(root: Path) -> Callable[[str], bool]:
     """Whether the repo has a path a README names; never looks outside it."""
     root = root.resolve()
 
     def exists(name: str) -> bool:
+        if len(name) > _MAX_PATH:
+            return False
         try:
             p = (root / name).resolve()
             return p.is_relative_to(root) and p.exists()

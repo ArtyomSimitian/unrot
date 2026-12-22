@@ -471,3 +471,223 @@ def test_long_words_take_linear_time(piece: str) -> None:
     start = time.monotonic()
     _steps(f"# X\n\n```sh\n{text}!\n```\n{text}\n\n```sh\nx {text}\nx serve {text}\n```\n")
     assert time.monotonic() - start < 3
+
+
+# -- valid shell the rules must read right -----------------------------------------
+
+@pytest.mark.parametrize("command", [
+    # << in arithmetic is no heredoc: the next line is a command.
+    "SIZE=$((1<<20))\ndocker ps", 'echo "$((1 << (2 + 1)))"\ndocker ps', "(( n = 1 << 4 ))\ndocker ps",
+    # Substitutions in double quotes, and what comes after one.
+    'ID="$(docker ps -q)"', 'echo "a `docker ps`"', 'x "$(x "$(docker ps -q)" b)"',
+    'x "$(x "a")" && docker ps',
+    'x "$(case $1 in a) docker ps;; esac)"', "x $(case $1 in a|b) docker ps;; esac)", "x `docker ps`",
+    # Options with a value.
+    "sudo --user postgres docker ps", "sudo -iu postgres docker ps", "sudo -u postgres -g x docker ps",
+    "env -u FOO docker ps", "env -i docker ps", "env -C /tmp A=1 docker ps", "time -p docker ps",
+    "exec -a name docker ps", "sudo -E docker ps", "sudo -- docker ps",
+    # Bodies.
+    "case $1 in a) docker ps;; esac", "case $1 in (a) docker ps;; esac", "setup() { docker ps; }",
+    "function setup { docker ps; }", "x=(a b)\ndocker ps", "x=(a $(docker ps))", "diff <(docker ps) a",
+    "((x); docker ps)",
+])
+def test_docker_is_found_wherever_it_runs(command: str) -> None:
+    s = _one(command, files=set())
+    assert s.unverified == "needs Docker" and s.stop_line == 4 + command.count("\n")
+
+
+@pytest.mark.parametrize("command", [
+    "case $1 in\ndocker) make;;\nesac", "case $1 in podman|docker) make;; esac",
+    "case $1 in\na) make;;\n(docker | podman)\nmake;;\nesac", "x=$(case $1 in docker) echo a;; esac)",
+    'x="$(case $1 in\na) echo;;\ndocker) echo a;;\nesac)"', "tools=(docker git)",
+    "tools=(\n  git # one\n  docker\n)",
+    "tools+=(docker)", "x $(pwd) docker", "command -v docker", "echo `pwd` docker", "docker_x a#b docker",
+    "make \\\n  docker",
+])
+def test_these_only_name_docker(command: str) -> None:
+    assert _why(command) is None
+
+
+def test_the_words_of_an_array_are_values() -> None:
+    assert _why("args=(--name <your-name>)") == "placeholder"
+    assert _why("KEYS=()\nKEYS=(a b)") is None
+
+
+@pytest.mark.parametrize("command", [
+    'echo "Price: \\$AMOUNT"', 'awk "{print \\$NF}" f', "echo \\$AMOUNT", "echo '$AMOUNT'",
+    # Every way to set a variable.
+    "echo a b | while read x y; do echo $x $y; done", 'read -p "Name: " NAME\necho $NAME',
+    "export FOO BAR\necho $FOO $BAR", "export A=1 B=2\necho $B", ": ${PORT:=8000}\necho $PORT",
+    "mapfile -t L < f\necho $L", "readarray -t L < f\necho $L", 'printf -v OUT "%s" a\necho $OUT',
+    "select o in a b; do echo $o; done", "f() { local a b; echo $a $b; }", "declare -r X\necho $X",
+    'while getopts "ab" opt; do echo $opt; done',
+    # Set on a line of the same command.
+    "for f in a b; do\n  up=$(echo $f)\n  echo $up\ndone", "go() {\n  local dir=/tmp\n  ls $dir\n}\ngo",
+    # One command after the other.
+    ". /etc/os-release && echo $VERSION_CODENAME",
+    'echo "deb https://x.dev $(. /etc/os-release && echo "$VERSION_CODENAME") main"',
+])
+def test_these_variables_are_no_placeholders(command: str) -> None:
+    assert _why(command, files={"f"}) is None
+
+
+@pytest.mark.parametrize("command", [
+    # Named, but not set.
+    'read -p "Your $NAME" x', "export A=$B", "echo \\\\$AMOUNT", 'echo "a \\\\$AMOUNT"',
+    # A virtualenv sets no variables of the README's, and a subshell keeps its own.
+    "python3 -m venv v\nsource v/bin/activate\ngit ls-remote $REPO_URL", ". v/bin/activate && x $REPO_URL",
+    "x $(. /etc/os-release && echo $ID)\nx $REPO_URL", "(source a.sh)\nx $REPO_URL",
+])
+def test_these_variables_are_still_placeholders(command: str) -> None:
+    assert _why(command) == "placeholder"
+
+
+def test_a_key_is_still_missing_after_a_virtualenv() -> None:
+    assert _why("source v/bin/activate\ncurl -H \"X-Key: $OPENAI_API_KEY\" https://x.dev") == "secret"
+
+
+# -- one command after the other ----------------------------------------------------
+
+@pytest.mark.parametrize("command", [
+    "cd sub && python there.py", "wget https://x.dev/get.py && python get.py", "source .env && x $FOO",
+    "git clone https://github.com/a/b && cd b && python main.py", "(cd sub && python there.py)",
+    "echo 1 > a.py; python a.py",
+])
+def test_a_command_sees_what_the_one_before_it_did(command: str) -> None:
+    assert _why(command, files={"sub", "sub/there.py", ".env"}) is None
+
+
+def test_a_line_that_stops_leaves_nothing_behind() -> None:
+    files = {"sub", "sub/there.py"}
+    line = "tool -o out.mov && player <your-video>"
+    for chain in (line, f"cd sub && {line}", f"tool init && {line}"):
+        [_, after] = _steps(f"```sh\n{chain}\n```\n\n```sh\nplayer out.mov\n```\n", files)
+        assert after.unverified == "needs your file", chain
+    [_, after] = _steps("```sh\n. a.sh && x <your-key>\n```\n\n```sh\nx $REPO_URL\n```\n", files)
+    assert after.unverified is None  # the reader has run it
+
+
+def test_a_subshell_keeps_its_folder() -> None:
+    files = {"sub", "sub/there.py"}
+    assert _why("(cd sub && ls)\npython there.py", files) == "needs your file"
+    assert _why('x "$(cd sub && pwd)"\npython there.py', files) == "needs your file"
+    assert _why("(tar xf a.tgz)\npython main.py", files) is None
+
+
+# -- notes about another OS -----------------------------------------------------------
+
+@pytest.mark.parametrize("note", [
+    r"# On Windows: .venv\Scripts\activate", r"# On Windows, run .venv\Scripts\activate",
+    "# Windows: .venv/Scripts/activate.bat", "# macOS: brew install python",
+])
+def test_a_note_with_the_other_systems_command_is_no_label(note: str) -> None:
+    lines = "python3 -m venv .venv\n{}source .venv/bin/activate{}\npip install x"
+    for text in (lines.format(f"{note}\n", ""), lines.format("", f"  {note}")):
+        assert _one(text).script == f"{text}\n"
+
+
+def test_a_trailing_note_gives_the_other_systems_command() -> None:
+    command = "cat a.out | jc --lsof  # Windows: type a.out | jc --lsof"
+    assert _one(command).action == "run"
+
+
+@pytest.mark.parametrize("block", [
+    "# Windows: use PowerShell\nset A=1", "# macOS, Apple silicon\npip install x-mac",
+    "# macOS (Homebrew):\nx setup", "# On Windows, run\nset A=1",
+])
+def test_a_label_may_go_on_after_the_system(block: str) -> None:
+    assert _one(block).reason == "other OS"
+    assert _one(f"{block}\n\nmake").script == "\nmake\n"
+
+
+@pytest.mark.parametrize(("prose", "skipped"), [
+    ("Windows is not supported.", False), ("Mac users may skip this step.", False),
+    ("Windows support is planned.", False), ("Homebrew is not needed.", False),
+    ("Windows isn't supported, so run:", False), ("On macOS you can use:", True), ("For Mac users", True),
+])
+def test_prose_about_a_system_is_no_label(prose: str, skipped: bool) -> None:
+    [s] = _steps(f"# X\n\n{prose}\n\n```bash\nmake\n```\n")
+    assert (s.reason == "other OS") is skipped
+
+
+# -- what's left when an install is dropped -----------------------------------------
+
+@pytest.mark.parametrize(("block", "left"), [
+    ("# macOS\npip install x==6.0\n\n# Linux\npip install x==6.1\n\nno-such",
+     "\n# Linux\npip install x==6.1\n\nno-such\n"),
+    ("# macOS\npip install x\n\n# Linux\npip install x", "\n# Linux\npip install x\n"),
+    ("brew install git node\ngit init a\nnode -v\nno-such", "git init a\nnode -v\nno-such\n"),
+    ("brew install frob\nfrob go\npip install x", "pip install x\n"),
+    ("brew install frob\nfrob go && ls\nfrob x || true\nmake", "frob x || true\nmake\n"),
+    ("brew install frob\n# Then\nfrob go", None),
+    # What follows happens in a folder that was never made.
+    ("brew install frob\nfrob init app\ncd app/\nmake", None),
+    ("brew install frob\npip install x\nfrob init app && cd app\nmake", "pip install x\nmake\n"),
+    ("brew install frob\nfrob go x.mp4\ncd examples\nmake", "cd examples\nmake\n"),
+])
+def test_only_what_uses_a_dropped_install_goes_too(block: str, left: str | None) -> None:
+    s = _one(block)
+    assert s.script == left and (left is not None or s.reason == "other OS")
+
+
+@pytest.mark.parametrize("head", ["deps() {", "deps()\n{", "function deps {", "function deps() {"])
+def test_a_function_that_handles_both_systems_stays(head: str) -> None:
+    text = f'{head}\nif [ "$(uname)" = Darwin ]; then\nbrew install jq\nelse\necho linux\nfi\n}}\ndeps'
+    assert _one(text).script == f"{text}\n"
+
+
+# -- gaps found by changing the rules on purpose --------------------------------------
+
+@pytest.mark.parametrize(("command", "why"), [
+    ("python \\\n  gone.py", "needs your file"), ("mkdir \\\n  your-app", None),
+    ("go build ...", None), ("go list ...", None), ("x ...", "placeholder"),
+    ('demo "FILE"', None), ("demo FILE", "placeholder"),
+    ("cargo publish --dry-run", None), ("cargo publish", "secret"),
+    ("demo API_KEY=xxx", "placeholder"), ("demo API_KEY=abc", None), ('demo "API_KEY=xxx"', "secret"),
+])
+def test_rules_that_no_test_covered(command: str, why: str | None) -> None:
+    assert _why(command, files=set()) == why
+
+
+def test_the_projects_system_is_told_before_the_second_heading() -> None:
+    prose = "This little tool here runs only on Windows and nothing else."
+    run = "```sh\nmake\n```\n"
+    assert _steps(f"# X\n\n{prose}\n\n{run}")[0].reason == "other OS"
+    assert _steps(f"# X\n\n## Usage\n\n{prose}\n\n{run}")[0].action == "run"
+
+
+def test_a_file_the_readme_asks_for_later_was_not_asked_for_yet() -> None:
+    use, make = "```sh\npython tools/new.py\n```\n\n", "Create `new.py`:\n\n```python\nx\n```\n\n"
+    assert _steps(use + make, files=set())[0].unverified is None
+    assert _steps(make + use, files=set())[1].unverified == "needs your file"
+
+
+# -- time -------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("block", [
+    "tool --" + "log" * 10_000 + "% data.py", "tool --" + "device" * 40_000, "echo " + "$" * 700_000,
+    "cat " + "<<E " * 100_000 + "\n" + "E\n" * 100_000, "\n".join(["cd l"] * 6_000) + "\npython x.py",
+    "brew install {0}\npip install {1} {0}\n{2}".format(
+        " ".join(f"k{i}" for i in range(12_000)), " ".join(f"zz{i}" for i in range(12_000)),
+        "\n".join(f"k{i}" for i in range(12_000))),
+    "x " + "case x in " * 10_000, "x " + '"$(' * 10_000, "x " + "((" * 20_000, "x=(a " * 10_000,
+    "x " + "`a` " * 10_000, "\n".join(f"cd l && tool f{i}.py" for i in range(5_000)),
+], ids=["output flag", "gpu", "dollars", "heredocs", "cd", "installs", "case", "nested", "arithmetic",
+        "array", "backquotes", "files"])
+def test_crafted_blocks_take_linear_time(block: str) -> None:
+    md = f"# X\n\n```sh\n{block}\n```\n"
+    start = time.monotonic()
+    _steps(md, files={"l", *("/".join(["l"] * n) for n in range(2, 2_100))})
+    assert time.monotonic() - start < 8
+
+
+def test_a_folder_name_stays_within_the_systems_limit() -> None:
+    asked: list[int] = []
+
+    def exists(path: str) -> bool:
+        asked.append(len(path))
+        return True
+
+    md = "```sh\n" + "cd l\n" * 5_000 + "```\n"
+    prepare_all(parse(md), md, exists)
+    assert max(asked) <= 4096

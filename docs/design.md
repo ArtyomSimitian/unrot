@@ -86,6 +86,7 @@ indented)`.
   tags (`<details><summary>On macOS</summary>`), may come between; a closing
   tag such as `</details>`, `<hr>` or other text ends the comment's reach, and
   that of a `<summary>`'s text.
+- Heading text is cut at 500 characters: each block under it carries a copy.
 
 Likely source of bugs: line numbers for fences nested in list items, and
 blocks with Windows line endings. Both need fixture tests.
@@ -124,8 +125,9 @@ Rules run in order; the first match wins, and the match is the reason:
    `not shell`. A shell-tagged fence runs unless its first line can't be a
    command and no other line is a well-known one: a label or YAML key
    (`Passed checks: 1`), a list of options, a file tree, a line with no
-   letters, a citation, or an image name on its own -> `tagged bash, not
-   commands`. It is also skipped if from its first command on it only shows
+   letters, a citation, or an image name with its registry or owner on its own
+   (`ghcr.io/me/app:1.0`) -> `tagged bash, not commands`. It is also skipped
+   if from its first command on it only shows
    syntax -> `usage syntax`: a bracketed word that isn't an option (`tool
    [options] FILE`), a choice (`<s | m | l>`), or a blank for the command
    itself (`<command> | tool`). `[--flag]` alone doesn't count, and neither
@@ -137,8 +139,15 @@ Rules run in order; the first match wins, and the match is the reason:
 4. Other OS: `brew`, `choco`, `winget`, `dnf`, `pacman`, PowerShell and the
    like, or a comment such as `# Windows`, drop the command. A label right
    before the block ("On macOS:") or the innermost heading that names an OS
-   drops the block. Nothing left, or only commands that use what a dropped
-   one installs -> `skip: other OS`. Text that also names Linux doesn't count.
+   drops the block. A command that uses
+   what only a dropped one installs is dropped too, unless the image has it
+   (`git`, `python`, `node`, ...), and so is what follows in a folder that it
+   would have made; the rest of the block runs. Nothing left but
+   comments -> `skip: other OS`. These drop nothing: a comment that gives the
+   other system's own command (`# On Windows: .venv\Scripts\activate`), a
+   comment after a command with text after a colon (`x  # Windows: y`), and a
+   sentence about a system ("Windows is not supported."). Text that also
+   names Linux doesn't count.
    If the README's first sentence says the project itself is for another OS
    ("... on Apple silicon", "Arch Linux installer", "the Windows operating
    system"), every block is skipped.
@@ -172,6 +181,12 @@ Rules run in order; the first match wins, and the match is the reason:
      and the like, not after a flag like `-o`, and only the first of several
      plain arguments, as the next may be what the tool writes. A file that
      only a command that didn't run would have written is missing too.
+
+   The commands of one line are checked in order, so `cd x && python y.py`
+   looks for `y.py` in `x`; if one of them can't run, none of the line does.
+   `cd` and `source` in a subshell or `$(...)` end there. Known gaps:
+   `x </dev/null 2>/dev/null` is read as a placeholder, and the words of an
+   extglob pattern (`rm !(docker|a)`) as commands.
 6. Server patterns: `uvicorn`, `flask run`, `python -m http.server`, `npm run
    dev`, `docker compose up` (no `-d`); any `x serve`, `x server` or
    `x-server` with a `--port`; or a command whose own comment ends in a
@@ -180,7 +195,8 @@ Rules run in order; the first match wins, and the match is the reason:
    a `localhost:8000` address, unless it is a client (`curl`, `psql`,
    `x-client`) or only prepares something (`install`, `init`, `build`). A
    bare `x serve` without such an address runs as it is: many talk over stdin
-   and would never listen.
+   and would never listen. A server known only from a `--port`, its comment's
+   address or the text below is a guess (3.3).
 7. Otherwise -> `run`.
 
 Decided (Dec 21): **install commands written in prose are run too.** Black's
@@ -198,15 +214,21 @@ READMEs:
   installers (`pip install x`, then `conda install x`), the first one the
   image can run is run and the others are skipped as `alternative to line N`.
   "Can run" means the tool is in the image or an earlier block installs it.
-  It must be the same package (extras included: `x[dev]` is another one) in
+  It must be the same package (extras included: `x[dev]` is another one; a
+  system package from `apt`, `snap` or an install script and a Python library
+  of the same name are two things, and both run, unless it is the README's
+  own package) in
   the same part of the README, where all sections about installing are one
   part ("Usage / Installation" too, "Contributing / Installation" not). The
   same package from a git URL or from source (`git clone`, `cd`, `pip install
   [-e] .` or `python setup.py install`; also without the clone, for the
-  package the README is about) is another way too, even with the same tool,
+  package the README is about) is another way too, even with the same tool
+  (and `pip install -e .` and `uv pip install -e .` are two ways),
   but not in a contributor section, and not if a later block goes into the
   clone. `curl .../x/install.sh | sh` counts as a way to install `x`, and so
-  do `uvx x` and `docker run x`, but only in a section about installing. From
+  do `uvx x` and `docker run x`, but only in a section about installing;
+  `docker run -d redis`, or with `-p`, is a service, not a way to install
+  pip's `redis`. From
   source may be spread over consecutive blocks of one section (the clone,
   then the install). In the sections about installing, and only once an
   earlier block has installed the project, three more kinds of block are
@@ -221,11 +243,17 @@ READMEs:
     `pipx install x` was, so are `pipx inject x y` and `pipx upgrade x`.
 
   Inside a block only the lines of the other option are left out; if the rest
-  of the block needs an install that comes later in the README, that one runs
-  in its place. `plan` shows each line left out (`left_out` in the JSON).
+  of the block, or a block in between, needs installs that come later in the
+  README, those run in its place. An option under a label for another OS is
+  never the one kept, and a block that makes a virtualenv or folder that a
+  later block uses isn't left out. `plan` shows each line left out (`left_out`
+  in the JSON).
   A new user picks one. The cost: a broken second option goes unnoticed, so
   the report lists what was skipped. If the only way offered needs a tool the
-  image lacks, it still runs and fails with "assumes a tool".
+  image lacks, it still runs and fails with "assumes a tool". Known gaps: if
+  the option kept comes after a line that can't run here, the package isn't
+  installed at all (later failures "may depend on" that line); an npm and a
+  pip package of the same name count as one.
 - **After a `couldn't-verify` block the run goes on** (section 4). A later
   block that passes counts. One that fails becomes `couldn't-verify: may depend on line
   N`, since the step that wasn't run could be the cause. This can hide a real
@@ -246,7 +274,8 @@ READMEs:
 - **An install command in prose** runs only if no code block installs
   anything, and only a plain install, not an optional extra. Of several, the
   project's own package is preferred (named in the title, else the one the
-  README mentions most). It is a step of its own, `install command in prose`
+  README mentions most). None is run if the project itself
+  is for another OS. It is a step of its own, `install command in prose`
   (`in_prose` in the JSON, with the first free `index`). The README gets
   the "not copy-pasteable" note even if it has no code blocks.
 - **Contributor sections still run.** The JSON has each block's headings, so
@@ -271,8 +300,10 @@ scored once on READMEs the rules had never seen:
 | Label says execute, but it isn't | 2 of 66 | 4 of 60 |
 
 On the 50 READMEs they were improved on, the round-2 rules agree with 86% and
-82%. **So more rules raise that number, not the one on new READMEs**: what is
-left is a long tail that needs an understanding of the project (every `pqa
+82%. On the same 140 unseen blocks the round-1 rules agree with 55%, so
+round 2 gained 5 points there, which may be chance (95% interval -4 to +13).
+**More rules mostly raise the score on READMEs already seen**: what is left is a
+long tail that needs an understanding of the project (every `pqa
 ask` needs an LLM key, said once in prose; `nb run` never stops). Two labeling
 passes agree on 93% and 99% of the unseen blocks, but both are by the same
 model, so that shows the labels are consistent, not that they are right.
@@ -409,7 +440,14 @@ missing-tool rule applies) or no port shows up within 60 s ("server never
 listened", exit code 1), with the tail of its log; what is left of its
 process group is then killed. The server keeps running for later blocks
 like `curl localhost:8000` and dies with the container. Output the README
-shows for a server block isn't compared. Known gap: a port isn't matched to
+shows for a block whose server came up isn't compared.
+
+A server that only a port or an address points to (3.2, rule 6) is a guess:
+`python seed.py --port 5432` isn't one. If it exits with 0 without listening,
+it was an ordinary command: the block passes, and its shown output is
+compared. If it isn't listening after 60 s it gets the rest of the block's
+timeout, and then fails as `timed out`. It still ran as a background job, so
+a variable or folder that it set is lost. Known gap: a port isn't matched to
 the server's own process, so a slow service started by an earlier line of
 the block could be taken for it.
 Only the last command, and only as its own command: a server in the middle
@@ -451,7 +489,9 @@ what counts as shown output):
   short lead-in ending in a colon (`Output:`, `**You should see:**`, at most
   80 characters), may sit between them: not a heading, a second paragraph,
   a rule, a list item, a quote, a table or HTML. The fence is then listed as
-  `skipped: output shown for line N`.
+  `skipped: output shown for line N`. A fence that is skipped as another OS,
+  another install option or usage syntax isn't output, unless its lead-in
+  says so (`Output on macOS:`).
 - **A block that stops before a line that can't run here** (3.2) is compared
   only with the output shown above that line.
 - **Installers aren't compared** (`pip install`, `npm install`/`ci`/`i`,
@@ -486,14 +526,17 @@ what counts as shown output):
   `headings`, `in_prose`, `action`, `reason`, `left_out` and `script` (null if
   skipped). The exit
   code is 0, or 2 if unrot itself fails: a plan has no verdict.
-- `unrot run --json`: the full plan and results, which the study consumes. stdout
+- `unrot run --json`: the results, which the study consumes. stdout
   holds one JSON object and nothing else (progress stays on stderr):
   `schema` (1; bumped only for a breaking change, new keys may appear any
   time), `unrot` (version), `target` (`kind` github/local, `slug`, `path`,
   `ref`, `sha`), `readme`, `verdict` (fail, couldn't-verify, pass, or
   none when nothing ran), `exit_code`, `duration`, `notes`, and `blocks`: one entry per code
-  block with `index`, `start_line`, `end_line`, `lang`, `info`, `headings`, `in_prose`, `status`
-  (pass, fail, couldn't-verify, skipped, not reached), `detail` (the table's column),
+  block with `index`, `start_line`, `end_line`, `lang`, `info`, `headings`,
+  `in_prose`,
+  `left_out` (lines of the block that weren't run and why, as in `plan`; the
+  table shows them too), `status` (pass, fail, couldn't-verify, skipped, not
+  reached), `detail` (the table's column),
   `skip_reason`, `reason`, `missing_tool`, `server_error`, `line` (README
   line a failure, or a step that can't be verified, points at), `exit_code`,
   `timed_out`, `shell_exited`, `duration`, `port` (a background dev server's port, else null), `output_diff` (for `output differs`: the missing shown line and nearby real lines) and `output_tail` (last 50
@@ -548,7 +591,8 @@ what counts as shown output):
   `2` unrot itself couldn't do the job (bad target, no Docker, image build
   failed, a bug). CI and the study key on these, so `1` never means
   anything but a broken README.
-- Escape sequences and control characters in output and README text are
+- Escape sequences, control characters and those that reorder text on screen
+  (U+202A to U+202E, U+2066 to U+2069) in output and README text are
   stripped before printing, so a block can't rewrite the user's terminal or
   inject GitHub workflow commands.
 
@@ -588,10 +632,18 @@ names something only this machine lacks:
 
 A wrong match would hide a broken README, so only the last 15 lines of the
 output count, or the last exception of a Python traceback; warnings don't;
-and in a pytest summary every failure must have the same reason. A missing
-module, file, option or system library stays a `fail`, and so do a repo that
+and in a pytest or unittest run every failure must have the same reason (from
+each test's own section if pytest cut its summary to the terminal's width; if
+they can't all be read, it stays a `fail`). Nor does it apply, or `SSH key`,
+if bash printed an unhandled error for an earlier line of the block (`cd
+samples && ls`, no such folder): that line is then the one reported. A
+missing module, file, argument, option or system library stays a `fail`, and so
+do a repo that
 is gone (git asks for a password then), a password the reader makes up, a
-refused connection, a timeout and an `exit`. Every failure left is reviewed
+refused connection, a timeout and an `exit`. Known gap: output isn't tied to
+the line that printed it, so if `python chat.py || true` says that a key is
+missing and a later line fails for another reason, without an error from
+bash, the block is `couldn't-verify: secret`. Every failure left is reviewed
 before the study counts it (section 7).
 
 After a `couldn't-verify` block, whether the planner stopped it or a failed
@@ -669,8 +721,11 @@ Decided details, because they change the study's numbers:
   the first `apt install` that runs has no `apt update` before it (or
   `add-apt-repository` or a NodeSource script, which update too), unrot
   updates before the first block, outside the README's time budget, and the
-  report's `notes` say so. An install inside a script the README runs isn't
-  seen. If the update fails, unrot fails (exit 2), not the README.
+  report's `notes` say so. An install behind `xargs`, `timeout`,
+  `nice` or `sh -c` is seen, one inside a script file isn't. If the README
+  has an `apt update` that isn't run here, the note says that instead. If the
+  update fails, also for only one of the image's sources, unrot fails (exit
+  2), not the README.
 - **Toolchains where their installers put them.** Node in `/opt/node`, owned
   by the user like an nvm install, so `npm install -g` works without sudo.
   Go in `/usr/local/go` with `~/go/bin` on `PATH`, as go.dev's install
@@ -757,6 +812,7 @@ src/unrot/
   parser.py      # markdown -> Block
   planner.py     # Block -> Step: run, background or skip, and why
   rules.py       # commands this machine can't run: other OS, placeholder, ...
+  commands.py    # which untagged and indented blocks are commands, usage syntax
   installs.py    # install commands: alternatives, installs in prose
   script.py      # a block's text -> bash script: fence language, prompts
   runner.py      # container + persistent shell

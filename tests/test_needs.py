@@ -54,6 +54,7 @@ def _need(output: str) -> str | None:
             "\n  [end of output]\nerror: metadata-generation-failed"),
     ("GPU", "Error: this model requires a GPU"),
     ("display", "qt.qpa.xcb: could not connect to display\nAborted (core dumped)"),
+    ("secret", "Usage: tool [OPTIONS]\n\nError: Missing option '--token' (env var: 'API_TOKEN')."),
     ("rate limit", "curl: (22) The requested URL returned error: 429 Too Many Requests"),
     ("rate limit", '{"message":"API rate limit exceeded for 1.2.3.4."}'),
 ])
@@ -76,6 +77,17 @@ def test_an_error_that_names_the_need(need: str, output: str) -> None:
     TRACE + "django.core.exceptions.ImproperlyConfigured: The SECRET_KEY setting must not be empty.",
     "Usage: tool [OPTIONS]\nError: Missing option '--api-key'.",
     "tool: error: the following arguments are required: --api-key",
+    "Usage: tool [OPTIONS] TOKEN\n\nError: Missing argument 'TOKEN'.",
+    "\u2502 Missing argument 'TOKEN'.   \u2502",
+    "Error: Missing API key argument",
+    "Error: this package requires CUDA toolkit 12",
+    "/r/app.js:1\nask(API_KEY);\n    ^\n\nReferenceError: API_KEY is not defined\n    at Object.<anonymous>",
+    "Offline mode: no API key required.\ncat: fixtures.db: No such file or directory",
+    "Works without an API key needed\ncat: fixtures.db: No such file or directory",
+    "OPENAI_API_KEY is not required offline\ncat: fixtures.db: No such file or directory",
+    "HF_TOKEN not needed\ncat: fixtures.db: No such file or directory",
+    # Only the last traceback is why it failed.
+    TRACE + "KeyError: 'OPENAI_API_KEY'\nretrying\n" + TRACE + "ZeroDivisionError: division by zero",
     "tool: error: unrecognized arguments: --api-key x",
     "Error: No such option: --token",
     "Error: POSTGRES_PASSWORD is not set",
@@ -101,6 +113,8 @@ def test_an_error_that_stays_a_failure(output: str) -> None:
 def test_tests_that_all_need_the_same_thing() -> None:
     line = "FAILED tests/a.py::test_{} - KeyError: 'OPENAI_API_KEY'\n"
     assert _need(line.format(1) + line.format(2) + "2 failed, 3 passed in 1s\n") == "secret"
+    gpu = "FAILED tests/a.py::test_3 - RuntimeError: Found no NVIDIA driver on your system.\n"
+    assert _need(line.format(1) + gpu) is None
 
 
 def _block(md: str, result: BlockResult) -> report.BlockReport:
@@ -134,7 +148,10 @@ def test_other_failures_are_not_excused(result: BlockResult) -> None:
 
 @pytest.mark.parametrize("output", [
     "A_" * 500_000, "no " * 300_000, "API_KEY " * 100_000, "x\n" * 500_000, "? " * 300_000 + "Abort",
-    "FAILED a::b - " + "KEY_" * 200_000, "Traceback (most recent call last):\n" * 20_000])
+    "FAILED a::b - " + "KEY_" * 200_000, "no api " * 200_000, "_ " * 500_000 + "x\nFAILED a::b",
+    "___ a ___\nE  x\n" * 100_000 + "FAILED a::b",
+    ("=" * 70 + "\nERROR: a (b)\n") * 50_000 + "FAILED (errors=1)",
+    "Traceback (most recent call last):\n" * 20_000])
 def test_long_output_is_quick(output: str) -> None:
     start = time.monotonic()
     missing_need(output.split("\n"))
@@ -154,3 +171,55 @@ def test_run_goes_on_after_a_missing_key(tmp_path, base_image, capsys) -> None:
     assert "prompt (exit 1 at line 10)" in out
     (repo / "README.md").write_text("```sh\npython3 -c 'import demo_api_key'\n```\n")
     assert main(["run", str(repo)]) == EXIT_FAIL
+
+
+def _pytest(*tests: tuple[str, str, str], summary: str) -> str:
+    """pytest's output for failed tests, as (section title, lines, FAILED line)."""
+    frames = "\n    def f():\n>       g()\n\ntest_a.py:4:\n" + "_ " * 40 + "_\n\n"
+    sections = "".join(f"{title}\n{frames}{error}\n\na.py:3: X\n" for title, error, _ in tests)
+    lines = "".join(f"{line}\n" for _, _, line in tests)
+    return f"=== FAILURES ===\n{sections}=== short test summary info ===\n{lines}{summary}"
+
+
+KEY = "E       KeyError: 'OPENAI_API_KEY'"
+LONG = "test_" + "the_client_answers_" * 5
+CUT = f"FAILED a.py::{LONG}"
+
+
+@pytest.mark.parametrize(("need", "tests"), [
+    # As pytest prints them 80 columns wide: the reason is cut, or left out.
+    ("secret", [(f"_ {LONG} _", KEY, CUT)]),
+    ("secret", [("___ test_x ___", KEY, "FAILED a.py::test_x - KeyError: 'OPENAI_A...")]),
+    ("secret", [(f"_ {LONG} _", KEY, CUT), ("___ ERROR at setup of test_c ___", KEY,
+                                            "ERROR a.py::test_c - KeyError: 'OPENAI_API_KEY'")]),
+    ("secret", [("___ test_x ___", "E   pydantic_core.ValidationError: 1 error for S\nE   api_key\n"
+                                   "E     Field required [type=missing]", "FAILED a.py::test_x - pyd...")]),
+    (None, [(f"_ {LONG} _", KEY, CUT), ("___ test_y ___", "E       assert 1 == 2", "FAILED a.py::test_y")]),
+    (None, [("___ test_x ___", "E       KeyError: 'OPENAI_API_KEY'\n\nDuring handling ...:\n\n"
+                               "E       ValueError: bad", "FAILED a.py::test_x - Val...")]),
+    (None, [(f"_ {LONG} _", KEY, CUT + "\n" + CUT)]),  # a failure with no section
+    (None, [("___ test_x ___", KEY, "FAILED a.py::test_x - KeyError: 'OPENAI_A...\nERROR tests/b.py")]),
+    (None, [("not a title", KEY, CUT)]),  # --tb=line
+    ("secret", [("not a title", KEY, "FAILED a.py::test_x - Exception: OPENAI_API_KEY is not set, ple...")]),
+    (None, [("___ test_x ___", "no error lines", "FAILED a.py::test_x - Key...")]),
+])
+def test_a_pytest_summary_cut_to_the_width(need: str | None, tests: list[tuple[str, str, str]]) -> None:
+    assert _need(_pytest(*tests, summary=f"{len(tests)} failed in 0.1s\n")) == need
+
+
+def _unittest(*errors: str, summary: str, kind: str = "ERROR") -> str:
+    return "EE\n" + "".join(f"{'=' * 70}\n{kind}: test_{i} (test_a.T.test_{i})\n{'-' * 70}\n{TRACE}{e}\n\n"
+                            for i, e in enumerate(errors)) + f"{'-' * 70}\nRan 5 tests in 0.1s\n\n{summary}\n"
+
+
+def test_every_unittest_failure_must_need_the_same_thing() -> None:
+    key = "KeyError: 'OPENAI_API_KEY'"
+    assert _need(_unittest(key, key, summary="FAILED (errors=2, skipped=1, expected failures=1)")) == "secret"
+    assert _need(_unittest("AttributeError: 'str' object has no attribute 'x'", key,
+                           summary="FAILED (errors=2)")) is None
+    # Not all of them are in the output that was kept.
+    assert _need(_unittest(key, summary="FAILED (failures=1, errors=1)")) is None
+    assert _need(_unittest(key, summary="FAILED (errors=1, unexpected successes=1)")) is None
+    assert _need(_unittest(key, summary="")) is None
+    # A log line that only looks like a title.
+    assert _need(f"ERROR: request (id 3)\n{TRACE}{key}\n") == "secret"

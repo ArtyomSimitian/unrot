@@ -107,6 +107,15 @@ def test_readme_text_cannot_write_escapes_or_workflow_commands(repo, capsys) -> 
     (None, ["sudo apt-get -qq update", "sudo apt install jq"]),
     (None, ["sudo add-apt-repository ppa:a/b\nsudo apt install jq"]),
     (None, ["curl -fsSL https://deb.nodesource.com/setup_26.x | sudo -E bash -\nsudo apt install nodejs"]),
+    (2, ["echo jq | xargs sudo apt-get install -y"]),
+    (2, ["ls | xargs -n 5 apt-get install"]),
+    (2, ["sudo bash -c 'apt-get install -y jq'"]),
+    (2, ["timeout 60 sudo apt-get install -y jq"]),
+    (2, ["nice -n 10 sh -ec \"cd /; apt install jq\""]),
+    (2, ["sudo /usr/bin/apt-get install -y jq"]),
+    (3, ["curl -s https://deb.nodesource.com/gpgkey/nodesource.gpg.key\nsudo apt install jq"]),
+    (None, ["sudo bash -c 'apt-get update && apt-get install -y jq'"]),
+    (None, ["bash apt install", "sh -c"]),
     (None, ["pip install apt", "echo apt install", "# apt install jq\nls"]),
 ])
 def test_apt_install_without_an_update(line: int | None, blocks: list[str]) -> None:
@@ -119,3 +128,70 @@ def test_apt_install_without_an_update(line: int | None, blocks: list[str]) -> N
 def test_an_apt_install_that_does_not_run_needs_no_update() -> None:
     md = "<!-- unrot: skip -->\n```sh\nsudo apt install jq\n```\n"
     assert apt_without_update(prepare_all(parse(md), md)) is None
+
+
+@pytest.mark.parametrize(("line", "readme"), [
+    (3, "<!-- unrot: skip -->\n```sh\nsudo apt update\n```\n"),
+    (4, "```console\n$ echo a\n$ echo <your-name>\n$ sudo apt-get -y update\n```\n"),
+])
+def test_an_update_that_is_not_run_is_noted_as_such(line: int, readme: str) -> None:
+    md = readme + "\n```sh\nsudo apt install jq\n```\n"
+    [note] = notes(prepare_all(parse(md), md))
+    install = readme.count("\n") + 3
+    assert note == (f"the `apt update` on line {line} isn't run here: unrot runs one before "
+                    f"the `apt install` on line {install}")
+
+
+@pytest.mark.parametrize("other", ["```dockerfile\nRUN apt update\n```\n", "```sh\n# apt update\nls\n```\n"])
+def test_an_update_that_no_reader_runs_does_not_count(other: str) -> None:
+    md = other + "\n```sh\nsudo apt install jq\n```\n\n<!-- unrot: skip -->\n```sh\napt update\n```\n"
+    [note] = notes(prepare_all(parse(md), md))
+    assert note.startswith("no `apt update` before")
+
+
+def test_plan_knows_which_files_the_repo_has(repo, capsys) -> None:
+    (repo / "there.py").write_text("")
+    (repo / "README.md").write_text("```sh\npython there.py\n```\n\n```sh\npython missing.py\n```\n")
+    assert main(["plan", str(repo), "--json"]) == EXIT_PASS
+    blocks = json.loads(capsys.readouterr().out)["blocks"]
+    assert [(b["action"], b["reason"]) for b in blocks] == [
+        ("run", "shell block (sh)"), ("couldn't-verify", "needs your file at line 6")]
+
+
+def test_a_huge_path_is_not_looked_up(tmp_path) -> None:
+    import time
+    (tmp_path / "loop").symlink_to(".")
+    exists = cli._repo_files(tmp_path)
+    assert exists("loop/" * 20 + "loop")
+    start = time.monotonic()
+    assert not exists("loop/" * 100_000) and not exists("a/" * 100_000)
+    assert time.monotonic() - start < 1
+
+
+def test_an_interrupted_download_is_not_kept(tmp_path, monkeypatch) -> None:
+    """study/score.py: half a README in its cache would fail every later run."""
+    import hashlib
+    import importlib.util
+    import io
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location("score", Path(__file__).parents[1] / "study" / "score.py")
+    assert spec is not None and spec.loader is not None
+    score = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(score)
+    monkeypatch.setattr(score, "CACHE", tmp_path / "cache")
+    monkeypatch.setattr(score.urllib.request, "urlopen", lambda *a, **k: io.StringIO(
+        json.dumps({"info": {"description": "# Demo"}})))
+    entry = {"pypi": "demo", "version": "1", "sha256": hashlib.sha256(b"# Demo").hexdigest()}
+
+    def cut_short(self: Path, data: bytes) -> None:
+        with open(self, "wb") as f:
+            f.write(data[:3])
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "write_bytes", cut_short)
+        with pytest.raises(KeyboardInterrupt):
+            score.readme(entry)
+    assert score.readme(entry) == "# Demo"
+    assert [p.name for p in (tmp_path / "cache").iterdir() if "." not in p.name] == [entry["sha256"]]

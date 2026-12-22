@@ -19,7 +19,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
 from unrot.parser import Block
-from unrot.script import SHELL_LANGS, Scanner, language, split_lines
+from unrot.script import NO_ARGUMENTS, SHELL_LANGS, Scanner, language, split_lines
 
 PLACEHOLDER, SECRET, GPU, DOCKER, YOUR_FILE = (
     "placeholder", "secret", "GPU", "needs Docker", "needs your file")
@@ -52,6 +52,8 @@ class Simple:
     writes: list[str] = field(default_factory=list)
     reads: list[str] = field(default_factory=list)
     """`<file`."""
+    subshell: bool = False
+    """In `(...)`, `$(...)` or backquotes: its `cd` ends there."""
 
     @property
     def name(self) -> str:
@@ -71,47 +73,158 @@ _ASSIGN = re.compile(r"([A-Za-z_]\w*)\+?=")
 # Words before the command itself.
 _PREFIXES = {"sudo", "if", "then", "else", "elif", "do", "while", "until", "!", "{", "time", "exec",
              "command", "env", "nohup"}
+# Their options that are followed by a value: `sudo -iu postgres x`.
+_OPTIONS = {
+    "sudo": re.compile(r"-[AbEeHiKklnPSsVv]*[CDghpRrTtUu]|--(?:user|group|chdir|host|prompt|chroot)"),
+    "env": re.compile(r"-i?[uC]|--(?:unset|chdir)"),
+    "time": re.compile(r"-[fo]"),
+    "exec": re.compile(r"-[cl]*a"),
+}
+
+
+@dataclass
+class _Level:
+    """The command being read at one depth of `(`, `$(`, `((`, `=(` (an array)
+    or backquotes."""
+    kind: str = ""
+    arithmetic: bool = False
+    """Where << is a shift, not a heredoc."""
+    quoted: bool = False
+    """Inside "...", which goes on after a `$(...)` in it."""
+    pattern: bool = False
+    """At a pattern of a `case`: its words aren't commands."""
+    words: list[Word] = field(default_factory=list)
+    writes: list[str] = field(default_factory=list)
+    reads: list[str] = field(default_factory=list)
+    word: Word | None = None
+    pieces: list[str] = field(default_factory=list)
+    """The word's text so far."""
+    redirect: str = ""
+    """The operator whose target the next word is."""
+
+    def add(self, piece: str) -> Word:
+        self.word = self.word or Word()
+        self.pieces.append(piece)
+        return self.word
+
+    def drop_word(self) -> str:
+        text = "".join(self.pieces)
+        self.word = None
+        self.pieces.clear()
+        return text
+
+    def end_word(self, out: list[Simple]) -> None:
+        word = self.word
+        if word is None:
+            return
+        word.text = self.drop_word()
+        if self.redirect:
+            if ">" in self.redirect:
+                self.writes.append(word.text)
+            elif self.redirect == "<":
+                self.reads.append(word.text)
+            self.redirect = ""
+            return
+        words = self.words
+        words.append(word)
+        if self.pattern and word.text == "esac":
+            self.pattern = False
+        elif word.text == "in" and len(words) > 2 and words[-3].text == "case" and all(
+                words[j].text in _PREFIXES for j in range(len(words) - 3)):
+            self.end_command(out)
+            self.pattern = True
+
+    def end_command(self, out: list[Simple]) -> None:
+        self.end_word(out)
+        self.redirect = ""
+        if self.words or self.writes or self.reads:
+            out.append(_simple(self.words, self.writes, self.reads, subshell=bool(self.kind)))
+        self.words, self.writes, self.reads = [], [], []
+
+
+_PLAIN_QUOTED = re.compile(r"[^\"\\$`]+")
 
 
 def simple_commands(text: str) -> tuple[list[Simple], str]:
-    """The simple commands in a script and its last trailing comment.
-    Heredoc bodies are dropped; the inside of `$(...)` counts as commands."""
+    """The simple commands in a script, in the order they run, and its last
+    trailing comment. Heredoc bodies are dropped; the inside of `$(...)`
+    counts as commands, and as the text "$()" in the word it is in."""
     out: list[Simple] = []
-    current: list[Word] = []
-    writes: list[str] = []
-    reads: list[str] = []
-    word: Word | None = None
-    redirect = ""  # the operator whose target the next word is
+    levels = [_Level()]
+    at = levels[0]
+    backquoted = False
     heredocs: list[tuple[str, bool]] = []
     comment = ""
     i, n = 0, len(text)
 
-    def end_word() -> None:
-        nonlocal word, redirect
-        if word is None:
-            return
-        if redirect:
-            if ">" in redirect:
-                writes.append(word.text)
-            elif redirect == "<":
-                reads.append(word.text)
-            redirect = ""
-        else:
-            current.append(word)
-        word = None
+    def enter(kind: str, arithmetic: bool = False) -> None:
+        nonlocal at
+        at = _Level(kind, arithmetic)
+        levels.append(at)
 
-    def end_command() -> None:
-        nonlocal current, writes, reads, redirect
-        end_word()
-        redirect = ""
-        if current or writes or reads:
-            out.append(_simple(current, writes, reads))
-        current, writes, reads = [], [], []
+    def enter_paren(kind: str, i: int) -> int:
+        """At the "(" text[i]; returns where to go on."""
+        inside = kind == "(" and at.arithmetic
+        double = not inside and text.startswith("((", i)
+        enter(kind, inside or double)
+        if double:
+            enter("((", True)
+        return i + 2 if double else i + 1
+
+    def leave() -> str:
+        nonlocal at
+        inner = levels.pop()
+        at = levels[-1]
+        if inner.kind == "=(":  # X=(a b) is read as X=a X=b
+            inner.end_word(out)
+            name = at.drop_word()
+            at.words += [Word(name + w.text, w.quoted, w.angle, w.variables) for w in inner.words]
+        else:
+            inner.end_command(out)
+        return inner.kind
 
     while i < n:
         c = text[i]
+        if c == "`":
+            if backquoted:
+                while leave() != "`":
+                    pass
+            else:
+                at.add("$()")
+                enter("`")
+            backquoted = not backquoted
+            i += 1
+            continue
+        if c == "$" and not (not at.quoted and text.startswith(("$'", '$"'), i)):
+            if m := _VARIABLE.match(text, i):
+                at.add(m.group()).variables.append(m.group(1) or m.group(2))
+                i = m.end()
+            elif text.startswith("$(", i):
+                at.add("$()")
+                i = enter_paren("$(", i + 1)
+            else:
+                at.add(c)
+                i += 1
+            continue
+        if at.quoted:
+            if c == '"':
+                at.quoted = False
+                i += 1
+            elif c == "\\":
+                escaped = text[i + 1 : i + 2]
+                at.add("" if escaped == "\n" else escaped if escaped in '$`"\\' else c + escaped)
+                i += 2
+            else:
+                m = _PLAIN_QUOTED.match(text, i)
+                assert m is not None
+                at.add(m.group())
+                i = m.end()
+            continue
         if c == "\n":
-            end_command()
+            if at.kind == "=(":
+                at.end_word(out)
+            else:
+                at.end_command(out)
             i += 1
             for delim, tabs in heredocs:
                 while i < n:
@@ -124,12 +237,14 @@ def simple_commands(text: str) -> tuple[list[Simple], str]:
             heredocs = []
             continue
         if c in " \t\r":
-            end_word()
+            at.end_word(out)
             i += 1
             continue
-        if c == "#" and word is None:
+        if c == "#" and at.word is None:
             end = text.find("\n", i)
             end = n if end < 0 else end
+            if backquoted and (tick := text.find("`", i, end)) >= 0:
+                end = tick
             comment = text[i:end]
             i = end
             continue
@@ -140,81 +255,103 @@ def simple_commands(text: str) -> tuple[list[Simple], str]:
             if _ANGLE.match(text, i + 1):
                 i += 1  # C:\Users\<user>
                 continue
-            word = word or Word()
-            word.text += text[i + 1 : i + 2]
+            at.add(text[i + 1 : i + 2])
             i += 2
             continue
-        if c in "'\"" or text.startswith("$'", i):
-            word = word or Word()
-            word.quoted = True
-            single = c == "'"
+        if c in "'\"$":
             i += 1 if c != "$" else 2
+            at.add("").quoted = True
+            if text[i - 1] == '"':
+                at.quoted = True
+                continue
             start = i
-            while i < n and text[i] != ('"' if c == '"' else "'"):
-                i += 2 if text[i] == "\\" and not single else 1
-            inner = text[start:min(i, n)]
-            word.text += inner
-            if c == '"':
-                word.variables += [a or b for a, b in _VARIABLE.findall(inner)]
+            while i < n and text[i] != "'":
+                i += 2 if text[i] == "\\" and c == "$" else 1
+            at.add(text[start:min(i, n)])
             i += 1
             continue
-        if c == "<" and (m := _HEREDOC.match(text, i)) and not text.startswith("<<<", i):
-            end_word()
+        if text.startswith("<<", i) and text[i + 2 : i + 3] != "<" and not at.arithmetic and (
+                m := _HEREDOC.match(text, i)):
+            at.end_word(out)
             heredocs.append((m.group(2) if m.group(2) is not None else m.group(3) or m.group(4) or "",
                              m.group(1) == "-"))
             i = m.end()
             continue
         if c == "<" and (m := _ANGLE.match(text, i)):
-            word = word or Word()
-            word.angle = True
-            word.text += m.group()
+            at.add(m.group()).angle = True
             i = m.end()
+            continue
+        if text.startswith(("<(", ">("), i) and not at.arithmetic:
+            at.add("<()")
+            i = enter_paren("$(", i + 1)
             continue
         if c in "<>" or text.startswith("&>", i):
-            if word is not None and word.text.isdigit() and not word.quoted:
-                word = None  # 2>file: the file descriptor
-            end_word()
+            if at.word is not None and not at.word.quoted and "".join(at.pieces).isdigit():
+                at.drop_word()  # 2>file: the file descriptor
+            at.end_word(out)
             m = _REDIRECT.match(text, i)
             assert m is not None
-            redirect = m.group()
+            at.redirect = m.group()
             i = m.end()
             continue
-        if c in ";&|()`":
-            end_command()
+        if at.pattern and (c in "|)" or c == "(" and at.word is None):
+            at.drop_word()
+            at.words.clear()
+            at.pattern = c != ")"
             i += 1
             continue
-        if c == "$":
-            word = word or Word()
-            if m := _VARIABLE.match(text, i):
-                word.variables.append(m.group(1) or m.group(2))
-                word.text += m.group()
-                i = m.end()
-            elif text.startswith("$(", i):
-                i += 1  # the "(" starts a new command
-                word.text += "$"
-            else:
-                word.text += c
+        if c in ";&|":
+            at.end_command(out)
+            if text.startswith((";;", ";&"), i):
+                at.pattern = True
                 i += 1
+            i += 1
             continue
-        word = word or Word()
+        if c == "(":
+            if at.kind == "=(":  # not in bash: arrays don't nest
+                at.end_word(out)
+                i += 1
+            elif at.word is not None and _ASSIGN.fullmatch("".join(at.pieces)):
+                enter("=(")
+                i += 1
+            elif not at.arithmetic and (at.word or at.words) and (m := NO_ARGUMENTS.match(text, i)):
+                at.drop_word()  # the name of a function, not a command
+                at.words.clear()
+                i = m.end()
+            else:
+                at.end_command(out)
+                i = enter_paren("(", i)
+            continue
+        if c == ")":
+            i += 1
+            if at.kind in ("", "`"):
+                at.end_command(out)
+            elif leave() == "((" and not text.startswith(")", i):
+                at.arithmetic = False  # ((a); b): subshells after all
+            continue
         start = i
         while i < n and text[i] not in " \t\r\n\\'\"<>;&|()`$":
             i += 1
-        word.text += text[start:i]
-    end_command()
+        at.add(text[start:i])
+    while len(levels) > 1:
+        leave()
+    at.end_command(out)
     return out, comment
 
 
-def _simple(words: list[Word], writes: list[str], reads: list[str]) -> Simple:
-    s = Simple(writes=writes, reads=reads)
+def _simple(words: list[Word], writes: list[str], reads: list[str], subshell: bool) -> Simple:
+    s = Simple(writes=writes, reads=reads, subshell=subshell)
     i = 0
     while i < len(words):
         w = words[i]
         if m := _ASSIGN.match(w.text):
             s.assigns.append((m.group(1), Word(w.text[m.end():], w.quoted, w.angle, w.variables)))
         elif w.text in _PREFIXES and not w.quoted:
-            while w.text == "sudo" and i + 1 < len(words) and words[i + 1].text.startswith("-"):
-                i += 2 if words[i + 1].text in ("-u", "-g") else 1
+            options = _OPTIONS.get(w.text)
+            while options and i + 1 < len(words) and words[i + 1].text.startswith("-"):
+                i += 2 if options.fullmatch(words[i + 1].text) else 1
+        elif w.text == "function" and not w.quoted:
+            i += 1  # its name
         else:
             break
         i += 1
@@ -255,6 +392,9 @@ _OTHER_OS_COMMANDS = {
     "irm", "iwr", "invoke-webrequest",
     "invoke-restmethod", "set-executionpolicy", "new-item", "remove-item", "copy-item", "setx",
 }
+# "On Windows: .venv\\Scripts\\activate": a note that gives the other system's command itself.
+_OWN_COMMAND = re.compile(
+    r"(?i)scripts[\\/]|\.(?:ps1|bat|exe|cmd)\b|\b(?:brew|choco|winget|scoop) install\b")
 _WINDOWS = re.compile(r"(?i)\$env:|\.(?:exe|bat|cmd|ps1)$|scripts\\?activate|^[a-z]:\\")
 
 
@@ -267,7 +407,16 @@ def _labels_other_os(text: str) -> bool:
     another OS."""
     m = _LABEL.match(text)
     # "# macOS needs 3.12 or later" is a note, not a label.
-    return m is not None and bool(_LABEL_END.match(text, m.end())) and not _names_ours(text)
+    if m is None or not _LABEL_END.match(text, m.end()) or _names_ours(text):
+        return False
+    after = re.search(r"[:,]\s", text)
+    return after is None or not _OWN_COMMAND.search(text, after.end())
+
+
+def _is_only_for_other_os(comment: str) -> bool:
+    """The same for a comment at the end of a command. In `x  # Windows: y`
+    y is for Windows, not x."""
+    return _labels_other_os(comment) and not re.search(r":\s+\S", comment)
 
 
 # How a project's first sentence says it is only for one system: "a package
@@ -304,6 +453,10 @@ def project_for_other_os(markdown: str) -> bool:
     return False
 
 
+# "Windows is not supported.", "Mac users may skip this": about the system, no label.
+_ABOUT = re.compile(r"(?i)\s+(?:is|isn't|are|aren't|support\w*|users? (?:may|can) skip)\b")
+
+
 def for_other_os(block: Block) -> bool:
     """Whether the text around a block says so: the paragraph before it, or
     the innermost heading that names any OS ("Windows" > "Option 2: WSL" is
@@ -316,7 +469,7 @@ def for_other_os(block: Block) -> bool:
     # starts, with the OS. "On macOS, MPS was tested with 2.3." isn't one.
     if len(prose) <= 60 or prose.endswith((":", "：")):
         last = re.split(r"[.!?]\s+", prose)[-1]
-        if _LABEL.match(prose) or _LABEL.match(last):
+        if any((m := _LABEL.match(p)) and not _ABOUT.match(p, m.end()) for p in (prose, last)):
             return True
     for h in reversed(block.headings[1:] or block.headings):
         if _names_ours(h):
@@ -370,8 +523,13 @@ _NOT_NEEDED = re.compile(r"(?i)\b(?:optional\w*|no|without|if|not)\b|可选")
 # Only uses of a GPU. Installing CUDA builds of packages works without one.
 _GPU_COMMANDS = {"nvidia-smi", "nvcc", "rocm-smi", "nvidia-ctk"}
 _GPU_WORD = re.compile(r"(?i)^--(?:gpus?|multi[-_]gpu|gpu[-_](?:ids?|devices?))(?:=|$)|^--(?:use[-_])?cuda$"
-                       r"|^(?:--?[\w-]*device[\w-]*=)?cuda(?::\d+)?$"
+                       r"|^(?:--?(?=[\w-]*device)[\w-]+=)?cuda(?::\d+)?$"
                        r"|-D\w{0,40}CUDA\w{0,20}=(?:on|1|true)\b")
+
+# What a missing install takes nothing from: the image has these (docs/design.md, 5).
+_IN_IMAGE = {"apt", "apt-get", "bash", "c++", "cargo", "cc", "corepack", "curl", "g++", "gcc", "git", "go",
+             "gofmt", "make", "node", "npm", "npx", "perl", "pip", "pip3", "python", "python3", "rustc",
+             "rustup", "sh", "ssh", "sudo", "tar", "unzip", "xz"}
 
 # -- placeholders
 
@@ -480,7 +638,7 @@ _RUNNERS = {"uv", "poetry", "pipenv", "pdm", "hatch", "rye", "pixi"}
 _APPS = {"uvicorn", "gunicorn", "hypercorn", "daphne", "granian"}
 _APP = re.compile(r"^([A-Za-z_][\w.]*):[A-Za-z_]\w*(?:\(\))?$")
 _OUTPUT_FLAG = re.compile(
-    r"(?i)^(?:-o|--?[\w-]*(?:out|write|save|export|dest|log)[\w-]*|--(?:json|html|csv|xml|report))$")
+    r"(?i)^(?:-o|--?(?=[\w-]*(?:out|write|save|export|dest|log))[\w-]+|--(?:json|html|csv|xml|report))$")
 # A name that stands for "the one you have".
 _BRING = re.compile(
     r"(?i)^(?:my|your|input|in|file|document|doc|audio|video|image|photo|picture|recording|speech|song|movie|report"
@@ -515,8 +673,8 @@ class Rules:
         self._set_at: dict[str, int] = {}
         for b in blocks:
             for j, line in enumerate(split_lines(b.text)):
-                for m in _SETS.finditer(line):
-                    self._set_at.setdefault(m.group(1) or m.group(2), b.start_line + j)
+                for name in _sets(line):
+                    self._set_at.setdefault(name, b.start_line + j)
         self._sourced = False
         self._known: set[str] = set()
         """File names an earlier command wrote or used without trouble."""
@@ -528,6 +686,8 @@ class Rules:
         self._cloned: set[str] = set()
         self._elsewhere = False
         self._folder = ""
+        self._changes: list[tuple[set[str], set[str], bool]] = []
+        """What `ran` added to a set (True) or took out, to undo it."""
         self._asked = self._asked_for(blocks, markdown)
 
     @staticmethod
@@ -563,11 +723,31 @@ class Rules:
     # -- one command ----------------------------------------------------------
 
     def missing(self, commands: list[Simple], line: int) -> str | None:
-        """What this machine lacks for a command at README line `line`."""
+        """What this machine lacks for a command line that ends at README line
+        `line`; if nothing, its commands are remembered as run. One at a time:
+        `cd x && python y.py` finds y.py in x."""
+        before = self._sourced, self._elsewhere, self._folder
+        self._changes = []
         for c in commands:
             if reason := self._missing(c, line):
+                self._sourced, self._elsewhere, self._folder = before
+                for group, names, added in reversed(self._changes):
+                    (group.difference_update if added else group.update)(names)
                 return reason
+            self._moved(c)
+            self._left(c)
+        if any(c.subshell for c in commands):
+            self._sourced, self._elsewhere, self._folder = before
+            for c in commands:
+                if not c.subshell:
+                    self._moved(c)
+                self._elsewhere |= self._makes_files(c)
         return None
+
+    def _change(self, group: set[str], names: set[str], add: bool) -> None:
+        names = names - group if add else names & group
+        (group.update if add else group.difference_update)(names)
+        self._changes.append((group, names, add))
 
     def _missing(self, c: Simple, line: int) -> str | None:
         if c.name in _DOCKER:
@@ -682,35 +862,53 @@ class Rules:
         """Remember what a command leaves behind, whether unrot runs it or
         the reader would."""
         for c in commands:
-            args = c.args()
-            if c.name in ("source", ".", "eval") or c.name == "set" and args[:1] == ["-a"]:
-                self._sourced = True
-            if c.name == "git" and "clone" in args:
-                self._cloned.update(posixpath.basename(a.rstrip("/")).removesuffix(".git") for a in args)
-            elif c.name in _UNPACKS or any(a in _GENERATES for a in [c.name, *args[:3]]):
-                self._elsewhere = True
-                if not stopped:
-                    self._yours.clear()  # it may make them
-            if c.name == "cd" and args and args[0].rstrip("/") not in self._cloned:
-                folder = posixpath.normpath(posixpath.join(self._folder, args[0]))
-                if self._exists is not None and self._exists(folder):
-                    self._folder = folder
-                else:
-                    self._elsewhere = True
-            written = list(c.writes)
-            for i, a in enumerate(args):
-                flag, eq, value = a.partition("=")
-                if _OUTPUT_FLAG.match(flag):
-                    written += [value] if eq else args[i + 1:i + 2]
-            made = {name for w in written if _extension(name := posixpath.basename(w)) in _DATA}
-            if stopped:
-                self._unmade |= made - self._known
+            if not c.subshell:
+                self._moved(c)
+            self._left(c, stopped)
+
+    def _moved(self, c: Simple) -> None:
+        """What a command changes in the shell: its variables and folder."""
+        args = c.args()
+        # A virtualenv's `activate` sets nothing the README could mean.
+        if c.name in ("source", ".", "eval") and posixpath.basename("".join(args[:1])) != "activate" or (
+                c.name == "set" and args[:1] == ["-a"]):
+            self._sourced = True
+        if c.name == "cd" and args and args[0].rstrip("/") not in self._cloned:
+            folder = posixpath.normpath(posixpath.join(self._folder, args[0]))
+            if self._exists is not None and len(folder) <= 4096 and self._exists(folder):
+                self._folder = folder
             else:
-                self._unmade -= made
-            for text in [*args, *written]:
-                name = posixpath.basename(text)
-                if not stopped and _extension(name) in _EXTENSIONS | _DATA and name not in self._yours:
-                    self._known.add(name)
+                self._elsewhere = True
+
+    @staticmethod
+    def _makes_files(c: Simple) -> bool:
+        """Whether there may now be files the README doesn't name."""
+        args = c.args()
+        return not (c.name == "git" and "clone" in args) and (
+            c.name in _UNPACKS or any(a in _GENERATES for a in [c.name, *args[:3]]))
+
+    def _left(self, c: Simple, stopped: bool = False) -> None:
+        """The files a command makes and uses."""
+        args = c.args()
+        if c.name == "git" and "clone" in args:
+            names = {posixpath.basename(a.rstrip("/")).removesuffix(".git") for a in args}
+            self._change(self._cloned, names, add=True)
+        elif self._makes_files(c):
+            self._elsewhere = True
+            if not stopped:
+                self._change(self._yours, set(self._yours), add=False)  # it may make them
+        written = list(c.writes)
+        for i, a in enumerate(args):
+            flag, eq, value = a.partition("=")
+            if _OUTPUT_FLAG.match(flag):
+                written += [value] if eq else args[i + 1:i + 2]
+        made = {name for w in written if _extension(name := posixpath.basename(w)) in _DATA}
+        if stopped:
+            self._change(self._unmade, made - self._known, add=True)
+            return
+        self._change(self._unmade, made, add=False)
+        names = {posixpath.basename(text) for text in [*args, *written]} - self._yours
+        self._change(self._known, {n for n in names if _extension(n) in _EXTENSIONS | _DATA}, add=True)
 
     # -- one block --------------------------------------------------------------
 
@@ -729,46 +927,92 @@ class Rules:
             if stop is None and needs_key:
                 stop = first, SECRET
             commands, _ = simple_commands("\n".join(lines[first:last]))
-            if stop is None and (reason := self.missing(commands, line_map[first])) is not None:
+            if stop is None:
+                # The last line, as the command may set a variable on the way.
+                reason = self.missing(commands, line_map[last - 1])
+                if reason is None:
+                    continue
                 stop = first, reason
-            self.ran(commands, stopped=stop is not None and not forced)
+            self.ran(commands, stopped=not forced)
         return stop
 
 
 def for_this_os(lines: list[str]) -> list[int]:
     """The 0-based script lines that are left without the commands for
     another OS; empty if nothing is left to run."""
-    keep: list[int] = []
-    dropped: set[str] = set()  # words of the dropped commands
-    used: set[str] = set()  # names of the kept ones
+    kept: list[tuple[int, int, set[str]]] = []  # first and end line, and the commands it can't do without
+    dropped: set[str] = set()  # what the dropped commands install
     installed: set[str] = set()  # words of the kept installs
     label = False  # under a "# Windows" comment, up to a blank line or the next comment
     for first, last in _spans(lines):
         if last == first:  # a blank line or a comment, not a command
             label = _labels_other_os(lines[first].strip())
             if not label:
-                keep.append(first)
+                kept.append((first, first + 1, set()))
             continue
         commands, comment = simple_commands("\n".join(lines[first:last]))
-        compound = lines[first].split()[0] in ("if", "for", "while", "until", "case")
-        either = "||" in "".join(lines[first:last])
-        if label or _labels_other_os(comment) or (
-                not compound and not either and any(_needs_other_os(c) for c in commands)):
+        # With an `if`, a function or a `||`, it may handle both systems.
+        either = bool(_COMPOUND.match(lines[first])) or "||" in "".join(lines[first:last])
+        if label or _is_only_for_other_os(comment) or (
+                not either and any(_needs_other_os(c) for c in commands)):
             for c in commands:
-                if "install" in c.args() or c.name in ("pacman", "yay", "paru", "apk"):
-                    dropped.update([c.name, *c.args()])
+                args = c.args()
+                if "install" in args:
+                    dropped.update(args[args.index("install") + 1:])
+                elif c.name in ("pacman", "yay", "paru", "apk"):
+                    dropped.update(args)
             continue
-        keep.extend(range(first, last))
-        used.update(c.name for c in commands)
+        kept.append((first, last, set() if either else {c.name for c in commands}))
         installed.update(w for c in commands if "install" in c.args() for w in c.args())
-    if any(name in dropped and not any(name in w for w in installed) for name in used):
-        return []  # what's left uses what only the dropped commands install
-    return keep if used or len(keep) == len(lines) else []
+    # What only the dropped commands install isn't there for the others.
+    all_installed = "\0".join(installed)
+    used = {name for _, _, names in kept for name in names}
+    missing = {name for name in used & dropped - _IN_IMAGE if name not in all_installed}
+    if missing:
+        kept = _without_users(lines, kept, missing)
+    keep = [i for first, end, _ in kept for i in range(first, end)]
+    return keep if len(keep) == len(lines) or any(
+        lines[i].strip() and not lines[i].lstrip().startswith("#") for i in keep) else []
 
 
-# X=1, export X, read X, for X in
+def _without_users(lines: list[str], kept: list[tuple[int, int, set[str]]],
+                   missing: set[str]) -> list[tuple[int, int, set[str]]]:
+    """Without the commands that need a missing one, and without what follows
+    in a folder they'd have made: `frob init app`, then `cd app`, `make`."""
+    out = []
+    words: set[str] = set()  # of the commands taken out
+    for first, end, names in kept:
+        commands = simple_commands("\n".join(lines[first:end]))[0] if names & (missing | {"cd"}) else []
+        if any(c.name == "cd" and c.args()[:1] and c.args()[0].rstrip("/") in words for c in commands):
+            break
+        if names & missing:
+            words.update(w for c in commands for w in c.args())
+        else:
+            out.append((first, end, names))
+    return out
+
+
+_COMPOUND = re.compile(r"\s*(?:(?:if|for|while|until|select|case|function)(?!\S)|[\w-]+[ \t]*\([ \t]*\))")
+# X=1, for X in, printf -v X, ${X:=1}
 _SETS = re.compile(
-    r"(?<![\w$-])(?:([A-Za-z_]\w{0,80})\+?=|(?:export|read(?: -\w{1,9}){0,3}|for) ([A-Za-z_]\w{0,80})\b)")
+    r"(?<![\w$-])(?:([A-Za-z_]\w{0,80})\+?=|(?:for|select|printf -v) +([A-Za-z_]\w{0,80})\b)"
+    r"|\$\{([A-Za-z_]\w{0,80}):?=")
+# export X Y=1, read -r X Y, mapfile -t X
+_SETS_ALL = re.compile(
+    r"(?<![\w$./-])(?:export|read|local|declare|typeset|readonly|mapfile|readarray|getopts)"
+    r"[ \t]([^;|&<>()#`\n]{0,300})")
+_NAME = re.compile(r"[A-Za-z_]\w{0,80}(?=\+?=|$)")
+_QUOTES = re.compile(r"\"[^\"]*\"?|'[^']*'?")
+
+
+def _sets(line: str) -> Iterator[str]:
+    """The variables a line may set."""
+    for m in _SETS.finditer(line):
+        yield m[1] or m[2] or m[3]
+    for m in _SETS_ALL.finditer(line):
+        for word in _QUOTES.sub("", m[1]).split():
+            if name := _NAME.match(word):
+                yield name[0]
 
 
 def _is_fake(name: str, value: str) -> bool:

@@ -1,14 +1,19 @@
 """End-to-end: `unrot run` on a small local repo, in Docker."""
 
+import dataclasses
+import json
 import os
+import time
+from pathlib import Path
 
 import pytest
 
 from tests.test_checkout import _make_repo
-from unrot import cli
+from unrot import cli, runner
 from unrot.cli import EXIT_ERROR, EXIT_FAIL, EXIT_PASS, main
 from unrot.parser import parse
-from unrot.runner import SessionError
+from unrot.planner import prepare_all
+from unrot.runner import BlockResult, SessionError, ShellSession
 
 
 
@@ -691,3 +696,158 @@ def test_a_failed_apt_update_is_not_the_readmes_fault(tmp_path, monkeypatch, cap
     repo = _make_repo(tmp_path)
     (repo / "README.md").write_text("```sh\nsudo apt install hello\n```\n")
     assert main(["run", str(repo)]) == EXIT_ERROR
+
+
+# -- week 3 audit ---------------------------------------------------------------
+
+
+class FakeShell:
+    """A session that gives each block the next of `results`."""
+
+    results: list[BlockResult] = []
+    calls: list[tuple[object, ...]] = []
+
+    def __init__(self, *args, **kwargs) -> None:
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc) -> None:
+        pass
+
+    def update_apt(self) -> None:
+        self.calls.append(("update_apt",))
+
+    def run(self, text: str, timeout: float) -> BlockResult:
+        self.calls.append(("run", text))
+        return self.results.pop(0)
+
+    def run_server(self, text: str, server_line: int, timeout: float, guessed: bool) -> BlockResult:
+        self.calls.append(("run_server", text, server_line, guessed))
+        return self.results.pop(0)
+
+
+@pytest.fixture
+def fake_run(tmp_path, monkeypatch, capsys):
+    """Run a README on a FakeShell: (exit code, the JSON's blocks, the calls)."""
+    def run(readme: str, *results: BlockResult, change=lambda step: step):
+        monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+        monkeypatch.setattr(cli, "ShellSession", FakeShell)
+        monkeypatch.setattr(cli, "prepare_all", lambda *args: [change(s) for s in prepare_all(*args)])
+        FakeShell.results, FakeShell.calls = list(results), []
+        repo = tmp_path / "demo"
+        if not repo.exists():
+            repo = _make_repo(tmp_path)
+        _write(repo, readme)
+        code = main(["run", str(repo), "--json"])
+        return code, json.loads(capsys.readouterr().out)["blocks"], FakeShell.calls
+    return run
+
+
+OK = BlockResult(0, "fine\n", None, 0.1)
+
+
+def test_run_goes_on_after_a_block_that_needs_a_key(fake_run) -> None:
+    md = "```sh\ndemo ask\n```\n\n```sh\ndemo version\n```\n"
+    no_key = BlockResult(1, "Error: OPENAI_API_KEY is not set\n", 1, 0.1)
+    code, blocks, _ = fake_run(md, no_key, OK)
+    assert (code, [b["status"] for b in blocks]) == (EXIT_PASS, ["couldn't-verify", "pass"])
+    # Not if an earlier line of the block went wrong too.
+    code, blocks, _ = fake_run(md.replace("demo ask", "cd x && ls\ndemo ask"),
+                               dataclasses.replace(no_key, failed_line=2, earlier_error=1), OK)
+    assert (code, [b["status"] for b in blocks]) == (EXIT_FAIL, ["fail", "not reached"])
+
+
+def test_output_shown_past_the_stop_is_not_compared(fake_run) -> None:
+    md = "```console\n$ demo a\nfine\n$ demo b <your-file>\nnever printed\n```\n"
+    code, [block], calls = fake_run(md, OK, change=lambda s: dataclasses.replace(
+        s, expected=((3, "fine"), (5, "never printed"))))
+    assert calls == [("run", "demo a\n")]
+    assert (code, block["status"], block["line"]) == (EXIT_PASS, "couldn't-verify", 4)
+
+
+def test_run_knows_which_files_the_repo_has(fake_run) -> None:
+    code, [block], calls = fake_run("```sh\npython missing.py\n```\n")
+    assert (code, block["reason"], calls) == (EXIT_PASS, "needs your file", [])
+
+
+def test_apt_is_updated_only_if_the_readme_does_not(fake_run) -> None:
+    assert fake_run("```sh\nsudo apt install jq\n```\n", OK)[2][0] == ("update_apt",)
+    assert ("update_apt",) not in fake_run("```sh\nsudo apt update\nsudo apt install jq\n```\n", OK)[2]
+
+
+@pytest.mark.parametrize(("guessed", "result", "status"), [
+    (True, BlockResult(0, "seeded\n", None, 0.1), "pass"),
+    (True, BlockResult(0, "nothing\n", None, 0.1), "fail"),
+    (True, BlockResult(0, "", None, 0.1, port=5432), "pass"),  # a server after all: its output is in a log
+    (False, BlockResult(0, "", None, 0.1, port=5432), "pass"),
+])
+def test_what_was_only_taken_for_a_server(fake_run, guessed: bool, result: BlockResult, status: str) -> None:
+    code, [block], calls = fake_run(
+        "```console\n$ python3 -m demo\nseeded\n```\n", result,
+        change=lambda s: dataclasses.replace(s, server_line=0, server_guessed=guessed))
+    assert calls == [("run_server", "python3 -m demo\n", 0, guessed)]
+    assert (code, block["status"]) == (EXIT_PASS if status == "pass" else EXIT_FAIL, status)
+    assert block["reason"] == (None if status == "pass" else "output differs")
+
+
+def _fake_docker(tmp_path, run: str) -> tuple[str, Path]:
+    """A `docker` whose `run` is the given shell script, and its log."""
+    docker, log = tmp_path / "docker", tmp_path / "log"
+    docker.write_text(f'#!/bin/sh\necho "$1" "$2" "$3" >> {log}\n[ "$1" != run ] || {{ {run}; }}\n')
+    docker.chmod(0o755)
+    return str(docker), log
+
+
+def _interrupted_start(docker: str, after: float) -> float:
+    """Start a session, press Ctrl-C after a while, and say how long it took."""
+    import signal
+
+    def interrupt(signum, frame) -> None:
+        raise KeyboardInterrupt
+    before = signal.signal(signal.SIGALRM, interrupt)
+    start = time.monotonic()
+    try:
+        signal.setitimer(signal.ITIMER_REAL, after)
+        with pytest.raises((KeyboardInterrupt, SessionError)):
+            ShellSession("img", docker=docker).start()
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+    return time.monotonic() - start
+
+
+def test_interrupted_while_the_container_starts_still_removes_it(tmp_path) -> None:
+    group = tmp_path / "group"
+    docker, log = _fake_docker(tmp_path, f"ps -o pgid= -p $$ > {group}; sleep 1; echo c0ffee")
+    _interrupted_start(docker, 0.4)
+    assert log.read_text().splitlines()[-1] == "rm -f c0ffee"
+    assert int(group.read_text()) != os.getpgrp()  # where a real Ctrl-C goes
+
+
+def test_interrupted_while_docker_hangs_does_not_hang(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(runner, "_RUN_GRACE", 0.3)
+    docker, _ = _fake_docker(tmp_path, "exec sleep 60")
+    assert _interrupted_start(docker, 0.4) < 10
+
+
+def test_a_container_that_cannot_start_is_a_setup_error(tmp_path) -> None:
+    docker, _ = _fake_docker(tmp_path, "echo no such image >&2; exit 125")
+    with pytest.raises(SessionError, match=r"docker run failed \(exit 125\): no such image"):
+        ShellSession("img", docker=docker).start()
+
+
+@pytest.mark.parametrize(("script", "rc", "errors", "earlier"), [
+    ("cd x && ls\npython3 a.py\n", "1 2", [1], 1),
+    ("cd x && ls\npython3 a.py && echo ok\n", "1 ", [1], 1),  # no line from the trap
+    ("cd x || true\npython3 a.py\n", "1 2", [1], None),  # handled
+    ("echo\npython3 a.py $(cd x)\n", "1 2", [2], None),  # the failing line itself
+    ("echo\npython3 $(cd x) \\\n  a.py\n", "1 3", [2], None),  # and its first half
+    ("python3 a.py\n", "1 1", [], None),
+    ("cd x && ls\npython3 a.py\n", "1 \u00b2", [1], 1),  # forged
+])
+def test_an_error_above_the_failing_command(script: str, rc: str, errors: list[int],
+                                            earlier: int | None) -> None:
+    found = [(n, b"cd: x: No such file or directory") for n in errors]
+    assert runner._result(rc, script, found, "", 0).earlier_error == earlier

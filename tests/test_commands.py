@@ -74,6 +74,7 @@ def test_commands(text: str) -> None:
     "$ 100",
     "% a LaTeX comment",
     "POST /ocr",
+    "make\ngit commit -m it's fine",  # an open quote
 ])
 def test_not_commands(text: str) -> None:
     assert not _looks(text, "demo")
@@ -83,6 +84,15 @@ def test_unknown_names_do_not_count() -> None:
     assert not _looks("demo run")
 
 
+def test_sleep_takes_a_number() -> None:
+    assert _looks("sleep 1.5", "sleep") and not _looks("make 1.5")
+
+
+def test_a_longer_name_of_a_known_tool() -> None:
+    assert _looks("my-tool-server start", "my-tool") and _looks("tool_x run", "tool")
+    assert not _looks("tools run", "tool") and not _looks("foo-x run", "foo")  # foo: too short to tell
+
+
 def test_names_come_from_tagged_blocks_and_installs() -> None:
     names = readme_commands(["cd x\nsudo mytool go\n"], (
         'Use `pip install "Demo[all]>=1.0"` or\n'
@@ -90,6 +100,7 @@ def test_names_come_from_tagged_blocks_and_installs() -> None:
         "    uv tool install -U third\n"))
     assert {"mytool", "demo", "other-tool", "other_tool", "third"} <= names
     assert not {"relax", "then", "and"} & names
+    assert "frob" not in readme_commands([], "Do pip install x and frob it.")
 
 
 def test_untagged_indented_and_console_blocks_run() -> None:
@@ -139,6 +150,16 @@ def test_background_directive_makes_the_last_command_a_server() -> None:
     [s] = _steps("<!-- unrot: background -->\n```sh\ncd app\n./serve --all && true\n```\n")
     assert s.action == "background" and s.server_line == 1
     assert s.reason == "directive: background, starts a server at line 4"
+
+
+def test_run_directive_beats_every_rule_about_the_block() -> None:
+    label = "On macOS:\n\n<!-- unrot: run -->\n"
+    [s] = _steps(label + "```sh\nmake\n```\n")
+    assert (s.script, s.reason) == ("make\n", "directive: run")
+    [s] = _steps("<!-- unrot: run -->\n```sh\nbrew install x\nmake\n```\n")
+    assert s.script == "brew install x\nmake\n" and s.left_out == ()
+    [s] = _steps("<!-- unrot: run -->\n```sh\ndocker ps\n```\n")
+    assert (s.script, s.unverified) == ("docker ps\n", None)
 
 
 def test_directives_cannot_run_another_language_or_nothing() -> None:
@@ -192,10 +213,23 @@ def test_shell_tagged_and_maybe_commands(text: str) -> None:
     ("cat <in.txt | tool >out.txt", False),
     ("cat > a.toml <<EOF\n x [y] z\nEOF", False),
     ("ls [a-z]*", False),
+    ("tr [a-z] [A-Z]", False),
+    ("tr [a-zA-Z] [n-za-m]", False),
+    ("sort <in.txt | uniq> out.txt", False),
+    ("tool <sub-command | file> x", True),
 ])
 def test_usage_syntax(text: str, usage: bool) -> None:
     assert usage_syntax(text) is usage
     assert (_steps(f"```sh\n{text}\n```\n")[0].reason == "usage syntax") is usage
+
+
+def test_many_names_are_fast() -> None:
+    n = 20_000
+    names = frozenset(f"tool{i}" for i in range(n))
+    start = time.monotonic()
+    assert not looks_like_commands(["a-" * 200_000], names)
+    assert looks_like_commands([f"tool{i}-x go" for i in range(n)], names)
+    assert time.monotonic() - start < 10
 
 
 def test_long_lines_are_fast() -> None:

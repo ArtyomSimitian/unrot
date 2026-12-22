@@ -113,10 +113,10 @@ def cannot_be_commands(lines: Iterable[str]) -> bool:
 
 # `tool [options] FILE`, `<command> | tool`, `--size <s | m | l>`: how to
 # call something, not a command to type. `[--flag]` alone isn't enough: the
-# rest may well be the command.
+# rest may well be the command. Nor do `tr [a-z] [A-Z]` and `sort <in.txt | uniq> out.txt`.
 _USAGE = re.compile(r"""
-    (?<=[^\s])[ \t]+\[(?:\.\.\.[ ]?)?[A-Za-z][^\]\[\n,=]*\](?=[\s:]|$)
-    | <\w[^<>\n&;()|]*\|[^<>\n&;()]*\w>(?=\s|$) | ^[ \t]*<\w[\w -]*>(?=\s)
+    (?<=[^\s])[ \t]+\[(?![A-Za-z]-[A-Za-z][^\s\]]*\])(?:\.\.\.[ ]?)?[A-Za-z][^\]\[\n,=]*\](?=[\s:]|$)
+    | <(?![\w./-]*\.\w+[ ]*\|)\w[^<>\n&;()|]*\|[^<>\n&;()]*\w>(?=\s|$) | ^[ \t]*<\w[\w -]*>(?=\s)
 """, re.VERBOSE | re.MULTILINE)
 _BLANK = re.compile(r"[\[<][\w.|-]")
 _QUOTED = re.compile(r"\"[^\"]*\"|'[^']*'")
@@ -172,7 +172,8 @@ def _is_command(command: str, names: Collection[str]) -> bool:
     comment = next((i for i, a in enumerate(args) if a.startswith("#")), len(args))
     args = args[:comment]
     if not (word in KNOWN or word in names or _PYTHON.match(word) or _PATH.match(word)
-            or any(word.startswith((f"{n}-", f"{n}_")) for n in names if len(n) > 3)):
+            # my-tool-server, of the package my-tool; a longer word is no name.
+            or any(word[:m.start()] in names for m in re.finditer("[-_]", word[:200]) if m.start() > 3)):
         return False
     if word == "echo" or not args:
         return True

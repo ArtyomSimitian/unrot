@@ -78,6 +78,11 @@ def test_names_the_last_unverified_line() -> None:
     assert rows[3] == ("couldn't-verify", "may depend on line 11 (exit 1 at line 15)")
 
 
+def test_names_the_line_the_block_stopped_at() -> None:
+    rows = _rows(_steps("echo a\nSTOP\n", "echo b\n"), {0: OK, 1: BAD})
+    assert rows[1] == ("couldn't-verify", "may depend on line 3 (exit 1 at line 7)")
+
+
 def test_failure_before_the_unverified_block_is_a_failure() -> None:
     assert [s for s, _ in _rows(_steps("echo a\n", "STOP\n"), {0: BAD})] == ["fail", "not reached"]
 

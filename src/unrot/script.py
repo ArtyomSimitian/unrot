@@ -6,6 +6,7 @@ planner.py."""
 from __future__ import annotations
 
 import re
+from collections import deque
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
@@ -150,48 +151,139 @@ def from_prompts(lines: list[str], start_line: int) -> Script | None:
 
 _COMMENT = re.compile(r"^\s*#(?:\s|$)")
 
-_OPENERS = {"if": "fi", "case": "esac", "do": "done", "{": "}"}
-_CLOSERS = set(_OPENERS.values())
+_OPENERS = {"if": "fi", "case": "case", "for": "for", "select": "for", "while": "while", "until": "while",
+            "do": "done", "{": "}"}
+_CLOSERS = {"fi", "esac", "done", "}"}
 # After these, the next word is again in command position.
 _RESETS = {"then", "else", "elif", "do", "if", "while", "until", "!", "{", "time"}
-_LINE_END = re.compile(r"\s*(?:#.*)?\Z")
 _HEREDOC = re.compile(r"<<(-?)[ \t]*(?:'([^']*)'|\"([^\"]*)\"|\\?([^\s;&|<>()]+))")
+NO_ARGUMENTS = re.compile(r"\([ \t]*\)")  # of a function: `setup() {`
+_FUNCTION_NAME = re.compile(r"[ \t]+[^\s;&|()<>'\"`]+[ \t]*(?:\([ \t]*\))?")
+
+
+class _Paren(NamedTuple):
+    """An open `(`, `$(`, `=(` (an array) or backquote. `((` opens two."""
+    kind: str
+    quote: str
+    """The quote to resume after it."""
+    blocks: int
+    """How many blocks were open before it."""
+    arithmetic: bool = False
+    """Where << is a shift, not a heredoc."""
 
 
 @dataclass
 class Scanner:
     """Just enough of bash's lexer, one line at a time, to tell whether a
     command needs more lines: open quotes, a trailing backslash, a pending
-    or open heredoc, an open if/case/loop/{ or $( / (, or a trailing |, |&,
-    && or ||. Linear in the input; no backtracking, no re-parsing."""
+    or open heredoc, an open if/case/loop/{ or $( / ( / backquote, a function
+    without its body, or a trailing |, |&, && or ||. Linear in the input; no
+    backtracking, no re-parsing."""
 
     quote: str = ""  # "'", '"' or "$'"
-    heredocs: list[tuple[str, bool]] = field(default_factory=list)  # pending (delimiter, <<-)
+    heredocs: deque[tuple[str, bool]] = field(default_factory=deque)  # pending (delimiter, <<-)
     body: tuple[str, bool] | None = None  # heredoc whose body we're in
-    blocks: list[str] = field(default_factory=list)  # expected closers
-    parens: list[str] = field(default_factory=list)  # open ( / $(, with the quote to resume after
-    continued: bool = False  # trailing backslash or operator
+    # What each open block waits for: its last word, or before that "for" and
+    # "while" (their `do`), "case" (its `in`) and "pattern" (a `)`).
+    blocks: list[str] = field(default_factory=list)
+    parens: list[_Paren] = field(default_factory=list)
+    backquoted: bool = False
+    continued: bool = False  # trailing backslash
+    joined: bool = False  # after an operator or a function's name; blank and comment lines may follow
+    command_position: bool = True  # whether the next word can be a command or a keyword
 
     def needs_more(self) -> bool:
-        return bool(
-            self.quote or self.heredocs or self.body or self.blocks or self.parens or self.continued
-        )
+        return bool(self.quote or self.heredocs or self.body or self.blocks or self.parens
+                    or self.continued or self.joined)
+
+    def _in(self, *blocks: str) -> bool:
+        """Whether the innermost open thing is one of these blocks."""
+        return bool(self.blocks) and self.blocks[-1] in blocks and not (
+            self.parens and self.parens[-1].blocks == len(self.blocks))
+
+    def _arithmetic(self) -> bool:
+        return bool(self.parens) and self.parens[-1].arithmetic
+
+    def _open(self, line: str, i: int, kind: str) -> int:
+        """Open the parenthesis at line[i]; returns where to go on."""
+        inside = kind == "(" and self._arithmetic()
+        double = kind in ("(", "$(") and not inside and line.startswith("((", i)
+        self.parens.append(_Paren(kind, self.quote, len(self.blocks), inside or double))
+        if double:
+            self.parens.append(_Paren("((", "", len(self.blocks), True))
+        self.quote = ""
+        self.command_position = kind != "=("
+        return i + 2 if double else i + 1
+
+    def _close(self) -> _Paren:
+        paren = self.parens.pop()
+        del self.blocks[paren.blocks:]
+        self.quote = paren.quote
+        self.command_position = paren.kind == "("
+        return paren
+
+    def _backquote(self) -> None:
+        if self.backquoted:
+            while self._close().kind != "`":
+                pass
+        else:
+            self.parens.append(_Paren("`", self.quote, len(self.blocks)))
+            self.quote = ""
+            self.command_position = True
+        self.backquoted = not self.backquoted
+
+    def _word(self, word: str) -> None:
+        """Open and close blocks at a keyword."""
+        start, self.command_position = self.command_position, False
+        if self._in("case"):
+            if word == "in":
+                self.blocks[-1] = "pattern"
+                self.command_position = True
+        elif not start:
+            pass
+        elif self._in("pattern"):
+            if word == "esac":
+                self.blocks.pop()
+                self.command_position = True
+        elif word == "do" and self._in("for", "while"):
+            self.blocks[-1] = "done"
+            self.command_position = True
+        elif word == "{" and self._in("for"):
+            self.blocks[-1] = "}"
+            self.command_position = True
+        elif word in _CLOSERS:
+            if self._in(word) or word == "done" and self._in("for", "while"):
+                self.blocks.pop()
+                self.command_position = True
+        else:
+            if word in _OPENERS:
+                self.blocks.append(_OPENERS[word])
+            self.command_position = word in _RESETS
 
     def feed(self, line: str) -> None:
         if self.body is not None:
             delim, tabs = self.body
             if (line.lstrip("\t") if tabs else line) == delim:
-                self.body = self.heredocs.pop(0) if self.heredocs else None
+                self.body = self.heredocs.popleft() if self.heredocs else None
             return
+        if not self.continued:
+            self.command_position = not self.quote and not (self.parens and self.parens[-1].kind == "=(")
         self.continued = False
         i, n = 0, len(line)
-        command_position = not self.quote
+        word_end = -1  # where a word ended, if nothing came after it: a#b is no comment
         while i < n:
             c = line[i]
+            if c == "`" and (self.backquoted or self.quote in ("", '"')):
+                self.joined = False
+                self._backquote()
+                i += 1
+                word_end = i if not self.backquoted else -1
+                continue
             if self.quote == "'":
+                i += 1
                 if c == "'":
                     self.quote = ""
-                i += 1
+                    word_end = i
                 continue
             if self.quote:  # '"' or "$'"
                 if c == "\\":
@@ -199,84 +291,99 @@ class Scanner:
                         self.continued = True
                     i += 2
                     continue
-                if (c == '"' and self.quote == '"') or (c == "'" and self.quote == "$'"):
-                    self.quote = ""
-                elif self.quote == '"' and line.startswith("$(", i):
-                    self.parens.append('"')  # a new context: quotes inside are its own
-                    self.quote = ""
-                    command_position = True
-                    i += 1
+                if self.quote == '"' and line.startswith("$(", i):
+                    i = self._open(line, i + 1, "$(")  # a new context: quotes inside are its own
+                    continue
                 i += 1
+                if c == self.quote[-1]:
+                    self.quote = ""
+                    word_end = i
                 continue
             if c in " \t":
                 i += 1
                 continue
-            if c == "\\":
-                if i == n - 1:
-                    self.continued = True
-                i += 2
-                command_position = False
+            if c == "#" and i != word_end:
+                end = line.find("`", i) if self.backquoted else -1
+                if end < 0:
+                    break
+                i = end
                 continue
-            if c == "#":
-                break  # a comment: only reached at the start of a word
+            if c == "\\" and i == n - 1:
+                self.continued = True
+                break
+            self.joined = False
+            if c == "\\":
+                i += 2
+                word_end = i
+                self.command_position = False
+                continue
             if line.startswith("<<<", i):
                 i += 3  # a here-string, not a heredoc: its word is on this line
-                command_position = False
+                self.command_position = False
                 continue
-            if c == "<" and (m := _HEREDOC.match(line, i)):
+            if c == "<" and not self._arithmetic() and (m := _HEREDOC.match(line, i)):
                 delim = m.group(2) if m.group(2) is not None else (m.group(3) or m.group(4) or "")
                 self.heredocs.append((delim, m.group(1) == "-"))
                 i = m.end()
                 continue
+            if line.startswith("&>", i):
+                i += 2
+                continue
             if c in ";&|":
-                op = line[i : i + 2] if line[i : i + 2] in ("&&", "||", "|&", ";;") else c
+                op = line[i : i + 2] if line[i : i + 2] in ("&&", "||", "|&", ";;", ";&") else c
                 i += len(op)
-                # Only these continue onto the next line; checked in place, as
-                # slicing the rest of the line at every operator is quadratic.
-                if op in ("|", "&&", "||", "|&") and _LINE_END.match(line, i):
-                    self.continued = True
-                command_position = True
+                self.joined = op in ("|", "&&", "||", "|&")
+                if op in (";;", ";&") and self._in("esac"):
+                    self.blocks[-1] = "pattern"
+                self.command_position = True
                 continue
             if c == "(":
-                self.parens.append("")
-                i += 1
-                command_position = True
+                before = line[i - 1] if i else ""
+                if before == "=":
+                    i = self._open(line, i, "=(")
+                elif self.command_position and self._in("pattern"):
+                    i += 1  # case x in (a) ...
+                elif before not in "@?*+!" and not self._arithmetic() and (m := NO_ARGUMENTS.match(line, i)):
+                    i = m.end()
+                    self.command_position = self.joined = True  # its body may be on the next line
+                else:
+                    i = self._open(line, i, "(")
                 continue
             if c == ")":
-                if self.parens:
-                    self.quote = self.parens.pop()
                 i += 1
+                if self._in("pattern"):
+                    self.blocks[-1] = "esac"
+                    self.command_position = True
+                elif self.parens and self.parens[-1].kind != "`":
+                    kind = self._close().kind
+                    if kind == "((" and not line.startswith(")", i):  # ((a); b): subshells after all
+                        self.parens[-1] = self.parens[-1]._replace(arithmetic=False)
+                    if kind != "(":
+                        word_end = i
                 continue
-            if c in "'\"":
-                self.quote = c
-                i += 1
-                command_position = False
-                continue
-            if line.startswith("$'", i):
-                self.quote = "$'"
-                i += 2
-                command_position = False
+            if c in "'\"" or line.startswith("$'", i):
+                self.quote = c if c != "$" else "$'"
+                i += len(self.quote)
+                self.command_position = False
                 continue
             if line.startswith("$(", i):
-                self.parens.append("")
-                i += 2
-                command_position = True
+                i = self._open(line, i + 1, "$(")
                 continue
             # A plain word, up to anything the cases above handle.
             start = i
-            while i < n and line[i] not in " \t;&|()<>'\"\\" and not line.startswith(("$'", "$("), i):
+            while i < n and line[i] not in " \t;&|()<>'\"\\`" and not line.startswith(("$'", "$("), i):
                 i += 1
             word = line[start:i]
             if not word:
                 i += 1  # a lone < or >
                 continue
-            if command_position:
-                if word in _OPENERS:
-                    self.blocks.append(_OPENERS[word])
-                elif word in _CLOSERS and self.blocks and self.blocks[-1] == word:
-                    self.blocks.pop()
-            command_position = command_position and word in _RESETS
-            if i < n and line[i] in "'\"\\$":
-                command_position = False  # the word goes on with a quote or escape
+            word_end = i
+            if i < n and line[i] in "'\"\\$`":
+                self.command_position = False  # the word goes on with a quote or escape
+            if word == "function" and self.command_position and (m := _FUNCTION_NAME.match(line, i)):
+                i = m.end()
+                self.joined = True
+                continue
+            self._word(word)
         if self.heredocs and not self.continued and not self.quote:
-            self.body = self.heredocs.pop(0)
+            self.body = self.heredocs.popleft()

@@ -71,6 +71,9 @@ class BlockReport:
     """For `assumes a tool`: the command that wasn't found."""
     server_error: str | None = None
     """For a dev server that didn't come up: what happened to it."""
+    left_out: tuple[tuple[int, str], ...] = ()
+    """Commands of the block that weren't meant to run, as (README line, why):
+    Step.left_out."""
 
 
 @dataclass(frozen=True)
@@ -127,21 +130,32 @@ def block_report(step: Step, result: BlockResult | None, out_of_time: bool = Fal
         server = (step.server_line or 0) + 1
         tool = missing_tool(result.output, server, result.exit_code) if result.exit_code == 127 else None
         if tool is not None and not installs(tool, "\n".join([before, *lines[:server - 1]])):
-            return replace(r, detail=f"{ASSUMES_TOOL}: {tool} ({r.detail})", reason="assumes a tool",
-                           missing_tool=tool)
+            return _assumes_tool(r, tool)
         return r if tool is not None else _unless_needs(r, result)
-    # The failing command, or the block's last one if bash didn't say.
-    first, command = command_at(lines, result.failed_line)
-    if ssh_key_missing(command, result.output):
+    earlier = result.earlier_error
+    if earlier is None and ssh_key_missing(command_at(lines, result.failed_line)[1], result.output):
         return replace(r, status=COULDNT_VERIFY, detail=f"{SSH_KEY} ({r.detail})", reason=SSH_KEY)
     tool = missing_tool(result.output, result.failed_line, result.exit_code)
-    if tool is None:
-        return _unless_needs(r, result)
-    earlier = "\n".join([before, *lines[:first], before_tool(command, tool)])
-    if not installs(tool, earlier):
-        return replace(r, detail=f"{ASSUMES_TOOL}: {tool} ({r.detail})", reason="assumes a tool",
-                       missing_tool=tool)
-    return r
+    if tool is not None and _assumed(tool, lines, result.failed_line, before):
+        return _assumes_tool(r, tool)
+    if earlier is not None:
+        # Whatever the last error asks for, this line went wrong before it.
+        at = step.readme_line(earlier)
+        r = replace(r, line=at, detail=f"exit {result.exit_code} at line {at}")
+        tool = missing_tool(result.output, earlier, None)
+        return _assumes_tool(r, tool) if tool is not None and _assumed(tool, lines, earlier, before) else r
+    return r if tool is not None else _unless_needs(r, result)
+
+
+def _assumed(tool: str, lines: list[str], line: int | None, before: str) -> bool:
+    """Whether nothing before the tool on this script line installs it."""
+    first, command = command_at(lines, line)
+    return not installs(tool, "\n".join([before, *lines[:first], before_tool(command, tool)]))
+
+
+def _assumes_tool(r: BlockReport, tool: str) -> BlockReport:
+    return replace(r, detail=f"{ASSUMES_TOOL}: {tool} ({r.detail})", reason="assumes a tool",
+                   missing_tool=tool)
 
 
 def _unless_needs(r: BlockReport, result: BlockResult) -> BlockReport:
@@ -158,7 +172,8 @@ def _block_report(step: Step, result: BlockResult | None, out_of_time: bool, tot
     b = step.block
     lang = language(b.info) if b.info else ""
     base: dict[str, Any] = dict(index=b.index, start_line=b.start_line, end_line=b.end_line,
-                                lang=lang, info=b.info, headings=b.headings, in_prose=step.in_prose)
+                                lang=lang, info=b.info, headings=b.headings, in_prose=step.in_prose,
+                                left_out=step.left_out)
     unverified: dict[str, Any] = dict(status=COULDNT_VERIFY, line=step.stop_line, reason=step.unverified,
                                       detail=step.reason)
     if step.script is None and step.unverified is not None:
@@ -284,6 +299,11 @@ def print_plan(readme: Path | str, steps: list[Step], start_in_repo: bool) -> No
         print(f"Note: {clean(note)}")
 
 
+def _table_detail(b: BlockReport) -> str:
+    left_out = "".join(f", line {line} left out ({why})" for line, why in b.left_out)
+    return f"{b.detail}{f' ({IN_PROSE})' if b.in_prose else ''}{left_out}"
+
+
 def print_table(report: RunReport) -> None:
     rel = clean(report.readme)
     if not report.blocks:
@@ -292,7 +312,7 @@ def print_table(report: RunReport) -> None:
     # The one line here that starts with repo-controlled text (a file may be
     # named "::error::x.md"); every other one starts with unrot's own.
     rows = [(_quote(clean(f"{rel}:{b.start_line}")), clean(b.lang or "-"), b.status,
-             clean(f"{b.detail} ({IN_PROSE})" if b.in_prose else b.detail)) for b in report.blocks]
+             clean(_table_detail(b))) for b in report.blocks]
     counts: dict[str, int] = {}
     for b in report.blocks:
         counts[b.status] = counts.get(b.status, 0) + 1
@@ -312,7 +332,7 @@ def print_table(report: RunReport) -> None:
     # commands passed up to a placeholder has nothing to show.
     failure = next((b for b in reversed(report.blocks)
                     if b.status in ("fail", COULDNT_VERIFY) and b.output is not None
-                    and (b.exit_code != 0 or b.diff is not None)), None)
+                    and (b.exit_code != 0 or b.server_error is not None or b.diff is not None)), None)
     if failure is not None:
         tail = screen_lines(failure.output or "")[-TAIL_LINES:]
         print(f"\nOutput from {rel}:{failure.start_line} (last {TAIL_LINES} lines):")
@@ -348,6 +368,10 @@ def _target_json(t: Target | None) -> dict[str, Any] | None:
             "ref": None if t.ref is None else clean(t.ref), "sha": t.sha}
 
 
+def _left_out_json(left_out: tuple[tuple[int, str], ...]) -> list[dict[str, Any]]:
+    return [{"line": line, "reason": clean(why)} for line, why in left_out]
+
+
 def to_json(report: RunReport) -> dict[str, Any]:
     """The --json object (docs/design.md, section 3.5). README, repo and
     container text is cleaned of control characters, as in the table."""
@@ -371,6 +395,7 @@ def to_json(report: RunReport) -> dict[str, Any]:
             "info": clean(b.info),
             "headings": [clean(h) for h in b.headings],
             "in_prose": b.in_prose,
+            "left_out": _left_out_json(b.left_out),
             "status": b.status,
             "detail": clean(b.detail),
             "skip_reason": text(b.skip_reason),
@@ -408,7 +433,7 @@ def plan_json(readme: Path | str, steps: list[Step], target: Target, start_in_re
             "in_prose": s.in_prose,
             "action": s.action,
             "reason": clean(s.reason),
-            "left_out": [{"line": line, "reason": clean(why)} for line, why in s.left_out],
+            "left_out": _left_out_json(s.left_out),
             "script": None if s.script is None else clean(s.script, one_line=False),
         } for s in steps],
     }
@@ -444,12 +469,13 @@ def screen_lines(output: str) -> list[str]:
 
 # ESC [ ... final (CSI), ESC ] ... BEL or ESC \ (OSC: titles, hyperlinks,
 # clipboard), their one-byte C1 forms, ESC ( B and the like (charsets), any
-# other ESC x; then every C0/C1 control character but tab.
+# other ESC x; then every C0/C1 control character but tab, and the characters
+# that reorder the text around them (not the marks right-to-left text needs).
 _ESCAPES = re.compile(
     r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)?"
     r"|\x1b[ -/]+[0-~]|\x1b.?"
 )
-_CONTROLS = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f]")
+_CONTROLS = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
 # Half of a surrogate pair: how Python holds a byte of a file name that isn't
 # UTF-8. stdout can't encode it, and JSON readers may reject it.
 _SURROGATES = re.compile("[\ud800-\udfff]")

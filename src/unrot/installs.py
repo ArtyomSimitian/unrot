@@ -15,10 +15,12 @@ from __future__ import annotations
 
 import re
 import shlex
+from bisect import bisect_right
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 
 from unrot.parser import Block, InlineCode
+from unrot.rules import for_this_os
 from unrot.script import Scanner, split_lines
 from unrot.verdict import installs as mentions_install
 
@@ -26,6 +28,11 @@ from unrot.verdict import installs as mentions_install
 # (uv, conda, brew, docker, ...) counts only once the README installs it.
 IN_IMAGE = {"pip", "npm", "cargo", "go", "apt", "source", "script"}
 OTHER_OS_TOOLS = {"brew", "choco", "winget", "scoop", "dnf", "yum", "pacman", "zypper", "apk", "urpmi"}
+
+# Tools that install a Python library, and ones that install a program or a
+# system library, which that one may need: apt's graphviz isn't pip's.
+_LIBRARY_TOOLS = {"pip", "uv", "poetry", "pdm"}
+_SYSTEM_TOOLS = {"apt", "snap", "script"}
 
 _MAX_COMMAND = 4000  # longer ones aren't install commands anyone types
 
@@ -38,14 +45,19 @@ class Install:
     itself "." and "-r requirements.txt"."""
     runs: bool = False
     """It also runs the package: uvx, `pipx run`, `docker run`."""
+    program: bool = False
+    """It installs a command, not a library: `uv tool install`."""
     origin: str = ""
     """Where from, if not the tool's own index: "git" for a URL, "source"
     for a folder. The same package from another place is another option."""
 
     @property
     def way(self) -> tuple[str, str]:
-        # From a clone, pip and `python setup.py install` are one way.
-        return ("", self.origin) if self.origin == "source" else (self.tool, self.origin)
+        return self.tool, self.origin
+
+    @property
+    def library(self) -> bool:
+        return self.tool in _LIBRARY_TOOLS and not self.runs and not self.program
 
 
 @dataclass(frozen=True)
@@ -227,7 +239,7 @@ def parse_install(words: tuple[str, ...]) -> Install | None:
         origin = "source"
     elif tool in ("pip", "uv", "pipx") and any("://" in w for w in _targets(args, values)):
         origin = "git"
-    return Install(tool, frozenset(packages), runs=one, origin=origin)
+    return Install(tool, frozenset(packages), runs=one, program=verb[:1] == ("tool",), origin=origin)
 
 
 def _targets(args: list[str], values: set[str]) -> Iterator[str]:
@@ -338,6 +350,27 @@ def _is_setup(words: tuple[str, ...]) -> bool:
     return found is not None and found.tool == "pip" and found.packages <= {"pip", "setuptools", "wheel"}
 
 
+def _writes(words: tuple[str, ...]) -> bool:
+    """`echo "X=1" > settings.env`, which later commands may read."""
+    return any(w.startswith(">") for w in words)
+
+
+# -d, -itd, -p 80:80
+_SERVICE = re.compile(r"-[it]*d[it]*$|--detach$|-p|--publish")
+
+
+def _is_service(words: tuple[str, ...], own: str | None) -> bool:
+    """`docker run -d redis` or `docker pull redis`: an image of Docker's
+    own library, not of this project. It is the server that pip's redis
+    talks to, not another way to install that."""
+    bare = _unwrap(words)
+    if bare[:1] != ("docker",):
+        return False
+    image = next(_targets(list(bare[2:]), _VALUES["docker"]), "")
+    return "/" not in image and _package("docker", image) != own and (
+        bare[1:2] == ("pull",) or any(map(_SERVICE.match, bare[2:])))
+
+
 def _from_source(cmds: list[_Command]) -> Install | None:
     """A block that is only `git clone URL`, `cd`, `pip install .`: another
     way to install that repo's package."""
@@ -379,6 +412,8 @@ class _Option:
     available: bool
     through: int = -1
     """The last step, if it goes on over several (from source)."""
+    ours: bool = True
+    """Not under "# Windows" and the like."""
 
 
 @dataclass(frozen=True)
@@ -390,6 +425,8 @@ class Candidate:
     headings: tuple[str, ...]
     prose: str = ""
     """The paragraph before it."""
+    forced: bool = False
+    """<!-- unrot: run -->: nothing in it is left out."""
 
 
 @dataclass(frozen=True)
@@ -439,7 +476,7 @@ def alternatives(scripts: list[Candidate | None],
     """The commands to leave out, by position in `scripts`, because the
     README already installs the same package another way. Of several ways,
     the first whose tool the image has (or an earlier block installs) is
-    kept, else the first one that isn't for another OS."""
+    kept, else the first one that is for this OS."""
     parts = _parts_of(scripts, all_headings)
     parsed = [list(commands(s.text)) if s else [] for s in scripts]
     options: list[_Option] = []
@@ -454,10 +491,8 @@ def alternatives(scripts: list[Candidate | None],
         return tool in installed
 
     own = _own_name(parsed, parts, all_headings)
-    entered = _entered(parsed)
-
-    def needed_later(n: int) -> bool:
-        return any(entered.get(folder, -1) > n for folder in _clones(parsed[n]))
+    entered, used = _entered(parsed), _used_folders(parsed)
+    here = [_here(s) for s in scripts]
 
     through = -1
     for n, script in enumerate(scripts):
@@ -468,18 +503,24 @@ def alternatives(scripts: list[Candidate | None],
         # lists them, and only if no later step goes into the clone.
         listed = not parts[n] and not _CONTRIBUTING.search(" / ".join([*script.headings, script.prose]))
         whole, end = _from_source_blocks(scripts, parsed, n) if listed else (None, n)
-        if whole is not None and not any(entered.get(f, -1) > end for f in _clones(parsed[n])):
+        if whole is not None and not any(entered.get(f, -1) > end for f in _clones(parsed[n])) and not any(
+                used.get(f, -1) > end for m in range(n, end + 1) for f in _made(parsed[m], installed)):
             first, through = parsed[n][0], end
-            options.append(_Option(n, -1, script.lines[first.first], whole, available(whole.tool), end))
+            options.append(_Option(n, -1, script.lines[first.first], whole, available(whole.tool), end,
+                                   first.first in here[n]))
         else:
             for c, command in enumerate(parsed[n]):
                 for words in command.parts:
-                    if (found := parse_install(words)) is not None:
+                    if (found := parse_install(words)) is not None and not _is_service(words, own):
                         if found.origin == "source" and listed and own and not _clones(parsed[n]):
                             found = replace(found, packages=frozenset(own + p[1:] for p in found.packages))
                         options.append(_Option(n, c, script.lines[command.first], found,
-                                               available(found.tool)))
-                ran.append("\n".join(lines[command.first : command.last + 1]))
+                                               available(found.tool), ours=command.first in here[n]))
+                if command.first in here[n]:
+                    ran.append("\n".join(lines[command.first : command.last + 1]))
+
+    def in_order(o: _Option) -> tuple[int, int, str]:
+        return o.step, o.command, o.install.tool
 
     groups: dict[tuple[object, str], list[_Option]] = {}
     for o in options:
@@ -494,26 +535,32 @@ def alternatives(scripts: list[Candidate | None],
             for package in o.install.packages:
                 if group := groups.get((parts[o.step], package)):
                     group.append(o)
-                    group.sort(key=lambda x: (x.step, x.command))
+    for (where, package), group in list(groups.items()):
+        group.sort(key=in_order)
+        if (package != own and any(o.install.tool in _SYSTEM_TOOLS for o in group)
+                and any(o.install.library and o.available for o in group)):
+            groups[where, package] = [o for o in group if o.install.library]
+            # A name no package has: pip's is still the one that a later
+            # `pip install` repeats.
+            groups[where, f"{package} (system)"] = [o for o in group if not o.install.library]
 
     kept: set[_Option] = set()
-    instead: dict[_Option, _Option] = {}
+    instead: dict[_Option, set[_Option]] = {}
     for group in groups.values():
-        if len({o.install.way for o in group}) == 1:
-            kept.update(group)
+        ours = [o for o in group if o.ours]
+        if len({o.install.way for o in group}) == 1 or not ours:
+            kept.update(group)  # the only way, or all for another OS, which is why they don't run
             continue
-        chosen = next((o for o in group if o.available),
-                      next((o for o in group if o.install.tool not in OTHER_OS_TOOLS), group[0]))
+        chosen = next((o for o in ours if o.available), ours[0])
         for o in group:
-            if o.install.way == chosen.install.way:
+            if o.install.way == chosen.install.way or scripts[o.step].forced:  # type: ignore[union-attr]
                 kept.add(o)
             else:
-                instead.setdefault(o, chosen)
+                instead.setdefault(o, set()).add(chosen)
 
     dropped: dict[int, list[tuple[_Option, _Option]]] = {}
-    for o, chosen in instead.items():
-        if o not in kept:
-            dropped.setdefault(o.step, []).append((o, chosen))
+    for o in sorted(instead.keys() - kept, key=in_order):
+        dropped.setdefault(o.step, []).extend((o, chosen) for chosen in sorted(instead[o], key=in_order))
     keep: dict[int, set[int]] = {}
     for o in kept:
         keep.setdefault(o.step, set()).add(o.command)
@@ -523,27 +570,25 @@ def alternatives(scripts: list[Candidate | None],
             for m in range(n, last + 1):
                 out[m] = [LeftOut(c.first, c.last, pairs[0][1].line) for c in parsed[m]]
             continue
-        left = _left_out(parsed[n], pairs, keep.get(n, set()))
-        chosen = pairs[0][1]
-        source = scripts[chosen.step]
-        if (left and len(left) < len(parsed[n]) and chosen.step > n and chosen.command >= 0
-                and chosen.install.tool in IN_IMAGE and source is not None):
-            # `brew install x`, then `x serve`, and only later `pip install x`.
-            install = parsed[chosen.step][chosen.command]
-            text = split_lines(source.text)
-            run = tuple((text[i], source.lines[i]) for i in range(install.first, install.last + 1))
-            left[0] = replace(left[0], run=run)
-        if left:
+        needed = any(used.get(f, -1) > n for f in _made(parsed[n], installed))
+        if left := _left_out(parsed[n], pairs, keep.get(n, set()), needed):
             out[n] = left
+    _run_in_place(scripts, parsed, here, dropped, out)
     installed_by = _installed_by(groups, kept)
     repeats = _again(scripts, parsed, parts, installed_by)
-    repeats |= _managed(parsed, parts, [pair for pairs in dropped.values() for pair in pairs])
+    repeats |= _managed(parsed, parts, [pair for pairs in dropped.values() for pair in pairs], keep)
     if not available("docker"):
         repeats |= _in_docker(parsed, parts, installed_by, own)
+    moved_on: dict[int, int] = {}  # README lines that are left out in turn
     for n, line in repeats.items():
+        if any(used.get(f, -1) > n for f in _made(parsed[n], installed)):
+            continue  # a later block goes into its virtualenv
         if n not in out or len(out[n]) < len(parsed[n]):
             out[n] = [LeftOut(c.first, c.last, line) for c in parsed[n]]
-    return out
+            moved_on |= dict.fromkeys(scripts[n].lines, line)  # type: ignore[union-attr]
+    return {n: [part if part.run else replace(part, instead=moved_on.get(part.instead, part.instead))
+                for part in left]
+            for n, left in out.items()}
 
 
 def _installed_by(groups: dict[tuple[object, str], list[_Option]],
@@ -553,7 +598,7 @@ def _installed_by(groups: dict[tuple[object, str], list[_Option]],
     counts: the install that runs instead does so in its place."""
     done: dict[str, tuple[int, int]] = {}
     for (_, package), group in groups.items():
-        runs = next((o for o in group if o in kept and o.available and not o.install.runs), None)
+        runs = next((o for o in group if o in kept and o.ours and o.available and not o.install.runs), None)
         if runs is not None and not _LOCAL.match(package):
             found = (group[0].step, runs.line)
             done[package] = min(done.get(package, found), found)
@@ -582,7 +627,7 @@ def _again(scripts: list[Candidate | None], parsed: list[list[_Command]], parts:
             elif found and found.tool == "pip" and not found.origin and all(
                     p in installed_by and installed_by[p][1] < script.lines[0] for p in found.packages):
                 line = line or max(installed_by[p][1] for p in found.packages)
-            elif not (_is_setup(words) or bare[0] == "ln"):
+            elif not (_is_setup(words) or bare[0] == "ln") or _writes(words):
                 plain = False
         if prepares and plain and line:
             out[n] = line
@@ -593,7 +638,7 @@ _MANAGES = re.compile(r"(?:install|inject|upgrade|reinstall|update|add)$")
 
 
 def _managed(parsed: list[list[_Command]], parts: list[str],
-             dropped: list[tuple[_Option, _Option]]) -> dict[int, int]:
+             dropped: list[tuple[_Option, _Option]], keep: dict[int, set[int]]) -> dict[int, int]:
     """Later blocks that only change an install that was left out, with the
     same tool: `pipx install x`, then `pipx inject x y` or `pipx upgrade x`.
     {step: README line of the install that runs instead}."""
@@ -607,7 +652,7 @@ def _managed(parsed: list[list[_Command]], parts: list[str],
             named = ((_tool(bare), (_requirement(w) or "").split("[", 1)[0]) for w in bare[1:])
             step, line = next((left[x] for x in named if x in left), (n, 0))
             found.append(line if step < n and any(map(_MANAGES.match, bare[1:3])) else 0)
-        if found and all(found) and not parts[n]:
+        if found and all(found) and not parts[n] and n not in keep:
             out[n] = found[0]
     return out
 
@@ -630,7 +675,7 @@ def _in_docker(parsed: list[list[_Command]], parts: list[str],
                 step, at = n, 0
                 if bare[1:2] == ("build",) and bare[-1] in (".", "./"):
                     step, at = installed_by.get(own or "", (n, 0))
-                elif image := parse_install(bare):
+                elif (image := parse_install(bare)) and not _is_service(words, own):
                     step, at = packages.get(next(iter(image.packages)).replace("-", ""), (n, 0))
                 line = line or (at if step < n else 0)
             elif not (_is_setup(words) or bare[:2] == ("git", "clone") or bare[0] == "alias"):
@@ -692,11 +737,111 @@ def _entered(parsed: list[list[_Command]]) -> dict[str, int]:
     return last
 
 
-def _left_out(cmds: list[_Command], dropped: list[tuple[_Option, _Option]], keep: set[int]) -> list[LeftOut]:
+def _folder(word: str) -> str:
+    return word.removeprefix("./").split("/", 1)[0].lower()
+
+
+def _made(cmds: list[_Command], installed: set[str]) -> set[str]:
+    """The folders a block makes with mkdir or as a virtualenv."""
+    found: set[str] = set()
+    for bare in (_unwrap(words) for c in cmds for words in c.parts):
+        args: tuple[str, ...] = ()
+        if bare[:1] in (("mkdir",), ("venv",), ("virtualenv",)):
+            args = bare[1:]
+        elif bare[:2] == ("uv", "venv") and "uv" in installed:
+            args = bare[2:] or (".venv",)
+        found |= {_folder(w) for w in args if not w.startswith("-")}
+    return found - {"", ".", "..", "~"}
+
+
+def _used_folders(parsed: list[list[_Command]]) -> dict[str, int]:
+    """For each folder, the last block that goes into it, or names
+    something in it, without making it itself."""
+    last: dict[str, int] = {}
+    for n, cmds in enumerate(parsed):
+        parts = [words for c in cmds for words in c.parts]
+        found = {_folder(w) for words in parts for w in words if "/" in w}
+        found |= {_folder(words[1]) for words in parts if words[0] == "cd" and words[1:]}
+        last.update(dict.fromkeys(found - _made(cmds, {"uv"}), n))
+    return last
+
+
+def _here(script: Candidate | None) -> set[int]:
+    """The lines of a script that aren't for another OS."""
+    if script is None:
+        return set()
+    lines = split_lines(script.text)
+    return set(range(len(lines)) if script.forced else for_this_os(lines))
+
+
+def _run_in_place(scripts: list[Candidate | None], parsed: list[list[_Command]], here: list[set[int]],
+                  dropped: dict[int, list[tuple[_Option, _Option]]], out: dict[int, list[LeftOut]]) -> None:
+    """Run the chosen install where another option was left out, if it only
+    comes later in the README and is needed before: by the rest of the block
+    (`brew install x`, then `x serve`), or by a block in between."""
+    uses = [set() if s is None or (n in out and len(out[n]) == len(parsed[n])) else
+            _uses(s, [c for c in parsed[n] if c.first in here[n]]) for n, s in enumerate(scripts)]
+    uses_of: dict[str, list[int]] = {}
+    for n, names in enumerate(uses):
+        for name in names:
+            uses_of.setdefault(name, []).append(n)
+    numbered = [list(zip(split_lines(s.text), s.lines, strict=True)) if s else [] for s in scripts]
+    moved: set[_Option] = set()
+    for n, pairs in dropped.items():
+        script, left = scripts[n], out.get(n, [])
+        assert script is not None
+        lines = split_lines(script.text)
+        gone = {i for part in left for i in range(part.first, part.last + 1)}
+        rest = for_this_os([line for i, line in enumerate(lines)
+                            if i not in gone and line.strip() and not line.lstrip().startswith("#")])
+        runs: dict[int, list[tuple[str, int]]] = {}  # script line: what to run there
+        placed: set[_Option] = set()
+        for o, chosen in pairs:
+            if (o.command < 0 or chosen.step <= n or chosen.command < 0 or chosen in moved or chosen in placed
+                    or chosen.install.tool not in IN_IMAGE or parsed[n][o.command].first not in gone):
+                continue
+            names = {p.split("[", 1)[0] for p in chosen.install.packages}
+            if not rest and not any(_between(uses_of.get(name, []), n, chosen.step) for name in names):
+                continue
+            install = parsed[chosen.step][chosen.command]
+            runs.setdefault(parsed[n][o.command].first, []).extend(
+                numbered[chosen.step][install.first : install.last + 1])
+            placed.add(chosen)
+        new = [replace(part, run=tuple(runs[part.first]), instead=runs[part.first][0][1])
+               if part.first in runs else part for part in left]
+        if new == left:
+            continue
+        text, numbers = without(script.text, script.lines, new)
+        runs_here = {numbers[i] for i in for_this_os(split_lines(text))}
+        if all(o.line in runs_here for o in placed):  # not under a "# Windows" comment
+            out[n] = new
+            moved |= placed
+
+
+def _between(numbers: list[int], low: int, high: int) -> bool:
+    """Whether one of these sorted numbers is between the two."""
+    i = bisect_right(numbers, low)
+    return i < len(numbers) and numbers[i] < high
+
+
+_IMPORT = re.compile(r"\b(?:import|from)\s{1,9}([A-Za-z_]\w*)")
+
+
+def _uses(script: Candidate, cmds: list[_Command]) -> set[str]:
+    """The packages a block may use: the commands it runs (also with
+    `python -m`) and the modules it imports."""
+    lines = split_lines(script.text)
+    text = "\n".join(line for c in cmds for line in lines[c.first : c.last + 1])
+    commands = {_name(bare[0]) for c in cmds for words in c.parts if (bare := _unwrap(words))}
+    return commands | {_name(m) for m in _IMPORT.findall(text)}
+
+
+def _left_out(cmds: list[_Command], dropped: list[tuple[_Option, _Option]], keep: set[int],
+              folder_used: bool) -> list[LeftOut]:
     chosen = dropped[0][1]
     if dropped[0][0].command == -1:  # from source: the whole block
         return [LeftOut(cmds[0].first, cmds[-1].last, chosen.line)]
-    by_command = {o.command: c.line for o, c in dropped}
+    by_command = {o.command: c.line for o, c in reversed(dropped)}
     # A tool the README never installs can't run its other commands either
     # (`uv add x`, then `uv run x`): they belong to the option left out.
     missing = {o.install.tool for o, _ in dropped if not o.available}
@@ -713,7 +858,8 @@ def _left_out(cmds: list[_Command], dropped: list[tuple[_Option, _Option]], keep
             left.append(LeftOut(command.first, command.last, chosen.line))
         else:
             rest.append(command)
-    if left and all(c.parts and all(map(_is_setup, c.parts)) for c in rest):
+    if left and not folder_used and all(
+            c.parts and all(_is_setup(w) and not _writes(w) for w in c.parts) for c in rest):
         left += [LeftOut(c.first, c.last, chosen.line) for c in rest]  # nothing left to set up for
     return sorted(left, key=lambda x: x.first)
 
@@ -724,7 +870,11 @@ _OTHER_OS = re.compile(r"\b(?:mac ?os|os ?x|windows|powershell|wsl|fedora|centos
                        re.IGNORECASE)
 # Among a line's first words: an install, also of something we can't name
 # (`make install`, `python setup.py install`, `docker compose up`).
-_INSTALLS = {"install", "setup.py", "sync", "bootstrap", "./install.sh", "install.sh", "up"}
+_INSTALLS = {"install", "setup.py", "bootstrap", "./install.sh", "install.sh"}
+# These two are common words in code too, so only after a tool that has them.
+_UP = {"up", "sync"}
+_UP_TOOLS = {"docker", "docker-compose", "podman", "podman-compose", "compose", "vagrant", "make", "just",
+             "task", "uv", "pipenv", "pdm", "poetry", "rye"}
 
 
 def install_in_blocks(blocks: list[Block]) -> bool:
@@ -732,12 +882,14 @@ def install_in_blocks(blocks: list[Block]) -> bool:
     for block in blocks:
         for line in split_lines(block.text):
             text = line.strip().lstrip("$%!> ")
-            if len(text) > _MAX_COMMAND or text.startswith("#"):
+            if len(text) > _MAX_COMMAND or text.startswith(("#", "//")):
                 continue
-            if not _INSTALLS.isdisjoint(text.split(maxsplit=5)[:5]):
+            words = text.split(maxsplit=5)[:5]
+            if not _INSTALLS.isdisjoint(words) or any(
+                    w in _UP and not _UP_TOOLS.isdisjoint(words[:i]) for i, w in enumerate(words)):
                 return True
-            if any(parse_install(words) or ("|" in words and words[-1] in ("sh", "bash"))
-                   for words in _words(text)):
+            if any(parse_install(part) or ("|" in part and part[-1] in ("sh", "bash"))
+                   for part in _words(text)):
                 return True
     return False
 
@@ -767,10 +919,11 @@ def install_in_prose(codes: list[InlineCode], markdown: str) -> InlineCode | Non
             continue
         if _OTHER_OS.search(" ".join(code.headings)):
             continue
-        own = any(p.replace("-", "") in title for p in install.packages)
+        packages = sorted(install.packages)[:20]  # each is looked for in the whole README
+        own = any(p.replace("-", "") in title for p in packages)
         about = _slug(code.prose.replace(code.text, ""))
-        mentions = max(text.count(p) for p in install.packages)
-        if not own and mentions < 5 and not any(p in about for p in install.packages):
+        mentions = max(text.count(p) for p in packages)
+        if not own and mentions < 5 and not any(p in about for p in packages):
             continue  # a dependency or a tip, not "Black can be installed by running ..."
         found.append((not own, install.tool not in IN_IMAGE, -mentions, i, code))
     return min(found, key=lambda f: f[:4])[4] if found else None
