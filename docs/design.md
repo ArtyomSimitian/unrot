@@ -260,7 +260,10 @@ READMEs:
   image lacks, it still runs and fails with "assumes a tool". Known gaps: if
   the option kept comes after a line that can't run here, the package isn't
   installed at all (later failures "may depend on" that line); an npm and a
-  pip package of the same name count as one; blocks for "a second terminal"
+  pip package of the same name count as one; clones of one repo under two
+  names count as two projects, and a folder with the title's first word as
+  the repo; yarn installed by a tool unrot doesn't know (`volta`) counts as
+  missing; blocks for "a second terminal"
   run in the same shell.
 - **After a `couldn't-verify` block the run goes on** (section 4). A later
   block that passes counts. One that fails becomes `couldn't-verify: may depend on line

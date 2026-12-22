@@ -350,11 +350,15 @@ _WITH_VALUE = {"-b", "--branch", "--depth", "-o", "--origin", "-c", "--config", 
                "--reference", "--separate-git-dir", "--shallow-since", "-u", "--upload-pack", "--template"}
 
 
+_GUARDED_CLONE = re.compile(r"^[ \t]*if\s|\][ \t]*(?:&&|\|\|)[ \t]*git[ \t]+clone\b"
+                            r"|\bgit[ \t]+clone\b[^\n]*\|\|(?![ \t]*exit\b)", re.MULTILINE)
+
+
 def clones_into(block_text: str, slug: str) -> str | None:
     """The folder that the block's first clone of this repo makes where the
     block starts; None if it names one itself, or goes elsewhere first, or
     if the block copes with one that is there."""
-    if re.search(r"\|\||^\s*if\s", block_text, re.MULTILINE):
+    if _GUARDED_CLONE.search(block_text):
         return None
     for words in _commands(block_text):
         if words[:1] in (["cd"], ["pushd"]):

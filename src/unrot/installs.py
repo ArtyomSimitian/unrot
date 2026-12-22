@@ -819,15 +819,24 @@ _CD = {"cd", "pushd", "popd"}
 _ANY_FOLDER = re.compile(r"[$<{]|your")  # `cd <repo>`
 
 
+def _installs_local(command: _Command) -> bool:
+    return any((i := parse_install(words)) is not None and any(map(_LOCAL.match, i.packages))
+               for words in command.parts)
+
+
 def _folders(scripts: list[Candidate | None], parsed: list[list[_Command]],
              names: set[str]) -> list[dict[int, str]]:
     """The folder that each `pip install -e .` (by its first line) installs
-    from, as far as its own block (or one before it that is only a `cd`)
+    from, as far as its own block (or one before it that is only a `cd`,
+    with none in between)
     tells: the path of its `cd`, or "." for the repo, which may go by one of
     the names. A single other folder is the repo under another name."""
+    # A clone after the last install is of data or weights.
+    last = max((n for n, cmds in enumerate(parsed) if any(map(_installs_local, cmds))), default=-1)
     clones = {frozenset(w.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git").lower()
                         for w in _unwrap(words)[2:] if not w.startswith("-"))
-              for cmds in parsed for c in cmds for words in c.parts if _unwrap(words)[:2] == ("git", "clone")}
+              for cmds in parsed[:last + 1]
+              for c in cmds for words in c.parts if _unwrap(words)[:2] == ("git", "clone")}
     repo = names | {"", ".", "..", "~", "-"} | (frozenset.intersection(*clones) if clones else set())
     out: list[dict[int, str]] = []
     now, only_moved = ".", False
@@ -836,7 +845,8 @@ def _folders(scripts: list[Candidate | None], parsed: list[list[_Command]],
         lines = split_lines(script.text) if script else []
         if not only_moved:
             now = "."
-        only_moved = bool(cmds) and all(words[0] in _CD for c in cmds for words in c.parts)
+        moves = [words[0] in _CD for c in cmds for words in c.parts]
+        only_moved = bool(cmds) and (all(moves) or (only_moved and not any(moves)))
         for command in cmds:
             before = now
             for words in command.parts:

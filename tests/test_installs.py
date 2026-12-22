@@ -670,3 +670,20 @@ def test_a_tool_that_the_readme_installs_runs_too(md: str) -> None:
 def test_installs_of_several_folders_all_run(title: str, blocks: list[str]) -> None:
     steps = _steps(f"# {title}\n\n## Installation\n\n" + _sh("pip install uv", *blocks))
     assert [s.script for s in steps[1:]] == [b + "\n" for b in blocks]
+
+
+@pytest.mark.parametrize("folder", ["cd backend", "git clone https://github.com/o/foo.git\ncd foo/backend"])
+def test_a_cd_in_a_block_of_its_own_holds_until_the_next(folder: str) -> None:
+    install = "pip install -r requirements.txt"
+    md = "# Foo\n\n## Installation\n\n" + _sh(folder, install, f"uv {install}")
+    assert _steps(md)[2].script is None
+
+
+@pytest.mark.parametrize("blocks", [
+    ["git clone https://github.com/o/demo.git\ncd demo\npip install -r requirements.txt"],
+    ["git clone https://github.com/o/demo.git\ncd demo", "pip install -r requirements.txt"],
+])
+def test_a_later_clone_of_something_else_does_not_hide_the_repo(blocks: list[str]) -> None:
+    md = ("# Deep Audio Synthesis\n\n## Installation\n\n" + _sh(*blocks, "uv pip install -r requirements.txt")
+          + "## Data\n\n" + _sh("git clone https://github.com/o/data.git"))
+    assert _steps(md)[len(blocks)].script is None
