@@ -841,7 +841,9 @@ def _folders(scripts: list[Candidate | None], parsed: list[list[_Command]], name
     An install whose tool isn't there (`missing`) is most likely another way
     to do one that is, so it needs more to count as one of its own: without a
     `cd`, it is for the folder of the install before it, and a single other
-    folder that the repo doesn't have is the repo under another name."""
+    folder is the same one if the repo doesn't have it (it is the repo under
+    another name) or if the shell was still in it, from an earlier block's
+    `cd`, for the install before."""
     # A clone after the last install is of data or weights.
     last = max((n for n, cmds in enumerate(parsed) if any(map(_installs_local, cmds))), default=-1)
     clones = {frozenset(w.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git").lower()
@@ -852,6 +854,8 @@ def _folders(scripts: list[Candidate | None], parsed: list[list[_Command]], name
     out: list[dict[int, str]] = []
     unsure: list[tuple[int, int]] = []
     now, only_moved = ".", False
+    shell = "."  # the last folder gone into, whichever block did it
+    still_in: set[str] = set()  # its name, at installs taken to be in the repo's root
     before: str | None = None  # the folder of the last install
     last_missing = False
     there: dict[str, bool] = {}  # whether the repo has a folder
@@ -867,7 +871,7 @@ def _folders(scripts: list[Candidate | None], parsed: list[list[_Command]], name
             now = "."
         only_moved = bool(cmds) and all(words[0] in _CD for c in cmds for words in c.parts)
         for command in cmds:
-            outside = now, moved
+            outside = now, moved, shell
             for words in command.parts:
                 if words[0] in _CD:
                     path = re.sub(r"^(?:\.\.?/)+", "", "" if words[0] == "popd" else words[-1].rstrip("/"))
@@ -875,7 +879,7 @@ def _folders(scripts: list[Candidate | None], parsed: list[list[_Command]], name
                     if to not in there:
                         there[to] = exists(path)
                     now = "." if to.rsplit("/", 1)[-1] in repo or _ANY_FOLDER.search(to) else to
-                    moved = True
+                    shell, moved = now, True
                 elif (i := parse_install(words)) is not None and any(map(_LOCAL.match, i.packages)):
                     is_missing = (n, command.first) in missing
                     if not is_missing or moved:
@@ -885,6 +889,7 @@ def _folders(scripts: list[Candidate | None], parsed: list[list[_Command]], name
                         last_missing = is_missing
                         if not is_missing:
                             sure.add(before)
+                            still_in |= set() if moved else {shell.rsplit("/", 1)[-1]}
                         for m, first in unsure:  # no install before those
                             out[m][first] = before
                         unsure = []
@@ -893,12 +898,13 @@ def _folders(scripts: list[Candidate | None], parsed: list[list[_Command]], name
                     else:
                         unsure.append((n, command.first))
             if lines[command.first].lstrip().startswith("("):  # a subshell
-                now, moved = outside
+                now, moved, shell = outside
     for m, first in unsure:
         out[m][first] = "."
     folders = {f for found in out for f in found.values()}
     others = folders - {"."}
-    if len(folders) == 1 or (missing and len(sure) < 2 and len(others) == 1 and not there[min(others)]):
+    if len(folders) == 1 or (missing and len(sure) < 2 and len(others) == 1
+                             and (not there[min(others)] or min(others).rsplit("/", 1)[-1] in still_in)):
         return [dict.fromkeys(found, ".") for found in out]
     return out
 

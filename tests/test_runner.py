@@ -988,3 +988,24 @@ def test_a_later_clone_next_to_a_folder_of_the_same_name(tmp_path, capsys, secti
     (repo / "README.md").write_text("# Demo\n\n## Usage\n\n```sh\ncat demo/x.txt\n```\n\n## Contributing\n\n"
                                     + section)
     assert main(["run", str(repo)]) == code, capsys.readouterr().out
+
+
+def test_a_dead_link_piped_into_a_shell_fails(shell: ShellSession) -> None:
+    r = shell.run("# install\ncurl -fsS \\\n  http://127.0.0.1:9/install.sh | sh\n")
+    assert (r.exit_code, r.failed_line) == (7, 3)
+    assert shell.run("false | true\n").ok  # only for that block
+
+
+def test_a_script_that_stops_before_its_end_passes(shell: ShellSession) -> None:
+    # curl can't write the rest and says so (exit 23).
+    assert shell.run("{ echo 'echo hi; exit 0'; yes '#' | head -c 1000000; } >/tmp/i.sh\n").ok
+    r = shell.run("curl -fsS file:///tmp/i.sh | sh\n")
+    assert r.ok and r.output.startswith("hi\n")
+    assert shell.run("curl -fsS file:///tmp/i.sh | sh -s -- -y\n").ok
+
+
+@pytest.mark.parametrize("code", [3, 23, 141])
+def test_the_downloaded_scripts_own_failure_counts(shell: ShellSession, code: int) -> None:
+    # The code of a download cut short, but from the script itself.
+    assert shell.run(f"echo 'exit {code}' >/tmp/i.sh\n").ok
+    assert shell.run("curl -fsS file:///tmp/i.sh | sh\n").exit_code == code

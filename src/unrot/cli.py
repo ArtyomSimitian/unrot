@@ -14,7 +14,8 @@ import threading
 import sys
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple
 
@@ -30,6 +31,7 @@ from unrot.planner import COULDNT_VERIFY, Step, apt_without_update, prepare_all
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
 _README_NAMES = ("readme.md", "readme.markdown")  # in order of preference
 MAX_README_BYTES = 5 * 1024 * 1024
+PLAN_TIMEOUT = 60  # seconds; a real README takes well under one
 # owner/repo as typed; github_path then normalizes it and rejects "." and
 # ".." repo names (those are missing local paths, e.g. "foo/..").
 _OWNER_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[\w.-]+")
@@ -156,12 +158,34 @@ class _Loaded(NamedTuple):
     start_in_repo: bool
 
 
+@contextmanager
+def _time_limit(seconds: int, message: str) -> Iterator[None]:
+    """Stop the code inside after so long, for a README built to be slow: a
+    study of 500 must not hang on one. By a signal, so it does nothing on
+    Windows or outside the main thread."""
+    if not hasattr(signal, "SIGALRM") or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def stop(signum: int, frame: object) -> None:
+        raise UnrotError(message)
+
+    previous = signal.signal(signal.SIGALRM, stop)
+    signal.alarm(seconds)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous or signal.SIG_DFL)
+
+
 def _load(args: argparse.Namespace, tmp: str) -> _Loaded:
     checkout = _resolve(args.target, args.ref, Path(tmp))
     where = checkout.slug or str(checkout.path)
     rel = _find_readme(checkout.path, args.file, where)
     markdown = _read_markdown(checkout.path, rel)
-    steps = prepare_all(parse(markdown), markdown, _repo_files(checkout.path))
+    with _time_limit(PLAN_TIMEOUT, f"planning {rel} took longer than {PLAN_TIMEOUT}s"):
+        steps = prepare_all(parse(markdown), markdown, _repo_files(checkout.path))
     sha = f" @ {checkout.sha[:12]}" if checkout.sha else ""
     to_run = sum(s.script is not None for s in steps)
     print(f"unrot: {_clean(where)}{sha}, {_clean(str(rel))}: {to_run} of {len(steps)} blocks to run",

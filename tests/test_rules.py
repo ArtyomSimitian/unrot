@@ -91,7 +91,7 @@ def test_text_around_the_block(before: str, skipped: bool) -> None:
     "x --load {out/.../m}",
     "x process 'https://youtube.com/watch?v=...'", "x --data DATA_PATH", "x --proxy=IP_ADDRESS:PORT",
     "python SCRIPT.py", "ssh user@host", "x xxxx", "x --set url=$SERVICE_URL", "x -o [--cache]",
-    "cd <本目录>",
+    "cd <本目录>", "esptool.py --port </dev/ttyUSB0> erase_flash",
 ])
 def test_placeholders(command: str) -> None:
     s = _one(f"make\n{command}")
@@ -101,6 +101,7 @@ def test_placeholders(command: str) -> None:
 
 @pytest.mark.parametrize("command", [
     'echo "<b>bold</b>"', "sort <in.txt >out.txt", "sort <in.txt -u >out.txt", "x 2>&1 >log",
+    "x </dev/null 2>/dev/null", "nohup x </dev/null 2>&1",
     "diff <(a) <(b)",
     "cat <<EOF >c.html\n<name> your-key YOUR_KEY\nEOF", "make  # see <url> or your-docs", "go test ./...",
     "x --type 'List<String>'", 'git commit -m "your message"', 'x "What is your name?"', "echo done...",

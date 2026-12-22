@@ -118,3 +118,16 @@ def test_a_folder_without_git_is_fine(tmp_path: Path, path: str) -> None:
     (tmp_path / "repo" / "config").write_text(f"token = {TOKEN}\n")  # the repo's own file: not ours to touch
     _sanitize(tmp_path / "repo", path)
     assert TOKEN in (tmp_path / "repo" / "config").read_text()
+
+
+def test_tokens_in_a_url_query_are_removed(tmp_path: Path, path: str) -> None:
+    text = (f'[remote "o"]\n\turl = https://h/x.git?private_token={TOKEN}&ref=main\n'
+            f"[lfs]\n\turl = https://h/x?a=1&access_key={TOKEN}\n")
+    assert _config(tmp_path, text, path) == (
+        '[remote "o"]\n\turl = https://h/x.git?private_token=&ref=main\n'
+        "[lfs]\n\turl = https://h/x?a=1&access_key=\n")
+
+
+def test_a_quoted_url_in_a_config_still_parses(tmp_path: Path, path: str) -> None:
+    text = f'[alias]\n\tx = "!curl \\"https://h/api?token={TOKEN}\\""\n\ty = "!curl https://h/?author=bob"\n'
+    assert _config(tmp_path, text, path) == text.replace(TOKEN, "")

@@ -184,9 +184,9 @@ Rules run in order; the first match wins, and the match is the reason:
 
    The commands of one line are checked in order, so `cd x && python y.py`
    looks for `y.py` in `x`; if one of them can't run, none of the line does.
-   `cd` and `source` in a subshell or `$(...)` end there. Known gaps:
-   `x </dev/null 2>/dev/null` is read as a placeholder, and the words of an
-   extglob pattern (`rm !(docker|a)`) as commands; `<<E"O"F`, a `[[ ]]` over
+   `cd` and `source` in a subshell or `$(...)` end there. Known gaps,
+   left since READMEs hardly ever have them: the words of an extglob pattern
+   (`rm !(docker|a)`) are read as commands; `<<E"O"F`, a `[[ ]]` over
    several lines and an unquoted `(` in `${x//(/a}` aren't understood.
 6. Server patterns: `uvicorn`, `flask run`, `python -m http.server`, `npm run
    dev`, `docker compose up` (no `-d`); any `x serve`, `x server` or
@@ -258,7 +258,8 @@ READMEs:
   in the JSON).
   A new user picks one. The cost: a broken second option goes unnoticed, so
   the report lists what was skipped. If the only way offered needs a tool the
-  image lacks, it still runs and fails with "assumes a tool". Known gaps: if
+  image lacks, it still runs and fails with "assumes a tool". Known gaps, left
+  since each extra rule here has broken more common READMEs: if
   the option kept comes after a line that can't run here, the package isn't
   installed at all (later failures "may depend on" that line); an npm and a
   pip package of the same name count as one; clones of one repo under two
@@ -374,9 +375,15 @@ How a block runs (accepted Dec 21, revised after the second audit):
    failed `a && b` and forced pipefail, after the second audit showed
    `git clone ... && cd ... && pip install -e .` passing when the clone
    failed. Known gaps: a failure in the middle of `a && b` that prints
-   nothing, followed by more lines that succeed, is not caught, and neither
-   is `curl broken | sh` without pipefail; bash's error inside a function
+   nothing, followed by more lines that succeed, is not caught, as bash
+   doesn't tell; bash's error inside a function
    fails the block even if the function's caller handles it.)
+   One exception: a block that does nothing but pipe one download into a
+   shell (`curl -fsSL .../install.sh | sh`) runs with pipefail. With a dead
+   link the shell reads nothing and exits 0, and the block would pass. A
+   script that ends before its last byte is read is still fine. In a block
+   with other commands, whose own functions may count on pipefail being
+   off, the later command that needs the tool fails instead.
    Also known and accepted: a block that removes or replaces unrot's ERR
    trap (`trap - ERR`) is judged on its exit status and bash's messages
    only; `set +E` plus a failing function under `set -e`, or a sourced
@@ -390,6 +397,9 @@ How a block runs (accepted Dec 21, revised after the second audit):
    counted from when the container is up. On timeout the block is
    interrupted and the run stops. If a block runs `exit`, the shell dies;
    that block fails with `shell exited` and the run stops.
+8. Planning has a limit of its own, 60 s (a real README takes well under
+   one), so that a README built to be slow can't hang the study: unrot
+   exits 2.
 
 **The repo in the container.** The host's checkout (a local folder as it
 is, or unrot's own blobless clone at a pinned commit) is copied to
@@ -399,8 +409,11 @@ of other clones inside the folder) is scrubbed of credentials:
 `http.*.extraheader` (where `actions/checkout` keeps its token), cookie
 files and proxies, `credential.*`, `include*`, `url.*.insteadOf` rules and
 `[http "<url>"]` sections with a user, keys named like a password, token or
-secret, and `user:token@` in any URL. The reflog's URLs get the same, and
-`FETCH_HEAD` and `.git/credentials` files are deleted. unrot's own clone on the host ignores the
+secret, and `user:token@` and `?private_token=...` in any URL. The reflog's
+URLs get the same, and `FETCH_HEAD` and `.git/credentials` files are deleted.
+Not touched: hooks and commit messages, which are the repo's own text, like
+a `.env` in the folder (run unrot on a clean clone if it has secrets), and a
+`.git/config` that is a symlink. unrot's own clone on the host ignores the
 user's git config, credential helpers, hooks and SSH agent.
 
 **The git wrapper.** `/opt/unrot/bin/git`, first on `PATH`, turns a
@@ -589,7 +602,7 @@ what counts as shown output):
   at the repo root sets up uv (pinned by SHA) and runs
   `uv run --project "$GITHUB_ACTION_PATH" --no-dev --locked unrot run
   --annotations`, so the action's ref pins unrot and, through `uv.lock`, its
-  dependencies; the environment goes to `$RUNNER_TEMP`, not into the
+  dependencies (the build tools too, by `build-constraint-dependencies`); the environment goes to `$RUNNER_TEMP`, not into the
   checkout. Inputs (`path`, `file`, `block-timeout`, `total-timeout`) reach
   the script only through env vars. The `exit-code` output tells a broken
   README (1) from unrot failing (2). `--annotations` is an explicit flag,
@@ -615,7 +628,9 @@ what counts as shown output):
 - Escape sequences, control characters and those that reorder text on screen
   (U+202A to U+202E, U+2066 to U+2069) in output and README text are
   stripped before printing, so a block can't rewrite the user's terminal or
-  inject GitHub workflow commands.
+  inject GitHub workflow commands. The runner also takes the older
+  `##[command]` form, in the middle of a line too (checked in its source,
+  Dec 22), so `##[` is printed as `## [`, and as `##\u005b` in the JSON.
 
 ## 4. Verdicts
 
@@ -681,8 +696,8 @@ container.
 step) is a `fail` with its own reason, so the study can count it separately.
 It applies when a shell said `<tool>: command not found` about the failing
 line, not another one (a `sh -c`, script or `env` message, which names no
-line of the block, counts if the block ended in 127; sudo's if it is the last
-output), and nothing in the README above the failing command, in code or
+line of the block, counts if the block ended in 127, or make said `Error 127`
+right after it; sudo's if it is the last output), and nothing in the README above the failing command, in code or
 prose, installs the tool: no `<installer> install <tool>` (pip, pipx, uv
 tool/pip, conda, brew, apt, npm, yarn, pnpm, cargo, go, gem, ...), no `curl
 .../<tool>... | sh`, and none of a small list of per-tool hints in
@@ -862,7 +877,8 @@ Docker SDK, which keeps the install small; tradeoff: parsing CLI output).
   checkout and the git wrapper; a minimal `unrot run`; four audit passes.
 - **Week 2 (done):** output checks, `--json`, minimal background servers, GitHub
   Action with annotations, Node, Go and Rust in the image.
-- **Week 3:** the classifier rules, `unrot plan`, and the hand-labeled block set.
+- **Week 3 (done):** the classifier rules, `unrot plan`, and a labeled block
+  set (Claude's labels, not checked by a person).
 - **Week 4:** study on 500 Python repos; hand checks; fix PRs start.
 - **Week 5:** README GIF, unrot passes its own README, launch post.
 

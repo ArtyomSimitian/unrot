@@ -381,3 +381,29 @@ def test_text_cannot_be_reordered_on_screen() -> None:
     assert report.screen_lines(f"a{evil}b") == ["ab"]
     for ok in ("\u05e9\u05dc\u05d5\u05dd\u200f!", "\u200ehi", "\U0001f468\u200d\U0001f4bb"):
         assert report.clean(ok) == ok
+
+
+@pytest.mark.parametrize("line", ["a ##[stop-commands]x", "##\u200b[error]x", "#\x1b[0m#[error]x"])
+def test_the_older_command_form_is_broken_up_anywhere_in_a_line(line: str) -> None:
+    # The runner looks for "##[" with a search that skips zero-width characters.
+    for text in (report.clean(line), report.clean(line, one_line=False)):
+        assert "##[" not in text.replace("\u200b", "")
+
+
+def test_a_hidden_character_does_not_hide_a_command() -> None:
+    assert report.clean("\u200b::error::x", one_line=False).startswith("> ")
+    assert report.clean("a::b", one_line=False) == "a::b"
+
+
+def test_json_holds_no_workflow_command(capsys: pytest.CaptureFixture[str]) -> None:
+    report.print_json({"output": "a ##[error]x"})
+    out = capsys.readouterr().out
+    assert "##[" not in out
+    assert json.loads(out) == {"output": "a ##[error]x"}
+
+
+def test_json_keeps_a_bash_pattern_as_it_is(capsys: pytest.CaptureFixture[str]) -> None:
+    [step] = [prepare(b) for b in parse("```sh\nv=${path##[a-z]*/}\n```\n")]
+    target = report.Target("local", None, "x", None, None)
+    report.print_json(report.plan_json("README.md", [step], target, True))
+    assert json.loads(capsys.readouterr().out)["blocks"][0]["script"] == "v=${path##[a-z]*/}\n"
