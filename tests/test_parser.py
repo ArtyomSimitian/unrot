@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from unrot.parser import inline_code, parse
+from unrot.parser import first_heading, inline_code, parse
 
 FIXTURES = Path(__file__).parent / "fixtures"
 CASES = sorted(p.name for p in FIXTURES.iterdir() if p.is_dir())
@@ -117,11 +117,11 @@ def test_br_with_attributes_in_heading() -> None:
 def test_hostile_html_is_fast(md: str) -> None:
     import time
 
-    start = time.monotonic()
+    start = time.process_time()
     parse(md)
     # Linear scanning takes milliseconds; the old patterns took seconds.
     # The bound is loose so a slow CI machine doesn't fail it.
-    assert time.monotonic() - start < 3.0
+    assert time.process_time() - start < 3.0
 
 
 @pytest.mark.parametrize("html", ["<hr>", "<img src='x.png'>", "<br/>", "<p>Some text</p>"])
@@ -234,3 +234,21 @@ def test_a_huge_heading_is_cut() -> None:
     md = f"# {'x' * 50_000}\n\n```sh\na\n```\n\nRun `b`.\n"
     assert _one(md).headings == ("x" * 500,)
     assert inline_code(md)[0].headings == ("x" * 500,)
+
+
+@pytest.mark.parametrize(("md", "found"), [
+    ("a \\` b `one`\nx `two`", [("one", 1), ("two", 2)]),  # escaped
+    ("an ``` odd\none `` b `` and\n`` ` ``", [("b", 2), ("`", 3)]),  # never closed
+    ("<a title='`'>`x`\n`y`", [("x", 1), ("y", 2)]),  # in a tag
+    ("a\n\\``two\nlines` b\n`c`", [("two lines", 2), ("c", 4)]),
+    ("\\\\`a`\n`b`", [("a", 1), ("b", 2)]),  # the backslash is escaped, not the backtick
+    ("`a` `a`\n`a`\n\n- `a`", [("a", 1), ("a", 1), ("a", 2), ("a", 4)]),
+    ("```\n`no`\n```\n\n[`l`](x`y)\n`z`", [("l", 5), ("z", 6)]),
+])
+def test_the_lines_of_inline_code(md: str, found: list[tuple[str, int]]) -> None:
+    assert [(c.text, c.line) for c in inline_code(md)] == found
+
+
+def test_first_heading() -> None:
+    assert first_heading("```sh\n# no\n```\n\n<p>x</p>\n\nMy *Tool*\n===\n\n# Other\n") == "My Tool"
+    assert first_heading("text\n") == ""

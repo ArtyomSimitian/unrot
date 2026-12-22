@@ -45,6 +45,10 @@ DEFAULT_LIFETIME = 4 * 3600
 # A dev server's output goes here, one log per block, not to the shell's
 # pipe; the directory belongs to the image's user (BLOCK_DIR is root's).
 BG_DIR = "/tmp/unrot-bg"
+# What one container may use, so a runaway README can't take the machine
+# down. Far above what installing and trying a package takes.
+DEFAULT_MEMORY = "8g"
+DEFAULT_PIDS = 4096
 SERVER_WAIT = 60.0  # seconds a server gets to start listening (design doc, 3.3)
 _SERVER_LOG_LINES = 20
 _RUN_GRACE = 10.0  # seconds an interrupted `docker run -d` gets to name its container
@@ -179,6 +183,7 @@ done
 filter_ok() { [[ $1 =~ ^(blob:none|blob:limit=[0-9]+[kKmMgG]?|tree:[0-9]+)$ ]]; }
 [[ ${1-} == clone ]] || exec "$real" "${all[@]}"
 shift
+only=()  # the submodules asked for; none: all
 url= dest= have_url=0 have_dest=0 recursive=0 quiet=0 opts=1
 while (( $# )); do
   a=$1
@@ -201,7 +206,8 @@ while (( $# )); do
         shift; continue ;;
       --depth=*) [[ ${a#--depth=} =~ ^[1-9][0-9]*$ ]] || exec "$real" "${all[@]}"; shift; continue ;;
       --depth) [[ ${2-} =~ ^[1-9][0-9]*$ ]] || exec "$real" "${all[@]}"; shift 2; continue ;;
-      --recursive|--recurse-submodules|--recurse-submodules=*) recursive=1; shift; continue ;;
+      --recursive|--recurse-submodules) recursive=1; shift; continue ;;
+      --recurse-submodules=*) recursive=1; only+=("${a#*=}"); shift; continue ;;
       --) opts=0; shift; continue ;;
       -*) exec "$real" "${all[@]}" ;;
     esac
@@ -244,7 +250,7 @@ fi
 (( quiet )) || echo "Cloning into '$dest'..." >&2
 mkdir -p -- "$dest" && cp -a -- /opt/unrot/repo/. "$dest/" || exit 128
 if (( recursive )); then
-  cd -- "$dest" && "$real" submodule update --init --recursive --quiet || exit 128
+  cd -- "$dest" && "$real" submodule update --init --recursive --quiet -- "${only[@]}" || exit 128
 fi
 """
 
@@ -329,6 +335,10 @@ class BlockResult:
     port: int | None = None
     """For a block that starts a server: the TCP port it started listening on."""
 
+    out_of_memory: bool = False
+    """The container hit its memory limit during the block, and the kernel
+    killed a process."""
+
     server_error: str | None = None
     """For a block that starts a server: why it didn't come up ("exited
     with 1 before listening", "never listened within 60s"). The output
@@ -348,6 +358,34 @@ class BlockResult:
 class SessionError(RuntimeError):
     """The container or shell could not be set up. A problem with unrot or
     Docker, never with the README."""
+
+
+@dataclass(frozen=True)
+class Limits:
+    """`docker run` options for what a container may use."""
+
+    memory: str | None = DEFAULT_MEMORY
+    """As Docker writes it: "8g". None: no limit."""
+
+    pids: int | None = DEFAULT_PIDS
+    cpus: float | None = None
+    """None: all of them. Docker refuses more than the machine has."""
+
+    runtime: str | None = None
+    """Docker's own if None; "runsc" is gVisor's."""
+
+    def options(self) -> list[str]:
+        out = []
+        if self.memory is not None:
+            # Without the second one, Docker allows as much swap on top.
+            out += ["--memory", self.memory, "--memory-swap", self.memory]
+        if self.pids is not None:
+            out += ["--pids-limit", str(self.pids)]
+        if self.cpus is not None:
+            out += ["--cpus", f"{self.cpus:g}"]
+        if self.runtime is not None:
+            out += ["--runtime", self.runtime]
+        return out
 
 
 class _ShellGone(Exception):
@@ -375,6 +413,7 @@ class ShellSession:
         checkout: Checkout | None = None,
         start_in_repo: bool = True,
         lifetime: float = DEFAULT_LIFETIME,
+        limits: Limits | None = None,
     ) -> None:
         """With a checkout, the repo is copied in as a template. If
         start_in_repo, it is also copied to ~/<name> and the shell starts
@@ -388,6 +427,7 @@ class ShellSession:
         self.docker = docker
         self.checkout = checkout
         self.start_in_repo = start_in_repo
+        self.limits = Limits() if limits is None else limits
         self.lifetime = _check_seconds("lifetime", lifetime)
         self.session_id = secrets.token_hex(6)
         """Value of the LABEL on this session's container."""
@@ -407,6 +447,7 @@ class ShellSession:
         self._count = 0
         self._path = ""  # the last block's file
         self._dead = False
+        self._oom_kills = 0
 
     # -- lifecycle -------------------------------------------------------
 
@@ -434,7 +475,7 @@ class ShellSession:
             "run", "-d", "--rm", "--label", f"{LABEL}={self.session_id}",
             # A custom image's ENTRYPOINT must not wrap `sleep`; with no log
             # driver, a noisy background process can't fill the host's disk.
-            "--entrypoint", "", "--log-driver", "none",
+            "--entrypoint", "", "--log-driver", "none", *self.limits.options(),
             self.image, "sleep", str(math.ceil(self.lifetime)),
         )
         cid = self.container_id
@@ -457,6 +498,12 @@ class ShellSession:
         self._docker("exec", "-u", "root", cid, "sh", "-c",
                      "umask 022; [ ! -d /etc/apt/apt.conf.d ] || "
                      """echo 'APT::Get::Assume-Yes "true";' > /etc/apt/apt.conf.d/99unrot""")
+        # Nor to answer a package's own questions (tzdata's time zone): the
+        # defaults are taken. In debconf's settings and not as
+        # DEBIAN_FRONTEND, which sudo doesn't pass on.
+        self._docker("exec", "-u", "root", cid, "sh", "-c",
+                     "! command -v debconf-set-selections >/dev/null || "
+                     "echo 'debconf debconf/frontend select Noninteractive' | debconf-set-selections || :")
         workdir = self.home
         co = self.checkout
         if co is not None:
@@ -553,9 +600,44 @@ class ShellSession:
                 pass  # the container still removes itself when `sleep` ends
             self.container_id = None
 
+    def leave_repo(self, name: str) -> None:
+        """Go to an empty folder if the shell is in a clone that has a
+        `name`, where git would refuse to make another. Plumbing: a README's
+        own `cd`, `mktemp` or PATH has no say in it. If the shell is gone,
+        the next block's result says so."""
+        if self._dead:
+            return
+        try:
+            self._ask(rf"if [[ -e .git && ( -e {shlex.quote(name)} || -L {shlex.quote(name)} ) ]]; then "
+                      r'\builtin cd -- "$(\builtin command -p mktemp -d)"; fi 2>/dev/null')
+        except _ShellGone:
+            pass
+
+    def _ran_out_of_memory(self) -> int:
+        """How often the kernel killed a process for the memory limit."""
+        try:
+            out = self._docker(
+                "exec", "-u", "root", self.container_id or "", "sh", "-c",
+                "cat /sys/fs/cgroup/memory.events /sys/fs/cgroup/memory/memory.oom_control 2>/dev/null || :",
+                timeout=30)
+        except SessionError:
+            return self._oom_kills  # the container is gone
+        found = re.search(r"^oom_kill (\d+)$", out, re.MULTILINE)
+        return int(found[1]) if found else 0
+
+    def _with_memory(self, result: BlockResult) -> BlockResult:
+        # After each block: a kill in one that passed isn't the next one's.
+        if self.container_id is None:
+            return result
+        before, self._oom_kills = self._oom_kills, self._ran_out_of_memory()
+        return replace(result, out_of_memory=not result.ok and self._oom_kills > before)
+
     # -- running blocks --------------------------------------------------
 
     def run(self, text: str, timeout: float = 600) -> BlockResult:
+        return self._with_memory(self._run(text, timeout))
+
+    def _run(self, text: str, timeout: float) -> BlockResult:
         timeout = _check_seconds("timeout", timeout)
         if self._dead or self.container_id is None:
             raise RuntimeError("session is not running")
@@ -629,6 +711,10 @@ class ShellSession:
 
         The server keeps running for later blocks (`curl localhost:8000`)
         and dies with the container."""
+        return self._with_memory(self._run_server(text, server_line, timeout, wait, guessed))
+
+    def _run_server(self, text: str, server_line: int, timeout: float, wait: float,
+                    guessed: bool) -> BlockResult:
         timeout = _check_seconds("timeout", timeout)
         wait = _check_seconds("wait", wait)
         if self._dead or self.container_id is None:
@@ -649,7 +735,7 @@ class ShellSession:
         # can't hold the control shell's pipe open or read its input.
         lines.append(f"}} >{log} 2>&1 </dev/null {OUT_FD}>&- & "
                      r"__unrot_bg=$!; \builtin export -n __unrot_bg")
-        result = self.run("\n".join(lines) + "\n", timeout=timeout)
+        result = self._run("\n".join(lines) + "\n", timeout=timeout)
         if not result.ok:
             return result
         allowed = max(0.0, start + timeout - time.monotonic())
@@ -742,7 +828,7 @@ class ShellSession:
         if ended:
             raise _ShellGone
         if rc is None:
-            raise SessionError("the shell stopped answering while waiting for a server")
+            raise SessionError("the shell stopped answering between blocks")
         return rc, out
 
     def _log_tail(self, log: str) -> str:
@@ -791,7 +877,10 @@ class ShellSession:
                     return None, self._take_all_locked(), self._dropped, True
                 # Only the last few bytes can still be the start of a sentinel,
                 # so the next search starts there (linear in output).
-                scan_at = self._base + max(0, len(buf) - len(marker) - 64)
+                # A sentinel that is still coming in counts from its start: a
+                # block may have made its status text long.
+                begun = buf.rfind(b"\n" + marker, max(0, scan_at - self._base))
+                scan_at = self._base + (begun if begun != -1 else max(0, len(buf) - len(marker) - 1))
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return None, self._take_all_locked(), self._dropped, False
@@ -952,6 +1041,8 @@ def _is_notice(script: str, message: bytes) -> bool:
     return message.startswith(b"warning:") or bool(_ENDED.match(message) and _KILLS.search(script))
 
 
+_QUOTED = re.compile(r"'[^']*(?:'|$)|\"(?:[^\"\\]|\\.)*(?:\"|$|\\$)")
+_COMMENT = re.compile(r"(?:^|(?<=\s))#.*")
 _CONTINUES = re.compile(r"(\\|\|\||&&|\|)\s*$")
 _HANDLING = re.compile(r"\|\||^\s*(?:if|elif|while|until|!)\s")
 
@@ -962,7 +1053,15 @@ def _handled(lines: list[str], n: int) -> bool:
     if not 1 <= n <= len(lines):
         return False
     first, end = _command_lines(lines, n)
-    return any(_HANDLING.search(text) for text in lines[first:end])
+    return any(_HANDLING.search(_without_text(text)) for text in lines[first:end])
+
+
+def _without_text(line: str) -> str:
+    """The line without its quoted text and comment, unless a command in the
+    quotes may have an "||" of its own: `"$(x || y)"`, `eval "x || y"`."""
+    if "$(" in line or "`" in line or re.search(r"\b(?:eval|trap|sh|bash)\b", line):
+        return line
+    return _COMMENT.sub("", _QUOTED.sub("Q", line))
 
 
 def _command_lines(lines: list[str], n: int) -> tuple[int, int]:

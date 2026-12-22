@@ -115,11 +115,13 @@ def cannot_be_commands(lines: Iterable[str]) -> bool:
 # call something, not a command to type. `[--flag]` alone isn't enough: the
 # rest may well be the command. Nor do `tr [a-z] [A-Z]` and `sort <in.txt | uniq> out.txt`.
 _USAGE = re.compile(r"""
-    (?<=[^\s])[ \t]+\[(?![A-Za-z]-[A-Za-z][^\s\]]*\])(?:\.\.\.[ ]?)?[A-Za-z][^\]\[\n,=]*\](?=[\s:]|$)
+    (?<=[^\s])[ \t]+\[(?![A-Za-z]-[A-Za-z][^\s\]]*\] | (?:INFO|WARN|ERROR|DEBUG|OK)\])
+        (?:\.\.\.[ ]?)?[A-Za-z][^\]\[\n,=]*\](?=[\s:]|$)
     | <(?![\w./-]*\.\w+[ ]*\|)\w[^<>\n&;()|]*\|[^<>\n&;()]*\w>(?=\s|$) | ^[ \t]*<\w[\w -]*>(?=\s)
 """, re.VERBOSE | re.MULTILINE)
 _BLANK = re.compile(r"[\[<][\w.|-]")
 _QUOTED = re.compile(r"\"[^\"]*\"|'[^']*'")
+_SAYS = re.compile(r"(?:^|(?<=[;&|]))([ \t]*(?:echo|printf))[ \t][^\n;&|]*", re.MULTILINE)
 _COMMENT = re.compile(r"(?:^|(?<=\s))#.*", re.MULTILINE)
 # "path/to/your/config.yml [options]": a command to fill in and run.
 _FILL_IN = re.compile(r"path/to/|(?<![a-z])your(?![a-z])", re.IGNORECASE)
@@ -131,8 +133,12 @@ def usage_syntax(script: str) -> bool:
     if "<<" in script:
         return False
     text = _QUOTED.sub("Q", _COMMENT.sub("", script)).replace("\\\n", " ").strip()
+    text = _SAYS.sub(r"\1", text)  # what it prints is free text
     first = text.split("\n", 1)[0]
     return bool(_BLANK.search(first) and _USAGE.search(text) and not _FILL_IN.search(text))
+
+
+_SUDO_VALUES = {"-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-U", "-T"}
 
 
 def _split(command: str) -> list[str]:
@@ -143,9 +149,10 @@ def _split(command: str) -> list[str]:
         if m := _ASSIGN.match(words[i]):
             i = _value_end(words, i, m.end())
         else:
+            wrapper = words[i]
             i += 1
             while i < len(words) and words[i].startswith("-"):
-                i += 1  # sudo -H
+                i += 2 if wrapper == "sudo" and words[i] in _SUDO_VALUES else 1  # sudo -H, sudo -u me
     return words[i:]
 
 
@@ -221,9 +228,14 @@ def readme_commands(scripts: Iterable[str], markdown: str) -> frozenset[str]:
     return frozenset(n for n in names if _NAME.match(n) and n not in _PROSE)
 
 
+_DIRECT = re.compile(r"([A-Za-z0-9][\w.-]*)(?:\[[^\]]*\])?@(?:git\+|https?://|file:)")  # name@URL
+
+
 def _package(word: str) -> str:
     """'"demo[all]>=1.0"' and git+https://host/owner/demo.git@main -> demo."""
     word = word.strip("\"'")
+    if m := _DIRECT.match(word):
+        return m[1].lower()
     if "://" in word:
         word = word.split("://", 1)[1].split("@")[0].split("#")[0].rstrip("/").rsplit("/", 1)[-1]
         word = word.removesuffix(".git")

@@ -5,6 +5,7 @@ The parser only records what is in the file. Deciding what a block means
 """
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 from markdown_it import MarkdownIt
@@ -242,6 +243,43 @@ def _plain_text(inline: Token) -> str:
     return " ".join("".join(parts).split())[:_HEADING_CHARS]
 
 
+def first_heading(text: str) -> str:
+    """The README's title, or "" if it has no heading near its top."""
+    tokens = _md.parse(text.removeprefix("\ufeff")[:20_000])
+    return next((_plain_text(tokens[i + 1]) for i, tok in enumerate(tokens)
+                 if tok.type == "heading_open" and tok.level == 0), "")
+
+
+def _spans(content: str, codes: list[Token]) -> Iterator[int]:
+    """Where each code span of a paragraph starts: it is a run of
+    backticks up to the next one of the same length. One in an HTML tag or a
+    link's address opens none, so the text has to be the span's too. If one
+    can't be found, it and the rest are put after the one before."""
+    runs = [(m.start(), m.end()) for m in re.finditer("`+", content)]
+    after: dict[int, int] = {}  # by length, the last run seen from the end
+    closes = [0] * len(runs)  # the run that would end a span opened here, or 0
+    for i in reversed(range(len(runs))):
+        start, end = runs[i]
+        size = end - start
+        before = content[max(0, start - 100):start]
+        escaped = (len(before) - len(before.rstrip("\\"))) % 2  # then its first backtick isn't one
+        closes[i] = after.get(size - escaped, 0)
+        after[size] = i
+    i = at = 0
+    for code in codes:
+        size, text = len(code.markup), code.content.split()
+        while i < len(runs):
+            (start, inside), close = runs[i], closes[i]
+            i += 1
+            if close and runs[close][1] - runs[close][0] == size and (
+                    content[inside:runs[close][0]].split() == text):
+                at, i = runs[close][1], close + 1
+                yield start
+                break
+        else:
+            yield at
+
+
 def inline_code(text: str) -> list[InlineCode]:
     """Every code span in a paragraph (also in lists and quotes; not in
     tables, headings, code blocks or HTML), in order."""
@@ -258,17 +296,12 @@ def inline_code(text: str) -> list[InlineCode]:
             paragraph = tokens[i + 1]
             path = [(n, h) for n, h in headings if h]
             pos = newlines = 0
-            for child in paragraph.children or []:
-                if child.type != "code_inline":
-                    continue
-                # The token has no position: find its backticks, in order.
-                at = paragraph.content.find(child.markup, pos)
-                newlines += paragraph.content.count("\n", pos, at)
-                end = paragraph.content.find(child.markup, at + len(child.markup))
-                out.append(InlineCode(child.content.strip(), tok.map[0] + 1 + newlines, paragraph.content,
+            codes = [c for c in paragraph.children or [] if c.type == "code_inline"]
+            for code, start in zip(codes, _spans(paragraph.content, codes), strict=True):
+                newlines += paragraph.content.count("\n", pos, start)
+                out.append(InlineCode(code.content.strip(), tok.map[0] + 1 + newlines, paragraph.content,
                                       tuple(h for _, h in path), tuple(n for n, _ in path)))
-                newlines += paragraph.content.count("\n", at, end)
-                pos = end + len(child.markup)
+                pos = start
     return out
 
 

@@ -137,6 +137,54 @@ def test_no_ssh_key_is_couldnt_verify(script: str) -> None:
     assert (b.status, b.detail) == ("couldn't-verify", "SSH key (exit 128 at line 2)")
 
 
+def test_an_installer_that_needs_an_ssh_key() -> None:
+    out = "  git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n"
+    for command in ("pip install git+ssh://git@github.com/org/x.git", "pip install -r requirements.txt",
+                    "uv pip install git+ssh://git@github.com/org/x.git"):
+        b = _failed(f"```sh\n{command}\n```\n", out, 1, 1)
+        assert (b.status, b.reason) == ("couldn't-verify", "SSH key"), command
+    assert _failed("```sh\nmake build\n```\n", out, 1, 2).status == "fail"
+
+
+def test_an_error_after_a_progress_bar() -> None:
+    b = _failed("```sh\nuv sync\n```\n", "10%\r20%\r" + _not_found("uv", 1), 1)
+    assert b.missing_tool == "uv"
+    b = _failed("```sh\nsudo uv sync\n```\n", "10%\rsudo: uv: command not found\n", 1, 1)
+    assert b.missing_tool == "uv"
+
+
+def test_out_of_memory_is_not_the_readmes_fault() -> None:
+    [step] = [prepare(b) for b in parse("```sh\nmake\n```\n")]
+    result = BlockResult(137, "Killed\n", 1, 0.1, out_of_memory=True)
+    b = report.block_report(step, result)
+    assert (b.status, b.reason, b.detail) == (
+        "couldn't-verify", "out of memory", "out of memory (exit 137 at line 2)")
+    result = BlockResult(1, "Killed\n", None, 0.1, shell_exited=True, out_of_memory=True)
+    assert report.block_report(step, result).reason == "out of memory"
+    assert report.block_report(step, BlockResult(0, "", None, 0.1, out_of_memory=True)).status == "pass"
+
+
+def test_json_keeps_the_text_as_it_is(capsys: pytest.CaptureFixture[str]) -> None:
+    text = "echo\n::error::x\necho '##[error]y'\x07"
+    want = "echo\n::error::x\necho '##[error]y'"
+    [step] = [prepare(b) for b in parse(f"```sh\n{text}\n```\n")]
+    built = report.build("README.md", [step], {0: BlockResult(0, text, None, 0.1)})
+    assert report.to_json(built)["blocks"][0]["output_tail"] == want
+    planned = report.plan_json("README.md", [step], report.Target("local", None, "/x", None, None), True)
+    assert planned["blocks"][0]["script"] == want + "\n"
+    assert report.error_json(text)["error"] == want
+    report.print_json(planned)
+    out = capsys.readouterr().out
+    assert "##[" not in out and not any(ln.startswith("::") for ln in out.split("\n"))
+    assert json.loads(out) == planned
+
+
+def test_sudo_does_not_find_the_servers_command() -> None:
+    [step] = prepare_all(parse("```sh\nsudo caddy run --port 8000\n```\n"), "")
+    result = BlockResult(1, "sudo: caddy: command not found\n", None, 0.1, server_error="exited with 1")
+    assert report.block_report(step, result).missing_tool == "caddy"
+
+
 def test_a_handled_missing_tool_is_not_the_reason() -> None:
     md = "```sh\nif ! uv --version; then echo no; fi\npytest\n```\n"
     assert _failed(md, _not_found("uv", 1) + "1 failed\n", 2, 1).detail == "exit 1 at line 3"
@@ -183,10 +231,10 @@ def test_many_blocks_take_linear_time() -> None:
     steps = [prepare(b) for b in parse(md)]
     results = {i: BlockResult(0, "", None, 0.1) for i in range(5000)}
     results[5000] = BlockResult(127, _not_found("uv", 1), 1, 0.1)
-    start = time.monotonic()
+    start = time.process_time()
     r = report.build("README.md", steps, results, markdown=md)
     assert r.blocks[-1].detail.startswith("assumes a tool")
-    assert time.monotonic() - start < 3.0
+    assert time.process_time() - start < 3.0
 
 
 # -- week 2 audit: structured reasons, and text that is safe to print -------------

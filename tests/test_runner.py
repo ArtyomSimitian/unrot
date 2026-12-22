@@ -4,7 +4,7 @@ import subprocess
 
 import pytest
 
-from unrot.runner import MAX_OUTPUT, ShellSession
+from unrot.runner import MAX_OUTPUT, Limits, SessionError, ShellSession
 
 pytestmark = pytest.mark.docker
 
@@ -1011,3 +1011,119 @@ def test_the_downloaded_scripts_own_failure_counts(shell: ShellSession, code: in
     # The code of a download cut short, but from the script itself.
     assert shell.run(f"echo 'exit {code}' >/tmp/i.sh\n").ok
     assert shell.run("curl -fsS file:///tmp/i.sh | sh\n").exit_code == code
+
+
+# -- the audit before week 4 -------------------------------------------------------
+
+def test_the_container_has_its_limits(base_image: str) -> None:
+    limits = Limits(memory="300m", pids=200, cpus=0.5)
+    with ShellSession(base_image, limits=limits) as shell:
+        found = subprocess.run(
+            ["docker", "inspect", "-f", "{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} "
+             "{{.HostConfig.PidsLimit}} {{.HostConfig.NanoCpus}}", str(shell.container_id)],
+            check=True, capture_output=True, text=True).stdout.split()
+        assert found == [str(300 << 20), str(300 << 20), "200", "500000000"]
+        # What runs out of memory is told apart from what fails on its own.
+        r = shell.run("python3 -c 'x = bytearray(900 << 20)'\n", timeout=60)
+        assert (r.exit_code, r.out_of_memory) == (137, True), r
+        # Not if the block passed all the same, nor for the next one.
+        r = shell.run("python3 -c 'x = bytearray(900 << 20)' || echo skipped\n", timeout=60)
+        assert (r.exit_code, r.out_of_memory) == (0, False), r
+        r = shell.run("sh -c 'kill -9 $$'\n")
+        assert (r.exit_code, r.out_of_memory) == (137, False), r
+
+
+def test_a_package_that_asks_gets_its_defaults(base_image: str) -> None:
+    script = ("printf 'Template: demo/q\\nType: string\\nDefault: mine\\nDescription: What?\\n' "
+              "> /tmp/demo.templates\n"
+              "cat > /tmp/demo.config <<'EOF'\n#!/bin/sh\n. /usr/share/debconf/confmodule\n"
+              "db_x_loadtemplatefile /tmp/demo.templates demo\n"
+              "db_input critical demo/q || true\ndb_go || true\ndb_get demo/q; echo \"got $RET\" >&2\nEOF\n"
+              "chmod +x /tmp/demo.config\n"
+              "sudo debconf -o demo /tmp/demo.config\n")
+    with ShellSession(base_image) as shell:
+        r = shell.run(script, timeout=60)
+        assert r.ok and "What?" not in r.output and "got mine" in r.output, r.output
+        # A README that asks for the questions gets them.
+        r = shell.run("sudo DEBIAN_FRONTEND=teletype debconf -o demo /tmp/demo.config\n", timeout=60)
+        assert "What?" in r.output, r.output
+
+
+@pytest.mark.parametrize("setup", [
+    "cd() { return 1; }; mktemp() { exit 3; }; alias cd=false\n",
+    "mkdir -p ~/bad; printf '#!/bin/sh\\nexit 1\\n' > ~/bad/mktemp; chmod +x ~/bad/mktemp; "
+    "PATH=~/bad:$PATH\n",
+])
+def test_leaving_the_repo_is_not_up_to_the_readme(base_image: str, tmp_path, setup: str) -> None:
+    repo = _repo(tmp_path)
+    (tmp_path / "demo" / "dead").symlink_to("/nowhere")  # git won't clone into it
+    with ShellSession(base_image, checkout=repo) as shell:
+        shell.leave_repo("other")
+        assert shell.run("\\builtin pwd\n").output == "/home/ubuntu/demo\n"
+        assert shell.run(setup).ok
+        shell.leave_repo("dead")
+        assert shell.run("\\builtin pwd\n").output.startswith("/tmp/")
+
+
+def test_leaving_the_repo_with_a_dead_shell(base_image: str) -> None:
+    with ShellSession(base_image) as shell:
+        assert shell.run("exit\n").shell_exited
+        shell.leave_repo("demo")
+    with ShellSession(base_image) as shell:
+        subprocess.run(["docker", "exec", str(shell.container_id), "pkill", "-KILL", "-x", "bash"],
+                       check=False)
+        shell.leave_repo("demo")
+        assert shell.run("echo hi\n", timeout=20).shell_exited
+
+
+@pytest.mark.parametrize(("option", "there"), [
+    ("", ""), ("--recursive", "ab"), ("--recurse-submodules", "ab"), ("--recurse-submodules=sub/a", "a"),
+])
+def test_a_clone_gets_the_submodules_it_asks_for(base_image: str, tmp_path, option: str, there: str) -> None:
+    repo = tmp_path / "demo"
+
+    def git(folder, *args: str) -> None:
+        subprocess.run(["git", "-c", "protocol.file.allow=always", "-c", "user.name=t", "-c",
+                        "user.email=t@example.invalid", "-C", str(folder), *args], check=True,
+                       capture_output=True)
+    _repo(tmp_path)
+    for name in "ab":
+        (lib := tmp_path / f"lib-{name}").mkdir()
+        git(lib, "init", "-q")
+        (lib / "file").write_text(name)
+        git(lib, "add", ".")
+        git(lib, "commit", "-qm", "x")
+        git(repo, "submodule", "add", "-q", str(lib), f"sub/{name}")
+        subprocess.run(["cp", "-r", str(lib), str(repo / f"lib-{name}")], check=True)
+        git(repo, "config", "-f", ".gitmodules", f"submodule.sub/{name}.url", f"/tmp/lib-{name}")
+        git(repo, "submodule", "--quiet", "deinit", "-f", f"sub/{name}")
+        subprocess.run(["rm", "-rf", str(repo / ".git" / "modules")], check=True)
+    git(repo, "add", ".gitmodules", "sub")
+    git(repo, "commit", "-qm", "submodules")
+    from unrot.checkout import from_local
+    with ShellSession(base_image, checkout=from_local(repo), start_in_repo=False) as shell:
+        r = shell.run("git config --global protocol.file.allow always\ncp -r /opt/unrot/repo/lib-* /tmp\n"
+                      f"git clone {option} https://github.com/example/demo x\ncat x/sub/*/file || true\n",
+                      timeout=60)
+    assert r.ok, r.output
+    assert r.output.endswith(f"\n{there}") if there else "No such file" in r.output, r.output
+
+
+def test_an_image_whose_home_is_the_root_is_refused(base_image: str, tmp_path) -> None:
+    import secrets
+    tag = f"unrot-test-home-{secrets.token_hex(4)}"
+    (tmp_path / "Dockerfile").write_text(f"FROM {base_image}\nENV HOME=/\n")
+    subprocess.run(["docker", "build", "-q", "-t", tag, str(tmp_path)], check=True, capture_output=True)
+    try:
+        with pytest.raises(SessionError, match="without a home directory"), ShellSession(tag):
+            pass
+    finally:
+        subprocess.run(["docker", "rmi", "-f", tag], capture_output=True, check=False)
+
+
+def test_a_server_after_a_heredoc(shell: ShellSession) -> None:
+    r = shell.run_server("cat > app.py <<'EOF'\nimport http.server as h\n"
+                         "h.HTTPServer(('', 8124), h.SimpleHTTPRequestHandler).serve_forever()\nEOF\n"
+                         "python3 app.py\n", 4, timeout=60)
+    assert r.ok and r.port == 8124, r
+    assert shell.run("curl -s localhost:8124/app.py | head -1\n").output == "import http.server as h\n"

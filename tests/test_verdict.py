@@ -4,6 +4,7 @@ import time
 
 import pytest
 
+from unrot.check import is_installer
 from unrot.verdict import (COULDNT_VERIFY, before_tool, command_at, installs, is_ssh_git, missing_tool,
                            readme_verdict, ssh_key_missing)
 
@@ -188,10 +189,10 @@ def test_installs_takes_linear_time(text: str) -> None:
     # A README can be 5 MiB, and this runs on the host, outside any timeout.
     import time
 
-    start = time.monotonic()
+    start = time.process_time()
     for tool in ("foo", "uv", "uvx", "cargo", "pre-commit"):
         installs(tool, text)
-    assert time.monotonic() - start < 3.0  # loose, for slow CI; the old regexes took far longer
+    assert time.process_time() - start < 3.0  # loose, for slow CI; the old regexes took far longer
 
 
 def test_before_tool() -> None:
@@ -230,8 +231,32 @@ def test_make_failing_on_something_else(output: str) -> None:
 
 
 def test_make_output_is_read_in_linear_time() -> None:
-    start = time.monotonic()
+    start = time.process_time()
     error = "make: *** [Makefile:2: a] Error 127\n"
     for rest in ("make: " * 9000 + "end", "make: x\r\n" * 6000 + "end", " \n" * 20000 + "x"):
         assert missing_tool(error + rest, 1, 2) is None
-    assert time.monotonic() - start < 2
+    assert time.process_time() - start < 2
+
+
+@pytest.mark.parametrize(("text", "tool", "found"), [
+    ("pip3.12 install uv", "uv", True), ("python3.12 -m pip install uv", "uv", True),
+    ("micromamba install uv", "uv", True), ("uv add ruff", "ruff", True), ("winget install uv", "uv", True),
+    ("scoop install uv", "uv", True), ("choco install uv", "uv", True), ("sudo pacman -S uv", "uv", True),
+    ("After pip install foo, use uv", "uv", False), ("Run pip install foo. Then uv sync", "uv", False),
+    ("pip install foo.bar uv", "uv", True),
+])
+def test_more_ways_to_install_a_tool(text: str, tool: str, found: bool) -> None:
+    assert installs(tool, text) is found
+
+
+@pytest.mark.parametrize(("command", "installer"), [
+    ("uv tool install x", True), ("conda create -n x python", True), ("yarn global add x", True),
+    ("conda env create -f e.yml", True), ("mamba create -n x", True), ("npm create vite", False),
+    ("uv run x", False),
+])
+def test_installers(command: str, installer: bool) -> None:
+    assert is_installer(command) is installer
+
+
+def test_what_runs_before_a_tool_with_a_variable() -> None:
+    assert before_tool("pip install x && FOO=1 uv sync && pip install uv", "uv") == "pip install x &&"

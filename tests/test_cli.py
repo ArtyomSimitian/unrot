@@ -286,11 +286,25 @@ def test_result_parsing() -> None:
     ("cd missing && make\necho next\n", 1, False),
     ("echo a\nnope\necho b\n", 2, False),
     ("echo a || true\nnope\n", 2, False),  # the || is on another command
+    ('echo "a || b"; cd missing\necho c\n', 1, False),  # a || that is text
+    ("cd missing  # a || b\necho c\n", 1, False),
+    ('x="$(cd missing || echo y)"\necho c\n', 1, True),
+    ('x="$(cd missing)" || echo "none"\necho c\n', 1, True),
+    ('x="`cd missing`" || x="y"\necho c\n', 1, True),
+    ('eval "cd missing || true"\necho c\n', 1, True),
 ])
 def test_handled_errors(script: str, line: int, ok: bool) -> None:
     from unrot.runner import _result
     r = _result("0 ", script, [(line, b"x: No such file or directory")], "", 0)
     assert r.ok is ok
+
+
+def test_a_long_line_of_quotes_is_fast() -> None:
+    from unrot.runner import _handled
+    for line in ("x " + '"\\' * 100_000, "x '" * 100_000, "x " + '\\"' * 100_000, "# " * 100_000):
+        start = time.process_time()
+        _handled([line], 1)
+        assert time.process_time() - start < 3, line[:9]
 
 
 def test_tail_cuts_on_character_boundaries() -> None:
@@ -719,6 +733,9 @@ class FakeShell:
     def update_apt(self) -> None:
         self.calls.append(("update_apt",))
 
+    def leave_repo(self, name: str) -> None:
+        self.calls.append(("leave_repo", name))
+
     def run(self, text: str, timeout: float) -> BlockResult:
         self.calls.append(("run", text))
         return self.results.pop(0)
@@ -851,3 +868,43 @@ def test_an_error_above_the_failing_command(script: str, rc: str, errors: list[i
                                             earlier: int | None) -> None:
     found = [(n, b"cd: x: No such file or directory") for n in errors]
     assert runner._result(rc, script, found, "", 0).earlier_error == earlier
+
+
+def test_the_limits_reach_the_container(tmp_path, monkeypatch, capsys) -> None:
+    seen: list[tuple[object, float]] = []
+
+    class Shell(FakeShell):
+        def __init__(self, *args, **kwargs) -> None:
+            seen.append((kwargs["limits"], kwargs["lifetime"]))
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", Shell)
+    _write(repo := _make_repo(tmp_path), "```sh\nls\n```\n")
+
+    def run(*flags: str) -> list[str]:
+        FakeShell.results = [OK]
+        assert main(["run", str(repo), *flags]) == EXIT_PASS, capsys.readouterr().err
+        limits = seen[-1][0]
+        assert isinstance(limits, runner.Limits)
+        return limits.options()
+    assert run() == ["--memory", "8g", "--memory-swap", "8g", "--pids-limit", "4096"]
+    assert run("--memory", "512M", "--pids-limit=none", "--cpus", "1.5", "--runtime", "runsc") == [
+        "--memory", "512m", "--memory-swap", "512m", "--cpus", "1.5", "--runtime", "runsc"]
+    assert run("--memory=none", "--total-timeout", "90000")[0] == "--pids-limit"
+    assert seen[-1][1] >= 90000 + 3600
+
+
+@pytest.mark.parametrize("flag", [
+    "--memory=0", "--memory=8 g", "--memory=-1", "--memory=8gb", "--memory=\u0668", "--pids-limit=0",
+    "--pids-limit=-1", "--pids-limit=x", "--cpus=0", "--cpus=nan", "--cpus=inf", "--cpus=x",
+    "--runtime=--privileged", "--runtime=", "--runtime=a b",
+])
+def test_bad_limits_are_refused(flag: str, capsys) -> None:
+    with pytest.raises(SystemExit) as e:
+        main(["run", ".", flag])
+    assert e.value.code == EXIT_ERROR and flag.split("=")[0] in capsys.readouterr().err
+
+
+def test_the_shell_leaves_the_repo_before_a_second_clone(fake_run) -> None:
+    md = "# D\n\n## Use\n\n```sh\nls\n```\n\n## Contributing\n\n```sh\ngit clone https://github.com/example/demo\n```\n"
+    code, blocks, calls = fake_run(md, OK, OK)
+    assert code == EXIT_PASS and [c[0] for c in calls] == ["run", "leave_repo", "run"]

@@ -1,7 +1,7 @@
 # unrot design
 
-Status: accepted Dec 20, 2026; last updated Dec 21, 2026. Only the study
-sandbox (section 7) is still open.
+Status: accepted Dec 20, 2026; last updated Dec 22, 2026. Only the setup and
+cost of the study's machine (section 7) are still open.
 
 ## 1. What unrot is
 
@@ -253,6 +253,15 @@ READMEs:
   one section (or the sections about installing), with no `cd` between them
   or after the same `cd` in blocks of their own, npm's runs if the README
   doesn't install the other tool.
+  **Installing the project with its own tool** (`uv sync`, `poetry install`,
+  `pdm install`, `pipenv install`, `pixi install`, `rye sync`) is one more way
+  to do the `pip install -e .` or `pip install -r requirements.txt` next to it, but only
+  if the README says so (the later one starts with "Or" or is under a heading
+  like "uv", or each has a heading or label for its tool) and hasn't installed the tool: unrot looks for the installs it
+  knows, and for the tool's name in the commands before. Without such words it may be a step of
+  its own (`conda env create`, then `pip install -e .`), and with the tool, later
+  commands need it (`poetry run`): then it runs. The same goes for one after a clone of
+  the package that the README also installs by name.
   `pip install -e .` in two folders is two installs, unless the second
   needs a tool that isn't there and has no `cd` to a folder of the repo. `plan` shows each line left out (`left_out`
   in the JSON).
@@ -265,7 +274,9 @@ READMEs:
   pip package of the same name count as one; clones of one repo under two
   names count as two projects, and a folder with the title's first word as
   the repo; with uv installed, a block between `cd ../b` and its `pip install` can
-  hide that install from the one in `a`; a whole block left out takes its `cd` with it;
+  hide that install from the one in `a`; a whole block left out takes its `cd` with it,
+  unless the install that runs instead comes later, for that same folder
+  (still lost: `cd backend && uv sync` when the package itself is installed by name earlier);
   yarn installed by a tool unrot doesn't know (`volta`) counts as
   missing; blocks for "a second terminal"
   run in the same shell.
@@ -288,7 +299,7 @@ READMEs:
 - **Untagged and indented blocks**, and console blocks without prompts, run
   only if every line looks like a command.
 - **An install command in prose** runs only if no code block installs
-  anything, and only a plain install, not an optional extra. Of several, the
+  anything (a file tree, a config file or a block for another OS doesn't count), and only a plain install, not an optional extra. Of several, the
   project's own package is preferred (named in the title, else the one the
   README mentions most). None is run if the project itself
   is for another OS. It is a step of its own, `install command in prose`
@@ -296,7 +307,7 @@ READMEs:
   the "not copy-pasteable" note even if it has no code blocks.
 - **Contributor sections still run.** The JSON has each block's headings, so
   the study can count user and contributor steps apart.
-- **`.unrot.toml` waits until after the study.** HTML comments gain `run` and
+- **`.unrot.toml` waits until after the study** (section 6 has its design). HTML comments gain `run` and
   `background` next to `skip`.
 
 **How good the rules are.** `study/labels` has labels for 470 blocks from 75
@@ -312,8 +323,14 @@ scored once on READMEs the rules had never seen:
 |---|---|---|
 | Same action as the label | 63% (95% interval 50% to 75%) | **60%** (49% to 72%) |
 | Week-2 selection, for comparison | 48% | 43% |
-| Executed though the label says not to | 50 of 114 | 35 of 91 |
-| Label says execute, but it isn't | 2 of 66 | 4 of 60 |
+| Of the blocks executed, the label says not to | 50 of 114 | 35 of 91 (38%) |
+| Of the blocks the label says not to execute, executed | 50 of 114 | 35 of 80 (44%) |
+| Of the blocks the label says to execute, not executed | 2 of 66 | 4 of 60 |
+
+(In round 1 both of the first two happen to be out of 114.) `score.py` prints
+the first two for the planner as it is now. It has only the READMEs, not the
+repos, so the rules can't look up which files exist: some "needs your file" and
+folder decisions differ from a real run.
 
 On the 50 READMEs they were improved on, the round-2 rules agree with 86% and
 82%. On the same 140 unseen blocks the round-1 rules agree with 55%, so
@@ -339,7 +356,13 @@ How a block runs (accepted Dec 21, revised after the second audit):
 
 1. The container is started with `sleep`, its entrypoint cleared and its
    log driver off; one `bash --noprofile --norc` is attached with
-   `docker exec -i` and lives for the whole run.
+   `docker exec -i` and lives for the whole run. Decided (Dec 22): it has
+   limits, so a runaway README can't take the machine down: 8 GB of memory
+   with no swap on top (`--memory`), 4096 processes and threads
+   (`--pids-limit`), both far above what installing and trying a package
+   takes. `--cpus` has no default: a busy loop only slows the machine down until
+   its timeout, and Docker refuses more CPUs than there are. `--runtime runsc` runs it
+   on gVisor, where that is installed. There is no disk limit.
 2. Each block is written as root to `/tmp/unrot/block_<n>_<random>.sh`,
    mode 0444, in a root-owned directory, so a block can't replace a later
    block's file (a FIFO or a link to `/dev/null` would hang it or fake a
@@ -407,8 +430,8 @@ is, or unrot's own blobless clone at a pinned commit) is copied to
 repo's, `config.worktree`, each submodule's under `.git/modules`, and those
 of other clones inside the folder) is scrubbed of credentials:
 `http.*.extraheader` (where `actions/checkout` keeps its token), cookie
-files and proxies, `credential.*`, `include*`, `url.*.insteadOf` rules and
-`[http "<url>"]` sections with a user, keys named like a password, token or
+files and proxies, `credential.*`, `include*`, `url.*` rules
+(`insteadOf`) and `[http "<url>"]` sections whose URL has a user in it, keys named like a password, token or
 secret, and `user:token@` and `?private_token=...` in any URL. The reflog's
 URLs get the same, and `FETCH_HEAD` and `.git/credentials` files are deleted.
 Not touched: hooks and commit messages, which are the repo's own text, like
@@ -640,7 +663,7 @@ Decided: three verdicts, always with a reason.
 |---|---|
 | `pass` | exit 0, shown output matched |
 | `fail` | exit 1 at README line 42; output differs; timed out; shell exited; assumes a tool the README doesn't install |
-| `couldn't-verify` | placeholder, secret, GPU, needs Docker, needs your file, other OS, SSH key, display, prompt, rate limit, may depend on an earlier step |
+| `couldn't-verify` | placeholder, secret, GPU, needs Docker, needs your file, other OS, SSH key, display, prompt, rate limit, out of memory, may depend on an earlier step |
 
 `SSH key`: a `git clone git@github.com:...` is never intercepted, so real git
 runs and fails, as it would for a new user. The block is `couldn't-verify:
@@ -650,7 +673,9 @@ lines, or the block's last command if bash names none) has a git
 error is in the output (`Permission denied (publickey)`, `Host key
 verification failed`, `ssh: ...`; or git's `Could not read from remote
 repository` when the line names an SSH URL). So `cd missing && git clone
-git@...` and a bad git option stay `fail`. Timeouts and `exit` are never
+git@...` and a bad git option stay `fail`. An installer (`pip install
+git+ssh://...`, or `-r requirements.txt` with such a URL in it) counts too when
+ssh's error is in its output: it runs git itself. Timeouts and `exit` are never
 reclassified.
 
 **What the error says is missing** (`needs.py`). Decided (Dec 21): the
@@ -664,7 +689,12 @@ names something only this machine lacks:
 | `GPU` | `Found no NVIDIA driver`; `Torch not compiled with CUDA enabled` |
 | `display` | `no display name and no $DISPLAY environment variable` |
 | `prompt` | `EOF when reading a line`; click's `Name: Aborted!` |
-| `rate limit` | `API rate limit exceeded`; `429 Too Many Requests` |
+| `rate limit` | `API rate limit exceeded`; `429 Too Many Requests`; `RateLimitError: ...` |
+
+And whatever the error says, a block that exited with a failure (not one that
+timed out) while the kernel killed one
+of its processes for the container's memory limit (3.3) is `couldn't-verify: out
+of memory`: the limit is unrot's, not the README's.
 
 A wrong match would hide a broken README, so only the last 15 lines of the
 output count, or the last exception of a Python traceback; warnings don't;
@@ -749,9 +779,15 @@ Decided details, because they change the study's numbers:
   `sudo pip install ...` and the tools it installs work.
 - **apt answers Y.** Decided (Dec 21): the runner sets apt's `Assume-Yes`
   in every container, also with `--image`, since nobody is there to press Y
-  and `sudo apt install x` without `-y` works for a reader. Other prompts are
-  not answered (section 4), and apt still refuses to remove essential
-  packages.
+  and `sudo apt install x` without `-y` works for a reader. Decided (Dec 22):
+  a package's own questions (tzdata's time zone) get their default answers,
+  as with `DEBIAN_FRONTEND=noninteractive`, set in debconf's settings since
+  `sudo` drops the variable. The cost: a README that a reader can't follow
+  without answering a question passes without a word about it. It is worth it,
+  as the reader is there to answer, and without it a menu fills the output, and a
+  package that can't do without an answer fails for a reason that isn't the README's.
+  Other prompts are not answered (section 4), and apt still refuses to remove
+  essential packages.
 - **`apt update` runs first if the README skips it.** Decided (Dec 21): the
   image has no package lists, so `apt install` alone would fail with `Unable
   to locate package`, while an Ubuntu desktop refreshes them by itself. When
@@ -783,6 +819,9 @@ Decided details, because they change the study's numbers:
   image or the environment.
 
 ## 6. Overrides and config
+
+**The config file isn't built yet**: it waits until after the study (3.2).
+The HTML comments work today.
 
 Decided: `plan` shows every decision; overrides live in a small config file
 keyed by a hash of the block's content, plus optional HTML comments for
@@ -836,11 +875,13 @@ How it runs:
    published, and the measured false-positive rate goes with the number.
 5. Publish the leaderboard as static JSON plus a small page.
 
-**Open: where the study runs and how it is sandboxed.** Running strangers'
-commands needs network access, so it can't be offline. Current lean: a rented
-VM, Docker on the gVisor runtime, CPU/memory/disk/time limits, no secrets on
-the machine. GitHub's Actions terms restrict workloads unrelated to the repo,
-so free runners are probably out. To be settled before week 4.
+**Where the study runs.** Decided (Dec 22): on a rented machine with no secrets
+on it, with extra isolation around Docker. Running strangers' commands needs
+network access, so it can't be offline, and GitHub's Actions terms restrict
+workloads unrelated to the repo. Proposed: Docker on gVisor (`--runtime
+runsc`) with the limits of 3.3. Still open: the setup and its cost, which Artyom
+approves before anything is rented, and a disk limit, which `docker run` only
+has on some storage drivers.
 
 ## 8. Repo layout (planned)
 
@@ -884,8 +925,9 @@ Docker SDK, which keeps the install small; tradeoff: parsing CLI output).
 
 ## 10. Open questions
 
-**Study sandbox.** Deferred until before week 4. Lean: rented VM, Docker on
-gVisor, resource limits, no secrets.
+**The study's machine.** Decided (Dec 22): rented, no secrets, extra isolation
+around Docker. Setup and cost are to be written up for approval before week 4
+(section 7).
 
 Settled on Dec 20, 2026: Python without the PEP 668 lock and `python` ->
 `python3`; normal user with passwordless `sudo`; stop at the first failure;

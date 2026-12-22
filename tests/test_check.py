@@ -37,6 +37,8 @@ def _shown(*lines: str) -> list[tuple[int, str]]:
         ("added 3 packages in 2 seconds", "added 3 packages in 10s"),
         ("download (62 kB)", "download (1.2 MB)"),
         ("a   b\t c  ", "a b c"),
+        ("PATH=/usr/bin:/bin", "PATH=/home/me/bin:/usr/local/bin:/bin"),
+        ("5.6 kb of 12 mb", "7.1 kb of 9.5 mb"),
     ],
 )
 def test_masked_lines_compare_equal(a: str, b: str) -> None:
@@ -353,6 +355,6 @@ def test_progress_lines_with_an_eta() -> None:
 
 def test_a_long_shown_line_is_quick() -> None:
     import time
-    start = time.monotonic()
+    start = time.process_time()
     compare(((1, "eta" + " " * 30_000 + "x"),), "x\n")
-    assert time.monotonic() - start < 2
+    assert time.process_time() - start < 2

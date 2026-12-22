@@ -11,6 +11,9 @@ unrot plan PATH_OR_REPO   # what would run, what wouldn't, and why (no Docker)
 unrot run PATH_OR_REPO    # run it in a fresh container
 ```
 
+The container may use 8 GB of memory and 4096 processes; `--memory`,
+`--pids-limit`, `--cpus` and `--runtime` (`runsc` for gVisor) change that.
+
 ## GitHub Action
 
 unrot runs each README in a fresh Docker container, and annotates the README

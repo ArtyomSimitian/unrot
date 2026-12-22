@@ -58,8 +58,14 @@ runs:
         # unrot from this action's own checkout with the dependencies in its
         # uv.lock, so @<ref> pins both. --project keeps the working directory.
         export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/unrot-venv"
+        # On its own: uv exits 1 or 2 if it fails, and 1 means a broken README.
+        if ! uv sync --project "$GITHUB_ACTION_PATH" --no-dev --locked; then
+          echo "::error::unrot could not be installed"
+          echo "exit-code=2" >> "$GITHUB_OUTPUT"
+          exit 2
+        fi
         code=0
-        uv run --project "$GITHUB_ACTION_PATH" --no-dev --locked \
+        uv run --project "$GITHUB_ACTION_PATH" --no-sync \
           unrot "${args[@]}" -- "$UNROT_TARGET" || code=$?
         echo "exit-code=$code" >> "$GITHUB_OUTPUT"
         exit "$code"
