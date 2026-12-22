@@ -47,6 +47,7 @@ DEFAULT_LIFETIME = 4 * 3600
 BG_DIR = "/tmp/unrot-bg"
 SERVER_WAIT = 60.0  # seconds a server gets to start listening (design doc, 3.3)
 _SERVER_LOG_LINES = 20
+_RUN_GRACE = 10.0  # seconds an interrupted `docker run -d` gets to name its container
 # Put in front of a server's command, on the same line: note the ports
 # already listening, and turn job control on, so that the server gets a
 # process group of its own and can be stopped with all its children (unlike
@@ -327,6 +328,11 @@ class BlockResult:
     with 1 before listening", "never listened within 60s"). The output
     then ends with the tail of the server's log."""
 
+    earlier_error: int | None = None
+    """1-based script line of the first unhandled error bash printed
+    (`cd: x: No such file or directory`) above the command that failed, if
+    any: the reason for the failure may be there."""
+
     @property
     def ok(self) -> bool:
         return (self.exit_code == 0 and not self.timed_out and not self.shell_exited
@@ -393,6 +399,7 @@ class ShellSession:
         self._error_pattern: re.Pattern[bytes] | None = None
         self._dropped_errors: list[tuple[int, bytes]] = []
         self._count = 0
+        self._path = ""  # the last block's file
         self._dead = False
 
     # -- lifecycle -------------------------------------------------------
@@ -417,13 +424,13 @@ class ShellSession:
             raise
 
     def _start(self) -> None:
-        self.container_id = self._docker(
+        self.container_id = self._docker_run(
             "run", "-d", "--rm", "--label", f"{LABEL}={self.session_id}",
             # A custom image's ENTRYPOINT must not wrap `sleep`; with no log
             # driver, a noisy background process can't fill the host's disk.
             "--entrypoint", "", "--log-driver", "none",
             self.image, "sleep", str(math.ceil(self.lifetime)),
-        ).strip()
+        )
         cid = self.container_id
         # Whoever the image runs as (ubuntu in unrot-base, maybe root or
         # someone else with --image) owns the repo copy and runs the blocks.
@@ -442,7 +449,7 @@ class ShellSession:
         # container, not the image, so it holds for --image too. apt still
         # refuses what it wants typed out, such as removing itself.
         self._docker("exec", "-u", "root", cid, "sh", "-c",
-                     "[ ! -d /etc/apt/apt.conf.d ] || "
+                     "umask 022; [ ! -d /etc/apt/apt.conf.d ] || "
                      """echo 'APT::Get::Assume-Yes "true";' > /etc/apt/apt.conf.d/99unrot""")
         workdir = self.home
         co = self.checkout
@@ -494,11 +501,13 @@ class ShellSession:
     def update_apt(self) -> None:
         """Fetch apt's package lists, for a README that runs `apt install`
         but not `apt update`. Plumbing: if it fails, the README isn't to
-        blame. Does nothing in an image without apt."""
+        blame. By default apt only warns when it can't fetch a list, and
+        exits 0. Does nothing in an image without apt."""
         if self._dead or self.container_id is None:
             raise RuntimeError("session is not running")
         self._docker("exec", "-u", "root", self.container_id, "sh", "-c",
-                     "! command -v apt-get >/dev/null || apt-get -qq update", timeout=300)
+                     "! command -v apt-get >/dev/null || "
+                     "apt-get -qq -o APT::Update::Error-Mode=any update", timeout=300)
 
     def _install_wrapper(self, slug: str) -> None:
         assert self.container_id is not None
@@ -545,7 +554,7 @@ class ShellSession:
         if self._dead or self.container_id is None:
             raise RuntimeError("session is not running")
         self._count += 1
-        path = f"{BLOCK_DIR}/block_{self._count}_{secrets.token_hex(4)}.sh"
+        path = self._path = f"{BLOCK_DIR}/block_{self._count}_{secrets.token_hex(4)}.sh"
         start = time.monotonic()
         text = text.replace("\r\n", "\n")
         # Writing the file is plumbing with its own time limit: a block with
@@ -584,7 +593,7 @@ class ShellSession:
             # last mention is the fatal one; earlier ones were survived. A
             # handled line (`nope || true`) isn't one to blame for an `exit 1`.
             lines = text.split("\n")
-            fatal = [n for n, msg in errors if not msg.startswith(b"warning:") and not _handled(lines, n)]
+            fatal = [n for n, msg in errors if not _is_notice(text, msg) and not _handled(lines, n)]
             return BlockResult(code, output, fatal[-1] if fatal else None, duration,
                                shell_exited=True, truncated=truncated)
         if rc is None:
@@ -593,7 +602,7 @@ class ShellSession:
         return replace(_result(rc, text, errors, output, duration), truncated=truncated)
 
     def run_server(self, text: str, server_line: int, timeout: float = 600,
-                   wait: float = SERVER_WAIT) -> BlockResult:
+                   wait: float = SERVER_WAIT, guessed: bool = False) -> BlockResult:
         """Run a block whose last command, from 0-based script line
         `server_line` on, starts a dev server. The lines before it run as
         usual; the server runs in the background in this same shell (so it
@@ -603,6 +612,10 @@ class ShellSession:
         server is still up. It fails if the server exits first, or if no
         port shows up within `wait` seconds (or the block's timeout); the
         server's log tail is then added to the output.
+
+        With `guessed`, the command may not be a server at all. One that
+        exits 0 without listening is then an ordinary block that finished,
+        and one that does neither has the block's whole timeout.
 
         The server keeps running for later blocks (`curl localhost:8000`)
         and dies with the container."""
@@ -629,11 +642,13 @@ class ShellSession:
         result = self.run("\n".join(lines) + "\n", timeout=timeout)
         if not result.ok:
             return result
-        allowed = min(wait, max(0.0, start + timeout - time.monotonic()))
+        allowed = max(0.0, start + timeout - time.monotonic())
         try:
-            port, code, error = self._await_server(allowed)
-            if error is None:
+            port, code, error = self._await_server(allowed if guessed else min(wait, allowed), guessed)
+            if port is not None:
                 return replace(result, port=port, duration=time.monotonic() - start)
+            if error is None or code is None:
+                return self._not_a_server(text, result, log, start, timed_out=code is None)
             section = self._log_tail(log)
             self._stop_server()
         except _ShellGone:  # e.g. the server killed its parent
@@ -647,14 +662,30 @@ class ShellSession:
         return replace(result, exit_code=code, server_error=error, duration=time.monotonic() - start,
                        output=_tail((output + section).encode()))
 
-    def _await_server(self, allowed: float) -> tuple[int | None, int, str | None]:
+    def _not_a_server(self, text: str, result: BlockResult, log: str, start: float,
+                      timed_out: bool) -> BlockResult:
+        """The result of a block whose last command was taken for a server,
+        but finished or ran out of time like any other."""
+        _, raw = self._ask(rf"\builtin command tail -c {MAX_OUTPUT + 1} {log} 2>/dev/null")
+        out = result.output.encode() + raw
+        output, truncated = _tail(out, result.truncated), result.truncated or len(out) > MAX_OUTPUT
+        duration = time.monotonic() - start
+        if timed_out:
+            self.close()
+            return BlockResult(None, output, None, duration, timed_out=True, truncated=truncated)
+        # Exit 0, but bash may have printed an error about the command.
+        errors = _bash_errors(self._path, raw)
+        return replace(_result("0", text, errors, output, duration), truncated=truncated)
+
+    def _await_server(self, allowed: float, guessed: bool) -> tuple[int | None, int | None, str | None]:
         """Wait for the server just launched: (port, exit code, error).
 
         A port counts once it is seen on two polls in a row with the server
         up both times: some servers bind their port and then crash while
         loading the app. A server that exits 0 with a new port listening
         put itself in the background (`npm start` running a process
-        manager), which works in a terminal too."""
+        manager), which works in a terminal too. A `guessed` one may exit 0
+        without a port, and has no exit code if the time runs out."""
         before = _listen_ports(self._ask(r"""\builtin printf '%s\n' "$__unrot_before" """)[1])
         until = time.monotonic() + allowed
         seen: set[int] = set()
@@ -672,13 +703,15 @@ class ShellSession:
                 code = int(rc)
                 if code == 0 and new:
                     return min(new), 0, None
+                if code == 0 and guessed:
+                    return None, 0, None
                 when = "right after it started listening" if seen else "before listening"
                 return None, code, f"exited with {code} {when}"
             if new & seen:
                 return min(new & seen), 0, None
             if time.monotonic() >= until and (seen or not new):  # a port just seen gets its second poll
                 # Killed by unrot, so it has no exit code of its own.
-                return None, 1, f"never listened on a port within {round(allowed, 1):g}s"
+                return None, None if guessed else 1, f"never listened on a port within {round(allowed, 1):g}s"
             seen = new
             time.sleep(0.25)
 
@@ -783,6 +816,29 @@ class ShellSession:
                                f"{_decode(r.stderr).strip()[-500:]}")
         return _decode(r.stdout)
 
+    def _docker_run(self, *args: str) -> str:
+        """`docker run -d`, giving the container's id. Once asked, the daemon
+        creates the container even if we are interrupted, and only its id
+        lets close() remove it: so wait for that, a little, before giving
+        in. In a session of its own, or Ctrl-C would reach docker too."""
+        p = subprocess.Popen([self.docker, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, start_new_session=True)
+        try:
+            try:
+                out, err = p.communicate(timeout=120)
+            except BaseException:
+                self.container_id = _decode(p.communicate(timeout=_RUN_GRACE)[0]).strip() or None
+                raise
+        except subprocess.TimeoutExpired:
+            raise SessionError("docker run did not finish in time") from None
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.communicate()
+        if p.returncode != 0:
+            raise SessionError(f"docker run failed (exit {p.returncode}): {_decode(err).strip()[-500:]}")
+        return _decode(out).strip()
+
     def _send(self, line: str) -> None:
         assert self._proc is not None and self._proc.stdin is not None
         try:
@@ -838,7 +894,7 @@ def _result(rc: str, script: str, errors: list[tuple[int, bytes]], output: str,
     except ValueError:  # a block overwrote unrot's variables
         code = 1
     lines = script.split("\n")
-    real = [n for n, msg in errors if not msg.startswith(b"warning:") and not _handled(lines, n)]
+    real = [n for n, msg in errors if not _is_notice(script, msg) and not _handled(lines, n)]
     if line == "syntax":
         found = [n for n, _ in errors]
         return BlockResult(2, output, found[0] if found else None, duration)
@@ -846,11 +902,26 @@ def _result(rc: str, script: str, errors: list[tuple[int, bytes]], output: str,
         failed: int | None = int(line) if line else None
     except ValueError:
         failed = None
+    # The command that failed: the ERR trap's, or else the script's last one.
+    at = failed or next((i + 1 for i in reversed(range(len(lines))) if lines[i].strip()), 1)
     if failed is None and real:
         failed = real[0]
     if code == 0 and failed is None and not line:
         return BlockResult(0, output, None, duration)
-    return BlockResult(code or 1, output, failed, duration)
+    start = _command_lines(lines, at)[0]
+    return BlockResult(code or 1, output, failed, duration,
+                       earlier_error=next((n for n in real if n <= start), None))
+
+
+_ENDED = re.compile(rb"\s*\d+ (?:Killed|Terminated|Hangup|Quit)\b")
+_KILLS = re.compile(r"\b(?:p?kill|killall|fuser)\b")
+
+
+def _is_notice(script: str, message: bytes) -> bool:
+    """Whether bash's message is a warning, or tells that a job ended by the
+    script's own `kill`: "67 Killed   python3 -m x". Without one, a command
+    crashed or ran out of memory."""
+    return message.startswith(b"warning:") or bool(_ENDED.match(message) and _KILLS.search(script))
 
 
 _CONTINUES = re.compile(r"(\\|\|\||&&|\|)\s*$")
@@ -862,12 +933,19 @@ def _handled(lines: list[str], n: int) -> bool:
     command is the line plus the lines it continues from or onto."""
     if not 1 <= n <= len(lines):
         return False
-    first = last = n - 1
+    first, end = _command_lines(lines, n)
+    return any(_HANDLING.search(text) for text in lines[first:end])
+
+
+def _command_lines(lines: list[str], n: int) -> tuple[int, int]:
+    """The 0-based line range [first, end) of the command on 1-based line n."""
+    n = min(max(n, 1), len(lines))
+    first, end = n - 1, n
     while first > 0 and _CONTINUES.search(lines[first - 1]):
         first -= 1
-    while last < len(lines) - 1 and _CONTINUES.search(lines[last]):
-        last += 1
-    return any(_HANDLING.search(text) for text in lines[first:last + 1])
+    while end < len(lines) and _CONTINUES.search(lines[end - 1]):
+        end += 1
+    return first, end
 
 
 def _error_pattern(path: str) -> re.Pattern[bytes]:

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from unrot.parser import parse
+from unrot.parser import inline_code, parse
 
 FIXTURES = Path(__file__).parent / "fixtures"
 CASES = sorted(p.name for p in FIXTURES.iterdir() if p.is_dir())
@@ -227,3 +227,10 @@ def test_summary_edge_forms(html: str, prose: str | None) -> None:
 def test_unclosed_quote_does_not_swallow_the_html() -> None:
     # The <hr> after the broken tag still ends the section.
     assert _one("Prose.\n\n<div title=\"oops>\n<hr>\n\n```bash\na\n```\n").prose_before is None
+
+
+def test_a_huge_heading_is_cut() -> None:
+    # Every block below it carries a copy.
+    md = f"# {'x' * 50_000}\n\n```sh\na\n```\n\nRun `b`.\n"
+    assert _one(md).headings == ("x" * 500,)
+    assert inline_code(md)[0].headings == ("x" * 500,)

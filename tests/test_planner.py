@@ -417,3 +417,149 @@ def test_server_output_is_never_compared() -> None:
     assert shown.skip_reason == "output shown for line 2 (server output, not compared)"
     [s] = _steps("```console\n$ python3 -m http.server\nServing HTTP\n```\n")
     assert s.background and s.expected == ()
+
+
+def test_prompts_with_blocks_that_open_on_the_next_line() -> None:
+    md = ("```console\n$ for x in 1 2\n> do\n>   echo $x\n> done\n1\n2\n$ v=`echo a\n> date`\n"
+          "$ make &&\n>\n> # then\n> ls\na\n$ f()\n> {\n> ls\n> }\n```\n")
+    [s] = _steps(md)
+    assert s.script == ("for x in 1 2\ndo\n  echo $x\ndone\nv=`echo a\ndate`\nmake &&\n\n# then\nls\n"
+                        "f()\n{\nls\n}\n")
+    assert [text for _, text in s.expected] == ["1", "2", "a"]
+
+
+def _plan(md: str):
+    return prepare_all(parse(md), md)
+
+
+def test_prompts_without_a_command() -> None:
+    [s] = _steps("```console\n$\n$\n```\n")
+    assert s.script is None and s.skip_reason == "no commands after prompts"
+
+
+@pytest.mark.parametrize("command", [
+    "python app.py --config c.yml --port 8000", "tool --client-id 3 --service x --port 8000",
+    "tool --no-build --test-mode on --port 8000",
+])
+def test_an_options_name_does_not_rule_out_a_server(command: str) -> None:
+    [s] = _steps(f"```sh\n{command}\n```\n")
+    assert s.background and s.server_guessed
+
+
+@pytest.mark.parametrize("command", [
+    "tool --help --port 80", "tool --install --port 80", "tool config --port 80",
+    "docker_build.sh --port 80"])
+def test_a_command_that_prepares_is_no_server(command: str) -> None:
+    [s] = _steps(f"```sh\n{command}\n```\n")
+    assert not s.background and not s.server_guessed
+
+
+def test_a_guessed_server_keeps_the_output_shown() -> None:
+    shown = "\n```\ndone\n```\n"
+    for command, after in (("python seed.py --port 5432", ""),
+                           ("python seed.py  # fills http://localhost:9200", ""),
+                           ("python seed.py", "\nIt fills localhost:5432, and prints:\n")):
+        step, fence = _plan(f"```sh\n{command}\n```\n{after}{shown}")
+        assert step.background and step.server_guessed, command
+        assert [text for _, text in step.expected] == ["done"]
+        assert step.reason == "shell block (sh), starts a server at line 2"
+        assert fence.skip_reason == "output shown for line 2"
+    [s] = _plan("```console\n$ python seed.py --port 5432\ndone\n```\n")
+    assert s.server_guessed and s.expected == ((3, "done"),)
+
+
+@pytest.mark.parametrize("md", ["```sh\nuvicorn a:b\n```\n", "```sh\ntool serve --port 80\n```\n",
+                                "<!-- unrot: background -->\n```sh\ntool\n```\n"])
+def test_a_known_server_is_not_a_guess(md: str) -> None:
+    [s] = _plan(f"{md}\nThen open http://localhost:80\n")
+    assert s.background and not s.server_guessed
+
+
+def test_a_guess_goes_with_its_command() -> None:
+    [s] = _plan("```sh\nmake\ntool --port 80 <your-file>\n```\n")
+    assert s.unverified and not s.background and not s.server_guessed
+
+
+def test_the_last_command_left_may_be_a_server() -> None:
+    [s] = _plan("```sh\nnpm run dev\nbrew services start x\n```\n")
+    assert s.script == "npm run dev\n" and s.background
+
+
+def test_text_right_below_an_indented_block_tells_a_server() -> None:
+    [s] = _plan("Run it:\n\n    ./web\nOpen http://localhost:8000\n")
+    assert s.background
+
+
+@pytest.mark.parametrize(("label", "fence"), [
+    ("On Windows:", "choco install jq"), ("On Windows:", "md data"), ("macOS:", "brew install jq"),
+    ("Or:", "tool x [options]"),
+])
+def test_the_same_step_for_another_os_is_not_output(label: str, fence: str) -> None:
+    step, other = _plan(f"```sh\ntool x\n```\n\n{label}\n\n```\n{fence}\n```\n")
+    assert step.expected == () and other.script is None
+    assert "output" not in other.reason
+
+
+def test_an_alternative_is_not_output() -> None:
+    steps = _plan("```sh\npip install foo\n```\n\n```sh\nls\n```\n\n```\nconda install foo\n```\n")
+    assert steps[1].expected == () and steps[2].reason == "alternative to line 2"
+
+
+def test_output_on_another_os_is_still_output() -> None:
+    step, _ = _plan("```sh\ntool x\n```\n\nOutput on macOS:\n\n```\ntwo\n```\n")
+    assert step.expected == ((8, "two"),)
+
+
+@pytest.mark.parametrize("end", ["\r", "\r\n", "\r\r\n"])
+def test_other_line_ends(end: str) -> None:
+    md = "# T\n\n```sh\necho hi\n```\n\n```\nhi\n```\n\nUse `x`.\n".replace("\n", end)
+    step, shown = _plan(md)
+    assert "hi" in [text for _, text in step.expected]
+    assert shown.reason == f"output shown for line {step.block.start_line}"
+
+
+@pytest.mark.parametrize("lead_in", ["Usage:\n\n", "General usage:\n\n", ""])
+def test_a_usage_line_is_not_output(lead_in: str) -> None:
+    step, usage = _plan(f"```sh\nls /tmp\n```\n\n{lead_in}```\ndemo [options] FILE\n```\n")
+    assert step.expected == () and usage.script is None
+
+
+@pytest.mark.parametrize(("lead_in", "runs"), [
+    ("To get the dependencies:", True), ("Then, to see all options, run:", True), ("Get the data:", True),
+    ("You should see:", False), ("This shows the tools:", False), ("Get this output:", False),
+    ("to see:", False),
+])
+def test_a_lead_in_that_says_what_to_do(lead_in: str, runs: bool) -> None:
+    step, nxt = _plan(f"```sh\nls /tmp\n```\n\n{lead_in}\n\n```\npip list\n```\n")
+    assert (nxt.script is not None) is runs and (step.expected == ()) is runs
+
+
+def test_a_setting_with_an_address_is_no_server() -> None:
+    [s] = _plan("```sh\nexport LLM_URL=$HOME  # default: http://localhost:11434\n```\n")
+    assert not s.background
+
+
+def test_a_block_goes_on_after_a_case_in_an_if() -> None:
+    script = "if true; then\ncase x in\na) ls;;\nesac\nfi\n"
+    [s] = _plan("```console\n$ " + script.replace("\n", "\n> ").rstrip("> ") + "out\n$ ls\n```\n")
+    assert s.script == script + "ls\n" and [t for _, t in s.expected] == ["out"]
+
+
+@pytest.mark.parametrize(("lead_in", "output"), [
+    ("", "INFO [main] started\ndone"), ("", "web [Running] 1/1"),
+    ("Which gives:\n\n", "Downloading [done] ..."),
+    ("", "Usage: mytool [OPTIONS] COMMAND [ARGS]..."),
+])
+def test_output_with_brackets_is_no_usage_line(lead_in: str, output: str) -> None:
+    step, _ = _plan(f"```sh\npython3 demo.py\n```\n\n{lead_in}```\n{output}\n```\n")
+    assert [t for _, t in step.expected] == output.split("\n")
+
+
+def test_usage_that_the_command_prints_is_output() -> None:
+    step, _ = _plan("```sh\npython3 foo.py --help\n```\n\n```\nfoo [options] FILE\n```\n")
+    assert len(step.expected) == 1
+
+
+def test_a_tool_whose_name_starts_like_cd_can_be_a_server() -> None:
+    [s] = _plan("```sh\ncd-server run  # http://localhost:3000\n```\n")
+    assert s.background

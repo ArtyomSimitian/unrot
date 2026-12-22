@@ -264,6 +264,181 @@ def test_running_a_package_is_an_alternative_only_where_the_readme_installs() ->
     assert _steps(install)[0].skip_reason == "alternative to line 10"
 
 
+def test_a_system_package_is_not_the_python_library_of_that_name() -> None:
+    # apt's graphviz is the program that pip's needs.
+    md = "# T\n\n## Install\n\n" + _sh("sudo apt install graphviz", "brew install graphviz",
+                                      "pip install graphviz", "conda install graphviz")
+    assert _reasons(md) == ["run", "other OS", "run", "alternative to line 6"]
+    script = "# T\n\n" + _sh("curl -fsSL https://ollama.com/install.sh | sh", "pip install ollama")
+    assert _reasons(script) == ["run", "run"]
+    # In the README of that package itself it is the same thing, and so is a second program.
+    assert _reasons(md.replace("# T", "# Graphviz"))[2] == "alternative to line 6"
+    assert _reasons(_sh("sudo apt install foo", "uv tool install foo"))[1] == "alternative to line 2"
+    # Only pip's is what a new virtualenv repeats.
+    again = _sh("sudo apt install foo", "python3 -m venv .venv\npip install foo")
+    assert _reasons(again) == ["run", "run"]
+
+
+def test_a_tool_that_only_another_os_installs_does_not_count() -> None:
+    assert _reasons(_sh("brew install pipx\npipx install foo", "pip install foo")) == ["other OS", "run"]
+    assert _reasons(_sh("brew install pipx", "pipx install foo", "pip install foo")) == [
+        "other OS", "alternative to line 10", "run"]
+
+
+def test_pip_and_uv_from_the_same_folder_are_alternatives() -> None:
+    assert _reasons(_sh("pip install -e .", "uv pip install -e .")) == ["run", "alternative to line 2"]
+    assert _reasons(_sh("uv pip install -e .", "pip install -e .")) == ["alternative to line 6", "run"]
+    assert _reasons(_sh("pip install -e .", "python setup.py develop")) == ["run", "run"]  # one way
+
+
+@pytest.mark.parametrize("docker", ["docker run -d -p 6379:6379 redis", "docker run -itd redis:7",
+                                    "docker run --name r -p 6379:6379 redis",
+                                    "docker pull redis\ndocker run -d redis"])
+def test_a_service_in_docker_is_not_an_alternative_to_its_client(docker: str) -> None:
+    top = "# T\n\n## Install\n\n"
+    assert _reasons(top + _sh("pip install redis", docker)) == ["run", "couldn't-verify"]
+    assert _reasons(top + _sh(docker, "pip install redis")) == ["couldn't-verify", "run"]
+    own = top.replace("T", "Redis", 1)
+    assert _reasons(own + _sh("pip install redis", docker))[1] == "alternative to line 6"
+
+
+def test_the_option_that_is_kept_is_one_for_this_os() -> None:
+    first, second = _steps(_sh("# Windows\nnpm install -g foo", "# Linux\npip install foo"))
+    assert (first.reason, second.script) == ("other OS", "# Linux\npip install foo\n")
+    # Not even if ours needs a tool that the image lacks.
+    steps = _steps(_sh("# Windows\npip install foo", "# Linux\nsnap install foo"))
+    assert [s.action for s in steps] == ["skip", "run"]
+
+
+@pytest.mark.parametrize("use", ["source env/bin/activate\nfoo", "env/bin/foo --help", "cd ./env\nls"])
+def test_an_environment_that_is_used_later_is_still_made(use: str) -> None:
+    venv = "python3 -m venv env\nsource env/bin/activate\n"
+    assert _reasons(_sh("pip install foo", venv + "pip install foo", use))[1] == "run"
+    assert _reasons(_sh("pip install foo", venv + "pip install foo", "foo"))[1] == "alternative to line 2"
+    source = _sh("pip install foo", CLONE + venv + "pip install .", use)
+    assert _reasons(source)[1] == "run"
+
+
+def test_what_the_left_out_option_wrote_is_still_there() -> None:
+    [_, step, _] = _steps(_sh("pip install foo", "mkdir -p demo\ncd demo\necho 'x = 1' > a.py\nuv add foo",
+                              "python a.py"))
+    assert step.script == "mkdir -p demo\ncd demo\necho 'x = 1' > a.py\n"
+    [_, step, _] = _steps(_sh("pip install foo", "mkdir data\nuv add foo", "ls data/"))
+    assert step.script == "mkdir data\n"
+    steps = _steps(_sh("pip install foo", "mkdir data\necho hi\nuv add foo", "foo"))
+    assert steps[1].reason == "alternative to line 2"
+
+
+def test_every_later_option_a_block_needs_runs_there() -> None:
+    first, _ = _steps(_sh("pipx install foo\npipx install bar\nfoo\nbar", "pip install foo\npip install bar"))
+    assert first.script == "pip install foo\npip install bar\nfoo\nbar\n"
+    assert first.line_map == (9, 10, 4, 5)
+    assert first.left_out == ((2, "alternative to line 9, which runs here"),
+                              (3, "alternative to line 10, which runs here"))
+    first, _ = _steps(_sh("uv add foo bar\nfoo", "pip install foo\npip install bar"))
+    assert first.script == "pip install foo\npip install bar\nfoo\n"
+    # One command for both runs once.
+    first, _ = _steps(_sh("pipx install foo\npipx install bar\nfoo", "pip install foo bar"))
+    assert first.script == "pip install foo bar\nfoo\n"
+
+
+@pytest.mark.parametrize("use", ["foo hi", "python -c 'import foo'", "python -m foo", "sudo foo"])
+def test_a_later_option_runs_before_the_block_that_uses_it(use: str) -> None:
+    steps = _steps(_sh("pipx install foo", "uv add foo", use, "pip install foo"))
+    assert [s.script for s in steps] == ["pip install foo\n", None, f"{use}\n", "pip install foo\n"]
+    assert steps[0].line_map == (14,)
+    assert steps[0].left_out == ((2, "alternative to line 14, which runs here"),)
+
+
+@pytest.mark.parametrize("between", ["ls", "echo 'alias foo=\"uvx foo\"' >> ~/.bashrc", "uv run foo",
+                                     "# macOS\nfoo"])
+def test_a_later_option_stays_where_it_is_if_nothing_needs_it(between: str) -> None:
+    steps = _steps(_sh("pipx install foo", between, "pip install foo"))
+    assert steps[0].script is None and steps[0].reason.startswith("alternative to line 1")
+
+
+def test_a_later_option_does_not_run_under_a_label_for_another_os() -> None:
+    steps = _steps(_sh("# macOS\nbrew install foo", "foo", "pip install foo"))
+    assert [s.reason for s in steps][0] == "other OS"
+
+
+def test_the_line_named_instead_is_one_that_runs() -> None:
+    # The last block doesn't only change the install left out: uv is there by then.
+    steps = _steps(_sh("uv pip install 'git+https://github.com/a/foo'", "pip install uv",
+                       "uv pip install foo"))
+    assert [s.action for s in steps] == ["skip", "run", "run"]
+    # Docker's block is left out in turn.
+    md = "# T\n\n## Install\n\n" + _sh("pip install 'foo[x]'", "docker run org/foo", "conda install foo")
+    assert _reasons(md)[1:] == ["alternative to line 6"] * 2
+
+
+def test_from_the_same_folder_in_the_install_sections() -> None:
+    install = "pip install -r requirements.txt"
+    md = "# T\n\n## Install\n\n### A\n\n" + _sh(install) + "### B\n\n" + _sh(f"uv {install}")
+    assert _reasons(md) == ["run", "alternative to line 8"]
+    # Elsewhere it may be another folder.
+    assert _reasons(md.replace("## Install", "## Examples")) == ["run", "run"]
+    assert _reasons(md.replace("## Install", "## Development")) == ["run", "run"]
+
+
+def test_uv_and_pip_sections_with_a_virtualenv() -> None:
+    md = ("# T\n\n## Install\n\n### With uv\n\n"
+          + _sh("uv venv\nsource .venv/bin/activate\nuv pip install -e .")
+          + "\n### With pip\n\n" + _sh("python -m venv .venv\nsource .venv/bin/activate\npip install -e ."))
+    assert _reasons(md) == ["alternative to line 18", "run"]
+
+
+def test_a_virtualenv_that_is_not_made_is_not_entered() -> None:
+    md = _sh("cp .env.example .env\nuv venv\nsource .venv/bin/activate\nuv pip install foo",
+             "pip install foo")
+    assert _steps(md)[0].script == "cp .env.example .env\npip install foo\n"
+
+
+def test_an_installation_section_is_no_title() -> None:
+    md = ("## Installation\n\n### Using uv\n\n" + _sh("uv add foo")
+          + "### Using pip\n\n" + _sh("pip install foo"))
+    assert _reasons(md) == ["alternative to line 11", "run"]
+
+
+def test_a_system_package_that_cannot_run_is_an_alternative() -> None:
+    assert _reasons(_sh("pip install foo", "sudo snap install foo")) == ["run", "alternative to line 2"]
+    assert _reasons(_sh("sudo snap install foo", "pip install foo")) == ["alternative to line 6", "run"]
+
+
+@pytest.mark.parametrize(("block", "script"), [
+    ("npm install\n# or\nyarn install", "npm install\n# or\n"),
+    ("yarn\n# or\nnpm ci", "# or\nnpm ci\n"),
+    ("npm run dev\n# or\nyarn dev\n# or\npnpm dev\n# or\nbun run dev", "npm run dev\n# or\n# or\n# or\n"),
+    ("cd app && npm install\ncd app && pnpm i", "cd app && npm install\ncd app && pnpm i\n"),
+    ("npm install\nyarn build", "npm install\nyarn build\n"),
+    ("npm install -g yarn\nyarn install\nnpm install", "npm install -g yarn\nyarn install\nnpm install\n"),
+])
+def test_the_same_npm_script_with_another_tool(block: str, script: str) -> None:
+    [s] = _steps(_sh(block))
+    assert s.script == script and s.background is ("dev" in block)
+
+
+def test_the_same_npm_script_in_sections_of_their_own() -> None:
+    md = "# T\n\n## Install\n\n### npm\n\n" + _sh("npm install") + "### yarn\n\n" + _sh("yarn install")
+    assert _reasons(md) == ["run", "alternative to line 8"]
+    assert _reasons(md.replace("## Install", "## Examples")) == ["run", "run"]
+
+
+def test_docker_that_the_readme_installs_is_not_left_out() -> None:
+    md = "# Foo\n\n" + _sh("sudo apt install docker", "pip install foo", "docker build .")
+    assert _reasons(md) == ["run", "run", "couldn't-verify"]
+
+
+def test_a_new_environment_for_more_than_the_install() -> None:
+    again = "python3 -m venv .venv\npip install foo\n"
+    assert _reasons(_sh("pip install foo", again + "make check")) == ["run", "run"]
+    assert _reasons(_sh("pip install foo", again + "echo X=1 > .env")) == ["run", "run"]
+
+
+def test_sudo_with_an_option() -> None:
+    assert _reasons(_sh("sudo -H pip install foo", "conda install foo"))[1] == "alternative to line 2"
+
+
 # -- installs in prose -------------------------------------------------------------
 
 
@@ -302,9 +477,28 @@ def test_the_projects_own_package_comes_first() -> None:
     "# Foo\n\nInstall foo: `brew install foo`.\n",
     "# Foo\n\nIf it is slow, `pip install speedups`.\n",
     "# Foo\n\nRun `pip install <foo>`.\n",
+    "# Foo\n\nInstall `pip install foo[all]`: foo[all] foo[all] foo[all] foo[all].\n",
+    "# Foo\n\nRun `pip install foo`.\n\n```sh\ndocker compose -f x.yml up\n```\n",
+    "# Foo\n\nRun `pip install foo`.\n\n```sh\nuv sync\n```\n",
+    # The project itself is for another OS.
+    "# Foo\n\nA small menu bar app that shows things on macOS.\n\nRun `pip install foo`.\n",
 ])
 def test_no_prose_install(md: str) -> None:
     assert not any(s.in_prose for s in _steps(md))
+
+
+@pytest.mark.parametrize("block", [
+    "```python\nagent.run('pick it up now')\nkeep going up the hill\n```\n",
+    "```js\n// Keep in sync, then install\nkeep(in, sync )\nkeep in sync always\n```\n"])
+def test_words_in_code_are_not_an_install(block: str) -> None:
+    assert _scripts(f"# Foo\n\nRun `pip install foo`.\n\n{block}")[0] == "pip install foo\n"
+
+
+def test_which_prose_install() -> None:
+    # A name the README uses often, and a tool the image has before one it lacks.
+    assert _scripts("# Tool\n\nRun `pip install qqq`.\n\nqqq qqq qqq qqq\n") == ["pip install qqq\n"]
+    assert _scripts("# Foo\n\nInstall foo by `conda install foo` or `pip install foo`.\n") == [
+        "pip install foo\n"]
 
 
 def test_plan_shows_it(tmp_path, capsys) -> None:
@@ -354,3 +548,142 @@ def test_hostile_readmes_take_linear_time() -> None:
     ):
         _steps(md)
     assert time.monotonic() - started < 10
+
+
+def test_many_options_take_linear_time() -> None:
+    n = 5000
+    started = time.monotonic()
+    for md in (
+        _sh("pip install foo", "curl https://x.org/foo/install.sh | sh\n" * n),
+        "# T\n\n" + ("`pip install " + " ".join(f"a{i}" for i in range(500)) + "` ") * 60,
+        _sh("".join(f"pipx install a{i}\n" for i in range(n)) + "x",
+            "".join(f"pip install a{i}\n" for i in range(n))),
+        _sh(*[f"mkdir a{i}\nconda install x\ncd b{i}" for i in range(n // 5)], "import " * n,
+            "pip install x"),
+    ):
+        _steps(md)
+    assert time.monotonic() - started < 30
+
+
+def test_a_folder_that_is_only_entered_later_is_still_made() -> None:
+    steps = _steps(_sh("mkdir app\nuv add foo", "cd app\nls", "pip install foo"))
+    assert steps[0].script is not None and steps[0].script.startswith("mkdir app\n")
+
+
+def test_a_later_install_over_several_lines_moves_whole() -> None:
+    [first, *_] = _steps(_sh("uv add foo\nfoo go", "pip install \\\n  foo"))
+    assert first.script == "pip install \\\n  foo\nfoo go\n"
+
+
+@pytest.mark.parametrize("md", [
+    _sh("cd server\nnpm install", "cd client\nyarn install\nyarn build"),
+    "### API\n\n" + _sh("cd api\nnpm install\nnpm start")
+    + "### Web\n\n" + _sh("cd web\npnpm install\npnpm start"),
+    _sh("cd server\nnpm install", "cd ../web\nyarn install"),
+    _sh("cd server\nnpm install\nnpm test\ncd ../web\nyarn install\nyarn test"),
+    _sh("cd scripts\nnpm install\ncd ..\nyarn install"),
+    _sh("yarn install") + "### Docs\n\n" + _sh("cd docs\nnpm install"),
+    _sh("(cd docs && npm install)\nyarn install"),
+    _sh("npm -v\nyarn -v"),
+    _sh("cd api && npm ci && cd ..\ncd web && pnpm install && cd ..\ncd docs && yarn && cd .."),
+    _sh("npm install", "cd client && yarn install && cd .."),
+    _sh("cd frontend && yarn install\nnpm install"),
+    _sh("pushd server\nnpm install\npopd\npushd client\nyarn install\npopd"),
+    _sh("cd core && pip install -e . && cd ..\ncd plugin && uv pip install -e . && cd .."),
+    _sh("cd core\npip install -r requirements.txt", "cd ../worker\nuv pip install -r requirements.txt"),
+    "### Server\n\n" + _sh("cd server\nuv pip install -e .")
+    + "### Client\n\n" + _sh("cd ../client\npip install -e ."),
+    _sh("cd server\nuv pip install -e .\ncd ../client\npip install -e ."),
+])
+@pytest.mark.parametrize("title", ["# T", "# client", ""])
+def test_another_folder_is_no_alternative(md: str, title: str) -> None:
+    before = _sh("npm install -g yarn pnpm", "pip install uv")
+    for s in _steps(f"{title}\n\n## Installation\n\n{before}{md}")[2:]:
+        assert s.script == s.block.text.rstrip("\n") + "\n" and not s.left_out
+
+
+@pytest.mark.parametrize(("first", "second"), [
+    ("cd app\nnpm install", "cd app\nyarn install"),
+    ("git clone https://github.com/a/demo\ncd demo\nnpm install",
+     "git clone https://github.com/a/demo\ncd demo\nyarn install"),
+    ("git clone https://github.com/a/demo\ncd demo\nnpm install", "yarn install"),
+])
+def test_the_same_folder_is_an_alternative(first: str, second: str) -> None:
+    *_, s = _steps("## Installation\n\n### npm\n\n" + _sh(first) + "### yarn\n\n" + _sh(second))
+    assert s.script is None or "yarn" not in s.script
+
+
+def test_a_page_about_getting_started_has_sections_of_its_own() -> None:
+    md = ("# Quickstart\n\n## Create a project\n\n" + _sh("mkdir demo && cd demo\nuv init\nuv add foo")
+          + "## With pip\n\n" + _sh("pip install foo"))
+    assert _reasons(md) == ["run", "run"]
+
+
+def test_an_image_pulled_for_compose_is_a_service() -> None:
+    md = "## Install\n\n" + _sh("docker pull redis\ndocker compose up -d", "pip install redis fastapi")
+    assert _steps(md)[0].reason == "needs Docker at line 4"
+
+
+@pytest.mark.parametrize("second", [
+    "cd foo\npip install -e .", "cd foo && pip install -e .", "cd foo-cli\npip install .",
+    "gh repo clone o/foo\ncd foo\npip install -e .", "cd path/to/foo\npip install -e .",
+    "tar xzf foo-1.0.tar.gz\ncd foo-1.0\npip install .",
+])
+def test_the_repo_under_another_folder_name_is_an_alternative(second: str) -> None:
+    md = "# Foo\n\n## Installation\n\n" + _sh("pip install foo") + "Or clone it:\n\n" + _sh(second)
+    assert "pip install" not in (_steps(md)[1].script or "")
+
+
+def test_a_cd_in_another_block_does_not_part_alternatives() -> None:
+    md = "# Foo\n\n## Installation\n\n" + _sh("pip install -e .", "cd docs\nmake html", "uv pip install -e .")
+    assert _reasons(md) == ["run", "run", "alternative to line 6"]
+
+
+@pytest.mark.parametrize("folder", ["foo", "$REPO", "../foo"])
+def test_requirements_in_the_repo_by_its_name(folder: str) -> None:
+    md = "# Foo\n\n## Installation\n\n" + _sh("pip install -r requirements.txt",
+                                                f"cd {folder}\nuv pip install -r requirements.txt")
+    assert "uv pip" not in (_steps(md)[1].script or "")
+
+
+@pytest.mark.parametrize("md", [
+    # A second copy, which needs an install of its own.
+    _sh("git clone https://github.com/o/foo.git\ncd foo\nnpm install",
+        "git clone https://github.com/o/foo.git\ncd foo\nyarn install\nyarn build"),
+    _sh("npm run bench\nyarn bench"),
+    _sh("npm install", "rm -rf node_modules\nyarn install"),
+])
+def test_a_tool_that_the_readme_installs_runs_too(md: str) -> None:
+    before = _sh("npm install -g yarn")
+    assert all(not s.left_out for s in _steps(f"# Foo\n\n## Install\n\n{before}{md}"))
+
+
+@pytest.mark.parametrize(("title", "blocks"), [
+    ("Foo", ["git clone https://github.com/x/dino\ncd dino\npip install -r requirements.txt\ncd ..",
+             "git clone https://github.com/o/foo\ncd foo\nuv pip install -r requirements.txt"]),
+    ("Chat server and client", ["cd server\nuv pip install -r requirements.txt",
+                                "cd client\npip install -r requirements.txt"]),
+    ("Foo SDK", ["uv pip install -e .", "cd sdk\npip install -e ."]),
+    ("Foo", ["cd api/python\nuv pip install -e .", "cd sdk/python\npip install -e ."]),
+    ("Foo", ["cd server", "uv pip install -e .", "cd ../worker", "pip install -e ."]),
+])
+def test_installs_of_several_folders_all_run(title: str, blocks: list[str]) -> None:
+    steps = _steps(f"# {title}\n\n## Installation\n\n" + _sh("pip install uv", *blocks))
+    assert [s.script for s in steps[1:]] == [b + "\n" for b in blocks]
+
+
+@pytest.mark.parametrize("folder", ["cd backend", "git clone https://github.com/o/foo.git\ncd foo/backend"])
+def test_a_cd_in_a_block_of_its_own_holds_until_the_next(folder: str) -> None:
+    install = "pip install -r requirements.txt"
+    md = "# Foo\n\n## Installation\n\n" + _sh(folder, install, f"uv {install}")
+    assert _steps(md)[2].script is None
+
+
+@pytest.mark.parametrize("blocks", [
+    ["git clone https://github.com/o/demo.git\ncd demo\npip install -r requirements.txt"],
+    ["git clone https://github.com/o/demo.git\ncd demo", "pip install -r requirements.txt"],
+])
+def test_a_later_clone_of_something_else_does_not_hide_the_repo(blocks: list[str]) -> None:
+    md = ("# Deep Audio Synthesis\n\n## Installation\n\n" + _sh(*blocks, "uv pip install -r requirements.txt")
+          + "## Data\n\n" + _sh("git clone https://github.com/o/data.git"))
+    assert _steps(md)[len(blocks)].script is None

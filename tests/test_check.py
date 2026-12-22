@@ -343,3 +343,16 @@ def test_realistic_pip_install_snippet_passes() -> None:
         "Successfully installed certifi-2026.1.1 requests-2.32.3 urllib3-2.6.0\n2.32.3\n"
     )
     assert compare(s.expected, real) is None
+
+
+def test_progress_lines_with_an_eta() -> None:
+    for text in ("eta 0:00:12", "eta -:--:--", "ETA: 3s", "eta  =  5 m", "eta:0:12", "eta0:12"):
+        assert compare(((1, text),), "x\n") is None, text
+    assert compare(((1, "eta: 0.1"),), "x\n") is not None
+
+
+def test_a_long_shown_line_is_quick() -> None:
+    import time
+    start = time.monotonic()
+    compare(((1, "eta" + " " * 30_000 + "x"),), "x\n")
+    assert time.monotonic() - start < 2

@@ -346,6 +346,31 @@ def clones_itself(block_text: str, slug: str | None) -> bool:
     return False
 
 
+_WITH_VALUE = {"-b", "--branch", "--depth", "-o", "--origin", "-c", "--config", "-j", "--jobs", "--filter",
+               "--reference", "--separate-git-dir", "--shallow-since", "-u", "--upload-pack", "--template"}
+
+
+_GUARDED_CLONE = re.compile(r"^[ \t]*if\s|\][ \t]*(?:&&|\|\|)[ \t]*git[ \t]+clone\b"
+                            r"|\bgit[ \t]+clone\b[^\n]*\|\|(?![ \t]*exit\b)", re.MULTILINE)
+
+
+def clones_into(block_text: str, slug: str) -> str | None:
+    """The folder that the block's first clone of this repo makes where the
+    block starts; None if it names one itself, or goes elsewhere first, or
+    if the block copes with one that is there."""
+    if _GUARDED_CLONE.search(block_text):
+        return None
+    for words in _commands(block_text):
+        if words[:1] in (["cd"], ["pushd"]):
+            return None
+        args = _clone_args(words) or []
+        plain = [a for i, a in enumerate(args)
+                 if not a.startswith("-") and not (i and args[i - 1] in _WITH_VALUE)]
+        if any(github_slug(a) == slug for a in args):
+            return plain[0].rstrip("/").rsplit("/", 1)[-1].removesuffix(".git") if len(plain) == 1 else None
+    return None
+
+
 def _git(path: Path, *args: str) -> str | None:
     try:
         r = subprocess.run(

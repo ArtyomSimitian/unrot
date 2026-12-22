@@ -14,12 +14,12 @@ The new user has a fresh Ubuntu 24.04 machine with internet access. It has git, 
 |---|---|
 | `run` | The reader is meant to run these commands, and this machine can. It doesn't matter whether you think they'd succeed. |
 | `background` | Same, but the last command keeps running until stopped, such as a web server that later steps use. |
-| `couldnt-verify` | The reader is meant to run it, but it needs something this machine doesn't have. |
+| `couldn't-verify` | The reader is meant to run it, but it needs something this machine doesn't have. |
 | `skip` | The reader isn't meant to run it here. |
 
 ## Reasons
 
-Give one reason with `couldnt-verify`:
+Give one reason with `couldn't-verify`:
 
 - `placeholder`: the reader must put in a value of their own, such as a key, a path, a name or a URL.
 - `secret`: it needs an account, a login or an API key.
@@ -40,10 +40,10 @@ Give one reason with `skip`:
 
 ## Cases that need care
 
-- **A block with several commands** gets one label. If some lines can run and a later line needs something missing, the label is `couldnt-verify`.
+- **A block with several commands** gets one label. If some lines can run and a later line needs something missing, the label is `couldn't-verify`.
 - **Lines for several systems in one block:** if at least one line is for Ubuntu, label the block by that line.
 - **Optional steps, upgrades and steps for contributors** are still meant to be run by someone, so label them like any other step.
-- **A tool the README never installs** is not a reason for `couldnt-verify`. The reader would try it, so it's `run`. Docker is the one exception.
+- **A tool the README never installs** is not a reason for `couldn't-verify`. The reader would try it, so it's `run`. Docker is the one exception.
 - **Two options where the first can't run here,** such as Homebrew and then pip: the first is `other-os` and the second is `run`.
 - **Commands with output shown below them** in the same block are commands.
 - **Several ways to install or run the project:** pip, npm, cargo, go and apt work on this machine from the start. uv, pipx, poetry and conda only do once the README has installed them. The reader follows the first way that works, and every other way is `alternative`, also when it is from source, from git or with Docker. If no way works, the first one is `run`, or `docker` if it is Docker.

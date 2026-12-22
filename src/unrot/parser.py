@@ -225,6 +225,9 @@ def _html_shape(html: str) -> tuple[bool, str | None, bool]:
     return only_opens, (None if after_summary else last_summary), details
 
 
+_HEADING_CHARS = 500  # each block under it gets a copy
+
+
 def _plain_text(inline: Token) -> str:
     """Heading text without markup: `code` and **bold** keep their text;
     inline HTML (anchors) and images (badges) are dropped."""
@@ -236,7 +239,7 @@ def _plain_text(inline: Token) -> str:
             child.type == "html_inline" and _BREAK.fullmatch(child.content.strip())
         ):
             parts.append(" ")
-    return " ".join("".join(parts).split())
+    return " ".join("".join(parts).split())[:_HEADING_CHARS]
 
 
 def inline_code(text: str) -> list[InlineCode]:

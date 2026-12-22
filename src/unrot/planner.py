@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_right
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 
 from unrot.check import is_installer
@@ -16,12 +17,13 @@ from unrot.commands import cannot_be_commands, looks_like_commands, readme_comma
 from unrot.installs import (Candidate, LeftOut, alternatives, install_in_blocks, install_in_prose,
                             prose_block, without)
 from unrot.parser import Block, inline_code
-from unrot.rules import (OTHER_OS, Exists, Rules, commands_by_line, for_other_os, for_this_os,
-                         project_for_other_os)
+from unrot.rules import (OTHER_OS, Exists, Rules, Simple, commands_by_line, for_other_os, for_this_os,
+                         project_for_other_os, split_by_os)
 from unrot.script import (PROMPT_LANGS, SHELL_LANGS, Scanner, fence_language, from_prompts, language, prompt,
                           split_lines)
 
 IN_PROSE = "install command in prose"
+USAGE = "usage syntax"
 RUN, BACKGROUND, SKIP, COULDNT_VERIFY = "run", "background", "skip", "couldn't-verify"
 
 # <!-- unrot: skip -->, "SKIP", "skip: needs db", 'skip "needs db"', "no-run".
@@ -48,9 +50,14 @@ class Step:
     block's last command is one (see SERVERS): the runner starts it in the
     background and waits for it to listen."""
 
+    server_guessed: bool = False
+    """Only a --port, a comment's address or the text below says that it is
+    a server: `python seed.py --port 5432` isn't one. If it exits with 0
+    without listening, it was an ordinary command, and passes as one."""
+
     unverified: str | None = None
     """Why the block can't be checked here: `placeholder`, `secret`, `GPU`,
-    `needs Docker`, `needs your file`. `script` then holds only the commands
+    `needs Docker`, `needs your file`, `other OS`. `script` then holds only the commands
     before the one that can't run (None if it is the first)."""
 
     stop_line: int | None = None
@@ -74,7 +81,8 @@ class Step:
     expected: tuple[tuple[int, str], ...] = ()
     """Output the README shows for this block, as (README line, text), in
     order: the non-prompt lines of a prompt-style block, or an output fence
-    right after the block (see prepare_all). Empty: nothing to compare."""
+    right after the block (see prepare_all). Empty: nothing to compare. With
+    `server_guessed`, only for a command that turns out not to be a server."""
 
     def readme_line(self, script_line: int | None) -> int:
         """README line for a 1-based script line. Past the end (bash reports
@@ -149,6 +157,9 @@ _NOT_PROSE = re.compile(rf"#|>|\||<|=+$|-+$|([-*_])(?:\s*\1){{2,}}\s*$|{_LIST_IT
 # A lead-in that announces output rather than a next command ("Then run:").
 _SHOWS_OUTPUT = re.compile(r"\b(?:output|outputs|results?|see|prints?|shows?|returns?|displays?|looks? like|"
                            r"responds?|response|get)\b", re.IGNORECASE)
+# "To see all options:", but not "To see:" or "Get this output:".
+_TO_DO = re.compile(r"(?:then,? )?(?:to|get)\b(?!.*\b(?:outputs?|results?|response|this|following)\b)"
+                    r" +\S+ +\S", re.IGNORECASE)
 
 
 def prepare_all(blocks: list[Block], markdown: str, exists: Exists | None = None) -> list[Step]:
@@ -169,8 +180,10 @@ def prepare_all(blocks: list[Block], markdown: str, exists: Exists | None = None
        followed directly by an output fence, gets that fence's lines as its
        expected output, and the fence is skipped as output. Installer and
        server blocks keep the fence as output but aren't compared (a
-       server's output goes to its log);
-    6. an install command that is only in prose becomes a step."""
+       server's output goes to its log), unless the server is only a guess;
+    6. an install command that is only in prose becomes a step, unless the
+       project is for another OS."""
+    markdown = markdown.replace("\r\n", "\n").replace("\r", "\n")  # the parser's line ends
     # What the shell-tagged blocks run tells which untagged ones are commands.
     tagged = [s.script for b in blocks if language(b.info) and (s := prepare(b)).script is not None]
     names = readme_commands(tagged, markdown)
@@ -179,30 +192,31 @@ def prepare_all(blocks: list[Block], markdown: str, exists: Exists | None = None
     steps = [Step(s.block, None, (), OTHER_OS) if s.script is not None and not s.forced
              and (not_for_us or for_other_os(s.block)) else s for s in steps]
     steps = [_for_this_os(s) for s in _without_alternatives(steps)]
-    lines_md = split_lines(markdown.replace("\r\n", "\n"))
+    lines_md = split_lines(markdown)
     steps = [_with_told_server(s, lines_md) for s in steps]  # server patterns are in prepare()
     rules = Rules(blocks, markdown, exists)
     steps = [_until_unverified(rules, s) for s in steps]
-    return _with_prose_install(_with_shown_output(steps, markdown), markdown)
+    steps = _with_shown_output(steps, lines_md)
+    return steps if not_for_us else _with_prose_install(steps, markdown)
 
 
-def _with_shown_output(steps: list[Step], markdown: str) -> list[Step]:
+def _with_shown_output(steps: list[Step], lines_md: list[str]) -> list[Step]:
     """Attach output fences: see prepare_all."""
     steps = list(steps)
-    lines_md = split_lines(markdown.replace("\r\n", "\n"))
     for i in range(len(steps) - 1):
         step, nxt = steps[i], steps[i + 1]
         if (step.script is None and step.unverified is None) or step.expected:
             continue
         lead_in = _output_fence_lead_in(step.block, nxt.block, lines_md)
-        if lead_in is None or (nxt.action != SKIP and _is_next_command(step, nxt, lead_in)):
+        if lead_in is None or _is_other_option(step, nxt, lead_in) or (
+                nxt.action != SKIP and _is_next_command(step, nxt, lead_in)):
             continue
         nxt = Step(nxt.block, None, ())
         shown_from = f"output shown for line {step.block.start_line}"
         if step.unverified is not None or step.script is None:
             steps[i + 1] = replace(nxt, skip_reason=f"{shown_from} (not run to the end, not compared)")
             continue
-        if step.background:
+        if step.background and not step.server_guessed:
             steps[i + 1] = replace(nxt, skip_reason=f"{shown_from} (server output, not compared)")
             continue
         if any(is_installer(line) for line in step.script.split("\n")):
@@ -214,12 +228,35 @@ def _with_shown_output(steps: list[Step], markdown: str) -> list[Step]:
     return steps
 
 
+_USAGE_LEAD_IN = re.compile(r"\b(?:usage|syntax|synopsis)\b", re.IGNORECASE)
+_HELP = re.compile(r"\s(?:--help|-h|help)$")
+_TAKES = re.compile(r"(?i)(?!\s*usage\b).*[\[<](?:options?|flags?|args?|arguments?|commands?)\b")
+
+
+def _shows_usage(step: Step, text: str, lead_in: str) -> bool:
+    """`demo [options] FILE`, how to call a command. Output looks much the
+    same (`INFO [main] started`, or the `Usage:` that --help prints)."""
+    asked = _HELP.search((step.script or "").rstrip())
+    return usage_syntax(text) and not asked and bool(_USAGE_LEAD_IN.search(lead_in) or _TAKES.match(text))
+
+
+def _is_other_option(step: Step, nxt: Step, lead_in: str) -> bool:
+    """Whether the next fence is skipped for what it is, or is the same step
+    for another OS ("On Windows:"), and so isn't this one's output."""
+    if _SHOWS_OUTPUT.search(lead_in):
+        return False
+    reason = nxt.skip_reason or ""
+    return (reason in (OTHER_OS, USAGE) or _shows_usage(step, nxt.block.text, lead_in)
+            or reason.startswith("alternative to line ")
+            or (for_other_os(nxt.block) and not for_other_os(step.block)))
+
+
 def _without_alternatives(steps: list[Step]) -> list[Step]:
     """A README that offers one package through several installers: keep the
     first one the image can run (installs.alternatives)."""
     left_out = alternatives(
         [None if s.script is None else Candidate(s.script, s.line_map, s.block.headings,
-                                                      s.block.prose_before or "") for s in steps],
+                                                      s.block.prose_before or "", s.forced) for s in steps],
         [s.block.headings for s in steps])
     return [_leave_out(s, left_out[i]) if i in left_out and not s.forced else s for i, s in enumerate(steps)]
 
@@ -258,9 +295,53 @@ def notes(steps: list[Step]) -> list[str]:
     found = [f"not copy-pasteable: the install command on line {s.block.start_line} is in prose, "
              "not in a code block" for s in steps if s.in_prose]
     if (line := apt_without_update(steps)) is not None:
-        found.append(f"no `apt update` before the `apt install` on line {line}: unrot runs one first, "
-                     "but on a fresh server or container the install would fail")
+        if (update := _update_not_run(steps, line)) is not None:
+            found.append(f"the `apt update` on line {update} isn't run here: unrot runs one before "
+                         f"the `apt install` on line {line}")
+        else:
+            found.append(f"no `apt update` before the `apt install` on line {line}: unrot runs one first, "
+                         "but on a fresh server or container the install would fail")
     return found
+
+
+_APT_UPDATE = re.compile(r"\bapt(?:-get)?\s{1,9}(?:-\S{1,60}\s{1,9}){0,5}update\b")
+
+
+def _update_not_run(steps: list[Step], before: int) -> int | None:
+    """README line of an `apt update` above that one, in a shell block or a
+    part of one that isn't run."""
+    for step in steps:
+        lang = language(step.block.info)
+        if lang and lang not in SHELL_LANGS:
+            continue
+        for i, line in enumerate(split_lines(step.block.text), step.block.start_line):
+            if (i < before and i not in step.line_map and not line.lstrip().startswith("#")
+                    and _APT_UPDATE.search(line)):
+                return i
+    return None
+
+
+_RUN_ANOTHER = {"xargs", "timeout", "nice"}
+_APT = {"apt", "apt-get", "add-apt-repository"}
+
+
+def _behind(command: Simple, depth: int = 0) -> Iterator[list[str]]:
+    """The command's words, its name without a folder; or those of the
+    command that it runs: `xargs sudo apt-get install`, `sh -c "..."`."""
+    words = [w.text for w in command.words]
+    names = [w.rsplit("/", 1)[-1] for w in words]
+    at = 0
+    if names[:1] and names[0] in _RUN_ANOTHER:  # past its options, which may have values
+        at = next((i for i, n in enumerate(names) if n in _APT or n in ("sh", "bash")), 0)
+    if names[at:at + 1] in (["sh"], ["bash"]) and depth < 3:
+        script = next((i for i, w in enumerate(words) if i > at and re.match(r"-[a-z]*c$", w)), len(words))
+        for text in words[script + 1:script + 2]:
+            for _, commands in commands_by_line(split_lines(text)):
+                for c in commands:
+                    yield from _behind(c, depth + 1)
+        return
+    if words:
+        yield [names[at], *words[at + 1:]]
 
 
 def apt_without_update(steps: list[Step]) -> int | None:
@@ -269,14 +350,14 @@ def apt_without_update(steps: list[Step]) -> int | None:
     image has none, so unrot has to (ShellSession.update_apt)."""
     for step in steps:
         for start, commands in commands_by_line(split_lines(step.script or "")):
-            for c in commands:
-                if c.name in ("apt", "apt-get"):
-                    if "update" in c.args():
+            for name, *args in (words for c in commands for words in _behind(c)):
+                if name in ("apt", "apt-get"):
+                    if "update" in args:
                         return None
-                    if "install" in c.args():
+                    if "install" in args:
                         return step.line_map[start]
                 # These two update by themselves.
-                elif c.name == "add-apt-repository" or any("deb.nodesource.com" in a for a in c.args()):
+                elif name == "add-apt-repository" or any("deb.nodesource.com/setup_" in a for a in args):
                     return None
     return None
 
@@ -286,7 +367,10 @@ def _for_this_os(step: Step) -> Step:
     if step.script is None or step.forced:
         return step
     lines = split_lines(step.script)
-    keep = for_this_os(lines)
+    keep, stop = split_by_os(lines)
+    if stop is not None:
+        cut = _only(step, keep) if keep else Step(step.block, None, ())
+        return replace(cut, unverified=OTHER_OS, stop_line=step.line_map[stop], left_out=step.left_out)
     if len(keep) == len(lines):
         return step
     if not keep:
@@ -322,15 +406,15 @@ def _only(step: Step, keep: list[int]) -> Step:
     expected = tuple((at, text) for at, text in step.expected
                      if starts[bisect_right(starts, at) - 1] in kept)
     return replace(step, script="".join(f"{lines[i]}\n" for i in keep), line_map=line_map,
-                   expected=expected, server_line=None)
+                   expected=expected, server_line=None, server_guessed=False)
 
 
 def _is_next_command(step: Step, nxt: Step, lead_in: str) -> bool:
     """Whether a fence that looks like commands is the next step, not the
     output of the one before it. Directly below a command that isn't an
     installer, "demo done" may be either: only a well-known command counts."""
-    if lead_in:
-        return not _SHOWS_OUTPUT.search(lead_in)
+    if lead_in:  # "To see all options, run:" announces a command too
+        return not _SHOWS_OUTPUT.search(lead_in) or bool(_TO_DO.match(lead_in))
     return (any(is_installer(line) for line in (step.script or "").split("\n"))
             or looks_like_commands(split_lines(nxt.block.text)))
 
@@ -407,7 +491,7 @@ def prepare(block: Block, names: frozenset[str] = frozenset()) -> Step:
         numbers = tuple(block.start_line + i for i in range(len(lines)))
         step = Step(block, text, numbers, forced=bool(forced))
     if not forced and usage_syntax(step.script or ""):
-        return Step(block, None, (), "usage syntax")
+        return Step(block, None, (), USAGE)
     return _with_server(step, always=bool(forced) and (block.directive or "").strip().lower() == "background")
 
 
@@ -442,7 +526,7 @@ _SERVES = re.compile(
     r"(?=.*(?<=\s)--port[\s=]\d)")
 # Or one whose own comment gives the address: `x.web  # UI on http://localhost:5000`.
 _ADDRESS = re.compile(r"\shttps?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?/?[\s.)]*$", re.IGNORECASE)
-_CLIENTS = re.compile(r"(?:curl|wget|http|open|xdg-open|echo|docker)\b")
+_CLIENTS = re.compile(r"(?:curl|wget|http|open|xdg-open|echo|docker)\b|(?:export|cd|source)(?!\S)")
 # Or one with a port, or below which the README gives the address: "Then open
 # http://localhost:8000". Not a command that talks to a server, or that gets
 # something ready for one.
@@ -452,8 +536,10 @@ _NO_SERVER = re.compile(
     r"(?:\S{0,60}client\S{0,60}|aws|gcloud|kubectl|ssh|scp|psql|mysql|redis-cli|nc|telnet|git|cd|cp|mv|mkdir"
     r"|export|source|cat|sudo|apt|apt-get|brew|conda|pip3?|pipx|npx|uv (?:sync|add|pip|venv|tool)"
     r"|poetry (?:install|add))(?:\s|$)"
-    r"|(?:.*\s)?(?:--)?(?:[\w./-]{0,60}build[\w./-]{0,60}|install|init\w*|create\w*|setup|config|configure|migrate|test"
-    r"|download|pull|login|client|connect|service|help|version)(?:\s|$)", re.IGNORECASE)
+    r"|(?:.*\s)?(?:(?:[\w./][\w./-]{0,60})?build[\w./-]{0,60}|install|init\w*|create\w*|setup|config|configure"
+    r"|migrate|test|download|pull|login|client|connect|service|help|version"
+    # `--config c.yml` is an option of a server too.
+    r"|--(?:build|install|init\w*|create\w*|setup|migrate|download|help|version))(?:\s|$)", re.IGNORECASE)
 
 # A list or pipeline (`cd app && uvicorn`, `uvicorn | tee`), or a server the
 # README already sends to the background with `&`.
@@ -467,7 +553,7 @@ _OPAQUE = re.compile(
 def _with_told_server(step: Step, markdown: list[str]) -> Step:
     """The same for a server that only the text below the block shows to be
     one: the first paragraph, up to the next fence or heading."""
-    if step.script is None or step.background:
+    if step.script is None or step.background or step.unverified is not None:
         return step
     start = step.block.end_line + (0 if step.block.indented else 1)  # past the closing fence
     after = markdown[start:start + 8]
@@ -505,11 +591,11 @@ def _with_server(step: Step, always: bool = False, told: bool = False) -> Step:
     bare = _OPAQUE.sub(lambda m: "_" if m["word"] else " ", "\n".join(lines[start:]))
     command = " ".join(bare.split())
     comment = " " + lines[-1].rpartition(" #")[2] if " #" in lines[-1] else ""
-    server = (_SERVER.match(command) or _SERVES.match(command)
-              or (_ADDRESS.search(comment[:300]) and not _CLIENTS.match(command))
+    known = always or bool(_SERVER.match(command) or _SERVES.match(command))
+    server = (known or (_ADDRESS.search(comment[:300]) and not _CLIENTS.match(command))
               or ((told or _PORT.match(command))
                   and not _CLIENTS.match(command) and not _NO_SERVER.match(command)))
     if not always and (not server or _NOT_ALONE.search(command)):
         return step
-    # Its output goes to the server's log: nothing to compare.
-    return replace(step, server_line=start, expected=())
+    # A server's output goes to its log: nothing to compare.
+    return replace(step, server_line=start, server_guessed=not known, expected=() if known else step.expected)

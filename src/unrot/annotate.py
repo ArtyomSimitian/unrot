@@ -12,8 +12,8 @@ from __future__ import annotations
 import re
 
 # Other control characters (escape sequences) don't break a command, but
-# they'd recolor the log; tab stays.
-_CONTROLS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+# they'd recolor the log, or reorder it (\u202a and on); tab stays.
+_CONTROLS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
 # How Python holds a byte of a file name that isn't UTF-8; stdout can't encode it.
 _SURROGATES = re.compile("[\ud800-\udfff]")
 

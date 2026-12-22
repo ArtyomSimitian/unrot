@@ -1,0 +1,58 @@
+"""Where a command that spans several lines ends (Scanner), also against bash itself."""
+
+import subprocess
+from itertools import product
+
+import pytest
+
+from unrot.parser import parse
+from unrot.planner import prepare_all
+from unrot.script import Scanner
+
+COMMANDS = [
+    "for x in a b; do\necho $x\ndone", "for x in a b\ndo\necho $x\ndone", "for x\ndo\necho $x\ndone",
+    "for ((i=0; i<2; i++)); do\necho $i\ndone", "for ((i=0; i<2; i++)) {\necho $i\n}",
+    "while true\ndo\nbreak\ndone", "until true\n\n# wait\ndo\nls\ndone", "select x in a b\ndo\nbreak\ndone",
+    "while if true; then false; fi\ndo\nls\ndone", "while [[ a ]] do\nbreak\ndone",
+    "setup() {\nls\n}", "setup()\n{\nls\n}", "setup ()\n\n# all of it\n{\nls\n}", "function setup {\nls\n}",
+    "function setup\n{\nls\n}", "function setup() {\nls\n}", "setup() (\nls\n)", "setup() { ls; }; {\nls\n}",
+    "if true\nthen\nls\nfi > log", "if (true) then\nls\nfi", "{ (\nls\n) }", "{\n{\nls\n}\n}",
+    "true &&\n\nls", "true ||\n# or else\n\nls", "ls |\n\nwc -l", "true && \\\n\nls",
+    "case $1 in\na|b) ls;;\n(c) ls;;\n*)\nls\nesac", "(case $1 in\na) ls;;\nesac)",
+    "case $1\nin\nif) ls;;\nesac",
+    "case $1 in\na)\ncase $2 in\nb) ls;;\nesac\n;;\nc) ls;;\nesac", "x=$(case $1 in\na) ls;;\n*) ls\nesac)",
+    "x=`ls\ndate`", 'x="`ls\ndate`"', "x=`ls  # what's here`", 'x="$(\nls "a b"\n)"',
+    "x=(\na # one\nif\ndocker\n)", "x=()", "x+=(a)", "x=$((1<<2))", 'x="$((1 << (2 + 1)))"',
+    "(( x = 1\n<< 2 ))",
+    "((ls); cat <<E)\na\nE", "x=$(cat <<E\n)\nE\n)", "cat <<E &&\n(\nE\n\nls", "ls &> log",
+    "echo a\\#'(' \"b\"#'(' $(ls)#'('", "echo \\\ndone \\\nif", "echo do { if",
+]
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+def test_a_command_ends_at_its_last_line(command: str) -> None:
+    check = subprocess.run(["bash", "-n"], input=command + "\n", capture_output=True, text=True, check=False)
+    assert (check.returncode, check.stderr) == (0, "")
+    scan = Scanner()
+    lines = command.split("\n")
+    for line in lines[:-1]:
+        scan.feed(line)
+        assert scan.needs_more(), line
+    scan.feed(lines[-1])
+    assert not scan.needs_more()
+
+
+@pytest.mark.parametrize("info", ["bash", "console"])
+def test_what_is_left_of_a_script_is_still_valid(info: str) -> None:
+    """Whatever the rules drop or cut, and wherever."""
+    parts = [c.replace("ls", end) for c, end in product(
+        COMMANDS, ["docker ps", "brew install jq", "jq .", "tool <your-id>"]) if "ls" in c]
+    for part in parts:
+        for script in (f"make\n{part}\nmake", f"brew install jq\n{part}", f"{part}\ndocker ps"):
+            text = script if info == "bash" else "\n".join(
+                f"$ {c}" for c in script.replace(part, "\0").split("\n")).replace("\0", part)
+            md = f"```{info}\n{text}\n```\n"
+            [step] = prepare_all(parse(md), md)
+            left = step.script or ""
+            check = subprocess.run(["bash", "-n"], input=left, capture_output=True, text=True, check=False)
+            assert check.returncode == 0, (text, left)

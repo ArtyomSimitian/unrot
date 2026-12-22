@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import random
 import sys
 import tempfile
@@ -38,7 +39,10 @@ def readme(entry: dict[str, Any]) -> str:
         with urllib.request.urlopen(url, timeout=30) as response:
             text = json.load(response)["info"]["description"]
         CACHE.mkdir(exist_ok=True)
-        path.write_bytes(text.encode())
+        # Under its name only once complete: a run may be stopped halfway.
+        part = CACHE / f"{entry['sha256']}.{os.getpid()}"
+        part.write_bytes(text.encode())
+        os.replace(part, path)
     data = path.read_bytes()
     if hashlib.sha256(data).hexdigest() != entry["sha256"]:
         raise SystemExit(f"{entry['pypi']} {entry['version']}: not the README that was labeled")

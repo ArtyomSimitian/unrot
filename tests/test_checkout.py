@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from unrot.checkout import clone, clones_itself, from_local, github_slug
+from unrot.checkout import clone, clones_into, clones_itself, from_local, github_slug
 
 
 @pytest.mark.parametrize("url", [
@@ -260,3 +260,19 @@ def test_worktree_is_rejected(tmp_path: Path) -> None:
 def test_github_slug_rejects_dot_segments() -> None:
     assert github_slug("https://github.com/../x") is None
     assert github_slug("https://github.com/x/.") is None
+
+
+@pytest.mark.parametrize(("block", "folder"), [
+    ("git clone https://github.com/o/demo\ncd demo\nmkdir out || true", "demo"),
+    ("git clone https://github.com/o/demo.git || exit 1\ncd demo", "demo"),
+    ("git clone --depth 1 https://github.com/o/demo && cd demo", "demo"),
+    ("[ ! -d demo ] && git clone https://github.com/o/demo", None),
+    ("[ -d demo ] || git clone https://github.com/o/demo", None),
+    ("git clone https://github.com/o/demo || true", None),
+    ("if [ ! -d demo ]; then\n  git clone https://github.com/o/demo\nfi", None),
+    ("git clone https://github.com/o/demo /tmp/x", None),
+    ("cd ~/ws\ngit clone https://github.com/o/demo", None),
+    ("git clone https://github.com/o/other", None),
+])
+def test_the_folder_that_a_later_clone_makes(block: str, folder: str | None) -> None:
+    assert clones_into(block, "o/demo") == folder

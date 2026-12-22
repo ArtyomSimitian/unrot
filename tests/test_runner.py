@@ -1,5 +1,7 @@
 """Integration tests: each one starts a real container."""
 
+import subprocess
+
 import pytest
 
 from unrot.runner import MAX_OUTPUT, ShellSession
@@ -179,11 +181,13 @@ def test_readme_clone_becomes_copy(base_image: str, tmp_path) -> None:
     ],
 )
 def test_broken_clone_urls_reach_real_git(base_image: str, tmp_path, url: str) -> None:
-    # GIT_SSH_COMMAND=false and an unroutable git:// keep this offline: what
-    # matters is that real git ran and failed, not why.
+    # GIT_SSH_COMMAND=false and a git:// proxy that gives up keep this offline:
+    # what matters is that real git ran and failed, not why. The proxy reads
+    # first, or git may be killed by SIGPIPE (141) while it still writes.
     with ShellSession(base_image, checkout=_repo(tmp_path), start_in_repo=False) as s:
         r = s.run(
-            f"export GIT_SSH_COMMAND=false GIT_PROXY_COMMAND=false\ngit clone {url}\n", timeout=60
+            "printf '#!/bin/sh\\nhead -c1 >/dev/null; exit 1\\n' > ~/proxy; chmod +x ~/proxy; "
+            f"export GIT_SSH_COMMAND=false GIT_PROXY_COMMAND=~/proxy\ngit clone {url}\n", timeout=60
         )
     assert not r.ok and not r.timed_out, r.output
     assert r.exit_code == 128
@@ -901,3 +905,86 @@ def test_apt_does_not_wait_for_a_yes(base_image: str) -> None:
         r = shell.run("sudo apt-get remove unzip\n")
         assert (r.exit_code, "Abort." in r.output) == (0, False), r.output
         assert shell.run("sudo apt-get remove apt\n").exit_code != 0  # essential: apt still refuses
+
+
+# -- week 3 audit ---------------------------------------------------------------
+
+def test_an_error_on_an_earlier_line_is_kept(shell: ShellSession) -> None:
+    r = shell.run("cd nope && ls\npython3 -c 'exit(3)'\n")
+    assert (r.exit_code, r.failed_line, r.earlier_error) == (3, 2, 1), r.output
+
+
+def test_a_guessed_server_may_be_a_command_that_finishes(shell: ShellSession) -> None:
+    r = shell.run_server("printf 'a '\necho seeded --port 5432\n", 1, timeout=60, guessed=True)
+    assert r.ok and r.port is None and r.output == "a seeded --port 5432\n", r
+    # Longer than a server gets to start listening.
+    r = shell.run_server("sleep 3; echo late\n", 0, timeout=60, wait=1, guessed=True)
+    assert r.ok and r.output == "late\n", r
+    r = shell.run_server("true\necho $(nope) --port 1\n", 1, timeout=60, guessed=True)
+    assert (r.exit_code, r.failed_line, r.server_error) == (1, 2, None), r
+    r = shell.run_server("echo boom; exit 3\n", 0, timeout=60, guessed=True)
+    assert (r.exit_code, r.server_error) == (3, "exited with 3 before listening") and "boom" in r.output
+    r = shell.run_server("head -c 100000 /dev/zero | tr '\\0' x\n", 0, timeout=60, guessed=True)
+    assert r.ok and r.truncated and len(r.output) <= MAX_OUTPUT + 40
+    r = shell.run_server("python3 -m http.server 8140\n", 0, timeout=60, guessed=True)
+    assert r.ok and r.port == 8140 and r.output == ""
+    r = shell.run_server("echo waiting; sleep 300\n", 0, timeout=3, wait=1, guessed=True)
+    assert r.timed_out and (r.exit_code, r.server_error, r.output) == (None, None, "waiting\n"), r
+
+
+def test_an_explicit_server_that_exits_0_still_fails(shell: ShellSession) -> None:
+    r = shell.run_server("echo config broken\n", 0, timeout=60)
+    assert not r.ok and r.server_error == "exited with 0 before listening"
+
+
+def test_a_failed_apt_update_is_an_error_of_unrot(shell: ShellSession) -> None:
+    from unrot.runner import SessionError
+    r = shell.run("stat -c %a /etc/apt/apt.conf.d/99unrot\n"
+                  "sudo rm -rf /etc/apt/sources.list.d/*\n"
+                  "echo 'deb [trusted=yes] http://nohost.invalid/ubuntu noble main' |"
+                  " sudo tee /etc/apt/sources.list >/dev/null\n")
+    assert r.ok and r.output == "644\n", r.output
+    with pytest.raises(SessionError, match="exit 100"):
+        shell.update_apt()
+
+
+def test_stopping_a_background_job_is_no_error(shell: ShellSession) -> None:
+    # bash says "line 1:  67 Killed   sleep 100", as it does for its errors.
+    r = shell.run("sleep 100 &\nkill -9 $!\nsleep 0.5\necho done\n")
+    assert "Killed" in r.output and r.ok, r
+
+
+def test_a_crash_is_an_error(shell: ShellSession) -> None:
+    # Only bash's notice shows it, as with a background job.
+    r = shell.run("python3 -c 'import os; os.abort()' && echo ok\necho end\n")
+    assert not r.ok and r.failed_line == 1, r
+    r = shell.run("python3 -c 'import os; os.abort()' && echo ok\nkill -0 $$\n")
+    assert not r.ok, r
+
+
+def test_an_exit_after_a_killed_job_names_no_line(shell: ShellSession) -> None:
+    r = shell.run("sleep 100 &\nkill -9 $!\nsleep 0.5\necho bye\nexit 3\n")
+    assert r.shell_exited and r.failed_line is None, r
+
+
+@pytest.mark.parametrize(("section", "code"), [
+    ("```sh\ngit clone https://github.com/example/demo\ncd demo\ncat demo/x.txt\n```\n", 0),
+    ("```sh\ngit clone https://github.com/example/demo ~/.demo\n```\n\n```sh\ncat demo/x.txt\n```\n", 0),
+    ("```sh\nmkdir -p ~/ws/src && cd ~/ws/src\n```\n\n```sh\ngit clone https://github.com/example/demo\n```\n\n"
+     "```sh\ncd ~/ws\ncat src/demo/demo/x.txt\n```\n", 0),
+    ("```sh\ncp demo/x.txt /tmp/y\n"
+     "git clone https://github.com/example/demo /tmp/clean\ncat demo/x.txt\n```\n", 0),
+    ("```sh\nif [ ! -d demo ]; then git clone https://github.com/example/demo; fi\ncat demo/x.txt\n```\n", 0),
+    ("```sh\ngit clone https://github.com/example/demo\ncd demo\ncat gone.txt\n```\n", 1),
+])
+def test_a_later_clone_next_to_a_folder_of_the_same_name(tmp_path, capsys, section: str, code: int) -> None:
+    from unrot.cli import main
+    repo = tmp_path / "worktree"
+    (repo / "demo").mkdir(parents=True)
+    (repo / "demo" / "x.txt").write_text("x\n")
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "remote", "add", "origin",
+                    "https://github.com/example/demo"], check=True)
+    (repo / "README.md").write_text("# Demo\n\n## Usage\n\n```sh\ncat demo/x.txt\n```\n\n## Contributing\n\n"
+                                    + section)
+    assert main(["run", str(repo)]) == code, capsys.readouterr().out
