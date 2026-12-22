@@ -275,7 +275,8 @@ READMEs:
   names count as two projects, and a folder with the title's first word as
   the repo; with uv installed, a block between `cd ../b` and its `pip install` can
   hide that install from the one in `a`; a whole block left out takes its `cd` with it,
-  unless the install that runs instead comes later, for that same folder;
+  unless the install that runs instead comes later, for that same folder
+  (still lost: `cd backend && uv sync` when the package itself is installed by name earlier);
   yarn installed by a tool unrot doesn't know (`volta`) counts as
   missing; blocks for "a second terminal"
   run in the same shell.

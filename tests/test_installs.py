@@ -547,6 +547,8 @@ def test_hostile_readmes_take_linear_time() -> None:
         "# T\n\n" + "\\`` a` b ` " * n,
         "# T\n\n" + "".join("`" * (i % 80 + 1) + "a " for i in range(3 * n)),
         _sh(*["uv sync", "pip install -e ."] * (n // 10)),
+        _sh("pip install foo", *[f"git clone https://github.com/a/b{i}\ncd b{i} && uv pip install foo"
+                                 for i in range(n // 2)]),
         _sh(*["cd a\nconda env create", "pip install -r requirements.txt"] * (n // 10)),
     ):
         started = time.process_time()
@@ -945,3 +947,14 @@ def test_a_clone_that_is_left_out_takes_its_cd_with_it(clone: str) -> None:
     assert _scripts(_LIST + _sh("pip install foo", clone)) == [named, None]
     if "uv sync" in clone:
         assert _scripts(_LIST + _sh(clone, "pip install foo")) == [None, named]
+
+
+def test_the_clone_stays_for_a_requirements_file() -> None:
+    clone, pip = f"{_CLONE}\n", "pip install -r requirements.txt"
+    for tool in ("uv sync", "uv pip install -e ."):
+        assert _scripts(_LIST + _sh("pip install foo", _CLONE, tool) + "or\n\n" + _sh(pip))[1] == clone
+    again = "git clone https://github.com/x/foo.git\ncd foo && " + pip
+    md = _LIST + _sh(f"{_CLONE}\nuv sync") + "or\n\n" + _sh(again)
+    assert _scripts(md)[0] == clone
+    apart = _sh("pip install foo", "git clone https://github.com/x/foo.git", "cd foo\nuv sync")
+    assert _scripts(_LIST + apart + "or\n\n" + _sh(pip))[2] == "cd foo\n"

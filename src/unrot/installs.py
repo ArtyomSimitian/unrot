@@ -725,6 +725,8 @@ def alternatives(scripts: list[Candidate | None], all_headings: list[tuple[str, 
         if whole is not None and whole.project and (
                 own not in whole.packages or available(whole.tool) or used.get(".venv", -1) > end):
             whole = None  # or the clone is for the other ways to install, too
+        if whole is not None and not available(whole.tool) and _needs_clone(parsed, end + 1):
+            whole = None
         if whole is not None and not any(entered.get(f, -1) > end for f in _clones(parsed[n])) and not any(
                 used.get(f, -1) > end for m in range(n, end + 1) for f in _made(parsed[m], tools.known)):
             first, through = parsed[n][0], end
@@ -746,6 +748,12 @@ def alternatives(scripts: list[Candidate | None], all_headings: list[tuple[str, 
     names = {own or "", "-".join(re.findall(r"\w+", title.lower())), *re.findall(r"^[\w-]+", title.lower())}
     folders = _folders(scripts, parsed, names, missing, exists)
     names = names.union(*map(_clones, parsed))
+    firsts: tuple[dict[str, int], dict[str, int]] = {}, {}
+    for n, cmds in enumerate(parsed):
+        goes = {_folder(words[1]) for c in cmds for words in c.parts if words[0] in _CD and words[1:]}
+        for since, folder_names in zip(firsts, (_clones(cmds), goes), strict=True):
+            for name in folder_names:
+                since.setdefault(name, n)
     for k in of_repo if own else ():
         o = options[k]
         if folders[o.step].get(parsed[o.step][o.command].first, ".") == ".":
@@ -813,7 +821,7 @@ def alternatives(scripts: list[Candidate | None], all_headings: list[tuple[str, 
             continue
         needed = any(used.get(f, -1) > n for f in _made(parsed[n], tools.known))
         if left := _left_out(parsed[n], pairs, keep.get(n, set()), needed):
-            out[n] = _keep_cd(parsed, n, pairs[0][1], left, names, exists)
+            out[n] = _keep_cd(parsed, n, pairs[0][1], left, names, exists, *firsts)
     _leave_environments(scripts, parsed, out)
     _run_in_place(scripts, parsed, here, dropped, out)
     installed_by = _installed_by(groups, kept)
@@ -1008,6 +1016,14 @@ def _from_source_blocks(scripts: list[Candidate | None], parsed: list[list[_Comm
     return None, n
 
 
+def _needs_clone(parsed: list[list[_Command]], n: int) -> bool:
+    """Whether step n installs from a requirements file without a clone of
+    its own: then the one before it has to stay."""
+    return n < len(parsed) and not _clones(parsed[n]) and any(
+        (i := parse_install(words)) is not None and any(p.startswith("-r ") for p in i.packages)
+        for c in parsed[n] for words in c.parts)
+
+
 def _only_clones(cmds: list[_Command]) -> bool:
     return bool(_clones(cmds)) and all(_unwrap(w)[:2] == ("git", "clone") or _is_setup(w)
                                        for c in cmds for w in c.parts or [("?",)])
@@ -1145,27 +1161,31 @@ def _leave_environments(scripts: list[Candidate | None], parsed: list[list[_Comm
 
 
 def _keep_cd(parsed: list[list[_Command]], n: int, chosen: _Option, left: list[LeftOut],
-             names: set[str], exists: Callable[[str], bool]) -> list[LeftOut]:
+             names: set[str], exists: Callable[[str], bool], cloned: dict[str, int],
+             entered: dict[str, int]) -> list[LeftOut]:
     """`cd app` and `uv sync`, then "or" `pip install -e .` in a later block:
     that one is for the same folder, so the `cd` stays if nothing else goes
     there, and if it is a folder of the repo (not the repo by its name) or
-    the clone, entered for the first time."""
+    the clone, entered for the first time: `cloned` and `entered` are the
+    first steps that make and go into a folder."""
     to = [re.sub(r"^(?:\.\.?/)+", "", words[1].rstrip("/")) for c in parsed[n] for words in c.parts
           if words[0] in ("cd", "pushd") and words[1:]]
     gone = {part.first for part in left}
     if _clones([c for c in parsed[n] if c.first in gone]):
         return left  # the clone goes, too
-    here = _clones(parsed[n]).intersection(path.lower() for path in to)
-    if not here:  # a clone that stays in this block needs its `cd` whatever comes later
+    if not to:
+        return left  # what a `cd` adds is all this is about
+    goes_to = {path.lower() for path in to}
+    first_time = {f for f in goes_to if cloned.get(f, n) < n <= entered.get(f, n)}
+    needed = first_time & goes_to and _needs_clone(parsed, n + 1) and not any(
+        words[0] in _CD for c in parsed[n + 1] for words in c.parts)
+    # A clone that stays in this block needs its `cd` whatever comes later.
+    if not needed and not _clones(parsed[n]) & goes_to:
         if chosen.step <= n or chosen.command < 0:
             return left
-        between = [c for m in range(n + 1, chosen.step) for c in parsed[m]]
-        between += parsed[chosen.step][:chosen.command + 1]
-        if any(words[0] in _CD for c in between for words in c.parts):
+        if any(words[0] in _CD for m in range(n + 1, chosen.step + 1)
+               for c in parsed[m][:chosen.command + 1 if m == chosen.step else None] for words in c.parts):
             return left
-        before = [c for cmds in parsed[:n] for c in cmds]
-        entered = {_folder(words[1]) for c in before for words in c.parts if words[0] in _CD and words[1:]}
-        first_time = _clones(before) - entered
         if not any(path.lower() in first_time or (
                 path not in ("", ".", "..") and path.lower() not in names and exists(path)) for path in to):
             return left
@@ -1247,6 +1267,9 @@ def _run_in_place(scripts: list[Candidate | None], parsed: list[list[_Command]],
             if not rest and not any(_between(uses_of.get(name, []), n, chosen.step) for name in names):
                 continue
             install = parsed[chosen.step][chosen.command]
+            cds = [any(w[0] in _CD for c in cmds for w in c.parts) for cmds in ([install], parsed[n])]
+            if all(cds):
+                continue  # `cd app && pip install .` where the shell is in app already
             runs.setdefault(parsed[n][o.command].first, []).extend(
                 numbered[chosen.step][install.first : install.last + 1])
             placed.add(chosen)
