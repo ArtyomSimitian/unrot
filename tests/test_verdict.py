@@ -1,5 +1,7 @@
 """Verdict reasons: SSH remotes, missing tools, the README's verdict."""
 
+import time
+
 import pytest
 
 from unrot.verdict import (COULDNT_VERIFY, before_tool, command_at, installs, is_ssh_git, missing_tool,
@@ -203,3 +205,33 @@ def test_readme_verdict() -> None:
     assert readme_verdict(["pass", "fail", COULDNT_VERIFY]) == "fail"
     assert readme_verdict(["pass", COULDNT_VERIFY, "not reached"]) == COULDNT_VERIFY
     assert readme_verdict(["pass", "skipped"]) == "pass"
+
+
+@pytest.mark.parametrize(("output", "tool"), [
+    ("uv sync\n/bin/sh: 1: uv: not found\nmake: *** [Makefile:2: dev] Error 127\n", "uv"),
+    ("uv sync\nmake: uv: No such file or directory\nmake: *** [Makefile:2: dev] Error 127\n", "uv"),
+    ("make[1]: poetry: No such file or directory\nmake[1]: *** [Makefile:9: x] Error 127\n"
+     "make: *** [Makefile:2: dev] Error 2\n", "poetry"),
+    ("/bin/sh: 1: uv: not found\nmake: *** [Makefile:2: dev] Error 1\n", None),  # it failed on something else
+    ("cat: uv: No such file or directory\nmake: *** [Makefile:2: dev] Error 1\n", None),
+])
+def test_missing_tool_inside_make(output: str, tool: str | None) -> None:
+    assert missing_tool(output, 1, 2) == tool
+
+
+@pytest.mark.parametrize("output", [
+    # An earlier message is about something else: here .venv/bin/python is what is missing.
+    "make: docker: No such file or directory\n.venv/bin/python -m pytest\n"
+    "make: .venv/bin/python: No such file or directory\nmake: *** [Makefile:5: t] Error 127\n",
+    "make: foo: No such file or directory\nmake: *** [Makefile:5: t] Error 127\npython: can't open 'x'\n",
+])
+def test_make_failing_on_something_else(output: str) -> None:
+    assert missing_tool(output, 1, 2) is None
+
+
+def test_make_output_is_read_in_linear_time() -> None:
+    start = time.monotonic()
+    error = "make: *** [Makefile:2: a] Error 127\n"
+    for rest in ("make: " * 9000 + "end", "make: x\r\n" * 6000 + "end", " \n" * 20000 + "x"):
+        assert missing_tool(error + rest, 1, 2) is None
+    assert time.monotonic() - start < 2

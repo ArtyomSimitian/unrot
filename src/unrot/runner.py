@@ -89,12 +89,14 @@ _BUFFER_LIMIT = 4 * MAX_OUTPUT
 # BASH_LINENO[0] are the file and line the trap fired on.
 _ON_ERROR = (
     "__unrot_on_error() { "
-    r"__unrot_rc=$?; \unset -f builtin; __unrot_x=${-//[^xv]/}; \builtin set +xv; "
+    # Not "${PIPESTATUS[*]}": a README's IFS would join it.
+    r'__unrot_rc=$? __unrot_p="${PIPESTATUS[0]-} ${PIPESTATUS[1]-}"; '
+    r"\unset -f builtin; __unrot_x=${-//[^xv]/}; \builtin set +xv; "
     "if (( BASH_SUBSHELL == 0 )); then "
     "  case ${BASH_SOURCE[1]-} in "
     f"    {BLOCK_DIR}/*) "
     '      [[ -n $__unrot_line || ${BASH_SOURCE[1]} != "$__unrot_block" ]] || '
-    "        __unrot_line=${BASH_LINENO[0]}; "
+    "        { __unrot_line=${BASH_LINENO[0]} __unrot_pipe=$__unrot_p; }; "
     # A README function from an earlier block, called from a script the
     # README sources under `set -e`: remember the -e, as below.
     r"      [[ ! -o errexit ]] || __unrot_e=1; "
@@ -109,7 +111,8 @@ _ON_ERROR = (
     r"[[ -z $__unrot_x ]] || \builtin set -$__unrot_x; "
     r"\builtin return 0; "
     "}; "
-    r"__unrot_quiet() { \builtin export -n __unrot_rc __unrot_x __unrot_line __unrot_e 2>/dev/null; }; "
+    r"__unrot_quiet() { \builtin export -n __unrot_rc __unrot_p __unrot_pipe "
+    "__unrot_x __unrot_line __unrot_e 2>/dev/null; }; "
     "readonly -f __unrot_on_error __unrot_quiet"
 )
 _TRAP = r"{ __unrot_on_error; } 2>/dev/null || \builtin return"
@@ -123,23 +126,24 @@ _TRAP = r"{ __unrot_on_error; } 2>/dev/null || \builtin return"
 # on would kill the session at the next failing command, which no README
 # means to do. cd, variables, functions, aliases, an activated venv and other
 # `shopt` options (extglob, nullglob, ...) carry over, as in one terminal.
-# No pipefail: a new user's terminal doesn't have it either.
+# No pipefail: a new user's terminal doesn't have it either. {options} is for
+# the one exception, a block that only pipes a download into a shell.
 # The saved options are re-run with \builtin in front of each line, so a
 # README's `set` or `shopt` function can't intercept the restore.
 _RUN_BLOCK = (
     r"\builtin unset -f builtin 2>/dev/null; "
-    "__unrot_line= __unrot_e=; __unrot_block={path}; "
+    "__unrot_line= __unrot_e= __unrot_pipe=; __unrot_block={path}; "
     r"__unrot_opts=$(\builtin set +o; \builtin shopt -p extdebug); "
     r"__unrot_opts=\\builtin\ ${{__unrot_opts//$'\n'/$'\n'\\builtin }}; "
     r'if __unrot_syntax=$("$__unrot_bash" -O extglob -n {path} 2>&1); then '
-    r'  \builtin set -E; \builtin trap -- "$__unrot_trap" ERR; '
+    r'  \builtin set -E {options}; \builtin trap -- "$__unrot_trap" ERR; '
     rf"  \builtin source {{path}} </dev/null >&{OUT_FD} 2>&1; "
     r"  {{ __unrot_rc=$?; \unset -f builtin; \builtin set +xv; }} 2>/dev/null; "
     r'  \builtin trap - ERR DEBUG RETURN; \builtin unset BASH_XTRACEFD; \builtin eval "$__unrot_opts"; '
     "else "
     rf"""  __unrot_rc=2; __unrot_line=syntax; \builtin printf '%s\n' "$__unrot_syntax" >&{OUT_FD}; """
     "fi; "
-    r"\builtin export -n __unrot_rc __unrot_x __unrot_line __unrot_e __unrot_block __unrot_opts "
+    r"\builtin export -n __unrot_rc __unrot_x __unrot_line __unrot_e __unrot_pipe __unrot_block __unrot_opts "
     "__unrot_syntax"
 )
 
@@ -259,9 +263,11 @@ find "$1" -type f \( -path '*/.git/*FETCH_HEAD' -o -path '*/.git/*config*.lock' 
 # scheme://user:token@ anywhere in a line, up to the last "@" before the
 # path: a user name may hold "@" itself.
 userinfo='s#([a-zA-Z][a-zA-Z0-9+.-]*://)[^/[:space:]]*@#\1#g'
+# A URL's ?private_token=..., &access_key=... and the like.
+query='s,([?&][a-z0-9_.-]*(token|key|secret|passw|signature)[a-z0-9_.-]*=)[^&#"\[:space:]]*,\1,gI'
 # The reflog keeps the arguments of `git pull https://user:token@...`.
 find "$1" -type f \( -path '*/.git/logs/*' -o -path '*/.git/*/logs/*' \) ! -path '*/objects/*' \
-  -exec sed -i -E "$userinfo" {} +
+  -exec sed -i -E -e "$userinfo" -e "$query" {} +
 # Every config git reads (the repo's, a worktree's, each submodule's), and
 # copies like config.bak next to the repo's.
 find "$1" -type f \( -path '*/.git/config' -o -path '*/.git/config.*' \
@@ -289,7 +295,7 @@ while IFS= read -r cfg; do
   # Then the text itself, so userinfo goes from every URL wherever it is:
   # remotes, submodules, branch.<name>.remote, section names, comments. In
   # a url = line it may even hold spaces.
-  sed -i -E -e 's#^([[:space:]]*(push)?url[[:space:]]*=[^/]*://)[^/]*@#\1#I' -e "$userinfo" "$cfg"
+  sed -i -E -e 's#^([[:space:]]*(push)?url[[:space:]]*=[^/]*://)[^/]*@#\1#I' -e "$userinfo" -e "$query" "$cfg"
 done
 """
 
@@ -557,6 +563,7 @@ class ShellSession:
         path = self._path = f"{BLOCK_DIR}/block_{self._count}_{secrets.token_hex(4)}.sh"
         start = time.monotonic()
         text = text.replace("\r\n", "\n")
+        downloader = _pipes_download(text)
         # Writing the file is plumbing with its own time limit: a block with
         # a tiny budget left must time out as a block, not fail to start.
         self._docker(
@@ -571,9 +578,9 @@ class ShellSession:
 
         try:
             rc, out, truncated, ended = self._control(
-                _RUN_BLOCK.format(path=path),
+                _RUN_BLOCK.format(path=path, options="-o pipefail" if downloader else ""),
                 timeout=max(0.1, timeout - (time.monotonic() - start)),
-                status='"$__unrot_rc $__unrot_line"',
+                status='"$__unrot_rc $__unrot_line/$__unrot_pipe"',
             )
         except _ShellGone:
             with self._cond:
@@ -599,6 +606,9 @@ class ShellSession:
         if rc is None:
             self.close()
             return BlockResult(None, output, None, duration, timed_out=True, truncated=truncated)
+        rc, _, pipe = rc.partition("/")
+        if downloader and pipe in _STOPPED_READING[downloader]:
+            rc = "0 "  # the script had what it needed before its end
         return replace(_result(rc, text, errors, output, duration), truncated=truncated)
 
     def run_server(self, text: str, server_line: int, timeout: float = 600,
@@ -873,6 +883,24 @@ class ShellSession:
                     self._base += cut
                     self._dropped = True
                 self._cond.notify_all()
+
+
+_PIPED = re.compile(
+    r"\s*(?:sudo\s+)?(curl|wget)\s[^|;&<>()`]*\|\s*(?:sudo\s+(?:-E\s+)?)?(?:\w+=[\w./-]*\s+)*(?:ba|z|da)?sh"
+    r"(?:\s[^|;&<>()`]*)?")
+# The exit codes of the download and of the shell when the shell was happy but
+# stopped reading before the end: curl's "failed writing", wget's "file I/O
+# error", or a SIGPIPE.
+_STOPPED_READING = {"curl": ("23 0", "141 0"), "wget": ("3 0", "141 0")}
+
+
+def _pipes_download(script: str) -> str | None:
+    """"curl" or "wget" if all that the script does is pipe one download into
+    a shell. With a dead link the shell reads nothing and exits 0, so only
+    pipefail shows it: `curl -fsSL https://example.com/install.sh | sh`."""
+    lines = [line for line in script.split("\n") if line.strip() and not line.lstrip().startswith("#")]
+    m = _PIPED.fullmatch(re.sub(r"\\\n", " ", "\n".join(lines)))
+    return m[1] if m and "\n" not in m[0].strip() else None
 
 
 def _result(rc: str, script: str, errors: list[tuple[int, bytes]], output: str,

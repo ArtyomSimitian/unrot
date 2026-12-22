@@ -364,40 +364,40 @@ def _tail(output: str | None) -> str | None:
 def _target_json(t: Target | None) -> dict[str, Any] | None:
     if t is None:
         return None
-    return {"kind": t.kind, "slug": t.slug, "path": None if t.path is None else clean(t.path),
-            "ref": None if t.ref is None else clean(t.ref), "sha": t.sha}
+    return {"kind": t.kind, "slug": t.slug, "path": None if t.path is None else _plain(t.path),
+            "ref": None if t.ref is None else _plain(t.ref), "sha": t.sha}
 
 
 def _left_out_json(left_out: tuple[tuple[int, str], ...]) -> list[dict[str, Any]]:
-    return [{"line": line, "reason": clean(why)} for line, why in left_out]
+    return [{"line": line, "reason": _plain(why)} for line, why in left_out]
 
 
 def to_json(report: RunReport) -> dict[str, Any]:
     """The --json object (docs/design.md, section 3.5). README, repo and
     container text is cleaned of control characters, as in the table."""
     def text(value: str | None) -> str | None:
-        return None if value is None else clean(value)
+        return None if value is None else _plain(value)
 
     return {
         "schema": SCHEMA,
         "unrot": unrot_version(),
         "target": _target_json(report.target),
-        "readme": clean(report.readme),
+        "readme": _plain(report.readme),
         "verdict": report.verdict,
         "exit_code": report.exit_code,
         "duration": None if report.duration is None else round(report.duration, 3),
-        "notes": [clean(n) for n in report.notes],
+        "notes": [_plain(n) for n in report.notes],
         "blocks": [{
             "index": b.index,
             "start_line": b.start_line,
             "end_line": b.end_line,
-            "lang": clean(b.lang),
-            "info": clean(b.info),
-            "headings": [clean(h) for h in b.headings],
+            "lang": _plain(b.lang),
+            "info": _plain(b.info),
+            "headings": [_plain(h) for h in b.headings],
             "in_prose": b.in_prose,
             "left_out": _left_out_json(b.left_out),
             "status": b.status,
-            "detail": clean(b.detail),
+            "detail": _plain(b.detail),
             "skip_reason": text(b.skip_reason),
             "reason": b.reason,
             "missing_tool": text(b.missing_tool),
@@ -408,7 +408,7 @@ def to_json(report: RunReport) -> dict[str, Any]:
             "shell_exited": b.shell_exited,
             "duration": None if b.duration is None else round(b.duration, 3),
             "port": b.port,
-            "output_diff": None if b.diff is None else [clean(d) for d in b.diff],
+            "output_diff": None if b.diff is None else [_plain(d) for d in b.diff],
             "output_tail": _tail(b.output),
         } for b in report.blocks],
     }
@@ -420,34 +420,36 @@ def plan_json(readme: Path | str, steps: list[Step], target: Target, start_in_re
         "schema": SCHEMA,
         "unrot": unrot_version(),
         "target": _target_json(target),
-        "readme": clean(str(readme)),
+        "readme": _plain(str(readme)),
         "start_in_repo": start_in_repo,
-        "notes": [clean(n) for n in notes(steps)],
+        "notes": [_plain(n) for n in notes(steps)],
         "blocks": [{
             "index": s.block.index,
             "start_line": s.block.start_line,
             "end_line": s.block.end_line,
-            "lang": clean(language(s.block.info)),
-            "info": clean(s.block.info),
-            "headings": [clean(h) for h in s.block.headings],
+            "lang": _plain(language(s.block.info)),
+            "info": _plain(s.block.info),
+            "headings": [_plain(h) for h in s.block.headings],
             "in_prose": s.in_prose,
             "action": s.action,
-            "reason": clean(s.reason),
+            "reason": _plain(s.reason),
             "left_out": _left_out_json(s.left_out),
-            "script": None if s.script is None else clean(s.script, one_line=False),
+            "script": None if s.script is None else _plain(s.script, one_line=False),
         } for s in steps],
     }
 
 
 def error_json(message: str, exit_code: int = 2) -> dict[str, Any]:
-    return {"schema": SCHEMA, "unrot": unrot_version(), "error": clean(message, one_line=False),
+    return {"schema": SCHEMA, "unrot": unrot_version(), "error": _plain(message, one_line=False),
             "exit_code": exit_code}
 
 
 def print_json(obj: dict[str, Any]) -> None:
     # ensure_ascii: the bytes on stdout are plain ASCII whatever the README held.
     # allow_nan=False: NaN isn't JSON; better a crash here than in every reader.
-    print(json.dumps(obj, indent=2, allow_nan=False))
+    # "##[" only occurs inside a string, where \u005b is the same character:
+    # GitHub would run "##[command]" anywhere in a line (see clean).
+    print(json.dumps(obj, indent=2, allow_nan=False).replace("##[", r"##\u005b"))
 
 
 # -- making text safe to print -----------------------------------------------------
@@ -483,7 +485,14 @@ _SURROGATES = re.compile("[\ud800-\udfff]")
 
 def clean(text: str, one_line: bool = True) -> str:
     """Text from the README, the repo or the container, safe to print: on
-    one line, or keeping its line breaks."""
+    one line, or keeping its line breaks. GitHub's runner still takes the
+    older "##[command]" form, and that anywhere in a line (TryParse in its
+    ActionCommand.cs)."""
+    return _OLD_COMMAND.sub(r"#\1#\2 [", _plain(text, one_line))
+
+
+def _plain(text: str, one_line: bool = True) -> str:
+    """The same for a JSON value, where print_json takes care of "##["."""
     text = _SURROGATES.sub("\ufffd", text.replace("\r\n", "\n"))
     if one_line:
         return _CONTROLS.sub("", _ESCAPES.sub("", text.replace("\n", " ")))
@@ -491,7 +500,13 @@ def clean(text: str, one_line: bool = True) -> str:
     return "\n".join(_quote(line) for line in lines)
 
 
+# What .NET's string search skips or trims: spaces, and characters with no
+# width. Broader here, as a line quoted for nothing does no harm.
+_COMMAND = re.compile(r"[^!-~]*:[^ -~]*:")
+_OLD_COMMAND = re.compile(r"#([^ -~]*)#([^ -~]*)\[")
+
+
 def _quote(line: str) -> str:
     """A line that starts with "::" (leading spaces aside), say from git's
     stderr, would run as a GitHub Actions workflow command."""
-    return f"> {line}" if line.lstrip().startswith("::") else line
+    return f"> {line}" if _COMMAND.match(line) else line

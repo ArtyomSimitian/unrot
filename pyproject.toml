@@ -23,6 +23,18 @@ dev = [
 requires = ["hatchling>=1.26"]  # 1.26: PEP 639 `license = "MIT"`
 build-backend = "hatchling.build"
 
+# uv.lock doesn't cover the build tools, and the Action builds unrot on every
+# run: pinned here, so a commit of unrot always runs the same code.
+[tool.uv]
+build-constraint-dependencies = [
+    "hatchling==1.33.0",
+    "packaging==26.4",
+    "pathspec==1.1.1",
+    "pluggy==1.7.0",
+    "tomlkit==0.15.3",
+    "trove-classifiers==2026.9.21.13",
+]
+
 # The sdist carries what's needed to build and test unrot, nothing else.
 [tool.hatch.build.targets.sdist]
 # Leading "/" anchors each entry at the project root, so e.g. a stray

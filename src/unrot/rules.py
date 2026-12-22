@@ -64,8 +64,9 @@ class Simple:
 
 
 # What an unquoted <...> must look like to be a placeholder and not two
-# redirections: `sort <in >out` has a space before the ">".
-_ANGLE = re.compile(r"<(?![\s<(&=-])[^<>\n|;&()`\"']{0,59}[^<>\n|;&()`\"'\s]>(?!\w)")
+# redirections: `sort <in >out` has a space before the ">", and
+# `x </dev/null 2>&1` isn't one either.
+_ANGLE = re.compile(r"<(?!/dev/null\s)(?![\s<(&=-])[^<>\n|;&()`\"']{0,59}[^<>\n|;&()`\"'\s]>(?!\w)")
 _HEREDOC = re.compile(r"<<(-?)[ \t]*(?:'([^']*)'|\"([^\"]*)\"|\\?([^\s;&|<>()'\"]+))")
 _REDIRECT = re.compile(r"&?(?:<<<|>>|>\||>&|<&|<>|<|>)&?")
 _VARIABLE = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")

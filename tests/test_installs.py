@@ -732,3 +732,16 @@ def test_a_missing_tool_in_a_folder_of_the_repo_is_not_hidden() -> None:
     assert prepare_all(parse(md), md, {"Backend"}.__contains__)[1].script == f"cd Backend\nuv {R}\n"
     # Else it is what the reader called the clone.
     assert prepare_all(parse(md), md, set().__contains__)[1].script is None
+
+
+@pytest.mark.parametrize("before", [
+    "cd backend\npython -m venv venv\nsource venv/bin/activate",
+    "git clone https://github.com/x/demo.git\ncd demo/backend",
+    "git clone https://github.com/x/demo.git\ncd demo\ncd backend",
+])
+def test_the_folder_an_earlier_block_went_into(before: str) -> None:
+    # pip runs in backend/, where the first block left the shell: uv is the other way to do it.
+    md = ("# Deep Audio\n\n## Installation\n\n" + _sh(before) + _sh("pip install -r requirements.txt")
+          + "Or with uv:\n\n" + _sh("cd backend\nuv pip install -r requirements.txt"))
+    assert [s.script is None for s in prepare_all(parse(md), md, {"backend"}.__contains__)] == [
+        False, False, True]

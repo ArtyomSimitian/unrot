@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from unrot.runner import _BUFFER_LIMIT, _KEPT_ERRORS, _KEPT_MESSAGE, ShellSession, _error_pattern, _matches
+import pytest
+
+from unrot.runner import (_BUFFER_LIMIT, _KEPT_ERRORS, _KEPT_MESSAGE, ShellSession, _error_pattern, _matches,
+                          _pipes_download)
 
 PATH = "/tmp/unrot/block_1_ab.sh"
 
@@ -61,3 +64,20 @@ def test_listen_ports_from_proc_net_tcp() -> None:
         b"   0: 00000000000000000000000000000000:1F40 00000000000000000000000000000000:0000 0A 0\n"  # 8000 v6
     )
     assert _listen_ports(text) == {8080, 8000}
+
+
+@pytest.mark.parametrize(("script", "tool"), [
+    ("curl -LsSf https://astral.sh/uv/install.sh | sh\n", "curl"),
+    ("# get it\ncurl -fsSL https://x.dev/i.sh \\\n  | sudo -E bash -s -- -y\n", "curl"),
+    ("wget -qO- https://x.dev/i.sh | bash", "wget"),
+    ("curl https://x.dev/i.sh | FOO=1 sh", "curl"),
+    ("curl https://x.dev/i.sh | sh\n. ~/.x/env\n", None),  # x's own functions may count on no pipefail
+    ("curl https://x.dev/i.sh | sh || true\n", None),
+    ("curl https://x.dev/a.json | jq .\n", None),
+    ("curl https://x.dev/i.sh | shasum\n", None),
+    ("curl https://x.dev/i.sh | head | sh\n", None),
+    ("curl https://x.dev/i.sh | sh > log\n", None),
+    ("", None),
+])
+def test_blocks_that_only_pipe_a_download_into_a_shell(script: str, tool: str | None) -> None:
+    assert _pipes_download(script) == tool

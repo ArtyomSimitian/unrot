@@ -1,7 +1,9 @@
 """`unrot plan`: what would run and why, without Docker."""
 
 import json
+import signal
 import subprocess
+import time
 
 import pytest
 
@@ -195,3 +197,14 @@ def test_an_interrupted_download_is_not_kept(tmp_path, monkeypatch) -> None:
             score.readme(entry)
     assert score.readme(entry) == "# Demo"
     assert [p.name for p in (tmp_path / "cache").iterdir() if "." not in p.name] == [entry["sha256"]]
+
+
+def test_planning_has_a_time_limit(tmp_path, monkeypatch, capsys) -> None:
+    (tmp_path / "README.md").write_text("```sh\necho hi\n```\n")
+    monkeypatch.setattr(cli, "PLAN_TIMEOUT", 1)
+    monkeypatch.setattr(cli, "prepare_all", lambda *args: time.sleep(10))
+    start = time.monotonic()
+    assert cli.main(["plan", str(tmp_path)]) == 2
+    assert time.monotonic() - start < 5
+    assert "planning README.md took longer than 1s" in capsys.readouterr().err
+    assert signal.getitimer(signal.ITIMER_REAL)[0] == 0

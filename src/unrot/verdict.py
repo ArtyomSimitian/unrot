@@ -109,6 +109,12 @@ _NOT_FOUND = re.compile(
     r"|(?P<sudo>sudo): (?P<c>[^\s:/]+): command not found"
     r"|(?:\S*/)?env: ['\u2018](?P<d>[^\s:/'\u2019]+)['\u2019]: No such file or directory)\r*$",
     re.MULTILINE)
+# make runs a plain command itself ("make: uv: No such file or directory"),
+# any other through sh, whose message _NOT_FOUND knows. Its own exit code is
+# 2; the command's is in its last line.
+_MAKE_NOT_FOUND = re.compile(
+    r"g?make(?:\[\d{1,9}\])?: ([^\s:/]+): No such file or directory")
+_MAKE_127 = re.compile(r"^g?make(?:\[\d{1,9}\])?: \*\*\* [^\n]{0,500} Error 127\r*$", re.MULTILINE)
 
 
 def missing_tool(output: str, failed_line: int | None, exit_code: int | None) -> str | None:
@@ -118,7 +124,17 @@ def missing_tool(output: str, failed_line: int | None, exit_code: int | None) ->
     the failing one: `if ! uv --version` on another line was handled. A
     message from anything else (a script, `sh -c`, env) can't be placed, so
     it counts only if the block ended in 127, the shell's "not found"; sudo
-    exits 1 for it, so its message must be the last thing printed."""
+    exits 1 for it, so its message must be the last thing printed. make exits
+    2, and says "Error 127" itself."""
+    if exit_code == 2 and (m := _MAKE_127.search(output)) and all(
+            # The makes above it add their own lines, and nothing else may follow.
+            line.startswith(("make:", "make[", "gmake"))
+            for line in output[m.end():].split("\n") if line.strip()):
+        # Only the line right above: earlier ones may be about something else.
+        above = output[:m.start()].rstrip().rsplit("\n", 1)[-1]
+        if by_make := _MAKE_NOT_FOUND.fullmatch(above):
+            return by_make[1]
+        output, exit_code = above, 127
     end = len(output.rstrip())
     last = None  # what comes later is nearer the failure
     for m in _NOT_FOUND.finditer(output):
