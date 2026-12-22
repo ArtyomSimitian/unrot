@@ -275,9 +275,9 @@ def test_unfinished_input_does_not_crash(text: str) -> None:
 ])
 def test_long_lines_take_linear_time(piece: str) -> None:
     md = f"## {piece * 5000}\n\n{piece * 5000}:\n\n```bash\nx {piece * 20000}\n```\n"
-    start = time.monotonic()
+    start = time.process_time()
     _steps(md, files=set())
-    assert time.monotonic() - start < 3
+    assert time.process_time() - start < 3
 
 
 # -- rules from the first half of the labeled blocks -------------------------------
@@ -458,10 +458,10 @@ def test_more_stand_ins(command: str, why: str | None) -> None:
 
 
 def test_new_patterns_are_linear() -> None:
-    start = time.monotonic()
     for text in ("[" * 20_000, "![a](" * 5_000, "a-" * 20_000, "<a " * 10_000, "on the " * 10_000):
+        start = time.process_time()
         _steps(f"# X\n\n{text}\n\n```sh\n{text}\nx serve # {text}\n# add {text}\n```\n")
-    assert time.monotonic() - start < 5
+        assert time.process_time() - start < 5, text[:6]
 
 
 @pytest.mark.parametrize("piece", [
@@ -469,9 +469,9 @@ def test_new_patterns_are_linear() -> None:
 ])
 def test_long_words_take_linear_time(piece: str) -> None:
     text = piece * 10_000
-    start = time.monotonic()
+    start = time.process_time()
     _steps(f"# X\n\n```sh\n{text}!\n```\n{text}\n\n```sh\nx {text}\nx serve {text}\n```\n")
-    assert time.monotonic() - start < 3
+    assert time.process_time() - start < 3
 
 
 # -- valid shell the rules must read right -----------------------------------------
@@ -683,9 +683,10 @@ def test_a_file_the_readme_asks_for_later_was_not_asked_for_yet() -> None:
         "array", "backquotes", "files"])
 def test_crafted_blocks_take_linear_time(block: str) -> None:
     md = f"# X\n\n```sh\n{block}\n```\n"
-    start = time.monotonic()
+    start = time.process_time()
     _steps(md, files={"l", *("/".join(["l"] * n) for n in range(2, 2_100))})
-    assert time.monotonic() - start < 8
+    # Loose: a slow machine takes twice as long as CI, and quadratic would take minutes.
+    assert time.process_time() - start < 25
 
 
 def test_a_folder_name_stays_within_the_systems_limit() -> None:

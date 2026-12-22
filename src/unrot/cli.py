@@ -7,7 +7,6 @@ import argparse
 import math
 import os
 import re
-import shlex
 import signal
 import subprocess
 import threading
@@ -23,7 +22,8 @@ from unrot.annotate import command
 from unrot.checkout import Checkout, CheckoutError, clone, clones_into, clones_itself, from_local, github_path
 from unrot.image import ImageError, ensure_image
 from unrot.parser import parse
-from unrot.runner import DEFAULT_LIFETIME, BlockResult, SessionError, ShellSession
+from unrot.runner import (DEFAULT_LIFETIME, DEFAULT_MEMORY, DEFAULT_PIDS, BlockResult, Limits, SessionError,
+                          ShellSession)
 from unrot import report
 from unrot.check import Mismatch, compare
 from unrot.planner import COULDNT_VERIFY, Step, apt_without_update, prepare_all
@@ -95,6 +95,14 @@ def _parser() -> argparse.ArgumentParser:
     )
     run.add_argument("--block-timeout", type=_seconds, default=600, metavar="SECONDS")
     run.add_argument("--total-timeout", type=_seconds, default=1800, metavar="SECONDS")
+    run.add_argument("--memory", type=_memory, default=DEFAULT_MEMORY, metavar="SIZE",
+                     help="memory the container may use, or 'none' (default: %(default)s)")
+    run.add_argument("--pids-limit", type=_count, default=DEFAULT_PIDS, metavar="N",
+                     help="processes and threads it may have, or 'none' (default: %(default)s)")
+    run.add_argument("--cpus", type=_cpus, default=None, metavar="N",
+                     help="CPUs it may use (default: all)")
+    run.add_argument("--runtime", type=_runtime, default=None, metavar="NAME",
+                     help="Docker runtime, e.g. runsc for gVisor (default: Docker's own)")
     run.add_argument("--json", action="store_true",
                      help="print the plan and results as one JSON object on stdout, instead of the table")
     run.add_argument(
@@ -120,6 +128,38 @@ def _seconds(text: str) -> float:
     if not math.isfinite(value) or value <= 0:
         raise argparse.ArgumentTypeError(f"must be a positive number of seconds: {text!r}")
     return value
+
+
+def _memory(text: str) -> str | None:
+    if text == "none":
+        return None
+    if not re.fullmatch(r"[1-9][0-9]{0,14}[bkmgBKMG]?", text):
+        raise argparse.ArgumentTypeError(f"not a size such as 8g, or 'none': {text!r}")
+    return text.lower()
+
+
+def _count(text: str) -> int | None:
+    if text == "none":
+        return None
+    if not re.fullmatch(r"[1-9][0-9]{0,8}", text):
+        raise argparse.ArgumentTypeError(f"not a positive whole number, or 'none': {text!r}")
+    return int(text)
+
+
+def _cpus(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        value = 0
+    if not math.isfinite(value) or value < 0.01:
+        raise argparse.ArgumentTypeError(f"not a number of CPUs: {text!r}")
+    return value
+
+
+def _runtime(text: str) -> str:
+    if not re.fullmatch(r"\w[\w./-]*", text):
+        raise argparse.ArgumentTypeError(f"not the name of a Docker runtime: {text!r}")
+    return text
 
 
 def _start_in_repo(steps: list[Step], slug: str | None) -> bool:
@@ -236,8 +276,11 @@ def _run(args: argparse.Namespace) -> int:
         results: dict[int, BlockResult] = {}
         mismatches: dict[int, Mismatch] = {}
         out_of_time: int | None = None  # index of the first block the total budget didn't reach
-        lifetime = max(DEFAULT_LIFETIME, args.total_timeout + 300)
-        with ShellSession(image, checkout=checkout, start_in_repo=start_in_repo, lifetime=lifetime) as shell:
+        # The time budget starts after the setup, whose steps have limits of their own.
+        lifetime = max(DEFAULT_LIFETIME, args.total_timeout + 3600)
+        limits = Limits(args.memory, args.pids_limit, args.cpus, args.runtime)
+        with ShellSession(image, checkout=checkout, start_in_repo=start_in_repo, lifetime=lifetime,
+                          limits=limits) as shell:
             if apt_without_update(steps) is not None:
                 print("unrot: running apt update first ...", file=sys.stderr)
                 shell.update_apt()
@@ -251,10 +294,8 @@ def _run(args: argparse.Namespace) -> int:
                     break
                 print(f"unrot: running {rel}:{step.block.start_line} ...", file=sys.stderr)
                 if checkout.slug and (name := clones_into(step.script or "", checkout.slug)):
-                    # A reader who gets to "Contributing" isn't in the repo
-                    # yet. In its root, git refuses if there is a `name`.
-                    shell.run(f"if [ -e .git ] && [ -e {shlex.quote(name)} ]; then cd \"$(mktemp -d)\"; fi",
-                              timeout=30)
+                    # A reader who gets to "Contributing" isn't in the repo yet.
+                    shell.leave_repo(name)
                 if step.server_line is not None:
                     result = shell.run_server(step.script or "", step.server_line, timeout=budget,
                                               guessed=step.server_guessed)

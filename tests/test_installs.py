@@ -534,7 +534,6 @@ def test_prose_install_runs_and_is_noted(tmp_path, base_image, capsys) -> None:
 
 def test_hostile_readmes_take_linear_time() -> None:
     n = 5000
-    started = time.monotonic()
     for md in (
         _sh("uv add x\n" * n + "pip install x"),
         _sh("".join(f"pipx install a{i}\npoetry add a{i}\n" for i in range(n))),
@@ -545,14 +544,18 @@ def test_hostile_readmes_take_linear_time() -> None:
         _sh(*[f"git clone https://github.com/a/b{i}" for i in range(n // 5)]),
         _sh("docker run -v " + "$(" * 1900, "docker run " + "a-" * 1900),
         "# T\n\n" + "`a ``b " * n,
+        "# T\n\n" + "\\`` a` b ` " * n,
+        "# T\n\n" + "".join("`" * (i % 80 + 1) + "a " for i in range(3 * n)),
+        _sh(*["uv sync", "pip install -e ."] * (n // 10)),
+        _sh(*["cd a\nconda env create", "pip install -r requirements.txt"] * (n // 10)),
     ):
+        started = time.process_time()
         _steps(md)
-    assert time.monotonic() - started < 10
+        assert time.process_time() - started < 10, md[:80]
 
 
 def test_many_options_take_linear_time() -> None:
     n = 5000
-    started = time.monotonic()
     for md in (
         _sh("pip install foo", "curl https://x.org/foo/install.sh | sh\n" * n),
         "# T\n\n" + ("`pip install " + " ".join(f"a{i}" for i in range(500)) + "` ") * 60,
@@ -561,8 +564,9 @@ def test_many_options_take_linear_time() -> None:
         _sh(*[f"mkdir a{i}\nconda install x\ncd b{i}" for i in range(n // 5)], "import " * n,
             "pip install x"),
     ):
+        started = time.process_time()
         _steps(md)
-    assert time.monotonic() - started < 30
+        assert time.process_time() - started < 15, md[:80]
 
 
 def test_a_folder_that_is_only_entered_later_is_still_made() -> None:
@@ -745,3 +749,187 @@ def test_the_folder_an_earlier_block_went_into(before: str) -> None:
           + "Or with uv:\n\n" + _sh("cd backend\nuv pip install -r requirements.txt"))
     assert [s.script is None for s in prepare_all(parse(md), md, {"backend"}.__contains__)] == [
         False, False, True]
+
+
+# -- the audit before week 4 -------------------------------------------------------
+
+_CLONE = "git clone https://github.com/x/foo.git\ncd foo"
+_LIST = "## Installation\n\n"
+
+
+@pytest.mark.parametrize("pip", [
+    "pip install -e .", "pip install -e '.[dev]'", "pip install -r requirements.txt"])
+@pytest.mark.parametrize("tool", [
+    "uv sync", "uv sync --all-extras", "poetry install", "poetry install --with dev", "pdm install",
+    "pdm sync", "pipenv install", "pipenv install --dev", "pixi install", "rye sync",
+    "conda env create -f environment.yml\nconda activate foo", "mamba env create",
+])
+def test_a_projects_own_tool_is_another_way(pip: str, tool: str) -> None:
+    steps = _steps(_LIST + _sh(_CLONE, pip) + "Or:\n\n" + _sh(tool))
+    assert [s.script for s in steps] == [_CLONE + "\n", pip + "\n", None]
+    assert (steps[2].reason or "").startswith("alternative to line")
+
+
+@pytest.mark.parametrize("tool", ["uv sync", "poetry install", "pdm install", "pipenv install"])
+def test_the_tool_may_come_first(tool: str) -> None:
+    pip = "pip install -r requirements.txt"
+    assert _scripts(_LIST + _sh(_CLONE, tool) + "Or:\n\n" + _sh(pip)) == [_CLONE + "\n", None, pip + "\n"]
+    # All that needs the tool goes with it.
+    name = tool.split()[0]
+    assert _scripts(_LIST + _sh(f"{tool}\n{name} run foo", f"{name} shell") + "Or:\n\n" + _sh(pip)) == (
+        [None, None, pip + "\n"])
+
+
+def test_a_tool_that_is_installed_runs() -> None:
+    pip = "Or with pip:\n\n" + _sh("pip install -r requirements.txt")
+    for how in ("pip install poetry", "sudo apt install python3-poetry", "asdf plugin add poetry",
+                "mise use poetry"):
+        assert None not in _scripts(_LIST + _sh(how, "poetry install") + pip), how
+    assert None not in _scripts(_LIST + _sh("pip install uv && uv sync") + pip)
+    assert None not in _scripts(_LIST + _sh("bash Miniconda3-latest.sh -b", "conda env create") + pip)
+    # Nor is it left out if a later block needs what it makes.
+    md = _LIST + _sh("uv sync") + pip + "## Use\n\n" + _sh("source .venv/bin/activate")
+    assert _scripts(md)[0] == "uv sync\n"
+    assert _scripts(_LIST + _sh("uv sync", "source .venv/bin/activate") + pip)[:2] == [None, None]
+
+
+def test_a_step_of_its_own_is_no_other_way() -> None:
+    uv, pip = "uv sync", "pip install -r requirements.txt"
+    conda = "conda env create -f environment.yml"
+
+    def kept(md: str) -> bool:
+        return None not in _scripts(_LIST + md)
+    assert kept(_sh(uv) + "Then the tools:\n\n" + _sh(pip)) and kept(_sh(pip, uv))
+    assert kept(_sh("cd docs\n" + pip) + "Then:\n\n" + _sh(uv))
+    assert kept(_sh(uv) + "Otherwise you may see errors, so run:\n\n" + _sh(pip))
+    assert kept(_sh(uv) + "Or-tools is needed too:\n\n" + _sh(pip))
+    assert kept(_sh(uv) + "Or, if you have a GPU, also run:\n\n" + _sh(pip))
+    assert kept("### 1. Create the conda environment\n\n" + _sh(conda) + "### 2. Use pip\n\n" + _sh(pip))
+    assert kept(_sh(pip) + "Or for the baselines:\n\n" + _sh("conda env create -f baselines/environment.yml"))
+    assert kept(_sh("pip install foo", "git clone https://github.com/x/foo\ncd foo/examples/chat\nuv sync"))
+    assert kept(_sh("pip install foo", "git clone https://github.com/y/tts\ncd tts\nuv sync"))
+    # Labels and headings say so, too, and so do comments.
+    assert _scripts(_LIST + "With uv:\n\n" + _sh(uv) + "With pip:\n\n" + _sh(pip)) == [None, pip + "\n"]
+    assert _scripts(_LIST + "### uv\n\n" + _sh(uv) + "### pip\n\n" + _sh(pip)) == [None, pip + "\n"]
+    assert _scripts(_LIST + _sh(uv) + "#### pip\n\n" + _sh(pip)) == [None, pip + "\n"]
+    assert _scripts(_LIST + _sh(pip) + "### Using `uv`\n\n" + _sh(uv)) == [pip + "\n", None]
+    assert kept(_sh(conda) + "#### pip\n\n" + _sh(pip)) and kept(_sh(pip) + "### uv workspaces\n\n" + _sh(uv))
+    assert _scripts(_LIST + _sh(f"{pip}\n# or with uv\n{uv}")) == [pip + "\n# or with uv\n"]
+
+
+def test_an_install_after_leaving_a_folder_is_for_the_root() -> None:
+    md = _LIST + _sh("cd api\nuv pip install -e .\ncd ..", "pip install -e .")
+    assert [s.script for s in prepare_all(parse(md), md, {"api"}.__contains__)] == [
+        "cd api\nuv pip install -e .\ncd ..\n", "pip install -e .\n"]
+
+
+def test_the_only_way_runs_and_fails_for_real() -> None:
+    assert _scripts(_LIST + _sh("uv sync", "uv run foo")) == ["uv sync\n", "uv run foo\n"]
+    # A contributor's step is not one of the ways to install.
+    md = _LIST + _sh("pip install -e .") + "## Development\n\n" + _sh("uv sync")
+    assert _scripts(md) == ["pip install -e .\n", "uv sync\n"]
+    # Nor is one for another package or project.
+    for other in ("pipenv install requests", "uv sync --directory docs", "poetry install -C docs"):
+        assert _scripts(_LIST + _sh("pip install -e .", other))[1] == other + "\n"
+
+
+def test_conda_is_as_often_the_step_before_pip() -> None:
+    conda, pip = "conda env create -f environment.yml\nconda activate foo", "pip install -e ."
+    assert _scripts(_LIST + _sh(conda, pip)) == [conda + "\n", pip + "\n"]
+    assert _scripts(_LIST + _sh(conda + "\n" + pip)) == [conda + "\n" + pip + "\n"]
+    other = [None, pip + "\n"]
+    assert _scripts(_LIST + _sh(conda) + "Or with pip:\n\n" + _sh(pip)) == other
+    assert _scripts(_LIST + "### Conda\n\n" + _sh(conda) + "### Using pip\n\n" + _sh(pip)) == other
+    # A whole way of its own, next to the package.
+    md = _LIST + _sh("pip install foo", f"{_CLONE}\n{conda}\n{pip}")
+    assert _scripts(md) == ["pip install foo\n", None]
+
+
+def test_from_source_with_the_projects_tool() -> None:
+    md = _LIST + _sh("pip install foo", f"{_CLONE}\nuv sync\nuv run foo")
+    assert _scripts(md) == ["pip install foo\n", None]
+    # The clone stays if the other ways need it.
+    assert _scripts(_LIST + _sh(f"{_CLONE}\nuv sync") + "Or:\n\n" + _sh("pip install -e .")) == [
+        _CLONE + "\npip install -e .\n", "pip install -e .\n"]
+
+
+def test_each_folder_is_a_project_of_its_own() -> None:
+    def scripts(md: str) -> list[str | None]:
+        return [s.script for s in prepare_all(parse(md), md, {"web", "api"}.__contains__)]
+    assert scripts(_LIST + _sh("cd api\npip install -e .", "cd ../web\nuv sync")) == [
+        "cd api\npip install -e .\n", "cd ../web\nuv sync\n"]
+    # The `cd` stays if the way that runs is in a later block.
+    assert scripts(_LIST + _sh("cd api\nuv sync") + "or\n\n" + _sh("pip install -e .")) == [
+        "cd api\npip install -e .\n", "pip install -e .\n"]
+    md = _LIST + _sh("cd api\nuv sync") + "or\n\n" + _sh("cd api\npip install -e .")
+    assert scripts(md) == [None, "cd api\npip install -e .\n"]
+    # A bare `cd` goes back.
+    assert scripts(_LIST + _sh("cd api\npip install -e .\ncd\npip install -e .", "uv pip install -e .")) == [
+        "cd api\npip install -e .\ncd\npip install -e .\n", None]
+
+
+def test_a_tool_installed_later_was_not_there_before() -> None:
+    md = _LIST + _sh("npm install") + "or\n\n" + _sh("yarn install")
+    later = "## Contributing\n\n" + _sh("npm install -g yarn", "yarn test")
+    assert _scripts(md + later) == ["npm install\n", None, "npm install -g yarn\n", "yarn test\n"]
+    md = "# Foo\n\n" + _LIST + _sh("pip install foo", "docker build .")
+    assert _scripts(md + "## Hosting\n\n" + _sh("sudo apt install docker"))[1] is None
+
+
+def test_a_name_with_its_url() -> None:
+    for word in ("foo@git+https://github.com/o/bar.git", "foo[x]@https://e.org/a.zip", "foo @ git+https://h/o/bar"):
+        install = parse_install(("pip", "install", word))
+        assert install is not None and {p.split("[")[0] for p in install.packages} == {"foo"}, word
+    install = parse_install(("pip", "install", "git+ssh://git@github.com/o/bar.git"))
+    assert install is not None and install.packages == {"bar"}
+
+
+@pytest.mark.parametrize(("block", "runs"), [
+    ("```\nfoo/\n├── setup.py\n└── install\n```\n", True),
+    ("```\nfoo/\n  setup.py\n```\n", True),
+    ("```yaml\n- run: pip install foo\n```\n", True),
+    ("```dockerfile\nRUN pip install foo\n```\n", True),
+    ("```python\nx = 'install'  # pip install foo\n```\n", True),
+    ("### macOS\n\n```sh\nbrew install foo\n```\n", True),
+    ("```python\n!pip install foo\n```\n", False),
+    ("```python\npip install foo\n```\n", False),
+    ("```\n$ make install\n```\n", False),
+    ("```sh\npython setup.py install\n```\n", False),
+])
+def test_what_shows_how_to_install(block: str, runs: bool) -> None:
+    md = "# Foo\n\nInstall Foo with `pip install foo`.\n\n" + block + "\n## Usage\n\n" + _sh("foo --help")
+    assert ("pip install foo\n" in _scripts(md)) is runs
+
+
+@pytest.mark.parametrize(("heading", "runs"), [
+    ("Installation (macOS and Linux)", True), ("WSL", True), ("Windows (WSL)", True), ("Install", True),
+    ("macOS", False), ("Install on Windows", False), ("Arch Linux", False), ("Fedora", False),
+])
+def test_prose_under_a_heading_for_an_os(heading: str, runs: bool) -> None:
+    md = f"# Foo\n\n## {heading}\n\nInstall Foo with `pip install foo`.\n\n## Usage\n\n" + _sh("foo --help")
+    assert ("pip install foo\n" in _scripts(md)) is runs
+
+
+def test_the_title_is_the_first_heading() -> None:
+    md = ("Needs `python`.\n\n# Foo\n\nThe helper bar-kit, `pip install bar-kit`: " + "bar-kit " * 9
+          + "\n\n`pip install foo`\n\n" + _sh("foo --help"))
+    assert _scripts(md)[0] == "pip install foo\n"
+
+
+@pytest.mark.parametrize("project", ["cd foo\nuv sync", "cd foo && uv sync"])
+def test_the_way_into_the_clone_stays(project: str) -> None:
+    clone, pip = "git clone https://github.com/x/foo.git", "pip install -r requirements.txt"
+
+    def run(md: str) -> list[str]:
+        """The folder each `pip install` runs in, after the clone."""
+        at, seen = "~", []
+        for line in "".join(s or "" for s in _scripts(_LIST + md)).splitlines():
+            at = "~" if line == clone else line[3:] if line.startswith("cd ") else at
+            seen += [at] if line == pip else []
+        return seen
+    for md in (_sh(clone, project) + "Or with pip:\n\n" + _sh(pip),
+               _sh(f"{clone}\n{project}") + "Or with pip:\n\n" + _sh(pip),
+               _sh(clone, project) + "Or with pip:\n\n" + _sh(f"cd foo\n{pip}"),
+               "### uv\n\n" + _sh(f"{clone}\n{project}") + "### pip\n\n" + _sh(f"{clone}\ncd foo\n{pip}")):
+        found = run(md)
+        assert found and set(found) == {"foo"}, _scripts(_LIST + md)

@@ -162,6 +162,34 @@ def test_clone_pins_ref(tmp_path: Path) -> None:
     assert (co.path / "hello.txt").read_text() == "hello\n"
 
 
+def test_clone_of_another_branch_or_tag(tmp_path: Path) -> None:
+    src = _make_repo(tmp_path)
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(src), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                        *args], check=True, capture_output=True)
+    git("tag", "v1")
+    git("checkout", "-qb", "feature/x")
+    (src / "hello.txt").write_text("feature\n")
+    git("commit", "-qam", "second")
+    feature = from_local(src).sha
+    git("checkout", "-q", "main")
+    co = clone(f"file://{src}", tmp_path / "branch", ref="feature/x")
+    assert (co.sha, (co.path / "hello.txt").read_text()) == (feature, "feature\n")
+    co = clone(f"file://{src}", tmp_path / "tag", ref="v1")
+    assert (co.sha, (co.path / "hello.txt").read_text()) == (from_local(src).sha, "hello\n")
+
+
+def test_a_submodule_is_rejected(tmp_path: Path) -> None:
+    from unrot.checkout import CheckoutError
+    (tmp_path / "lib").mkdir()
+    lib, repo = _make_repo(tmp_path / "lib"), _make_repo(tmp_path)
+    subprocess.run(["git", "-c", "protocol.file.allow=always", "-C", str(repo), "submodule", "add", "-q",
+                    str(lib), "sub"], check=True, capture_output=True)
+    with pytest.raises(CheckoutError, match="submodule"):
+        from_local(repo / "sub")
+
+
 def test_clone_rejects_option_like_ref(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         clone("file:///nowhere", tmp_path / "x", ref="--upload-pack=evil")
@@ -279,6 +307,11 @@ def test_github_slug_rejects_dot_segments() -> None:
     ("git clone https://github.com/o/demo /tmp/x", None),
     ("cd ~/ws\ngit clone https://github.com/o/demo", None),
     ("git clone https://github.com/o/other", None),
+    ("git clone https://github.com/o/demo\ncd demo\nif [ -f x ]; then\n  ls\nfi", "demo"),
+    ("if true; then ls; fi\ngit clone https://github.com/o/demo", "demo"),
+    ("git  clone https://github.com/o/demo || true", None),
+    ("git -C .. clone https://github.com/o/demo", None),
+    ("echo $'it\\'s'\ngit clone https://github.com/o/demo", "demo"),
 ])
 def test_the_folder_that_a_later_clone_makes(block: str, folder: str | None) -> None:
     assert clones_into(block, "o/demo") == folder

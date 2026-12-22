@@ -20,6 +20,7 @@ import re
 import shlex
 from collections.abc import Iterable, Iterator
 
+from unrot.check import is_installer
 from unrot.runner import BLOCK_DIR
 
 COULDNT_VERIFY = "couldn't-verify"
@@ -63,8 +64,12 @@ def ssh_key_missing(command: str, output: str) -> bool:
     """Whether a failed command failed for want of an SSH key: it runs git
     against a remote, and ssh's error is in the output. The command alone
     isn't enough: `cd missing && git clone git@...` fails on the `cd`, and
-    `git clone --bad-flag git@...` is the README's mistake."""
+    `git clone --bad-flag git@...` is the README's mistake. So do `pip
+    install git+ssh://...` and the like, which run git themselves; the URL
+    may be in a requirements file."""
     if _SSH_REFUSED.search(output):
+        if is_installer(command):
+            return True
         # The URL may be out of sight: a submodule, or a remote set earlier.
         return any(True for _ in _git_remote_args(command))
     return _NO_REMOTE in output and is_ssh_git(command)
@@ -183,14 +188,15 @@ _INSTALL_HINTS: dict[str, tuple[str, ...]] = {
 # A package manager installing it by name: `pip install uv`, `pipx install
 # poetry`, `npm i -g pnpm`, `cargo install just`, `apt-get install -y jq`.
 _INSTALLER = re.compile(
-    r"\b(?:pip3?|pipx|python3? -m pip|uv (?:tool|pip)|conda|mamba|brew|apt(?:-get)?|dnf|yum"
-    r"|apk|snap|npm|yarn(?: global)?|pnpm|cargo|go|gem|nix-env)\s+(?:install|add|i|get)\b",
+    r"\b(?:(?:pip(?:3(?:\.\d+)?)?|pipx|uv(?: (?:tool|pip))?|conda|mamba|micromamba|brew|apt(?:-get)?|dnf"
+    r"|yum|apk|snap|npm|yarn(?: global)?|pnpm|cargo|go|gem|nix-env|winget|choco|scoop|port)"
+    r"\s+(?:install|add|i|get)|pacman\s+-S\w*)(?=\s)",
     re.IGNORECASE)
 _URL = re.compile(r"https?://[^\s|]+", re.IGNORECASE)
 _PIPED_TO_SH = re.compile(r"\|\s*(?:sudo\s+)?(?:ba)?sh\b", re.IGNORECASE)
 _INLINE_COMMENT = re.compile(r"(?<=\s)#(?=\s)")
 # What ends one command, in a shell line or in prose (`pip install x`, then).
-_COMMAND_END = re.compile(r"&&|\|\||[;`]")
+_COMMAND_END = re.compile(r"&&|\|\||[;`]|[,.](?=\s)")
 
 
 def installs(tool: str, text: str) -> bool:
@@ -230,7 +236,7 @@ def _without_comment(line: str) -> str:
 def before_tool(command: str, tool: str) -> str:
     """The part of a command line that runs before `tool` does, e.g.
     `pip install uv &&` of `pip install uv && uv sync`."""
-    runs_tool = re.compile(rf"\s*(?:sudo\s+)?{re.escape(tool)}(?!\S)")
+    runs_tool = re.compile(rf"\s*(?:\w+=\S*\s+)*(?:sudo\s+)?{re.escape(tool)}(?!\S)")
     before = []
     for part in re.split(r"(&&|\|\||[;|])", command):
         if runs_tool.match(part):

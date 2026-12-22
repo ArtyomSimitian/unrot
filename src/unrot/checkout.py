@@ -215,7 +215,7 @@ def _commands(script: str) -> list[list[str]]:
             quote = "'" if c == "$" else c
             j = i + (2 if c == "$" else 1)
             while j < n and script[j] != quote:
-                j += 2 if script[j] == "\\" and quote != "'" else 1
+                j += 2 if script[j] == "\\" and (quote != "'" or c == "$") else 1
             word.append(script[i + (2 if c == "$" else 1) : j])
             in_word = True
             i = j + 1
@@ -350,18 +350,23 @@ _WITH_VALUE = {"-b", "--branch", "--depth", "-o", "--origin", "-c", "--config", 
                "--reference", "--separate-git-dir", "--shallow-since", "-u", "--upload-pack", "--template"}
 
 
-_IF = re.compile(r"^[ \t]*if\s", re.MULTILINE)
+_IF = re.compile(r"(?:^|;)\s*if\s")
+_FI = re.compile(r"(?:^|;)\s*fi\b")
+_CLONE = re.compile(r"\bgit\s+clone\s")
 _TEST = re.compile(r"(?:^|&&|\|\||[;!(])\s*(?:\[\[?|test)\s")
 
 
 def _guarded_clone(block_text: str) -> bool:
     """Whether a clone copes with a folder that is there: `[ -d x ] || git
     clone`, `git clone ... || true`, or one in an `if`."""
-    if _IF.search(block_text):
-        return True
-    above = ""
+    above, depth = "", 0
     for line in block_text.split("\n"):
-        before, clone, after = line.partition("git clone ")
+        depth += len(_IF.findall(line))
+        clone = _CLONE.search(line)
+        if clone and depth > 0:
+            return True
+        before, after = (line[: clone.start()], line[clone.end():]) if clone else (line, "")
+        depth -= len(_FI.findall(line))
         guards = above + before
         if clone and ("||" in guards or ("&&" in guards and _TEST.search(guards))
                       or re.search(r"\|\|(?!\s*exit\b)", after)):
@@ -383,6 +388,8 @@ def clones_into(block_text: str, slug: str) -> str | None:
         plain = [a for i, a in enumerate(args)
                  if not a.startswith("-") and not (i and args[i - 1] in _WITH_VALUE)]
         if any(github_slug(a) == slug for a in args):
+            if "-C" in words[: len(words) - len(args)]:
+                return None
             return plain[0].rstrip("/").rsplit("/", 1)[-1].removesuffix(".git") if len(plain) == 1 else None
     return None
 

@@ -81,3 +81,29 @@ def test_listen_ports_from_proc_net_tcp() -> None:
 ])
 def test_blocks_that_only_pipe_a_download_into_a_shell(script: str, tool: str | None) -> None:
     assert _pipes_download(script) == tool
+
+
+@pytest.mark.parametrize("size", [1, 7, 61, 80, 1000])
+def test_a_sentinel_in_pieces_is_found(monkeypatch: pytest.MonkeyPatch, size: int) -> None:
+    # The status text can be long, and the pipe hands it out in any pieces.
+    import threading
+    import time
+    s = ShellSession("img")
+    status = "1 " + "9" * 3000
+
+    def send(command: str) -> None:
+        marker = command.split("' ")[1].split()[0]
+        data = f"out\n{marker[:9]}\n{marker} {status}\n".encode()
+
+        def feed() -> None:
+            for i in range(0, len(data), size):
+                with s._cond:
+                    s._buf += data[i:i + size]
+                    s._cond.notify_all()
+                if i < 200 * size:
+                    time.sleep(0.0002)
+        threading.Thread(target=feed, daemon=True).start()
+    monkeypatch.setattr(s, "_send", send)
+    found, out, _, ended = s._control("true", timeout=20)
+    assert (found, ended) == (status, False)
+    assert out.startswith(b"out\n")

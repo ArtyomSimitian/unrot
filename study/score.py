@@ -73,6 +73,10 @@ def interval(readmes: list[list[Pair]]) -> tuple[float, float]:
     return scores[125], scores[-126]
 
 
+def share(part: int, whole: int) -> str:
+    return f" ({part / whole:.0%})" if whole else ""
+
+
 def show(title: str, readmes: list[list[Pair]]) -> None:
     found = [p for r in readmes for p in r]
     counts = Counter(found)
@@ -87,7 +91,9 @@ def show(title: str, readmes: list[list[Pair]]) -> None:
         print(f"  {a:<16}precision {right}/{said}, recall {right}/{is_}")
     started = [p for p in found if p[1] in STARTS]
     wrong = sum(p[0] not in STARTS for p in started)
-    print(f"  executed though the label says not to: {wrong} of {len(started)}")
+    shouldnt = sum(label not in STARTS for label, _ in found)
+    print(f"  of {len(started)} blocks executed, the label says not to: {wrong}{share(wrong, len(started))}")
+    print(f"  of {shouldnt} blocks the label says not to execute, executed: {wrong}{share(wrong, shouldnt)}")
     print()
 
 
@@ -102,8 +108,7 @@ def main() -> None:
     both = [b["id"] for e in sample for b in e["blocks"] if b["id"] in second]
     if both:
         same = {i: first[i] for i in both if first[i] == second[i]}
-        share = len(same) / len(both)
-        print(f"The two labelings agree on {len(same)} of {len(both)} blocks ({share:.0%}).\n")
+        print(f"The two labelings agree on {len(same)} of {len(both)} blocks{share(len(same), len(both))}.\n")
         show("where they agree", [p for e in sample if (p := pairs(e, same))])
 
 

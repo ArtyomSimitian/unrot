@@ -19,7 +19,8 @@ from dataclasses import dataclass
 # date and time forms (they hold digits a version or duration would eat).
 _MASKS: list[tuple[re.Pattern[str], str]] = [
     # /abs/path, ~/path; not the path part of a URL (after ":" or "/").
-    (re.compile(r"(?<![\w.:/~-])(?:~?/[\w.@+%=-]+)+/?"), "<path>"),
+    # A list of paths, like PATH's, is one.
+    (re.compile(r"(?<![\w.:/~-])(?:~?/[\w.@+%=-]+)+/?(?::(?:~?/[\w.@+%=-]+)+/?)*"), "<path>"),
     (re.compile(r"\b[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\b"), "<uuid>"),
     (re.compile(r"\b\d{4}-\d{2}-\d{2}(?:[T ]\d{1,2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?"),
      "<date>"),
@@ -33,7 +34,7 @@ _MASKS: list[tuple[re.Pattern[str], str]] = [
     # 0.12s, 3 ms, 1m2s, 1h 2m, 5 seconds
     (re.compile(r"\b(?:\d+(?:\.\d+)?\s?(?:ns|us|µs|ms|s|sec|secs|seconds?|m|mins?|minutes?|h|hrs?|hours?)\s?)+\b"),
      "<duration> "),
-    (re.compile(r"\b\d+(?:\.\d+)?\s?(?:[kKMGT]i?B|B|bytes)\b"), "<size>"),
+    (re.compile(r"\b\d+(?:\.\d+)?\s?(?:[kKmMgGtT]i?[bB]|B|bytes)\b"), "<size>"),
     # 1.2.3, v1.2, 1.2.3rc1, 2.0.0-beta.1, 1.2.3+local
     (re.compile(r"\bv?\d+(?:\.\d+)+(?:[-.]?(?:a|b|c|rc|alpha|beta|pre|preview|dev|post)\.?\d*)*"
                 r"(?:\+[\w.]+)?\b"), "<version>"),
@@ -68,7 +69,8 @@ _INSTALLER = re.compile(
     r"(?:python[\d.]*\s+-m\s+)?"
     r"(?:pip[\d.]*|pipx|npm|yarn|pnpm|bun|apt|apt-get|brew|cargo|go|gem|conda|mamba|micromamba|poetry|uv|"
     r"composer|bundle|dnf|yum|apk|pacman|choco|winget)"
-    r"(?:\s+pip)?\s+(?:-\S+\s+)*(?:install|i|add|sync|ci|update|upgrade|get|-S|bootstrap|env\s+create)\b"
+    r"(?:\s+(?:pip|tool|global))?\s+(?:-\S+\s+)*"
+    r"(?:install|i|add|sync|ci|update|upgrade|get|-S|bootstrap|env\s+create|(?<=conda\s|mamba\s)create)\b"
 )
 _SEGMENTS = re.compile(r"&&|\|\||;|\|")
 

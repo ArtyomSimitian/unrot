@@ -217,6 +217,10 @@ def test_shell_tagged_and_maybe_commands(text: str) -> None:
     ("tr [a-zA-Z] [n-za-m]", False),
     ("sort <in.txt | uniq> out.txt", False),
     ("tool <sub-command | file> x", True),
+    ("echo [INFO] starting", False),
+    ("printf [done] x && tool [options] FILE", True),
+    ("echo '[a]' [b]\ntool --x", False),
+    ("log [WARN] low", False),
 ])
 def test_usage_syntax(text: str, usage: bool) -> None:
     assert usage_syntax(text) is usage
@@ -226,10 +230,10 @@ def test_usage_syntax(text: str, usage: bool) -> None:
 def test_many_names_are_fast() -> None:
     n = 20_000
     names = frozenset(f"tool{i}" for i in range(n))
-    start = time.monotonic()
+    start = time.process_time()
     assert not looks_like_commands(["a-" * 200_000], names)
     assert looks_like_commands([f"tool{i}-x go" for i in range(n)], names)
-    assert time.monotonic() - start < 10
+    assert time.process_time() - start < 10
 
 
 def test_long_lines_are_fast() -> None:

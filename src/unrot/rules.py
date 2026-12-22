@@ -401,7 +401,7 @@ _OWN_COMMAND = re.compile(
 _WINDOWS = re.compile(r"(?i)\$env:|\.(?:exe|bat|cmd|ps1)$|scripts\\?activate|^[a-z]:\\")
 
 
-def _names_ours(text: str) -> bool:
+def names_ours(text: str) -> bool:
     return bool(_OURS.search(_NOT_OURS.sub("", text)))
 
 
@@ -410,7 +410,7 @@ def _labels_other_os(text: str) -> bool:
     another OS."""
     m = _LABEL.match(text)
     # "# macOS needs 3.12 or later" is a note, not a label.
-    if m is None or not _LABEL_END.match(text, m.end()) or _names_ours(text):
+    if m is None or not _LABEL_END.match(text, m.end()) or names_ours(text):
         return False
     after = re.search(r"[:,]\s", text)
     return after is None or not _OWN_COMMAND.search(text, after.end())
@@ -452,7 +452,7 @@ def project_for_other_os(markdown: str) -> bool:
         sentence = re.split(r"[.!?](?:\s|$)", " ".join(prose))[0]
         if len(re.findall(r"[^\W\d_]{2,}", sentence)) >= 6:
             # Several systems is a list of what works, not a limit.
-            return bool(_ONLY.search(sentence)) and not _names_ours(sentence)
+            return bool(_ONLY.search(sentence)) and not names_ours(sentence)
     return False
 
 
@@ -465,7 +465,7 @@ def for_other_os(block: Block) -> bool:
     the innermost heading that names any OS ("Windows" > "Option 2: WSL" is
     ours)."""
     prose = (block.prose_before or "").strip()
-    if _names_ours(prose):
+    if names_ours(prose):
         return False
     # Only text that introduces the block: a label ("**macOS**"), or a
     # paragraph that ends in a colon and starts, or whose last sentence
@@ -475,7 +475,7 @@ def for_other_os(block: Block) -> bool:
         if any((m := _LABEL.match(p)) and not _ABOUT.match(p, m.end()) for p in (prose, last)):
             return True
     for h in reversed(block.headings[1:] or block.headings):
-        if _names_ours(h):
+        if names_ours(h):
             return False
         if _LABEL.match(h) or _IN_HEADING.search(h):
             return True

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -27,6 +28,7 @@ SCHEMA = 1  # bump only for a change that breaks existing JSON consumers
 TAIL_LINES = 20  # failure tail in the table
 JSON_TAIL_LINES = 50  # output tail per block in --json
 JSON_TAIL_CHARS = 8000
+MEMORY = "out of memory"  # the container's limit, not the README's fault
 
 
 @dataclass(frozen=True)
@@ -122,27 +124,33 @@ def block_report(step: Step, result: BlockResult | None, out_of_time: bool = Fal
     it); `stopped` is the status of the block the run stopped at, if it
     stopped before this one."""
     r = _block_report(step, result, out_of_time, total_timeout, mismatch, stopped)
-    if result is None or r.status != "fail" or result.timed_out or result.shell_exited or r.diff is not None:
+    if result is None or r.status != "fail" or r.diff is not None:
+        return r
+    if result.out_of_memory:
+        return replace(r, status=COULDNT_VERIFY, detail=f"{MEMORY} ({r.detail})", reason=MEMORY)
+    if result.timed_out or result.shell_exited:
         return r
     lines = (step.script or "").split("\n")
+    # As a terminal shows it: an error may follow a progress bar's "\r".
+    output = "\n".join(screen_lines(result.output))
     if result.server_error is not None:
         # A server's own exit code: 127 if bash didn't find its command.
         server = (step.server_line or 0) + 1
-        tool = missing_tool(result.output, server, result.exit_code) if result.exit_code == 127 else None
+        tool = missing_tool(output, server, result.exit_code)
         if tool is not None and not installs(tool, "\n".join([before, *lines[:server - 1]])):
             return _assumes_tool(r, tool)
         return r if tool is not None else _unless_needs(r, result)
     earlier = result.earlier_error
-    if earlier is None and ssh_key_missing(command_at(lines, result.failed_line)[1], result.output):
+    if earlier is None and ssh_key_missing(command_at(lines, result.failed_line)[1], output):
         return replace(r, status=COULDNT_VERIFY, detail=f"{SSH_KEY} ({r.detail})", reason=SSH_KEY)
-    tool = missing_tool(result.output, result.failed_line, result.exit_code)
+    tool = missing_tool(output, result.failed_line, result.exit_code)
     if tool is not None and _assumed(tool, lines, result.failed_line, before):
         return _assumes_tool(r, tool)
     if earlier is not None:
         # Whatever the last error asks for, this line went wrong before it.
         at = step.readme_line(earlier)
         r = replace(r, line=at, detail=f"exit {result.exit_code} at line {at}")
-        tool = missing_tool(result.output, earlier, None)
+        tool = missing_tool(output, earlier, None)
         return _assumes_tool(r, tool) if tool is not None and _assumed(tool, lines, earlier, before) else r
     return r if tool is not None else _unless_needs(r, result)
 
@@ -357,7 +365,7 @@ def unrot_version() -> str:
 def _tail(output: str | None) -> str | None:
     if output is None:
         return None
-    text = "\n".join(screen_lines(output)[-JSON_TAIL_LINES:])
+    text = "\n".join(screen_lines(output, _plain)[-JSON_TAIL_LINES:])
     return text[-JSON_TAIL_CHARS:]
 
 
@@ -434,13 +442,13 @@ def plan_json(readme: Path | str, steps: list[Step], target: Target, start_in_re
             "action": s.action,
             "reason": _plain(s.reason),
             "left_out": _left_out_json(s.left_out),
-            "script": None if s.script is None else _plain(s.script, one_line=False),
+            "script": None if s.script is None else _plain_lines(s.script),
         } for s in steps],
     }
 
 
 def error_json(message: str, exit_code: int = 2) -> dict[str, Any]:
-    return {"schema": SCHEMA, "unrot": unrot_version(), "error": _plain(message, one_line=False),
+    return {"schema": SCHEMA, "unrot": unrot_version(), "error": _plain_lines(message),
             "exit_code": exit_code}
 
 
@@ -455,14 +463,15 @@ def print_json(obj: dict[str, Any]) -> None:
 # -- making text safe to print -----------------------------------------------------
 
 
-def screen_lines(output: str) -> list[str]:
+def screen_lines(output: str, cleaned: Callable[[str], str] | None = None) -> list[str]:
     """Lines as a terminal would show them: a progress bar that redraws
     itself with \r leaves only its last state, so it can't push the real
     error out of the tail. Escape sequences and other control characters
     are dropped: they could recolor or rewrite the user's terminal."""
     # Escapes go first and trailing \r next: neither erases the line, so what
     # is left before a \r at the end is still on the screen.
-    lines = [clean(_ESCAPES.sub("", line).rstrip("\r").rsplit("\r", 1)[-1])
+    cleaned = cleaned or clean
+    lines = [cleaned(_ESCAPES.sub("", line).rstrip("\r").rsplit("\r", 1)[-1])
              for line in output.split("\n")]
     while lines and not lines[-1].strip():
         lines.pop()
@@ -488,16 +497,23 @@ def clean(text: str, one_line: bool = True) -> str:
     one line, or keeping its line breaks. GitHub's runner still takes the
     older "##[command]" form, and that anywhere in a line (TryParse in its
     ActionCommand.cs)."""
-    return _OLD_COMMAND.sub(r"#\1#\2 [", _plain(text, one_line))
-
-
-def _plain(text: str, one_line: bool = True) -> str:
-    """The same for a JSON value, where print_json takes care of "##["."""
-    text = _SURROGATES.sub("\ufffd", text.replace("\r\n", "\n"))
     if one_line:
-        return _CONTROLS.sub("", _ESCAPES.sub("", text.replace("\n", " ")))
-    lines = (_CONTROLS.sub("", _ESCAPES.sub("", line)) for line in text.split("\n"))
-    return "\n".join(_quote(line) for line in lines)
+        plain = _plain(text)
+    else:
+        plain = "\n".join(map(_quote, _plain_lines(text).split("\n")))
+    return _OLD_COMMAND.sub(r"#\1#\2 [", plain)
+
+
+def _plain(text: str) -> str:
+    """The same for a JSON value, where print_json takes care of "##[" and no
+    line starts with the text."""
+    text = _SURROGATES.sub("\ufffd", text.replace("\r\n", "\n"))
+    return _CONTROLS.sub("", _ESCAPES.sub("", text.replace("\n", " ")))
+
+
+def _plain_lines(text: str) -> str:
+    """_plain(), but it keeps the line breaks."""
+    return "\n".join(map(_plain, text.replace("\r\n", "\n").split("\n")))
 
 
 # What .NET's string search skips or trims: spaces, and characters with no

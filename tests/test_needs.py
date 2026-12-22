@@ -110,6 +110,12 @@ def test_an_error_that_stays_a_failure(output: str) -> None:
     assert _need(output + "\n") is None
 
 
+def test_an_exception_for_a_rate_limit() -> None:
+    from unrot.needs import missing_need
+    assert missing_need(["openai.RateLimitError: Error code: 429 - quota"]) == "rate limit"
+    assert missing_need(["ValueError: no RateLimitError: here"]) is None
+
+
 def test_tests_that_all_need_the_same_thing() -> None:
     line = "FAILED tests/a.py::test_{} - KeyError: 'OPENAI_API_KEY'\n"
     assert _need(line.format(1) + line.format(2) + "2 failed, 3 passed in 1s\n") == "secret"
@@ -153,9 +159,9 @@ def test_other_failures_are_not_excused(result: BlockResult) -> None:
     ("=" * 70 + "\nERROR: a (b)\n") * 50_000 + "FAILED (errors=1)",
     "Traceback (most recent call last):\n" * 20_000])
 def test_long_output_is_quick(output: str) -> None:
-    start = time.monotonic()
+    start = time.process_time()
     missing_need(output.split("\n"))
-    assert time.monotonic() - start < 2
+    assert time.process_time() - start < 2
 
 
 @pytest.mark.docker
