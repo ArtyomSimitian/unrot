@@ -725,3 +725,10 @@ def test_an_install_in_a_subfolder_runs_when_its_tool_is_there() -> None:
 def test_the_way_with_a_missing_tool_comes_first() -> None:
     md = "# T\n\n## Installation\n\n" + _sh("cd backend", f"uv {R}", R, f"cd ../frontend\n{R}")
     assert [s.script for s in _steps(md)] == ["cd backend\n", None, f"{R}\n", f"cd ../frontend\n{R}\n"]
+
+
+def test_a_missing_tool_in_a_folder_of_the_repo_is_not_hidden() -> None:
+    md = "# T\n\n## Installation\n\n" + _sh(R) + "### Backend\n\n" + _sh(f"cd Backend\nuv {R}")
+    assert prepare_all(parse(md), md, {"Backend"}.__contains__)[1].script == f"cd Backend\nuv {R}\n"
+    # Else it is what the reader called the clone.
+    assert prepare_all(parse(md), md, set().__contains__)[1].script is None

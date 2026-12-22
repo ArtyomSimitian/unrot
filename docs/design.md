@@ -254,7 +254,7 @@ READMEs:
   or after the same `cd` in blocks of their own, npm's runs if the README
   doesn't install the other tool.
   `pip install -e .` in two folders is two installs, unless the second
-  needs a tool that isn't there and has no `cd` of its own. `plan` shows each line left out (`left_out`
+  needs a tool that isn't there and has no `cd` to a folder of the repo. `plan` shows each line left out (`left_out`
   in the JSON).
   A new user picks one. The cost: a broken second option goes unnoticed, so
   the report lists what was skipped. If the only way offered needs a tool the
@@ -263,7 +263,8 @@ READMEs:
   installed at all (later failures "may depend on" that line); an npm and a
   pip package of the same name count as one; clones of one repo under two
   names count as two projects, and a folder with the title's first word as
-  the repo; a whole block left out takes its `cd` with it;
+  the repo; with uv installed, a block between `cd ../b` and its `pip install` can
+  hide that install from the one in `a`; a whole block left out takes its `cd` with it;
   yarn installed by a tool unrot doesn't know (`volta`) counts as
   missing; blocks for "a second terminal"
   run in the same shell.

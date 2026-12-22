@@ -491,8 +491,8 @@ def _parts_of(scripts: list[Candidate | None], all_headings: list[tuple[str, ...
     return out
 
 
-def alternatives(scripts: list[Candidate | None],
-                 all_headings: list[tuple[str, ...]]) -> dict[int, list[LeftOut]]:
+def alternatives(scripts: list[Candidate | None], all_headings: list[tuple[str, ...]],
+                 exists: Callable[[str], bool]) -> dict[int, list[LeftOut]]:
     """The commands to leave out, by position in `scripts`, because the
     README already installs the same package another way. Of several ways,
     the first whose tool the image has (or an earlier block installs) is
@@ -547,7 +547,7 @@ def alternatives(scripts: list[Candidate | None],
     missing = {(o.step, parsed[o.step][o.command].first) for o in options
                if o.command >= 0 and not o.available and any(map(_LOCAL.match, o.install.packages))}
     folders = _folders(scripts, parsed, {own or "", "-".join(re.findall(r"\w+", title.lower())),
-                                         *re.findall(r"^[\w-]+", title.lower())}, missing)
+                                         *re.findall(r"^[\w-]+", title.lower())}, missing, exists)
     for k in of_repo if own else ():
         o = options[k]
         if folders[o.step].get(parsed[o.step][o.command].first, ".") == ".":
@@ -833,7 +833,7 @@ def _installs_local(command: _Command) -> bool:
 
 
 def _folders(scripts: list[Candidate | None], parsed: list[list[_Command]], names: set[str],
-             missing: set[tuple[int, int]]) -> list[dict[int, str]]:
+             missing: set[tuple[int, int]], exists: Callable[[str], bool]) -> list[dict[int, str]]:
     """The folder that each `pip install -e .` (by its first line) installs
     from: the path of the `cd` in its own block, or of one right before it
     that is only a `cd`; "." is the repo, which may go by one of the names.
@@ -841,7 +841,7 @@ def _folders(scripts: list[Candidate | None], parsed: list[list[_Command]], name
     An install whose tool isn't there (`missing`) is most likely another way
     to do one that is, so it needs more to count as one of its own: without a
     `cd`, it is for the folder of the install before it, and a single other
-    folder is the repo under another name."""
+    folder that the repo doesn't have is the repo under another name."""
     # A clone after the last install is of data or weights.
     last = max((n for n, cmds in enumerate(parsed) if any(map(_installs_local, cmds))), default=-1)
     clones = {frozenset(w.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git").lower()
@@ -854,6 +854,7 @@ def _folders(scripts: list[Candidate | None], parsed: list[list[_Command]], name
     now, only_moved = ".", False
     before: str | None = None  # the folder of the last install
     last_missing = False
+    there: dict[str, bool] = {}  # whether the repo has a folder
     sure: set[str] = set()  # the folders of installs whose tool is there
     for n, (script, cmds) in enumerate(zip(scripts, parsed, strict=True)):
         found: dict[int, str] = {}
@@ -869,8 +870,10 @@ def _folders(scripts: list[Candidate | None], parsed: list[list[_Command]], name
             outside = now, moved
             for words in command.parts:
                 if words[0] in _CD:
-                    to = "" if words[0] == "popd" else words[-1].rstrip("/").lower()
-                    to = re.sub(r"^(?:\.\.?/)+", "", to)
+                    path = re.sub(r"^(?:\.\.?/)+", "", "" if words[0] == "popd" else words[-1].rstrip("/"))
+                    to = path.lower()
+                    if to not in there:
+                        there[to] = exists(path)
                     now = "." if to.rsplit("/", 1)[-1] in repo or _ANY_FOLDER.search(to) else to
                     moved = True
                 elif (i := parse_install(words)) is not None and any(map(_LOCAL.match, i.packages)):
@@ -894,7 +897,8 @@ def _folders(scripts: list[Candidate | None], parsed: list[list[_Command]], name
     for m, first in unsure:
         out[m][first] = "."
     folders = {f for found in out for f in found.values()}
-    if len(folders) == 1 or (missing and len(sure) < 2 and len(folders - {"."}) == 1):
+    others = folders - {"."}
+    if len(folders) == 1 or (missing and len(sure) < 2 and len(others) == 1 and not there[min(others)]):
         return [dict.fromkeys(found, ".") for found in out]
     return out
 

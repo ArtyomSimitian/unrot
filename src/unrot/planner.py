@@ -191,7 +191,7 @@ def prepare_all(blocks: list[Block], markdown: str, exists: Exists | None = None
     not_for_us = project_for_other_os(markdown)
     steps = [Step(s.block, None, (), OTHER_OS) if s.script is not None and not s.forced
              and (not_for_us or for_other_os(s.block)) else s for s in steps]
-    steps = [_for_this_os(s) for s in _without_alternatives(steps)]
+    steps = [_for_this_os(s) for s in _without_alternatives(steps, exists)]
     lines_md = split_lines(markdown)
     steps = [_with_told_server(s, lines_md) for s in steps]  # server patterns are in prepare()
     rules = Rules(blocks, markdown, exists)
@@ -251,13 +251,13 @@ def _is_other_option(step: Step, nxt: Step, lead_in: str) -> bool:
             or (for_other_os(nxt.block) and not for_other_os(step.block)))
 
 
-def _without_alternatives(steps: list[Step]) -> list[Step]:
+def _without_alternatives(steps: list[Step], exists: Exists | None) -> list[Step]:
     """A README that offers one package through several installers: keep the
     first one the image can run (installs.alternatives)."""
     left_out = alternatives(
         [None if s.script is None else Candidate(s.script, s.line_map, s.block.headings,
                                                       s.block.prose_before or "", s.forced) for s in steps],
-        [s.block.headings for s in steps])
+        [s.block.headings for s in steps], exists or (lambda _: False))
     return [_leave_out(s, left_out[i]) if i in left_out and not s.forced else s for i, s in enumerate(steps)]
 
 
