@@ -1001,7 +1001,9 @@ def test_a_script_that_stops_before_its_end_passes(shell: ShellSession) -> None:
     assert shell.run("{ echo 'echo hi; exit 0'; yes '#' | head -c 1000000; } >/tmp/i.sh\n").ok
     r = shell.run("curl -fsS file:///tmp/i.sh | sh\n")
     assert r.ok and r.output.startswith("hi\n")
+    assert shell.run("IFS=$'\\n'\n").ok  # how bash joins a list
     assert shell.run("curl -fsS file:///tmp/i.sh | sh -s -- -y\n").ok
+    assert shell.run("echo next\n").output == "next\n"
 
 
 @pytest.mark.parametrize("code", [3, 23, 141])

@@ -1,5 +1,7 @@
 """Verdict reasons: SSH remotes, missing tools, the README's verdict."""
 
+import time
+
 import pytest
 
 from unrot.verdict import (COULDNT_VERIFY, before_tool, command_at, installs, is_ssh_git, missing_tool,
@@ -225,3 +227,11 @@ def test_missing_tool_inside_make(output: str, tool: str | None) -> None:
 ])
 def test_make_failing_on_something_else(output: str) -> None:
     assert missing_tool(output, 1, 2) is None
+
+
+def test_make_output_is_read_in_linear_time() -> None:
+    start = time.monotonic()
+    error = "make: *** [Makefile:2: a] Error 127\n"
+    for rest in ("make: " * 9000 + "end", "make: x\r\n" * 6000 + "end", " \n" * 20000 + "x"):
+        assert missing_tool(error + rest, 1, 2) is None
+    assert time.monotonic() - start < 2

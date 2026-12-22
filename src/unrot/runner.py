@@ -89,7 +89,9 @@ _BUFFER_LIMIT = 4 * MAX_OUTPUT
 # BASH_LINENO[0] are the file and line the trap fired on.
 _ON_ERROR = (
     "__unrot_on_error() { "
-    r"__unrot_rc=$? __unrot_p=${PIPESTATUS[*]}; \unset -f builtin; __unrot_x=${-//[^xv]/}; \builtin set +xv; "
+    # Not "${PIPESTATUS[*]}": a README's IFS would join it.
+    r'__unrot_rc=$? __unrot_p="${PIPESTATUS[0]-} ${PIPESTATUS[1]-}"; '
+    r"\unset -f builtin; __unrot_x=${-//[^xv]/}; \builtin set +xv; "
     "if (( BASH_SUBSHELL == 0 )); then "
     "  case ${BASH_SOURCE[1]-} in "
     f"    {BLOCK_DIR}/*) "
