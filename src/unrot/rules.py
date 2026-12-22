@@ -177,7 +177,7 @@ def simple_commands(text: str) -> tuple[list[Simple], str]:
         at = levels[-1]
         if inner.kind == "=(":  # X=(a b) is read as X=a X=b
             inner.end_word(out)
-            name = at.drop_word()
+            name = at.drop_word()[-300:]  # each word gets a copy
             at.words += [Word(name + w.text, w.quoted, w.angle, w.variables) for w in inner.words]
         else:
             inner.end_command(out)
@@ -294,6 +294,8 @@ def simple_commands(text: str) -> tuple[list[Simple], str]:
             at.redirect = m.group()
             i = m.end()
             continue
+        if at.pattern and c in "|)" and not at.words and at.pieces == ["esac"]:
+            at.end_word(out)  # $(case $x in a) b;; esac)
         if at.pattern and (c in "|)" or c == "(" and at.word is None):
             at.drop_word()
             at.words.clear()
@@ -727,12 +729,14 @@ class Rules:
         `line`; if nothing, its commands are remembered as run. One at a time:
         `cd x && python y.py` finds y.py in x."""
         before = self._sourced, self._elsewhere, self._folder
+        yours = self._yours
         self._changes = []
         for c in commands:
             if reason := self._missing(c, line):
                 self._sourced, self._elsewhere, self._folder = before
                 for group, names, added in reversed(self._changes):
                     (group.difference_update if added else group.update)(names)
+                self._yours = yours
                 return reason
             self._moved(c)
             self._left(c)
@@ -896,7 +900,7 @@ class Rules:
         elif self._makes_files(c):
             self._elsewhere = True
             if not stopped:
-                self._change(self._yours, set(self._yours), add=False)  # it may make them
+                self._yours = set()  # it may make them
         written = list(c.writes)
         for i, a in enumerate(args):
             flag, eq, value = a.partition("=")
@@ -940,6 +944,14 @@ class Rules:
 def for_this_os(lines: list[str]) -> list[int]:
     """The 0-based script lines that are left without the commands for
     another OS; empty if nothing is left to run."""
+    return split_by_os(lines)[0]
+
+
+def split_by_os(lines: list[str]) -> tuple[list[int], int | None]:
+    """for_this_os, which ends before the first command that uses what only
+    a dropped one installs, and that command's line: `cmake ..` after `brew
+    install cmake`. What follows it may need what it makes. None if there is
+    no such command, or if nothing but those is left."""
     kept: list[tuple[int, int, set[str]]] = []  # first and end line, and the commands it can't do without
     dropped: set[str] = set()  # what the dropped commands install
     installed: set[str] = set()  # words of the kept installs
@@ -965,31 +977,22 @@ def for_this_os(lines: list[str]) -> list[int]:
         kept.append((first, last, set() if either else {c.name for c in commands}))
         installed.update(w for c in commands if "install" in c.args() for w in c.args())
     # What only the dropped commands install isn't there for the others.
-    all_installed = "\0".join(installed)
-    used = {name for _, _, names in kept for name in names}
-    missing = {name for name in used & dropped - _IN_IMAGE if name not in all_installed}
-    if missing:
-        kept = _without_users(lines, kept, missing)
+    names_installed = {part for w in installed for token in re.split(r"[^\w-]+", w)
+                       for part in (token, *re.split("[-_]", token))}
+    missing = dropped - _IN_IMAGE - names_installed
+    uses = [bool(names & missing) for _, _, names in kept]
+
+    def commands_in(spans: list[tuple[int, int, set[str]]]) -> bool:
+        return any(lines[i].strip() and not lines[i].lstrip().startswith("#")
+                   for first, end, _ in spans for i in range(first, end))
+
+    stop = None
+    if any(uses):
+        if commands_in([k for k, user in zip(kept, uses, strict=True) if not user]):
+            stop = kept[uses.index(True)][0]
+        kept = kept[:uses.index(True)]
     keep = [i for first, end, _ in kept for i in range(first, end)]
-    return keep if len(keep) == len(lines) or any(
-        lines[i].strip() and not lines[i].lstrip().startswith("#") for i in keep) else []
-
-
-def _without_users(lines: list[str], kept: list[tuple[int, int, set[str]]],
-                   missing: set[str]) -> list[tuple[int, int, set[str]]]:
-    """Without the commands that need a missing one, and without what follows
-    in a folder they'd have made: `frob init app`, then `cd app`, `make`."""
-    out = []
-    words: set[str] = set()  # of the commands taken out
-    for first, end, names in kept:
-        commands = simple_commands("\n".join(lines[first:end]))[0] if names & (missing | {"cd"}) else []
-        if any(c.name == "cd" and c.args()[:1] and c.args()[0].rstrip("/") in words for c in commands):
-            break
-        if names & missing:
-            words.update(w for c in commands for w in c.args())
-        else:
-            out.append((first, end, names))
-    return out
+    return (keep if len(keep) == len(lines) or commands_in(kept) else []), stop
 
 
 _COMPOUND = re.compile(r"\s*(?:(?:if|for|while|until|select|case|function)(?!\S)|[\w-]+[ \t]*\([ \t]*\))")

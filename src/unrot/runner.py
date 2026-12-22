@@ -894,7 +894,7 @@ def _result(rc: str, script: str, errors: list[tuple[int, bytes]], output: str,
     except ValueError:  # a block overwrote unrot's variables
         code = 1
     lines = script.split("\n")
-    real = [n for n, msg in errors if not msg.startswith(b"warning:") and not _handled(lines, n)]
+    real = [n for n, msg in errors if not _NO_ERROR.match(msg) and not _handled(lines, n)]
     if line == "syntax":
         found = [n for n, _ in errors]
         return BlockResult(2, output, found[0] if found else None, duration)
@@ -913,6 +913,8 @@ def _result(rc: str, script: str, errors: list[tuple[int, bytes]], output: str,
                        earlier_error=next((n for n in real if n <= start), None))
 
 
+# A warning, or a notice about a background job that a signal ended: "67 Killed   python3 -m x".
+_NO_ERROR = re.compile(rb"warning:|\s*\d+ [A-Z]")
 _CONTINUES = re.compile(r"(\\|\|\||&&|\|)\s*$")
 _HANDLING = re.compile(r"\|\||^\s*(?:if|elif|while|until|!)\s")
 

@@ -617,17 +617,23 @@ def test_prose_about_a_system_is_no_label(prose: str, skipped: bool) -> None:
      "\n# Linux\npip install x==6.1\n\nno-such\n"),
     ("# macOS\npip install x\n\n# Linux\npip install x", "\n# Linux\npip install x\n"),
     ("brew install git node\ngit init a\nnode -v\nno-such", "git init a\nnode -v\nno-such\n"),
-    ("brew install frob\nfrob go\npip install x", "pip install x\n"),
-    ("brew install frob\nfrob go && ls\nfrob x || true\nmake", "frob x || true\nmake\n"),
     ("brew install frob\n# Then\nfrob go", None),
-    # What follows happens in a folder that was never made.
-    ("brew install frob\nfrob init app\ncd app/\nmake", None),
-    ("brew install frob\npip install x\nfrob init app && cd app\nmake", "pip install x\nmake\n"),
-    ("brew install frob\nfrob go x.mp4\ncd examples\nmake", "cd examples\nmake\n"),
 ])
-def test_only_what_uses_a_dropped_install_goes_too(block: str, left: str | None) -> None:
+def test_an_install_for_another_os_is_dropped_alone(block: str, left: str | None) -> None:
     s = _one(block)
     assert s.script == left and (left is not None or s.reason == "other OS")
+
+
+@pytest.mark.parametrize(("block", "left", "line"), [
+    ("brew install frob\nfrob go\npip install x", None, 5),
+    ("brew install frob\nmkdir b && cd b\nfrob ..\nmake", "mkdir b && cd b\n", 6),
+    ("brew install frob\npip install x\nfrob go && ls\nfrob x || true\nmake", "pip install x\n", 6),
+    ("brew install frob\npip install frobnicate\nfrob go", "pip install frobnicate\n", 6),
+])
+def test_a_block_stops_where_it_needs_a_dropped_install(block: str, left: str | None, line: int) -> None:
+    # What comes after `cmake ..` can't work without it, and isn't the README's mistake.
+    s = _one(block)
+    assert (s.action, s.script, s.reason) == ("couldn't-verify", left, f"other OS at line {line}")
 
 
 @pytest.mark.parametrize("head", ["deps() {", "deps()\n{", "function deps {", "function deps() {"])
@@ -691,3 +697,45 @@ def test_a_folder_name_stays_within_the_systems_limit() -> None:
     md = "```sh\n" + "cd l\n" * 5_000 + "```\n"
     prepare_all(parse(md), md, exists)
     assert max(asked) <= 4096
+
+
+def test_what_follows_a_case_in_a_substitution() -> None:
+    line = 'echo "x $(case $(uname -m) in a) echo 1;; *) echo 2;; esac)" && docker ps'
+    assert _one(line).reason.startswith("needs Docker")
+    commands, _ = simple_commands(line)
+    assert [c.name for c in commands][-2:] == ["echo", "docker"]
+
+
+@pytest.mark.parametrize("block", [
+    "a" * 100_000 + "=(" + "b " * 50_000 + ")",
+    "\n".join(["brew install " + " ".join(f"a{i}" for i in range(20_000)),
+               "pip install " + " ".join(f"b{i}" for i in range(20_000)),
+               *(f"a{i}" for i in range(20_000))]),
+])
+def test_more_crafted_blocks_take_linear_time(block: str) -> None:
+    start = time.process_time()
+    _one(block)
+    assert time.process_time() - start < 10
+
+
+def test_many_blocks_that_stop_take_linear_time() -> None:
+    blocks = [f"foo a{i}.csv" for i in range(5_000)] + ["x init && docker x"] * 5_000
+    start = time.process_time()
+    steps = _steps("".join(f"```sh\n{b}\n```\n" for b in blocks))
+    assert time.process_time() - start < 15
+    assert steps[-1].reason.startswith("needs Docker")
+
+
+def test_a_stop_brings_back_the_readers_files() -> None:
+    steps = _steps("```sh\nfoo my.csv\n```\n```sh\nx init && docker x\n```\n```sh\nbar my.csv\n```\n")
+    reasons = [s.reason.split(" at ")[0] for s in steps]
+    assert reasons == ["needs your file", "needs Docker", "needs your file"]
+
+
+def test_only_set_a_reads_other_variables() -> None:
+    assert _one("set -e\ngit ls-remote $REPO_URL").reason.startswith("placeholder")
+
+
+def test_a_windows_command_installs_nothing() -> None:
+    assert _one("# Windows\npy app\n\napp go").script == "\napp go\n"
+    assert _one("brew install frob\ninstall -d x").script == "install -d x\n"

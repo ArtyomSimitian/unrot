@@ -139,11 +139,11 @@ Rules run in order; the first match wins, and the match is the reason:
 4. Other OS: `brew`, `choco`, `winget`, `dnf`, `pacman`, PowerShell and the
    like, or a comment such as `# Windows`, drop the command. A label right
    before the block ("On macOS:") or the innermost heading that names an OS
-   drops the block. A command that uses
-   what only a dropped one installs is dropped too, unless the image has it
-   (`git`, `python`, `node`, ...), and so is what follows in a folder that it
-   would have made; the rest of the block runs. Nothing left but
-   comments -> `skip: other OS`. These drop nothing: a comment that gives the
+   drops the block. The first command that uses
+   what only a dropped one installs (`cmake ..` after `brew install cmake`)
+   ends the block there, `couldn't-verify: other OS`, unless the image has it
+   (`git`, `python`, `node`, ...): what follows may need what it makes.
+   Nothing left but comments and such commands -> `skip: other OS`. These drop nothing: a comment that gives the
    other system's own command (`# On Windows: .venv\Scripts\activate`), a
    comment after a command with text after a colon (`x  # Windows: y`), and a
    sentence about a system ("Windows is not supported."). Text that also
@@ -186,7 +186,8 @@ Rules run in order; the first match wins, and the match is the reason:
    looks for `y.py` in `x`; if one of them can't run, none of the line does.
    `cd` and `source` in a subshell or `$(...)` end there. Known gaps:
    `x </dev/null 2>/dev/null` is read as a placeholder, and the words of an
-   extglob pattern (`rm !(docker|a)`) as commands.
+   extglob pattern (`rm !(docker|a)`) as commands; `<<E"O"F`, a `[[ ]]` over
+   several lines and an unquoted `(` in `${x//(/a}` aren't understood.
 6. Server patterns: `uvicorn`, `flask run`, `python -m http.server`, `npm run
    dev`, `docker compose up` (no `-d`); any `x serve`, `x server` or
    `x-server` with a `--port`; or a command whose own comment ends in a
@@ -215,7 +216,7 @@ READMEs:
   image can run is run and the others are skipped as `alternative to line N`.
   "Can run" means the tool is in the image or an earlier block installs it.
   It must be the same package (extras included: `x[dev]` is another one; a
-  system package from `apt`, `snap` or an install script and a Python library
+  system package from `apt` or an install script and a Python library
   of the same name are two things, and both run, unless it is the README's
   own package) in
   the same part of the README, where all sections about installing are one
@@ -227,8 +228,8 @@ READMEs:
   but not in a contributor section, and not if a later block goes into the
   clone. `curl .../x/install.sh | sh` counts as a way to install `x`, and so
   do `uvx x` and `docker run x`, but only in a section about installing;
-  `docker run -d redis`, or with `-p`, is a service, not a way to install
-  pip's `redis`. From
+  `docker run -d redis`, or with `-p` (and `docker pull redis` before it), is
+  a service, not a way to install pip's `redis`. From
   source may be spread over consecutive blocks of one section (the clone,
   then the install). In the sections about installing, and only once an
   earlier block has installed the project, three more kinds of block are
@@ -246,14 +247,17 @@ READMEs:
   of the block, or a block in between, needs installs that come later in the
   README, those run in its place. An option under a label for another OS is
   never the one kept, and a block that makes a virtualenv or folder that a
-  later block uses isn't left out. `plan` shows each line left out (`left_out`
+  later block uses isn't left out. `npm install`, "or", `yarn install` and
+  `npm run dev`, "or", `yarn dev` are the same script with another tool: in
+  one section (or the sections about installing) npm's runs. `plan` shows each line left out (`left_out`
   in the JSON).
   A new user picks one. The cost: a broken second option goes unnoticed, so
   the report lists what was skipped. If the only way offered needs a tool the
   image lacks, it still runs and fails with "assumes a tool". Known gaps: if
   the option kept comes after a line that can't run here, the package isn't
   installed at all (later failures "may depend on" that line); an npm and a
-  pip package of the same name count as one.
+  pip package of the same name count as one; blocks for "a second terminal"
+  run in the same shell.
 - **After a `couldn't-verify` block the run goes on** (section 4). A later
   block that passes counts. One that fails becomes `couldn't-verify: may depend on line
   N`, since the step that wasn't run could be the cause. This can hide a real
@@ -268,7 +272,8 @@ READMEs:
   file`.
 - **Other-OS lines are dropped one at a time:** a block with `brew install x`
   and `sudo apt-get install x` runs the apt line. With nothing left, the
-  block is skipped as `other OS`.
+  block is skipped as `other OS`; if a later line needs what a dropped one
+  installs, the block stops there (3.2, rule 4).
 - **Untagged and indented blocks**, and console blocks without prompts, run
   only if every line looks like a command.
 - **An install command in prose** runs only if no code block installs
@@ -347,7 +352,8 @@ How a block runs (accepted Dec 21, revised after the second audit):
 5. A block **fails** if it ends with a non-zero status, if an `ERR` trap
    (top-level commands only, the same rules as `set -e`, so `cmd || true`
    and `if cmd` don't count) recorded a failing line, or if bash printed an
-   error for one of its lines (`FILE: line N: ...`, warnings aside),
+   error for one of its lines (`FILE: line N: ...`, warnings and notices about
+   a killed background job aside),
    unless that line handles failure itself (it has `||`, or starts with
    `if`, `while`, `until` or `!`; decided Dec 21 after the third audit), as
    in `cd build || mkdir build`. A block's `set -e` makes the block stop,
@@ -359,7 +365,8 @@ How a block runs (accepted Dec 21, revised after the second audit):
    `git clone ... && cd ... && pip install -e .` passing when the clone
    failed. Known gaps: a failure in the middle of `a && b` that prints
    nothing, followed by more lines that succeed, is not caught, and neither
-   is `curl broken | sh` without pipefail.)
+   is `curl broken | sh` without pipefail; bash's error inside a function
+   fails the block even if the function's caller handles it.)
    Also known and accepted: a block that removes or replaces unrot's ERR
    trap (`trap - ERR`) is judged on its exit status and bash's messages
    only; `set +E` plus a failing function under `set -e`, or a sourced
@@ -403,6 +410,8 @@ because sudo's `PATH` leaves the wrapper out.
 repo in the same top-level section as its first runnable block (then in
 `~`, so the clone has somewhere to go). The top-level section is a block's
 first heading below the title; the title is a `#` heading over every block.
+A later block that clones the repo while its root has a file or folder of the
+same name starts in an empty folder, as git would refuse to clone there.
 
 Alternatives I rejected:
 
@@ -449,7 +458,8 @@ compared. If it isn't listening after 60 s it gets the rest of the block's
 timeout, and then fails as `timed out`. It still ran as a background job, so
 a variable or folder that it set is lost. Known gap: a port isn't matched to
 the server's own process, so a slow service started by an earlier line of
-the block could be taken for it.
+the block could be taken for it, and a guessed server that listens and then
+fails right away passes.
 Only the last command, and only as its own command: a server in the middle
 of a block, `cd app && uvicorn ...` or `uvicorn ... | tee` run in the
 foreground as written (and time out, as they would block a terminal), and
@@ -550,8 +560,8 @@ what counts as shown output):
   happened is in `server_error`), `README timeout`, `assumes a tool` (its
   name is in `missing_tool`), `SSH key`, `may depend on an earlier step`
   (what went wrong is in `detail` and the other fields), or for a step unrot
-  doesn't run `placeholder`, `secret`, `GPU`, `needs Docker` or `needs your
-  file`. `secret`, `GPU`, `display`, `prompt` and `rate limit` can also come
+  doesn't run `placeholder`, `secret`, `GPU`, `needs Docker`, `needs your
+  file` or `other OS`. `secret`, `GPU`, `display`, `prompt` and `rate limit` can also come
   from a failed command's error (section 4); then `exit_code` isn't 0. Null
   for any other status.
   `README timeout` is a block that never started because
@@ -604,7 +614,7 @@ Decided: three verdicts, always with a reason.
 |---|---|
 | `pass` | exit 0, shown output matched |
 | `fail` | exit 1 at README line 42; output differs; timed out; shell exited; assumes a tool the README doesn't install |
-| `couldn't-verify` | placeholder, secret, GPU, needs Docker, needs your file, SSH key, display, prompt, rate limit, may depend on an earlier step |
+| `couldn't-verify` | placeholder, secret, GPU, needs Docker, needs your file, other OS, SSH key, display, prompt, rate limit, may depend on an earlier step |
 
 `SSH key`: a `git clone git@github.com:...` is never intercepted, so real git
 runs and fails, as it would for a new user. The block is `couldn't-verify:
@@ -643,7 +653,8 @@ is gone (git asks for a password then), a password the reader makes up, a
 refused connection, a timeout and an `exit`. Known gap: output isn't tied to
 the line that printed it, so if `python chat.py || true` says that a key is
 missing and a later line fails for another reason, without an error from
-bash, the block is `couldn't-verify: secret`. Every failure left is reviewed
+bash, the block is `couldn't-verify: secret`; and of other test runners
+(`node --test`), only the last lines are read. Every failure left is reviewed
 before the study counts it (section 7).
 
 After a `couldn't-verify` block, whether the planner stopped it or a failed

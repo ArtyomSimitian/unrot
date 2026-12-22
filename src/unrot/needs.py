@@ -96,7 +96,7 @@ _TRACEBACK = re.compile(r"^(?!\s).*Traceback \(most recent call last\):\s*$")
 # pytest's summary, and the title of a failed test's own section. Tracebacks
 # have rules like "_ _ _ _" between their frames.
 _TEST_FAILED = re.compile(r"^(?:FAILED|ERROR) \S+(?:::| - |\.py$)")
-_TEST_TITLE = re.compile(r"^_+ (?!_ ).+ _+$")
+_TEST_TITLE = re.compile(r"^_+ (?!_ |coverage: ).+ _+$")
 # unittest's (and Django's) "ERROR: test_x (module.Class.test_x)", below a rule.
 _UNITTEST_RULE = "=" * 70
 _UNITTEST_TITLE = re.compile(r"^(?:ERROR|FAIL): \S+ \(")

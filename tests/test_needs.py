@@ -207,6 +207,14 @@ def test_a_pytest_summary_cut_to_the_width(need: str | None, tests: list[tuple[s
     assert _need(_pytest(*tests, summary=f"{len(tests)} failed in 0.1s\n")) == need
 
 
+def test_pytest_cov_adds_no_test() -> None:
+    long = "test_a_name_that_is_long_enough_to_push_the_reason_out_of_the_summary_line_of_pytest"
+    out = (f"=== FAILURES ===\n____ {long} ____\n\nE   KeyError: 'OPENAI_API_KEY'\n\n"
+           "____ coverage: platform linux, python 3.12.13-final-0 ____\n\n"
+           f"=== short test summary info ===\nFAILED test_a.py::{long}\n1 failed in 0.1s\n")
+    assert _need(out) == "secret"
+
+
 def _unittest(*errors: str, summary: str, kind: str = "ERROR") -> str:
     return "EE\n" + "".join(f"{'=' * 70}\n{kind}: test_{i} (test_a.T.test_{i})\n{'-' * 70}\n{TRACE}{e}\n\n"
                             for i, e in enumerate(errors)) + f"{'-' * 70}\nRan 5 tests in 0.1s\n\n{summary}\n"

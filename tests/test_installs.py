@@ -372,11 +372,56 @@ def test_the_line_named_instead_is_one_that_runs() -> None:
     assert _reasons(md)[1:] == ["alternative to line 6"] * 2
 
 
-def test_from_the_same_folder_only_within_one_section() -> None:
+def test_from_the_same_folder_in_the_install_sections() -> None:
     install = "pip install -r requirements.txt"
     md = "# T\n\n## Install\n\n### A\n\n" + _sh(install) + "### B\n\n" + _sh(f"uv {install}")
-    assert _reasons(md) == ["run", "run"]
-    assert _reasons(md.replace("### B\n\n", ""))[1] == "alternative to line 8"
+    assert _reasons(md) == ["run", "alternative to line 8"]
+    # Elsewhere it may be another folder.
+    assert _reasons(md.replace("## Install", "## Examples")) == ["run", "run"]
+    assert _reasons(md.replace("## Install", "## Development")) == ["run", "run"]
+
+
+def test_uv_and_pip_sections_with_a_virtualenv() -> None:
+    md = ("# T\n\n## Install\n\n### With uv\n\n"
+          + _sh("uv venv\nsource .venv/bin/activate\nuv pip install -e .")
+          + "\n### With pip\n\n" + _sh("python -m venv .venv\nsource .venv/bin/activate\npip install -e ."))
+    assert _reasons(md) == ["alternative to line 18", "run"]
+
+
+def test_a_virtualenv_that_is_not_made_is_not_entered() -> None:
+    md = _sh("cp .env.example .env\nuv venv\nsource .venv/bin/activate\nuv pip install foo",
+             "pip install foo")
+    assert _steps(md)[0].script == "cp .env.example .env\npip install foo\n"
+
+
+def test_an_installation_section_is_no_title() -> None:
+    md = ("## Installation\n\n### Using uv\n\n" + _sh("uv add foo")
+          + "### Using pip\n\n" + _sh("pip install foo"))
+    assert _reasons(md) == ["alternative to line 11", "run"]
+
+
+def test_a_system_package_that_cannot_run_is_an_alternative() -> None:
+    assert _reasons(_sh("pip install foo", "sudo snap install foo")) == ["run", "alternative to line 2"]
+    assert _reasons(_sh("sudo snap install foo", "pip install foo")) == ["alternative to line 6", "run"]
+
+
+@pytest.mark.parametrize(("block", "script"), [
+    ("npm install\n# or\nyarn install", "npm install\n# or\n"),
+    ("yarn\n# or\nnpm ci", "# or\nnpm ci\n"),
+    ("npm run dev\n# or\nyarn dev\n# or\npnpm dev\n# or\nbun run dev", "npm run dev\n# or\n# or\n# or\n"),
+    ("cd app && npm install\ncd app && pnpm i", "cd app && npm install\n"),
+    ("npm install\nyarn build", "npm install\nyarn build\n"),
+    ("npm install -g yarn\nyarn install\nnpm install", "npm install -g yarn\nyarn install\nnpm install\n"),
+])
+def test_the_same_npm_script_with_another_tool(block: str, script: str) -> None:
+    [s] = _steps(_sh(block))
+    assert s.script == script and s.background is ("dev" in block)
+
+
+def test_the_same_npm_script_in_sections_of_their_own() -> None:
+    md = "# T\n\n## Install\n\n### npm\n\n" + _sh("npm install") + "### yarn\n\n" + _sh("yarn install")
+    assert _reasons(md) == ["run", "alternative to line 8"]
+    assert _reasons(md.replace("## Install", "## Examples")) == ["run", "run"]
 
 
 def test_docker_that_the_readme_installs_is_not_left_out() -> None:
@@ -518,3 +563,13 @@ def test_many_options_take_linear_time() -> None:
     ):
         _steps(md)
     assert time.monotonic() - started < 30
+
+
+def test_a_folder_that_is_only_entered_later_is_still_made() -> None:
+    steps = _steps(_sh("mkdir app\nuv add foo", "cd app\nls", "pip install foo"))
+    assert steps[0].script is not None and steps[0].script.startswith("mkdir app\n")
+
+
+def test_a_later_install_over_several_lines_moves_whole() -> None:
+    [first, *_] = _steps(_sh("uv add foo\nfoo go", "pip install \\\n  foo"))
+    assert first.script == "pip install \\\n  foo\nfoo go\n"

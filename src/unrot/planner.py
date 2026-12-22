@@ -18,7 +18,7 @@ from unrot.installs import (Candidate, LeftOut, alternatives, install_in_blocks,
                             prose_block, without)
 from unrot.parser import Block, inline_code
 from unrot.rules import (OTHER_OS, Exists, Rules, Simple, commands_by_line, for_other_os, for_this_os,
-                         project_for_other_os)
+                         project_for_other_os, split_by_os)
 from unrot.script import (PROMPT_LANGS, SHELL_LANGS, Scanner, fence_language, from_prompts, language, prompt,
                           split_lines)
 
@@ -57,7 +57,7 @@ class Step:
 
     unverified: str | None = None
     """Why the block can't be checked here: `placeholder`, `secret`, `GPU`,
-    `needs Docker`, `needs your file`. `script` then holds only the commands
+    `needs Docker`, `needs your file`, `other OS`. `script` then holds only the commands
     before the one that can't run (None if it is the first)."""
 
     stop_line: int | None = None
@@ -157,6 +157,7 @@ _NOT_PROSE = re.compile(rf"#|>|\||<|=+$|-+$|([-*_])(?:\s*\1){{2,}}\s*$|{_LIST_IT
 # A lead-in that announces output rather than a next command ("Then run:").
 _SHOWS_OUTPUT = re.compile(r"\b(?:output|outputs|results?|see|prints?|shows?|returns?|displays?|looks? like|"
                            r"responds?|response|get)\b", re.IGNORECASE)
+_TO_DO = re.compile(r"(?:then,? )?(?:to|get)\b", re.IGNORECASE)
 
 
 def prepare_all(blocks: list[Block], markdown: str, exists: Exists | None = None) -> list[Step]:
@@ -231,7 +232,8 @@ def _is_other_option(step: Step, nxt: Step, lead_in: str) -> bool:
     if _SHOWS_OUTPUT.search(lead_in):
         return False
     reason = nxt.skip_reason or ""
-    return (reason in (OTHER_OS, USAGE) or reason.startswith("alternative to line ")
+    return (reason in (OTHER_OS, USAGE) or usage_syntax(nxt.block.text)
+            or reason.startswith("alternative to line ")
             or (for_other_os(nxt.block) and not for_other_os(step.block)))
 
 
@@ -351,7 +353,10 @@ def _for_this_os(step: Step) -> Step:
     if step.script is None or step.forced:
         return step
     lines = split_lines(step.script)
-    keep = for_this_os(lines)
+    keep, stop = split_by_os(lines)
+    if stop is not None:
+        cut = _only(step, keep) if keep else Step(step.block, None, ())
+        return replace(cut, unverified=OTHER_OS, stop_line=step.line_map[stop], left_out=step.left_out)
     if len(keep) == len(lines):
         return step
     if not keep:
@@ -394,8 +399,8 @@ def _is_next_command(step: Step, nxt: Step, lead_in: str) -> bool:
     """Whether a fence that looks like commands is the next step, not the
     output of the one before it. Directly below a command that isn't an
     installer, "demo done" may be either: only a well-known command counts."""
-    if lead_in:
-        return not _SHOWS_OUTPUT.search(lead_in)
+    if lead_in:  # "To see all options, run:" announces a command too
+        return not _SHOWS_OUTPUT.search(lead_in) or bool(_TO_DO.match(lead_in))
     return (any(is_installer(line) for line in (step.script or "").split("\n"))
             or looks_like_commands(split_lines(nxt.block.text)))
 
@@ -507,7 +512,7 @@ _SERVES = re.compile(
     r"(?=.*(?<=\s)--port[\s=]\d)")
 # Or one whose own comment gives the address: `x.web  # UI on http://localhost:5000`.
 _ADDRESS = re.compile(r"\shttps?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?/?[\s.)]*$", re.IGNORECASE)
-_CLIENTS = re.compile(r"(?:curl|wget|http|open|xdg-open|echo|docker)\b")
+_CLIENTS = re.compile(r"(?:curl|wget|http|open|xdg-open|echo|docker|export|cd|source)\b")
 # Or one with a port, or below which the README gives the address: "Then open
 # http://localhost:8000". Not a command that talks to a server, or that gets
 # something ready for one.
@@ -534,7 +539,7 @@ _OPAQUE = re.compile(
 def _with_told_server(step: Step, markdown: list[str]) -> Step:
     """The same for a server that only the text below the block shows to be
     one: the first paragraph, up to the next fence or heading."""
-    if step.script is None or step.background:
+    if step.script is None or step.background or step.unverified is not None:
         return step
     start = step.block.end_line + (0 if step.block.indented else 1)  # past the closing fence
     after = markdown[start:start + 8]

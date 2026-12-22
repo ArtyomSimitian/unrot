@@ -16,7 +16,7 @@ from __future__ import annotations
 import re
 import shlex
 from bisect import bisect_right
-from collections.abc import Iterator
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass, replace
 
 from unrot.parser import Block, InlineCode
@@ -359,16 +359,23 @@ def _writes(words: tuple[str, ...]) -> bool:
 _SERVICE = re.compile(r"-[it]*d[it]*$|--detach$|-p|--publish")
 
 
-def _is_service(words: tuple[str, ...], own: str | None) -> bool:
-    """`docker run -d redis` or `docker pull redis`: an image of Docker's
-    own library, not of this project. It is the server that pip's redis
-    talks to, not another way to install that."""
+def _is_service(words: tuple[str, ...], own: str | None, services: Collection[str] = ()) -> bool:
+    """`docker run -d redis`, or `docker pull redis` if the README starts it
+    like that (`services`): an image of Docker's own library, not of this
+    project. It is the server that pip's redis talks to, not another way to
+    install that."""
     bare = _unwrap(words)
     if bare[:1] != ("docker",):
         return False
     image = next(_targets(list(bare[2:]), _VALUES["docker"]), "")
-    return "/" not in image and _package("docker", image) != own and (
-        bare[1:2] == ("pull",) or any(map(_SERVICE.match, bare[2:])))
+    package = _package("docker", image)
+    return "/" not in image and package != own and (
+        any(map(_SERVICE.match, bare[2:])) or bare[1:2] == ("pull",) and package in services)
+
+
+def _services(parsed: list[list[_Command]], own: str | None) -> set[str]:
+    return {_package("docker", next(_targets(list(_unwrap(words)[2:]), _VALUES["docker"]), "")) or ""
+            for cmds in parsed for c in cmds for words in c.parts if _is_service(words, own)}
 
 
 def _from_source(cmds: list[_Command]) -> Install | None:
@@ -455,11 +462,16 @@ _CONTRIBUTING = re.compile(r"contribut|\bdevelop(?:ment|ers?|ing)?\b(?! version|
                            re.IGNORECASE)
 
 
+# A README whose title is a logo may have only this one section with code.
+_NO_TITLE = re.compile(r"(?:install(?:ation|ing)?|getting started|quick ?start)\W*$", re.IGNORECASE)
+
+
 def _parts_of(scripts: list[Candidate | None], all_headings: list[tuple[str, ...]]) -> list[str]:
     """The part of the README each script is in: its top-level section below
     the title, with all sections about installing taken as one."""
     tops = {h[:1] for h in all_headings}
-    below = 1 if len(tops) == 1 and tops != {()} else 0
+    title = next(iter(tops)) if len(tops) == 1 else ()
+    below = 1 if title and not _NO_TITLE.match(title[0]) else 0
     out = []
     for script in scripts:
         section = script.headings[below:] if script else ()
@@ -491,8 +503,11 @@ def alternatives(scripts: list[Candidate | None],
         return tool in installed
 
     own = _own_name(parsed, parts, all_headings)
+    services = _services(parsed, own)
     entered, used = _entered(parsed), _used_folders(parsed)
     here = [_here(s) for s in scripts]
+    in_list = [s is not None and not parts[n] and not _CONTRIBUTING.search(" / ".join([*s.headings, s.prose]))
+               for n, s in enumerate(scripts)]
 
     through = -1
     for n, script in enumerate(scripts):
@@ -501,7 +516,7 @@ def alternatives(scripts: list[Candidate | None],
         lines = split_lines(script.text)
         # From source is one of the ways to install only where the README
         # lists them, and only if no later step goes into the clone.
-        listed = not parts[n] and not _CONTRIBUTING.search(" / ".join([*script.headings, script.prose]))
+        listed = in_list[n]
         whole, end = _from_source_blocks(scripts, parsed, n) if listed else (None, n)
         if whole is not None and not any(entered.get(f, -1) > end for f in _clones(parsed[n])) and not any(
                 used.get(f, -1) > end for m in range(n, end + 1) for f in _made(parsed[m], installed)):
@@ -511,7 +526,7 @@ def alternatives(scripts: list[Candidate | None],
         else:
             for c, command in enumerate(parsed[n]):
                 for words in command.parts:
-                    if (found := parse_install(words)) is not None and not _is_service(words, own):
+                    if (found := parse_install(words)) is not None and not _is_service(words, own, services):
                         if found.origin == "source" and listed and own and not _clones(parsed[n]):
                             found = replace(found, packages=frozenset(own + p[1:] for p in found.packages))
                         options.append(_Option(n, c, script.lines[command.first], found,
@@ -528,7 +543,9 @@ def alternatives(scripts: list[Candidate | None],
             continue  # `uvx x serve` under "Usage" is how to use x, not to install it
         for package in o.install.packages:
             local = _LOCAL.match(package)
-            where: object = scripts[o.step].headings if local else parts[o.step]  # type: ignore[union-attr]
+            where: object = parts[o.step]
+            if local and not (in_list[o.step] and o.install.library):
+                where = scripts[o.step].headings  # type: ignore[union-attr]
             groups.setdefault((where, package), []).append(o)
     for o in options:  # an install script joins the packages its URL names
         if o.install.tool == "script":
@@ -537,7 +554,7 @@ def alternatives(scripts: list[Candidate | None],
                     group.append(o)
     for (where, package), group in list(groups.items()):
         group.sort(key=in_order)
-        if (package != own and any(o.install.tool in _SYSTEM_TOOLS for o in group)
+        if (package != own and any(o.install.tool in _SYSTEM_TOOLS and o.available for o in group)
                 and any(o.install.library and o.available for o in group)):
             groups[where, package] = [o for o in group if o.install.library]
             # A name no package has: pip's is still the one that a later
@@ -578,7 +595,10 @@ def alternatives(scripts: list[Candidate | None],
     repeats = _again(scripts, parsed, parts, installed_by)
     repeats |= _managed(parsed, parts, [pair for pairs in dropped.values() for pair in pairs], keep)
     if not available("docker"):
-        repeats |= _in_docker(parsed, parts, installed_by, own)
+        repeats |= _in_docker(parsed, parts, installed_by, own, services)
+    for n, extra in _same_scripts(scripts, parsed, here, in_list, available).items():
+        gone = {part.first for part in out.get(n, [])}
+        out[n] = sorted([*out.get(n, []), *(p for p in extra if p.first not in gone)], key=lambda p: p.first)
     moved_on: dict[int, int] = {}  # README lines that are left out in turn
     for n, line in repeats.items():
         if any(used.get(f, -1) > n for f in _made(parsed[n], installed)):
@@ -589,6 +609,47 @@ def alternatives(scripts: list[Candidate | None],
     return {n: [part if part.run else replace(part, instead=moved_on.get(part.instead, part.instead))
                 for part in left]
             for n, left in out.items()}
+
+
+_NPM_LIKE = {"npm", "yarn", "pnpm", "bun"}
+
+
+def _npm_script(words: tuple[str, ...]) -> tuple[str, tuple[str, ...]]:
+    """`yarn dev` and `npm run dev` -> their tool and ("dev",); `npm ci` and
+    `yarn` -> ("install",); other commands as they are, with no tool."""
+    bare = _unwrap(words)
+    if bare[:1] and bare[0] in _NPM_LIKE:
+        args = bare[2:] if bare[1:2] == ("run",) else bare[1:]
+        if args in ((), ("i",), ("ci",)):
+            args = ("install",)
+        return bare[0], args
+    return "", words
+
+
+def _same_scripts(scripts: list[Candidate | None], parsed: list[list[_Command]], here: list[set[int]],
+                  in_list: list[bool], available: Callable[[str], bool]) -> dict[int, list[LeftOut]]:
+    """`npm install`, "or", `yarn install`; `npm run dev`, "or", `yarn dev`:
+    the same script with another tool, in the same section. npm's runs."""
+    npm: dict[object, tuple[int, int]] = {}
+    others: list[tuple[int, _Command, str, object]] = []
+    for n, script in enumerate(scripts):
+        for command in parsed[n] if script else []:
+            found = [_npm_script(words) for words in command.parts]
+            tools = {tool for tool, _ in found if tool}
+            assert script is not None
+            if len(tools) != 1 or command.first not in here[n]:
+                continue
+            key: object = ("" if in_list[n] else script.headings, tuple(args for _, args in found))
+            if "npm" in tools:
+                npm.setdefault(key, (n, script.lines[command.first]))
+            elif not script.forced:
+                others.append((n, command, tools.pop(), key))
+    out: dict[int, list[LeftOut]] = {}
+    for n, command, tool, key in others:
+        if key in npm and (npm[key][1] < scripts[n].lines[command.first]  # type: ignore[union-attr]
+                           or not available(tool)):
+            out.setdefault(n, []).append(LeftOut(command.first, command.last, npm[key][1]))
+    return out
 
 
 def _installed_by(groups: dict[tuple[object, str], list[_Option]],
@@ -658,7 +719,8 @@ def _managed(parsed: list[list[_Command]], parts: list[str],
 
 
 def _in_docker(parsed: list[list[_Command]], parts: list[str],
-               installed_by: dict[str, tuple[int, int]], own: str | None) -> dict[int, int]:
+               installed_by: dict[str, tuple[int, int]], own: str | None,
+               services: set[str]) -> dict[int, int]:
     """Blocks that only run the project in Docker, once it is installed
     another way: they build the repo's image, or use one with the name of
     an installed package. {step: README line of that install}."""
@@ -675,7 +737,7 @@ def _in_docker(parsed: list[list[_Command]], parts: list[str],
                 step, at = n, 0
                 if bare[1:2] == ("build",) and bare[-1] in (".", "./"):
                     step, at = installed_by.get(own or "", (n, 0))
-                elif (image := parse_install(bare)) and not _is_service(words, own):
+                elif (image := parse_install(bare)) and not _is_service(words, own, services):
                     step, at = packages.get(next(iter(image.packages)).replace("-", ""), (n, 0))
                 line = line or (at if step < n else 0)
             elif not (_is_setup(words) or bare[:2] == ("git", "clone") or bare[0] == "alias"):
@@ -836,6 +898,13 @@ def _uses(script: Candidate, cmds: list[_Command]) -> set[str]:
     return commands | {_name(m) for m in _IMPORT.findall(text)}
 
 
+def _activates(words: tuple[str, ...]) -> str:
+    """The folder of `source .venv/bin/activate`."""
+    if words[0] in ("source", ".") and words[1:] and words[1].endswith("/activate"):
+        return _folder(words[1])
+    return ""
+
+
 def _left_out(cmds: list[_Command], dropped: list[tuple[_Option, _Option]], keep: set[int],
               folder_used: bool) -> list[LeftOut]:
     chosen = dropped[0][1]
@@ -847,6 +916,7 @@ def _left_out(cmds: list[_Command], dropped: list[tuple[_Option, _Option]], keep
     missing = {o.install.tool for o, _ in dropped if not o.available}
     left: list[LeftOut] = []
     rest: list[_Command] = []
+    unmade: set[str] = set()  # virtualenvs of a tool left out
     for i, command in enumerate(cmds):
         found = [parse_install(words) for words in command.parts]
         optional = all(f is not None or _is_setup(w) for f, w in zip(found, command.parts, strict=True))
@@ -855,6 +925,9 @@ def _left_out(cmds: list[_Command], dropped: list[tuple[_Option, _Option]], keep
         elif i not in keep and command.parts and all(
                 _tool(_unwrap(w)) in missing or (_tool(_unwrap(w)) == "uvx" and "uv" in missing)
                 for w in command.parts):
+            left.append(LeftOut(command.first, command.last, chosen.line))
+            unmade |= _made([command], {"uv"})
+        elif len(command.parts) == 1 and _activates(command.parts[0]) in unmade:
             left.append(LeftOut(command.first, command.last, chosen.line))
         else:
             rest.append(command)

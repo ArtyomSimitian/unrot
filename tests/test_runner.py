@@ -1,5 +1,7 @@
 """Integration tests: each one starts a real container."""
 
+import subprocess
+
 import pytest
 
 from unrot.runner import MAX_OUTPUT, ShellSession
@@ -944,3 +946,23 @@ def test_a_failed_apt_update_is_an_error_of_unrot(shell: ShellSession) -> None:
     assert r.ok and r.output == "644\n", r.output
     with pytest.raises(SessionError, match="exit 100"):
         shell.update_apt()
+
+
+def test_stopping_a_background_job_is_no_error(shell: ShellSession) -> None:
+    # bash says "line 1:  67 Killed   sleep 100", as it does for its errors.
+    r = shell.run("sleep 100 &\nkill -9 $!\nsleep 0.5\necho done\n")
+    assert "Killed" in r.output and r.ok, r
+
+
+def test_a_later_clone_next_to_a_folder_of_the_same_name(tmp_path, capsys) -> None:
+    from unrot.cli import main
+    repo = tmp_path / "demo"
+    (repo / "demo").mkdir(parents=True)
+    (repo / "demo" / "x.txt").write_text("x\n")
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "remote", "add", "origin",
+                    "https://github.com/example/demo"], check=True)
+    (repo / "README.md").write_text("# Demo\n\n## Usage\n\n```sh\ncat demo/x.txt\n```\n\n## Contributing\n\n"
+                                    "```sh\ngit clone https://github.com/example/demo\ncd demo\n"
+                                    "cat demo/x.txt\n```\n")
+    assert main(["run", str(repo)]) == 0, capsys.readouterr().out

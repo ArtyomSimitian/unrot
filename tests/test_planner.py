@@ -516,3 +516,29 @@ def test_other_line_ends(end: str) -> None:
     step, shown = _plan(md)
     assert "hi" in [text for _, text in step.expected]
     assert shown.reason == f"output shown for line {step.block.start_line}"
+
+
+@pytest.mark.parametrize("lead_in", ["Usage:\n\n", "General usage:\n\n", ""])
+def test_a_usage_line_is_not_output(lead_in: str) -> None:
+    step, usage = _plan(f"```sh\nls /tmp\n```\n\n{lead_in}```\ndemo [options] FILE\n```\n")
+    assert step.expected == () and usage.script is None
+
+
+@pytest.mark.parametrize(("lead_in", "runs"), [
+    ("To get the dependencies:", True), ("Then, to see all options, run:", True), ("Get the data:", True),
+    ("You should see:", False), ("This shows the tools:", False),
+])
+def test_a_lead_in_that_says_what_to_do(lead_in: str, runs: bool) -> None:
+    step, nxt = _plan(f"```sh\nls /tmp\n```\n\n{lead_in}\n\n```\npip list\n```\n")
+    assert (nxt.script is not None) is runs and (step.expected == ()) is runs
+
+
+def test_a_setting_with_an_address_is_no_server() -> None:
+    [s] = _plan("```sh\nexport LLM_URL=$HOME  # default: http://localhost:11434\n```\n")
+    assert not s.background
+
+
+def test_a_block_goes_on_after_a_case_in_an_if() -> None:
+    script = "if true; then\ncase x in\na) ls;;\nesac\nfi\n"
+    [s] = _plan("```console\n$ " + script.replace("\n", "\n> ").rstrip("> ") + "out\n$ ls\n```\n")
+    assert s.script == script + "ls\n" and [t for _, t in s.expected] == ["out"]

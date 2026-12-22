@@ -144,6 +144,12 @@ def _start_in_repo(steps: list[Step], slug: str | None) -> bool:
     return section(first_clone) != section(runnable[0])
 
 
+def _clone_collides(step: Step, checkout: Checkout) -> bool:
+    """Whether the block clones this repo, whose root has something of the
+    same name: git would refuse to clone there."""
+    return clones_itself(step.script or "", checkout.slug) and (checkout.path / checkout.name).exists()
+
+
 class _Loaded(NamedTuple):
     """What `plan` and `run` both start from."""
     checkout: Checkout
@@ -225,6 +231,9 @@ def _run(args: argparse.Namespace) -> int:
                     out_of_time = step.block.index
                     break
                 print(f"unrot: running {rel}:{step.block.start_line} ...", file=sys.stderr)
+                if start_in_repo and _clone_collides(step, checkout):
+                    # A reader who gets to "Contributing" isn't in the repo yet.
+                    shell.run('cd "$(mktemp -d)"', timeout=30)
                 if step.server_line is not None:
                     result = shell.run_server(step.script or "", step.server_line, timeout=budget,
                                               guessed=step.server_guessed)

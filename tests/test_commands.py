@@ -233,7 +233,7 @@ def test_many_names_are_fast() -> None:
 
 
 def test_long_lines_are_fast() -> None:
-    start = time.monotonic()
+    start = time.process_time()
     for text in ("a " * 200_000, "./" * 200_000, "bin/" * 200_000, 'X="' + "a " * 200_000,
                  "X=1 " * 100_000, "make " + "| " * 100_000, "a.b-" * 100_000,
                  "a/b" * 100_000, "a (" * 100_000, "x [" * 100_000, "x <a |" * 50_000, "x [a <b " * 50_000,
@@ -242,7 +242,7 @@ def test_long_lines_are_fast() -> None:
         cannot_be_commands(text.split("\n"))
         usage_syntax(text)
         readme_commands([text], f"pip install {text}")
-    assert time.monotonic() - start < 5
+    assert time.process_time() - start < 5
 
 
 def test_a_command_that_cannot_run_is_not_output() -> None:
