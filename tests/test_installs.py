@@ -687,3 +687,30 @@ def test_a_later_clone_of_something_else_does_not_hide_the_repo(blocks: list[str
     md = ("# Deep Audio Synthesis\n\n## Installation\n\n" + _sh(*blocks, "uv pip install -r requirements.txt")
           + "## Data\n\n" + _sh("git clone https://github.com/o/data.git"))
     assert _steps(md)[len(blocks)].script is None
+
+
+R = "pip install -r requirements.txt"
+ENV = "```ini\nKEY=1\n```\n\n"
+
+
+@pytest.mark.parametrize("before", [
+    _sh(R, "cd frontend", "npm install"),
+    _sh(R, "cd docs", "make html"),
+    _sh("cd backend", R) + ENV,
+    _sh(f"cd backend\n{R}") + ENV,
+    _sh("cd backend") + ENV + _sh(R),
+    _sh(f"git clone https://github.com/o/demo\ncd demo\n{R}", "git clone https://github.com/o/data"),
+])
+def test_an_install_with_a_missing_tool_is_another_way_to_do_the_last(before: str) -> None:
+    md = "# Deep Audio\n\n## Installation\n\n" + before + "Or:\n\n" + _sh(f"uv {R}")
+    steps = _steps(md)
+    assert steps[-1].script is None and "alternative" in steps[-1].reason
+    assert R in "".join(s.script or "" for s in steps)
+    # With the other sections about installing it is the same.
+    steps = _steps(md + "## Development\n\n" + _sh('pip install -e ".[dev]"'))
+    assert "uv" not in "".join(s.script or "" for s in steps)
+
+
+def test_a_missing_tool_in_another_folder_is_still_an_install() -> None:
+    md = "# T\n\n## Installation\n\n" + _sh(f"cd server\n{R}", "cd ../client", f"uv {R}")
+    assert _steps(md)[2].script == f"uv {R}\n"

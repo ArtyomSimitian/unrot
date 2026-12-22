@@ -500,6 +500,7 @@ def alternatives(scripts: list[Candidate | None],
     parts = _parts_of(scripts, all_headings)
     parsed = [list(commands(s.text)) if s else [] for s in scripts]
     options: list[_Option] = []
+    of_repo: set[int] = set()  # options that install from the repo itself
     ran: list[str] = []  # the commands so far
     looked: dict[str, int] = {}  # how many of them were searched for each tool
     installed = set(IN_IMAGE)
@@ -513,8 +514,6 @@ def alternatives(scripts: list[Candidate | None],
     own = _own_name(parsed, parts, all_headings)
     services = _services(parsed, own)
     title = all_headings[0][0] if all_headings and all_headings[0] else ""
-    folders = _folders(scripts, parsed, {own or "", "-".join(re.findall(r"\w+", title.lower())),
-                                               *re.findall(r"^[\w-]+", title.lower())})
     entered, used = _entered(parsed), _used_folders(parsed)
     here = [_here(s) for s in scripts]
     in_list = [s is not None and not parts[n] and not _CONTRIBUTING.search(" / ".join([*s.headings, s.prose]))
@@ -538,13 +537,22 @@ def alternatives(scripts: list[Candidate | None],
             for c, command in enumerate(parsed[n]):
                 for words in command.parts:
                     if (found := parse_install(words)) is not None and not _is_service(words, own, services):
-                        if (found.origin == "source" and listed and own and not _clones(parsed[n])
-                                and folders[n].get(command.first, ".") == "."):
-                            found = replace(found, packages=frozenset(own + p[1:] for p in found.packages))
+                        if found.origin == "source" and listed and own and not _clones(parsed[n]):
+                            of_repo.add(len(options))
                         options.append(_Option(n, c, script.lines[command.first], found,
                                                available(found.tool), ours=command.first in here[n]))
                 if command.first in here[n]:
                     ran.append("\n".join(lines[command.first : command.last + 1]))
+
+    missing = {(o.step, parsed[o.step][o.command].first) for o in options
+               if o.command >= 0 and not o.available and any(map(_LOCAL.match, o.install.packages))}
+    folders = _folders(scripts, parsed, {own or "", "-".join(re.findall(r"\w+", title.lower())),
+                                         *re.findall(r"^[\w-]+", title.lower())}, missing)
+    for k in of_repo if own else ():
+        o = options[k]
+        if folders[o.step].get(parsed[o.step][o.command].first, ".") == ".":
+            packages = frozenset(f"{own}{p[1:]}" for p in o.install.packages)
+            options[k] = replace(o, install=replace(o.install, packages=packages))
 
     def in_order(o: _Option) -> tuple[int, int, str]:
         return o.step, o.command, o.install.tool
@@ -824,13 +832,16 @@ def _installs_local(command: _Command) -> bool:
                for words in command.parts)
 
 
-def _folders(scripts: list[Candidate | None], parsed: list[list[_Command]],
-             names: set[str]) -> list[dict[int, str]]:
+def _folders(scripts: list[Candidate | None], parsed: list[list[_Command]], names: set[str],
+             missing: set[tuple[int, int]]) -> list[dict[int, str]]:
     """The folder that each `pip install -e .` (by its first line) installs
-    from, as far as its own block (or one before it that is only a `cd`,
-    with none in between)
-    tells: the path of its `cd`, or "." for the repo, which may go by one of
-    the names. A single other folder is the repo under another name."""
+    from: the path of the `cd` in its own block, or of one right before it
+    that is only a `cd`; "." is the repo, which may go by one of the names.
+
+    An install whose tool isn't there (`missing`) is most likely another way
+    to do one that is, so it needs more to count as one of its own: without a
+    `cd`, it is for the folder of the install before it, and a single other
+    folder is the repo under another name."""
     # A clone after the last install is of data or weights.
     last = max((n for n, cmds in enumerate(parsed) if any(map(_installs_local, cmds))), default=-1)
     clones = {frozenset(w.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git").lower()
@@ -839,28 +850,45 @@ def _folders(scripts: list[Candidate | None], parsed: list[list[_Command]],
               for c in cmds for words in c.parts if _unwrap(words)[:2] == ("git", "clone")}
     repo = names | {"", ".", "..", "~", "-"} | (frozenset.intersection(*clones) if clones else set())
     out: list[dict[int, str]] = []
+    unsure: list[tuple[int, int]] = []
     now, only_moved = ".", False
-    for script, cmds in zip(scripts, parsed, strict=True):
+    before: str | None = None  # the folder of the last install
+    for n, (script, cmds) in enumerate(zip(scripts, parsed, strict=True)):
         found: dict[int, str] = {}
-        lines = split_lines(script.text) if script else []
+        out.append(found)
+        if script is None:
+            continue
+        lines = split_lines(script.text)
+        moved = only_moved
         if not only_moved:
             now = "."
-        moves = [words[0] in _CD for c in cmds for words in c.parts]
-        only_moved = bool(cmds) and (all(moves) or (only_moved and not any(moves)))
+        only_moved = bool(cmds) and all(words[0] in _CD for c in cmds for words in c.parts)
         for command in cmds:
-            before = now
+            outside = now, moved
             for words in command.parts:
                 if words[0] in _CD:
                     to = "" if words[0] == "popd" else words[-1].rstrip("/").lower()
                     to = re.sub(r"^(?:\.\.?/)+", "", to)
                     now = "." if to.rsplit("/", 1)[-1] in repo or _ANY_FOLDER.search(to) else to
+                    moved = True
                 elif (i := parse_install(words)) is not None and any(map(_LOCAL.match, i.packages)):
-                    found.setdefault(command.first, now)
+                    if (n, command.first) not in missing or moved:
+                        before = found.setdefault(command.first, now)
+                        for m, first in unsure:  # no install before those
+                            out[m][first] = before
+                        unsure = []
+                    elif before is not None:
+                        found.setdefault(command.first, before)
+                    else:
+                        unsure.append((n, command.first))
             if lines[command.first].lstrip().startswith("("):  # a subshell
-                now = before
-        out.append(found)
-    several = len({f for found in out for f in found.values()}) > 1
-    return out if several else [dict.fromkeys(found, ".") for found in out]
+                now, moved = outside
+    for m, first in unsure:
+        out[m][first] = "."
+    folders = {f for found in out for f in found.values()}
+    if len(folders) == 1 or (missing and len(folders - {"."}) == 1):
+        return [dict.fromkeys(found, ".") for found in out]
+    return out
 
 
 def _entered(parsed: list[list[_Command]]) -> dict[str, int]:

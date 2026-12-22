@@ -253,7 +253,8 @@ READMEs:
   one section (or the sections about installing), with no `cd` between them
   or after the same `cd` in blocks of their own, npm's runs if the README
   doesn't install the other tool.
-  `pip install -e .` in two folders is two installs. `plan` shows each line left out (`left_out`
+  `pip install -e .` in two folders is two installs, unless the second
+  needs a tool that isn't there and has no `cd` of its own. `plan` shows each line left out (`left_out`
   in the JSON).
   A new user picks one. The cost: a broken second option goes unnoticed, so
   the report lists what was skipped. If the only way offered needs a tool the
