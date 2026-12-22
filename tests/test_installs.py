@@ -714,3 +714,14 @@ def test_an_install_with_a_missing_tool_is_another_way_to_do_the_last(before: st
 def test_a_missing_tool_in_another_folder_is_still_an_install() -> None:
     md = "# T\n\n## Installation\n\n" + _sh(f"cd server\n{R}", "cd ../client", f"uv {R}")
     assert _steps(md)[2].script == f"uv {R}\n"
+
+
+def test_an_install_in_a_subfolder_runs_when_its_tool_is_there() -> None:
+    md = ("# T\n\n## Installation\n\n" + _sh(R, f"uv {R}") + "### Worker\n\n"
+          + _sh(f"pip install uv\ncd worker\nuv {R}"))
+    assert _steps(md)[2].script == f"pip install uv\ncd worker\nuv {R}\n"
+
+
+def test_the_way_with_a_missing_tool_comes_first() -> None:
+    md = "# T\n\n## Installation\n\n" + _sh("cd backend", f"uv {R}", R, f"cd ../frontend\n{R}")
+    assert [s.script for s in _steps(md)] == ["cd backend\n", None, f"{R}\n", f"cd ../frontend\n{R}\n"]

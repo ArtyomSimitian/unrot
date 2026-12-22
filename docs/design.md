@@ -263,7 +263,8 @@ READMEs:
   installed at all (later failures "may depend on" that line); an npm and a
   pip package of the same name count as one; clones of one repo under two
   names count as two projects, and a folder with the title's first word as
-  the repo; yarn installed by a tool unrot doesn't know (`volta`) counts as
+  the repo; a whole block left out takes its `cd` with it;
+  yarn installed by a tool unrot doesn't know (`volta`) counts as
   missing; blocks for "a second terminal"
   run in the same shell.
 - **After a `couldn't-verify` block the run goes on** (section 4). A later

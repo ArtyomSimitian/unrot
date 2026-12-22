@@ -351,7 +351,7 @@ _WITH_VALUE = {"-b", "--branch", "--depth", "-o", "--origin", "-c", "--config", 
 
 
 _IF = re.compile(r"^[ \t]*if\s", re.MULTILINE)
-_TEST = re.compile(r"(?:^|[\s!])(?:\[|test)\s")
+_TEST = re.compile(r"(?:^|&&|\|\||[;!(])\s*(?:\[\[?|test)\s")
 
 
 def _guarded_clone(block_text: str) -> bool:

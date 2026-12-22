@@ -271,6 +271,8 @@ def test_github_slug_rejects_dot_segments() -> None:
     ("git clone https://github.com/o/demo || true", None),
     ("test -d demo || git clone https://github.com/o/demo", None),
     ("! test -d demo && git clone https://github.com/o/demo", None),
+    ("[[ ! -d demo ]] && git clone https://github.com/o/demo", None),
+    ("npm test && git clone https://github.com/o/demo", "demo"),
     ("[ -d demo ] ||\n  git clone https://github.com/o/demo", None),
     ("sudo apt install -y git && git clone https://github.com/o/demo", "demo"),
     ("if [ ! -d demo ]; then\n  git clone https://github.com/o/demo\nfi", None),

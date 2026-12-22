@@ -853,6 +853,8 @@ def _folders(scripts: list[Candidate | None], parsed: list[list[_Command]], name
     unsure: list[tuple[int, int]] = []
     now, only_moved = ".", False
     before: str | None = None  # the folder of the last install
+    last_missing = False
+    sure: set[str] = set()  # the folders of installs whose tool is there
     for n, (script, cmds) in enumerate(zip(scripts, parsed, strict=True)):
         found: dict[int, str] = {}
         out.append(found)
@@ -872,8 +874,14 @@ def _folders(scripts: list[Candidate | None], parsed: list[list[_Command]], name
                     now = "." if to.rsplit("/", 1)[-1] in repo or _ANY_FOLDER.search(to) else to
                     moved = True
                 elif (i := parse_install(words)) is not None and any(map(_LOCAL.match, i.packages)):
-                    if (n, command.first) not in missing or moved:
+                    is_missing = (n, command.first) in missing
+                    if not is_missing or moved:
+                        if not moved and last_missing and before is not None:
+                            now = before  # the other way to do the one before
                         before = found.setdefault(command.first, now)
+                        last_missing = is_missing
+                        if not is_missing:
+                            sure.add(before)
                         for m, first in unsure:  # no install before those
                             out[m][first] = before
                         unsure = []
@@ -886,7 +894,7 @@ def _folders(scripts: list[Candidate | None], parsed: list[list[_Command]], name
     for m, first in unsure:
         out[m][first] = "."
     folders = {f for found in out for f in found.values()}
-    if len(folders) == 1 or (missing and len(folders - {"."}) == 1):
+    if len(folders) == 1 or (missing and len(sure) < 2 and len(folders - {"."}) == 1):
         return [dict.fromkeys(found, ".") for found in out]
     return out
 
