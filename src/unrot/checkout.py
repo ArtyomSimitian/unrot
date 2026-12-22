@@ -352,7 +352,10 @@ _WITH_VALUE = {"-b", "--branch", "--depth", "-o", "--origin", "-c", "--config", 
 
 def clones_into(block_text: str, slug: str) -> str | None:
     """The folder that the block's first clone of this repo makes where the
-    block starts; None if it names one itself, or goes elsewhere first."""
+    block starts; None if it names one itself, or goes elsewhere first, or
+    if the block copes with one that is there."""
+    if re.search(r"\|\||^\s*if\s", block_text, re.MULTILINE):
+        return None
     for words in _commands(block_text):
         if words[:1] in (["cd"], ["pushd"]):
             return None

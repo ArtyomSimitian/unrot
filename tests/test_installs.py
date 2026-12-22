@@ -644,3 +644,29 @@ def test_requirements_in_the_repo_by_its_name(folder: str) -> None:
     md = "# Foo\n\n## Installation\n\n" + _sh("pip install -r requirements.txt",
                                                 f"cd {folder}\nuv pip install -r requirements.txt")
     assert "uv pip" not in (_steps(md)[1].script or "")
+
+
+@pytest.mark.parametrize("md", [
+    # A second copy, which needs an install of its own.
+    _sh("git clone https://github.com/o/foo.git\ncd foo\nnpm install",
+        "git clone https://github.com/o/foo.git\ncd foo\nyarn install\nyarn build"),
+    _sh("npm run bench\nyarn bench"),
+    _sh("npm install", "rm -rf node_modules\nyarn install"),
+])
+def test_a_tool_that_the_readme_installs_runs_too(md: str) -> None:
+    before = _sh("npm install -g yarn")
+    assert all(not s.left_out for s in _steps(f"# Foo\n\n## Install\n\n{before}{md}"))
+
+
+@pytest.mark.parametrize(("title", "blocks"), [
+    ("Foo", ["git clone https://github.com/x/dino\ncd dino\npip install -r requirements.txt\ncd ..",
+             "git clone https://github.com/o/foo\ncd foo\nuv pip install -r requirements.txt"]),
+    ("Chat server and client", ["cd server\nuv pip install -r requirements.txt",
+                                "cd client\npip install -r requirements.txt"]),
+    ("Foo SDK", ["uv pip install -e .", "cd sdk\npip install -e ."]),
+    ("Foo", ["cd api/python\nuv pip install -e .", "cd sdk/python\npip install -e ."]),
+    ("Foo", ["cd server", "uv pip install -e .", "cd ../worker", "pip install -e ."]),
+])
+def test_installs_of_several_folders_all_run(title: str, blocks: list[str]) -> None:
+    steps = _steps(f"# {title}\n\n## Installation\n\n" + _sh("pip install uv", *blocks))
+    assert [s.script for s in steps[1:]] == [b + "\n" for b in blocks]

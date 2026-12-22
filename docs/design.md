@@ -251,7 +251,8 @@ READMEs:
   later block uses isn't left out. `npm install`, "or", `yarn install` and
   `npm run dev`, "or", `yarn dev` are the same script with another tool: in
   one section (or the sections about installing), with no `cd` between them
-  or after the same `cd` in blocks of their own, npm's runs.
+  or after the same `cd` in blocks of their own, npm's runs if the README
+  doesn't install the other tool.
   `pip install -e .` in two folders is two installs. `plan` shows each line left out (`left_out`
   in the JSON).
   A new user picks one. The cost: a broken second option goes unnoticed, so

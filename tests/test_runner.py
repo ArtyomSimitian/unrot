@@ -974,6 +974,7 @@ def test_an_exit_after_a_killed_job_names_no_line(shell: ShellSession) -> None:
      "```sh\ncd ~/ws\ncat src/demo/demo/x.txt\n```\n", 0),
     ("```sh\ncp demo/x.txt /tmp/y\n"
      "git clone https://github.com/example/demo /tmp/clean\ncat demo/x.txt\n```\n", 0),
+    ("```sh\nif [ ! -d demo ]; then git clone https://github.com/example/demo; fi\ncat demo/x.txt\n```\n", 0),
     ("```sh\ngit clone https://github.com/example/demo\ncd demo\ncat gone.txt\n```\n", 1),
 ])
 def test_a_later_clone_next_to_a_folder_of_the_same_name(tmp_path, capsys, section: str, code: int) -> None:

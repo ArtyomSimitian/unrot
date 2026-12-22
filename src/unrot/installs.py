@@ -513,7 +513,8 @@ def alternatives(scripts: list[Candidate | None],
     own = _own_name(parsed, parts, all_headings)
     services = _services(parsed, own)
     title = all_headings[0][0] if all_headings and all_headings[0] else ""
-    folders = _folders(scripts, parsed, {own or "", *re.split(r"[^\w-]+", title.lower())})
+    folders = _folders(scripts, parsed, {own or "", "-".join(re.findall(r"\w+", title.lower())),
+                                               *re.findall(r"^[\w-]+", title.lower())})
     entered, used = _entered(parsed), _used_folders(parsed)
     here = [_here(s) for s in scripts]
     in_list = [s is not None and not parts[n] and not _CONTRIBUTING.search(" / ".join([*s.headings, s.prose]))
@@ -642,9 +643,10 @@ def _npm_script(words: tuple[str, ...]) -> tuple[str, tuple[str, ...]]:
 def _same_scripts(scripts: list[Candidate | None], parsed: list[list[_Command]], here: list[set[int]],
                   in_list: list[bool], available: Callable[[str], bool]) -> dict[int, list[LeftOut]]:
     """`npm install`, "or", `yarn install`; `npm run dev`, "or", `yarn dev`:
-    the same script with another tool, in the same section. npm's runs. Only
-    if both are in the same folder for sure: with no `cd` between them, or
-    after the same `cd app` in blocks of their own."""
+    the same script with another tool, in the same section. npm's runs, if
+    the other tool isn't there. Only if both are in the same folder for sure:
+    with no `cd` between them, or after the same `cd app` in blocks of their
+    own."""
     npm: dict[object, tuple[int, int]] = {}
     others: list[tuple[int, _Command, str, list[object]]] = []
     moves = 0
@@ -672,8 +674,7 @@ def _same_scripts(scripts: list[Candidate | None], parsed: list[list[_Command]],
     out: dict[int, list[LeftOut]] = {}
     for n, command, tool, keys in others:
         line = next((npm[key][1] for key in keys if key in npm), None)
-        if line is not None and (line < scripts[n].lines[command.first]  # type: ignore[union-attr]
-                                 or not available(tool)):
+        if line is not None and not available(tool):
             out.setdefault(n, []).append(LeftOut(command.first, command.last, line))
     return out
 
@@ -821,23 +822,28 @@ _ANY_FOLDER = re.compile(r"[$<{]|your")  # `cd <repo>`
 def _folders(scripts: list[Candidate | None], parsed: list[list[_Command]],
              names: set[str]) -> list[dict[int, str]]:
     """The folder that each `pip install -e .` (by its first line) installs
-    from, as far as its own block tells: the last word of its `cd`, or "."
-    for the repo, which may go by one of the names. A single other folder is
-    the repo under another name."""
-    repo = names | {"", ".", "..", "~", "-"} | {
-        w.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git").lower() for cmds in parsed for c in cmds
-        for words in c.parts if _unwrap(words)[:2] == ("git", "clone") for w in words[2:]}
+    from, as far as its own block (or one before it that is only a `cd`)
+    tells: the path of its `cd`, or "." for the repo, which may go by one of
+    the names. A single other folder is the repo under another name."""
+    clones = {frozenset(w.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git").lower()
+                        for w in _unwrap(words)[2:] if not w.startswith("-"))
+              for cmds in parsed for c in cmds for words in c.parts if _unwrap(words)[:2] == ("git", "clone")}
+    repo = names | {"", ".", "..", "~", "-"} | (frozenset.intersection(*clones) if clones else set())
     out: list[dict[int, str]] = []
+    now, only_moved = ".", False
     for script, cmds in zip(scripts, parsed, strict=True):
         found: dict[int, str] = {}
         lines = split_lines(script.text) if script else []
-        now = "."
+        if not only_moved:
+            now = "."
+        only_moved = bool(cmds) and all(words[0] in _CD for c in cmds for words in c.parts)
         for command in cmds:
             before = now
             for words in command.parts:
                 if words[0] in _CD:
-                    to = "" if words[0] == "popd" else words[-1].rstrip("/").rsplit("/", 1)[-1].lower()
-                    now = "." if to in repo or _ANY_FOLDER.search(to) else to
+                    to = "" if words[0] == "popd" else words[-1].rstrip("/").lower()
+                    to = re.sub(r"^(?:\.\.?/)+", "", to)
+                    now = "." if to.rsplit("/", 1)[-1] in repo or _ANY_FOLDER.search(to) else to
                 elif (i := parse_install(words)) is not None and any(map(_LOCAL.match, i.packages)):
                     found.setdefault(command.first, now)
             if lines[command.first].lstrip().startswith("("):  # a subshell
