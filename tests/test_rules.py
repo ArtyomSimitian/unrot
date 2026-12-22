@@ -739,3 +739,15 @@ def test_only_set_a_reads_other_variables() -> None:
 def test_a_windows_command_installs_nothing() -> None:
     assert _one("# Windows\npy app\n\napp go").script == "\napp go\n"
     assert _one("brew install frob\ninstall -d x").script == "install -d x\n"
+
+
+def test_a_local_install_for_another_os_provides_no_command() -> None:
+    linux = "python3 -m venv .venv\n. .venv/bin/activate\npip install -e .\npytest"
+    s = _one("# Windows\npy -m venv .venv\npip install -e .\n# Linux\n" + linux)
+    assert s.action == "run" and s.script == "# Linux\n" + linux + "\n"
+
+
+@pytest.mark.parametrize(("name", "package"), [("php", "php8.3-cli"), ("lua", "lua5.4"), ("php", "php8.3")])
+def test_a_package_with_a_version_provides_the_command(name: str, package: str) -> None:
+    s = _one(f"brew install {name}\nsudo apt install -y {package}\n{name} -v")
+    assert s.script == f"sudo apt install -y {package}\n{name} -v\n"

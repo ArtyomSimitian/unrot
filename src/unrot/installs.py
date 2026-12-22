@@ -13,6 +13,7 @@ README can be 5 MiB of anything.
 
 from __future__ import annotations
 
+import posixpath
 import re
 import shlex
 from bisect import bisect_right
@@ -374,8 +375,13 @@ def _is_service(words: tuple[str, ...], own: str | None, services: Collection[st
 
 
 def _services(parsed: list[list[_Command]], own: str | None) -> set[str]:
-    return {_package("docker", next(_targets(list(_unwrap(words)[2:]), _VALUES["docker"]), "")) or ""
-            for cmds in parsed for c in cmds for words in c.parts if _is_service(words, own)}
+    """The images that the README runs as a server of their own: with -d or
+    -p, or, if it has a `docker compose up`, the ones it pulls for that."""
+    parts = [_unwrap(words) for cmds in parsed for c in cmds for words in c.parts]
+    composes = any("up" in w and (w[:2] == ("docker", "compose") or w[:1] == ("docker-compose",))
+                   for w in parts)
+    return {_package("docker", next(_targets(list(w[2:]), _VALUES["docker"]), "")) or ""
+            for w in parts if _is_service(w, own) or (composes and w[:2] == ("docker", "pull"))}
 
 
 def _from_source(cmds: list[_Command]) -> Install | None:
@@ -464,6 +470,8 @@ _CONTRIBUTING = re.compile(r"contribut|\bdevelop(?:ment|ers?|ing)?\b(?! version|
 
 # A README whose title is a logo may have only this one section with code.
 _NO_TITLE = re.compile(r"(?:install(?:ation|ing)?|getting started|quick ?start)\W*$", re.IGNORECASE)
+_WAY = re.compile(r"\b(?:install\w*|pip|pipx|pypi|uv|poetry|conda|mamba|pixi|brew|homebrew|npm|yarn|pnpm|"
+                  r"bun|docker|apt|snap|nix|cargo|source|git|linux|ubuntu|macos|windows)\b", re.IGNORECASE)
 
 
 def _parts_of(scripts: list[Candidate | None], all_headings: list[tuple[str, ...]]) -> list[str]:
@@ -471,7 +479,8 @@ def _parts_of(scripts: list[Candidate | None], all_headings: list[tuple[str, ...
     the title, with all sections about installing taken as one."""
     tops = {h[:1] for h in all_headings}
     title = next(iter(tops)) if len(tops) == 1 else ()
-    below = 1 if title and not _NO_TITLE.match(title[0]) else 0
+    ways = {h[1] for h in all_headings if h[1:]}
+    below = 1 if title and not (_NO_TITLE.match(title[0]) and all(map(_WAY.search, ways))) else 0
     out = []
     for script in scripts:
         section = script.headings[below:] if script else ()
@@ -504,6 +513,7 @@ def alternatives(scripts: list[Candidate | None],
 
     own = _own_name(parsed, parts, all_headings)
     services = _services(parsed, own)
+    folders = _folders(scripts, parsed, own)
     entered, used = _entered(parsed), _used_folders(parsed)
     here = [_here(s) for s in scripts]
     in_list = [s is not None and not parts[n] and not _CONTRIBUTING.search(" / ".join([*s.headings, s.prose]))
@@ -527,7 +537,8 @@ def alternatives(scripts: list[Candidate | None],
             for c, command in enumerate(parsed[n]):
                 for words in command.parts:
                     if (found := parse_install(words)) is not None and not _is_service(words, own, services):
-                        if found.origin == "source" and listed and own and not _clones(parsed[n]):
+                        if (found.origin == "source" and listed and own and not _clones(parsed[n])
+                                and folders[n][command.first] == "."):
                             found = replace(found, packages=frozenset(own + p[1:] for p in found.packages))
                         options.append(_Option(n, c, script.lines[command.first], found,
                                                available(found.tool), ours=command.first in here[n]))
@@ -544,8 +555,9 @@ def alternatives(scripts: list[Candidate | None],
         for package in o.install.packages:
             local = _LOCAL.match(package)
             where: object = parts[o.step]
-            if local and not (in_list[o.step] and o.install.library):
-                where = scripts[o.step].headings  # type: ignore[union-attr]
+            if local:
+                section = "" if in_list[o.step] and o.install.library else scripts[o.step].headings  # type: ignore[union-attr]
+                where = section, folders[o.step].get(parsed[o.step][o.command].first, "")
             groups.setdefault((where, package), []).append(o)
     for o in options:  # an install script joins the packages its URL names
         if o.install.tool == "script":
@@ -596,7 +608,7 @@ def alternatives(scripts: list[Candidate | None],
     repeats |= _managed(parsed, parts, [pair for pairs in dropped.values() for pair in pairs], keep)
     if not available("docker"):
         repeats |= _in_docker(parsed, parts, installed_by, own, services)
-    for n, extra in _same_scripts(scripts, parsed, here, in_list, available).items():
+    for n, extra in _same_scripts(scripts, parsed, here, in_list, folders, available).items():
         gone = {part.first for part in out.get(n, [])}
         out[n] = sorted([*out.get(n, []), *(p for p in extra if p.first not in gone)], key=lambda p: p.first)
     moved_on: dict[int, int] = {}  # README lines that are left out in turn
@@ -622,14 +634,17 @@ def _npm_script(words: tuple[str, ...]) -> tuple[str, tuple[str, ...]]:
         args = bare[2:] if bare[1:2] == ("run",) else bare[1:]
         if args in ((), ("i",), ("ci",)):
             args = ("install",)
-        return bare[0], args
+        if not args[0].startswith("-"):  # `yarn -v` is about yarn
+            return bare[0], args
     return "", words
 
 
 def _same_scripts(scripts: list[Candidate | None], parsed: list[list[_Command]], here: list[set[int]],
-                  in_list: list[bool], available: Callable[[str], bool]) -> dict[int, list[LeftOut]]:
+                  in_list: list[bool], folders: list[dict[int, str]],
+                  available: Callable[[str], bool]) -> dict[int, list[LeftOut]]:
     """`npm install`, "or", `yarn install`; `npm run dev`, "or", `yarn dev`:
-    the same script with another tool, in the same section. npm's runs."""
+    the same script with another tool, in the same section and folder. npm's
+    runs."""
     npm: dict[object, tuple[int, int]] = {}
     others: list[tuple[int, _Command, str, object]] = []
     for n, script in enumerate(scripts):
@@ -639,7 +654,8 @@ def _same_scripts(scripts: list[Candidate | None], parsed: list[list[_Command]],
             assert script is not None
             if len(tools) != 1 or command.first not in here[n]:
                 continue
-            key: object = ("" if in_list[n] else script.headings, tuple(args for _, args in found))
+            key: object = ("" if in_list[n] else script.headings, folders[n][command.first],
+                           tuple(args for _, args in found if args[:1] != ("cd",)))
             if "npm" in tools:
                 npm.setdefault(key, (n, script.lines[command.first]))
             elif not script.forced:
@@ -786,6 +802,36 @@ def _own_name(parsed: list[list[_Command]], parts: list[str],
     git = {p for i in installs if i.origin == "git" for p in i.packages}
     return next((p for p in names
                  if p in repos or p in git or (len(p) > 2 and p.replace("-", "") in title)), None)
+
+
+def _folders(scripts: list[Candidate | None], parsed: list[list[_Command]],
+             own: str | None) -> list[dict[int, str]]:
+    """The folder each command (by its first line) runs in: "." is the
+    repo, also once cloned. A block that starts with `cd app` is taken to
+    start in the repo, as the reader of one section of several does."""
+    clones = {f for cmds in parsed for f in _clones(cmds)}
+    repo = clones if len(clones) == 1 else clones & {own}
+    out: list[dict[int, str]] = []
+    now = "."
+    for script, cmds in zip(scripts, parsed, strict=True):
+        found: dict[int, str] = {}
+        lines = split_lines(script.text) if script else []
+        block = ""
+        for command in cmds:
+            before, line = (now, block), ""
+            for words in command.parts:
+                if words[0] == "cd" and words[1:]:
+                    to = words[1].removeprefix("./")
+                    if _folder(to) in repo:
+                        now, to = ".", to.partition("/")[2] or "."
+                        block = line = ""
+                    now, block, line = (posixpath.normpath(posixpath.join(at, to))[:300]
+                                        for at in (now, block, line))
+            found[command.first] = next((f for f in (line, block) if f and not f.startswith("..")), now)
+            if lines[command.first].lstrip().startswith("("):  # a subshell
+                now, block = before
+        out.append(found)
+    return out
 
 
 def _entered(parsed: list[list[_Command]]) -> dict[str, int]:

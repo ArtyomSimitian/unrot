@@ -526,7 +526,8 @@ def test_a_usage_line_is_not_output(lead_in: str) -> None:
 
 @pytest.mark.parametrize(("lead_in", "runs"), [
     ("To get the dependencies:", True), ("Then, to see all options, run:", True), ("Get the data:", True),
-    ("You should see:", False), ("This shows the tools:", False),
+    ("You should see:", False), ("This shows the tools:", False), ("Get this output:", False),
+    ("to see:", False),
 ])
 def test_a_lead_in_that_says_what_to_do(lead_in: str, runs: bool) -> None:
     step, nxt = _plan(f"```sh\nls /tmp\n```\n\n{lead_in}\n\n```\npip list\n```\n")
@@ -542,3 +543,18 @@ def test_a_block_goes_on_after_a_case_in_an_if() -> None:
     script = "if true; then\ncase x in\na) ls;;\nesac\nfi\n"
     [s] = _plan("```console\n$ " + script.replace("\n", "\n> ").rstrip("> ") + "out\n$ ls\n```\n")
     assert s.script == script + "ls\n" and [t for _, t in s.expected] == ["out"]
+
+
+@pytest.mark.parametrize(("lead_in", "output"), [
+    ("", "INFO [main] started\ndone"), ("", "web [Running] 1/1"),
+    ("Which gives:\n\n", "Downloading [done] ..."),
+    ("", "Usage: mytool [OPTIONS] COMMAND [ARGS]..."),
+])
+def test_output_with_brackets_is_no_usage_line(lead_in: str, output: str) -> None:
+    step, _ = _plan(f"```sh\npython3 demo.py\n```\n\n{lead_in}```\n{output}\n```\n")
+    assert [t for _, t in step.expected] == output.split("\n")
+
+
+def test_a_tool_whose_name_starts_like_cd_can_be_a_server() -> None:
+    [s] = _plan("```sh\ncd-server run  # http://localhost:3000\n```\n")
+    assert s.background

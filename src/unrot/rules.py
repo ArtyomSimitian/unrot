@@ -977,9 +977,11 @@ def split_by_os(lines: list[str]) -> tuple[list[int], int | None]:
         kept.append((first, last, set() if either else {c.name for c in commands}))
         installed.update(w for c in commands if "install" in c.args() for w in c.args())
     # What only the dropped commands install isn't there for the others.
+    # php8.3-cli has php.
     names_installed = {part for w in installed for token in re.split(r"[^\w-]+", w)
-                       for part in (token, *re.split("[-_]", token))}
-    missing = dropped - _IN_IMAGE - names_installed
+                       for word in (token, *re.split("[-_]", token))
+                       for part in (word, word.rstrip("0123456789"))}
+    missing = dropped - _IN_IMAGE - names_installed - {"."}  # `pip install .` isn't what `. x/activate` needs
     uses = [bool(names & missing) for _, _, names in kept]
 
     def commands_in(spans: list[tuple[int, int, set[str]]]) -> bool:

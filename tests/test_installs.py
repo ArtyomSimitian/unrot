@@ -573,3 +573,46 @@ def test_a_folder_that_is_only_entered_later_is_still_made() -> None:
 def test_a_later_install_over_several_lines_moves_whole() -> None:
     [first, *_] = _steps(_sh("uv add foo\nfoo go", "pip install \\\n  foo"))
     assert first.script == "pip install \\\n  foo\nfoo go\n"
+
+
+@pytest.mark.parametrize("md", [
+    _sh("cd server\nnpm install", "cd client\nyarn install\nyarn build"),
+    "### API\n\n" + _sh("cd api\nnpm install\nnpm start")
+    + "### Web\n\n" + _sh("cd web\npnpm install\npnpm start"),
+    _sh("cd server\nnpm install", "cd ../web\nyarn install"),
+    _sh("cd server\nnpm install\nnpm test\ncd ../web\nyarn install\nyarn test"),
+    _sh("cd scripts\nnpm install\ncd ..\nyarn install"),
+    _sh("yarn install") + "### Docs\n\n" + _sh("cd docs\nnpm install"),
+    _sh("(cd docs && npm install)\nyarn install"),
+    _sh("npm -v\nyarn -v"),
+    "### Server\n\n" + _sh("cd server\nuv pip install -e .")
+    + "### Client\n\n" + _sh("cd ../client\npip install -e ."),
+    _sh("cd server\nuv pip install -e .\ncd ../client\npip install -e ."),
+])
+@pytest.mark.parametrize("title", ["# T", "# client", ""])
+def test_another_folder_is_no_alternative(md: str, title: str) -> None:
+    before = _sh("npm install -g yarn pnpm", "pip install uv")
+    for s in _steps(f"{title}\n\n## Installation\n\n{before}{md}")[2:]:
+        assert s.script == s.block.text.rstrip("\n") + "\n" and not s.left_out
+
+
+@pytest.mark.parametrize(("first", "second"), [
+    ("cd app\nnpm install", "cd app\nyarn install"),
+    ("git clone https://github.com/a/demo\ncd demo\nnpm install",
+     "git clone https://github.com/a/demo\ncd demo\nyarn install"),
+    ("git clone https://github.com/a/demo\ncd demo\nnpm install", "yarn install"),
+])
+def test_the_same_folder_is_an_alternative(first: str, second: str) -> None:
+    *_, s = _steps("## Installation\n\n### npm\n\n" + _sh(first) + "### yarn\n\n" + _sh(second))
+    assert s.script is None or "yarn" not in s.script
+
+
+def test_a_page_about_getting_started_has_sections_of_its_own() -> None:
+    md = ("# Quickstart\n\n## Create a project\n\n" + _sh("mkdir demo && cd demo\nuv init\nuv add foo")
+          + "## With pip\n\n" + _sh("pip install foo"))
+    assert _reasons(md) == ["run", "run"]
+
+
+def test_an_image_pulled_for_compose_is_a_service() -> None:
+    md = "## Install\n\n" + _sh("docker pull redis\ndocker compose up -d", "pip install redis fastapi")
+    assert _steps(md)[0].reason == "needs Docker at line 4"

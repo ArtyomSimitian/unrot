@@ -228,7 +228,8 @@ READMEs:
   but not in a contributor section, and not if a later block goes into the
   clone. `curl .../x/install.sh | sh` counts as a way to install `x`, and so
   do `uvx x` and `docker run x`, but only in a section about installing;
-  `docker run -d redis`, or with `-p` (and `docker pull redis` before it), is
+  `docker run -d redis`, or with `-p` (and a `docker pull redis` for that or for
+  `docker compose up`), is
   a service, not a way to install pip's `redis`. From
   source may be spread over consecutive blocks of one section (the clone,
   then the install). In the sections about installing, and only once an
@@ -249,7 +250,8 @@ READMEs:
   never the one kept, and a block that makes a virtualenv or folder that a
   later block uses isn't left out. `npm install`, "or", `yarn install` and
   `npm run dev`, "or", `yarn dev` are the same script with another tool: in
-  one section (or the sections about installing) npm's runs. `plan` shows each line left out (`left_out`
+  one section (or the sections about installing) and one folder, npm's runs.
+  `pip install -e .` in two folders is two installs. `plan` shows each line left out (`left_out`
   in the JSON).
   A new user picks one. The cost: a broken second option goes unnoticed, so
   the report lists what was skipped. If the only way offered needs a tool the

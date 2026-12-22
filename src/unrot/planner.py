@@ -157,7 +157,9 @@ _NOT_PROSE = re.compile(rf"#|>|\||<|=+$|-+$|([-*_])(?:\s*\1){{2,}}\s*$|{_LIST_IT
 # A lead-in that announces output rather than a next command ("Then run:").
 _SHOWS_OUTPUT = re.compile(r"\b(?:output|outputs|results?|see|prints?|shows?|returns?|displays?|looks? like|"
                            r"responds?|response|get)\b", re.IGNORECASE)
-_TO_DO = re.compile(r"(?:then,? )?(?:to|get)\b", re.IGNORECASE)
+# "To see all options:", but not "To see:" or "Get this output:".
+_TO_DO = re.compile(r"(?:then,? )?(?:to|get)\b(?!.*\b(?:outputs?|results?|response|this|following)\b)"
+                    r" +\S+ +\S", re.IGNORECASE)
 
 
 def prepare_all(blocks: list[Block], markdown: str, exists: Exists | None = None) -> list[Step]:
@@ -226,13 +228,23 @@ def _with_shown_output(steps: list[Step], lines_md: list[str]) -> list[Step]:
     return steps
 
 
+_USAGE_LEAD_IN = re.compile(r"\b(?:usage|syntax|synopsis)\b", re.IGNORECASE)
+_TAKES = re.compile(r"(?i)(?!\s*usage\b).*[\[<](?:options?|flags?|args?|arguments?|commands?)\b")
+
+
+def _shows_usage(text: str, lead_in: str) -> bool:
+    """`demo [options] FILE`, how to call a command. Output looks much the
+    same (`INFO [main] started`, or the `Usage:` that --help prints)."""
+    return usage_syntax(text) and bool(_USAGE_LEAD_IN.search(lead_in) or _TAKES.match(text))
+
+
 def _is_other_option(step: Step, nxt: Step, lead_in: str) -> bool:
     """Whether the next fence is skipped for what it is, or is the same step
     for another OS ("On Windows:"), and so isn't this one's output."""
     if _SHOWS_OUTPUT.search(lead_in):
         return False
     reason = nxt.skip_reason or ""
-    return (reason in (OTHER_OS, USAGE) or usage_syntax(nxt.block.text)
+    return (reason in (OTHER_OS, USAGE) or _shows_usage(nxt.block.text, lead_in)
             or reason.startswith("alternative to line ")
             or (for_other_os(nxt.block) and not for_other_os(step.block)))
 
@@ -512,7 +524,7 @@ _SERVES = re.compile(
     r"(?=.*(?<=\s)--port[\s=]\d)")
 # Or one whose own comment gives the address: `x.web  # UI on http://localhost:5000`.
 _ADDRESS = re.compile(r"\shttps?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?/?[\s.)]*$", re.IGNORECASE)
-_CLIENTS = re.compile(r"(?:curl|wget|http|open|xdg-open|echo|docker|export|cd|source)\b")
+_CLIENTS = re.compile(r"(?:curl|wget|http|open|xdg-open|echo|docker)\b|(?:export|cd|source)(?!\S)")
 # Or one with a port, or below which the README gives the address: "Then open
 # http://localhost:8000". Not a command that talks to a server, or that gets
 # something ready for one.
