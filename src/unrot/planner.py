@@ -229,13 +229,15 @@ def _with_shown_output(steps: list[Step], lines_md: list[str]) -> list[Step]:
 
 
 _USAGE_LEAD_IN = re.compile(r"\b(?:usage|syntax|synopsis)\b", re.IGNORECASE)
+_HELP = re.compile(r"\s(?:--help|-h|help)$")
 _TAKES = re.compile(r"(?i)(?!\s*usage\b).*[\[<](?:options?|flags?|args?|arguments?|commands?)\b")
 
 
-def _shows_usage(text: str, lead_in: str) -> bool:
+def _shows_usage(step: Step, text: str, lead_in: str) -> bool:
     """`demo [options] FILE`, how to call a command. Output looks much the
     same (`INFO [main] started`, or the `Usage:` that --help prints)."""
-    return usage_syntax(text) and bool(_USAGE_LEAD_IN.search(lead_in) or _TAKES.match(text))
+    asked = _HELP.search((step.script or "").rstrip())
+    return usage_syntax(text) and not asked and bool(_USAGE_LEAD_IN.search(lead_in) or _TAKES.match(text))
 
 
 def _is_other_option(step: Step, nxt: Step, lead_in: str) -> bool:
@@ -244,7 +246,7 @@ def _is_other_option(step: Step, nxt: Step, lead_in: str) -> bool:
     if _SHOWS_OUTPUT.search(lead_in):
         return False
     reason = nxt.skip_reason or ""
-    return (reason in (OTHER_OS, USAGE) or _shows_usage(nxt.block.text, lead_in)
+    return (reason in (OTHER_OS, USAGE) or _shows_usage(step, nxt.block.text, lead_in)
             or reason.startswith("alternative to line ")
             or (for_other_os(nxt.block) and not for_other_os(step.block)))
 

@@ -555,6 +555,11 @@ def test_output_with_brackets_is_no_usage_line(lead_in: str, output: str) -> Non
     assert [t for _, t in step.expected] == output.split("\n")
 
 
+def test_usage_that_the_command_prints_is_output() -> None:
+    step, _ = _plan("```sh\npython3 foo.py --help\n```\n\n```\nfoo [options] FILE\n```\n")
+    assert len(step.expected) == 1
+
+
 def test_a_tool_whose_name_starts_like_cd_can_be_a_server() -> None:
     [s] = _plan("```sh\ncd-server run  # http://localhost:3000\n```\n")
     assert s.background

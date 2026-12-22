@@ -954,15 +954,36 @@ def test_stopping_a_background_job_is_no_error(shell: ShellSession) -> None:
     assert "Killed" in r.output and r.ok, r
 
 
-def test_a_later_clone_next_to_a_folder_of_the_same_name(tmp_path, capsys) -> None:
+def test_a_crash_is_an_error(shell: ShellSession) -> None:
+    # Only bash's notice shows it, as with a background job.
+    r = shell.run("python3 -c 'import os; os.abort()' && echo ok\necho end\n")
+    assert not r.ok and r.failed_line == 1, r
+    r = shell.run("python3 -c 'import os; os.abort()' && echo ok\nkill -0 $$\n")
+    assert not r.ok, r
+
+
+def test_an_exit_after_a_killed_job_names_no_line(shell: ShellSession) -> None:
+    r = shell.run("sleep 100 &\nkill -9 $!\nsleep 0.5\necho bye\nexit 3\n")
+    assert r.shell_exited and r.failed_line is None, r
+
+
+@pytest.mark.parametrize(("section", "code"), [
+    ("```sh\ngit clone https://github.com/example/demo\ncd demo\ncat demo/x.txt\n```\n", 0),
+    ("```sh\ngit clone https://github.com/example/demo ~/.demo\n```\n\n```sh\ncat demo/x.txt\n```\n", 0),
+    ("```sh\nmkdir -p ~/ws/src && cd ~/ws/src\n```\n\n```sh\ngit clone https://github.com/example/demo\n```\n\n"
+     "```sh\ncd ~/ws\ncat src/demo/demo/x.txt\n```\n", 0),
+    ("```sh\ncp demo/x.txt /tmp/y\n"
+     "git clone https://github.com/example/demo /tmp/clean\ncat demo/x.txt\n```\n", 0),
+    ("```sh\ngit clone https://github.com/example/demo\ncd demo\ncat gone.txt\n```\n", 1),
+])
+def test_a_later_clone_next_to_a_folder_of_the_same_name(tmp_path, capsys, section: str, code: int) -> None:
     from unrot.cli import main
-    repo = tmp_path / "demo"
+    repo = tmp_path / "worktree"
     (repo / "demo").mkdir(parents=True)
     (repo / "demo" / "x.txt").write_text("x\n")
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     subprocess.run(["git", "-C", str(repo), "remote", "add", "origin",
                     "https://github.com/example/demo"], check=True)
     (repo / "README.md").write_text("# Demo\n\n## Usage\n\n```sh\ncat demo/x.txt\n```\n\n## Contributing\n\n"
-                                    "```sh\ngit clone https://github.com/example/demo\ncd demo\n"
-                                    "cat demo/x.txt\n```\n")
-    assert main(["run", str(repo)]) == 0, capsys.readouterr().out
+                                    + section)
+    assert main(["run", str(repo)]) == code, capsys.readouterr().out

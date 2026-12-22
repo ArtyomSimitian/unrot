@@ -7,6 +7,7 @@ import argparse
 import math
 import os
 import re
+import shlex
 import signal
 import subprocess
 import threading
@@ -18,7 +19,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from unrot.annotate import command
-from unrot.checkout import Checkout, CheckoutError, clone, clones_itself, from_local, github_path
+from unrot.checkout import Checkout, CheckoutError, clone, clones_into, clones_itself, from_local, github_path
 from unrot.image import ImageError, ensure_image
 from unrot.parser import parse
 from unrot.runner import DEFAULT_LIFETIME, BlockResult, SessionError, ShellSession
@@ -144,12 +145,6 @@ def _start_in_repo(steps: list[Step], slug: str | None) -> bool:
     return section(first_clone) != section(runnable[0])
 
 
-def _clone_collides(step: Step, checkout: Checkout) -> bool:
-    """Whether the block clones this repo, whose root has something of the
-    same name: git would refuse to clone there."""
-    return clones_itself(step.script or "", checkout.slug) and (checkout.path / checkout.name).exists()
-
-
 class _Loaded(NamedTuple):
     """What `plan` and `run` both start from."""
     checkout: Checkout
@@ -231,9 +226,11 @@ def _run(args: argparse.Namespace) -> int:
                     out_of_time = step.block.index
                     break
                 print(f"unrot: running {rel}:{step.block.start_line} ...", file=sys.stderr)
-                if start_in_repo and _clone_collides(step, checkout):
-                    # A reader who gets to "Contributing" isn't in the repo yet.
-                    shell.run('cd "$(mktemp -d)"', timeout=30)
+                if checkout.slug and (name := clones_into(step.script or "", checkout.slug)):
+                    # A reader who gets to "Contributing" isn't in the repo
+                    # yet. In its root, git refuses if there is a `name`.
+                    shell.run(f"if [ -e .git ] && [ -e {shlex.quote(name)} ]; then cd \"$(mktemp -d)\"; fi",
+                              timeout=30)
                 if step.server_line is not None:
                     result = shell.run_server(step.script or "", step.server_line, timeout=budget,
                                               guessed=step.server_guessed)

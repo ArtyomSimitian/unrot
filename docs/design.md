@@ -250,7 +250,8 @@ READMEs:
   never the one kept, and a block that makes a virtualenv or folder that a
   later block uses isn't left out. `npm install`, "or", `yarn install` and
   `npm run dev`, "or", `yarn dev` are the same script with another tool: in
-  one section (or the sections about installing) and one folder, npm's runs.
+  one section (or the sections about installing), with no `cd` between them
+  or after the same `cd` in blocks of their own, npm's runs.
   `pip install -e .` in two folders is two installs. `plan` shows each line left out (`left_out`
   in the JSON).
   A new user picks one. The cost: a broken second option goes unnoticed, so
@@ -354,8 +355,8 @@ How a block runs (accepted Dec 21, revised after the second audit):
 5. A block **fails** if it ends with a non-zero status, if an `ERR` trap
    (top-level commands only, the same rules as `set -e`, so `cmd || true`
    and `if cmd` don't count) recorded a failing line, or if bash printed an
-   error for one of its lines (`FILE: line N: ...`, warnings and notices about
-   a killed background job aside),
+   error for one of its lines (`FILE: line N: ...`, warnings and the notice
+   about a job that the block's own `kill` ended aside),
    unless that line handles failure itself (it has `||`, or starts with
    `if`, `while`, `until` or `!`; decided Dec 21 after the third audit), as
    in `cd build || mkdir build`. A block's `set -e` makes the block stop,
@@ -412,8 +413,9 @@ because sudo's `PATH` leaves the wrapper out.
 repo in the same top-level section as its first runnable block (then in
 `~`, so the clone has somewhere to go). The top-level section is a block's
 first heading below the title; the title is a `#` heading over every block.
-A later block that clones the repo while its root has a file or folder of the
-same name starts in an empty folder, as git would refuse to clone there.
+A later block that clones the repo with no folder of its own, from a root that
+has a file or folder of that name, starts in an empty folder, as git would
+refuse to clone there. The blocks after it go on from there.
 
 Alternatives I rejected:
 

@@ -409,7 +409,7 @@ def test_a_system_package_that_cannot_run_is_an_alternative() -> None:
     ("npm install\n# or\nyarn install", "npm install\n# or\n"),
     ("yarn\n# or\nnpm ci", "# or\nnpm ci\n"),
     ("npm run dev\n# or\nyarn dev\n# or\npnpm dev\n# or\nbun run dev", "npm run dev\n# or\n# or\n# or\n"),
-    ("cd app && npm install\ncd app && pnpm i", "cd app && npm install\n"),
+    ("cd app && npm install\ncd app && pnpm i", "cd app && npm install\ncd app && pnpm i\n"),
     ("npm install\nyarn build", "npm install\nyarn build\n"),
     ("npm install -g yarn\nyarn install\nnpm install", "npm install -g yarn\nyarn install\nnpm install\n"),
 ])
@@ -585,6 +585,12 @@ def test_a_later_install_over_several_lines_moves_whole() -> None:
     _sh("yarn install") + "### Docs\n\n" + _sh("cd docs\nnpm install"),
     _sh("(cd docs && npm install)\nyarn install"),
     _sh("npm -v\nyarn -v"),
+    _sh("cd api && npm ci && cd ..\ncd web && pnpm install && cd ..\ncd docs && yarn && cd .."),
+    _sh("npm install", "cd client && yarn install && cd .."),
+    _sh("cd frontend && yarn install\nnpm install"),
+    _sh("pushd server\nnpm install\npopd\npushd client\nyarn install\npopd"),
+    _sh("cd core && pip install -e . && cd ..\ncd plugin && uv pip install -e . && cd .."),
+    _sh("cd core\npip install -r requirements.txt", "cd ../worker\nuv pip install -r requirements.txt"),
     "### Server\n\n" + _sh("cd server\nuv pip install -e .")
     + "### Client\n\n" + _sh("cd ../client\npip install -e ."),
     _sh("cd server\nuv pip install -e .\ncd ../client\npip install -e ."),
@@ -616,3 +622,25 @@ def test_a_page_about_getting_started_has_sections_of_its_own() -> None:
 def test_an_image_pulled_for_compose_is_a_service() -> None:
     md = "## Install\n\n" + _sh("docker pull redis\ndocker compose up -d", "pip install redis fastapi")
     assert _steps(md)[0].reason == "needs Docker at line 4"
+
+
+@pytest.mark.parametrize("second", [
+    "cd foo\npip install -e .", "cd foo && pip install -e .", "cd foo-cli\npip install .",
+    "gh repo clone o/foo\ncd foo\npip install -e .", "cd path/to/foo\npip install -e .",
+    "tar xzf foo-1.0.tar.gz\ncd foo-1.0\npip install .",
+])
+def test_the_repo_under_another_folder_name_is_an_alternative(second: str) -> None:
+    md = "# Foo\n\n## Installation\n\n" + _sh("pip install foo") + "Or clone it:\n\n" + _sh(second)
+    assert "pip install" not in (_steps(md)[1].script or "")
+
+
+def test_a_cd_in_another_block_does_not_part_alternatives() -> None:
+    md = "# Foo\n\n## Installation\n\n" + _sh("pip install -e .", "cd docs\nmake html", "uv pip install -e .")
+    assert _reasons(md) == ["run", "run", "alternative to line 6"]
+
+
+@pytest.mark.parametrize("folder", ["foo", "$REPO", "../foo"])
+def test_requirements_in_the_repo_by_its_name(folder: str) -> None:
+    md = "# Foo\n\n## Installation\n\n" + _sh("pip install -r requirements.txt",
+                                                f"cd {folder}\nuv pip install -r requirements.txt")
+    assert "uv pip" not in (_steps(md)[1].script or "")

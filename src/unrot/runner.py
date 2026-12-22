@@ -593,7 +593,7 @@ class ShellSession:
             # last mention is the fatal one; earlier ones were survived. A
             # handled line (`nope || true`) isn't one to blame for an `exit 1`.
             lines = text.split("\n")
-            fatal = [n for n, msg in errors if not msg.startswith(b"warning:") and not _handled(lines, n)]
+            fatal = [n for n, msg in errors if not _is_notice(text, msg) and not _handled(lines, n)]
             return BlockResult(code, output, fatal[-1] if fatal else None, duration,
                                shell_exited=True, truncated=truncated)
         if rc is None:
@@ -894,7 +894,7 @@ def _result(rc: str, script: str, errors: list[tuple[int, bytes]], output: str,
     except ValueError:  # a block overwrote unrot's variables
         code = 1
     lines = script.split("\n")
-    real = [n for n, msg in errors if not _NO_ERROR.match(msg) and not _handled(lines, n)]
+    real = [n for n, msg in errors if not _is_notice(script, msg) and not _handled(lines, n)]
     if line == "syntax":
         found = [n for n, _ in errors]
         return BlockResult(2, output, found[0] if found else None, duration)
@@ -913,8 +913,17 @@ def _result(rc: str, script: str, errors: list[tuple[int, bytes]], output: str,
                        earlier_error=next((n for n in real if n <= start), None))
 
 
-# A warning, or a notice about a background job that a signal ended: "67 Killed   python3 -m x".
-_NO_ERROR = re.compile(rb"warning:|\s*\d+ [A-Z]")
+_ENDED = re.compile(rb"\s*\d+ (?:Killed|Terminated|Hangup|Quit)\b")
+_KILLS = re.compile(r"\b(?:p?kill|killall|fuser)\b")
+
+
+def _is_notice(script: str, message: bytes) -> bool:
+    """Whether bash's message is a warning, or tells that a job ended by the
+    script's own `kill`: "67 Killed   python3 -m x". Without one, a command
+    crashed or ran out of memory."""
+    return message.startswith(b"warning:") or bool(_ENDED.match(message) and _KILLS.search(script))
+
+
 _CONTINUES = re.compile(r"(\\|\|\||&&|\|)\s*$")
 _HANDLING = re.compile(r"\|\||^\s*(?:if|elif|while|until|!)\s")
 

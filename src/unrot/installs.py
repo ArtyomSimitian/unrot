@@ -13,7 +13,6 @@ README can be 5 MiB of anything.
 
 from __future__ import annotations
 
-import posixpath
 import re
 import shlex
 from bisect import bisect_right
@@ -513,7 +512,8 @@ def alternatives(scripts: list[Candidate | None],
 
     own = _own_name(parsed, parts, all_headings)
     services = _services(parsed, own)
-    folders = _folders(scripts, parsed, own)
+    title = all_headings[0][0] if all_headings and all_headings[0] else ""
+    folders = _folders(scripts, parsed, {own or "", *re.split(r"[^\w-]+", title.lower())})
     entered, used = _entered(parsed), _used_folders(parsed)
     here = [_here(s) for s in scripts]
     in_list = [s is not None and not parts[n] and not _CONTRIBUTING.search(" / ".join([*s.headings, s.prose]))
@@ -538,7 +538,7 @@ def alternatives(scripts: list[Candidate | None],
                 for words in command.parts:
                     if (found := parse_install(words)) is not None and not _is_service(words, own, services):
                         if (found.origin == "source" and listed and own and not _clones(parsed[n])
-                                and folders[n][command.first] == "."):
+                                and folders[n].get(command.first, ".") == "."):
                             found = replace(found, packages=frozenset(own + p[1:] for p in found.packages))
                         options.append(_Option(n, c, script.lines[command.first], found,
                                                available(found.tool), ours=command.first in here[n]))
@@ -608,7 +608,7 @@ def alternatives(scripts: list[Candidate | None],
     repeats |= _managed(parsed, parts, [pair for pairs in dropped.values() for pair in pairs], keep)
     if not available("docker"):
         repeats |= _in_docker(parsed, parts, installed_by, own, services)
-    for n, extra in _same_scripts(scripts, parsed, here, in_list, folders, available).items():
+    for n, extra in _same_scripts(scripts, parsed, here, in_list, available).items():
         gone = {part.first for part in out.get(n, [])}
         out[n] = sorted([*out.get(n, []), *(p for p in extra if p.first not in gone)], key=lambda p: p.first)
     moved_on: dict[int, int] = {}  # README lines that are left out in turn
@@ -640,31 +640,41 @@ def _npm_script(words: tuple[str, ...]) -> tuple[str, tuple[str, ...]]:
 
 
 def _same_scripts(scripts: list[Candidate | None], parsed: list[list[_Command]], here: list[set[int]],
-                  in_list: list[bool], folders: list[dict[int, str]],
-                  available: Callable[[str], bool]) -> dict[int, list[LeftOut]]:
+                  in_list: list[bool], available: Callable[[str], bool]) -> dict[int, list[LeftOut]]:
     """`npm install`, "or", `yarn install`; `npm run dev`, "or", `yarn dev`:
-    the same script with another tool, in the same section and folder. npm's
-    runs."""
+    the same script with another tool, in the same section. npm's runs. Only
+    if both are in the same folder for sure: with no `cd` between them, or
+    after the same `cd app` in blocks of their own."""
     npm: dict[object, tuple[int, int]] = {}
-    others: list[tuple[int, _Command, str, object]] = []
+    others: list[tuple[int, _Command, str, list[object]]] = []
+    moves = 0
     for n, script in enumerate(scripts):
+        into: tuple[tuple[str, ...], ...] = ()
         for command in parsed[n] if script else []:
+            assert script is not None
+            if cds := tuple(words for words in command.parts if _CD.intersection(words)):
+                moves += 1
+                into += cds
+                continue
             found = [_npm_script(words) for words in command.parts]
             tools = {tool for tool, _ in found if tool}
-            assert script is not None
             if len(tools) != 1 or command.first not in here[n]:
                 continue
-            key: object = ("" if in_list[n] else script.headings, folders[n][command.first],
-                           tuple(args for _, args in found if args[:1] != ("cd",)))
+            same = ("" if in_list[n] else script.headings, tuple(args for _, args in found))
+            keys: list[object] = [(moves, same)]
+            if into and not into[0][-1].startswith(".."):
+                keys.append((into, same))
             if "npm" in tools:
-                npm.setdefault(key, (n, script.lines[command.first]))
+                for key in keys:
+                    npm.setdefault(key, (n, script.lines[command.first]))
             elif not script.forced:
-                others.append((n, command, tools.pop(), key))
+                others.append((n, command, tools.pop(), keys))
     out: dict[int, list[LeftOut]] = {}
-    for n, command, tool, key in others:
-        if key in npm and (npm[key][1] < scripts[n].lines[command.first]  # type: ignore[union-attr]
-                           or not available(tool)):
-            out.setdefault(n, []).append(LeftOut(command.first, command.last, npm[key][1]))
+    for n, command, tool, keys in others:
+        line = next((npm[key][1] for key in keys if key in npm), None)
+        if line is not None and (line < scripts[n].lines[command.first]  # type: ignore[union-attr]
+                                 or not available(tool)):
+            out.setdefault(n, []).append(LeftOut(command.first, command.last, line))
     return out
 
 
@@ -804,34 +814,37 @@ def _own_name(parsed: list[list[_Command]], parts: list[str],
                  if p in repos or p in git or (len(p) > 2 and p.replace("-", "") in title)), None)
 
 
+_CD = {"cd", "pushd", "popd"}
+_ANY_FOLDER = re.compile(r"[$<{]|your")  # `cd <repo>`
+
+
 def _folders(scripts: list[Candidate | None], parsed: list[list[_Command]],
-             own: str | None) -> list[dict[int, str]]:
-    """The folder each command (by its first line) runs in: "." is the
-    repo, also once cloned. A block that starts with `cd app` is taken to
-    start in the repo, as the reader of one section of several does."""
-    clones = {f for cmds in parsed for f in _clones(cmds)}
-    repo = clones if len(clones) == 1 else clones & {own}
+             names: set[str]) -> list[dict[int, str]]:
+    """The folder that each `pip install -e .` (by its first line) installs
+    from, as far as its own block tells: the last word of its `cd`, or "."
+    for the repo, which may go by one of the names. A single other folder is
+    the repo under another name."""
+    repo = names | {"", ".", "..", "~", "-"} | {
+        w.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git").lower() for cmds in parsed for c in cmds
+        for words in c.parts if _unwrap(words)[:2] == ("git", "clone") for w in words[2:]}
     out: list[dict[int, str]] = []
-    now = "."
     for script, cmds in zip(scripts, parsed, strict=True):
         found: dict[int, str] = {}
         lines = split_lines(script.text) if script else []
-        block = ""
+        now = "."
         for command in cmds:
-            before, line = (now, block), ""
+            before = now
             for words in command.parts:
-                if words[0] == "cd" and words[1:]:
-                    to = words[1].removeprefix("./")
-                    if _folder(to) in repo:
-                        now, to = ".", to.partition("/")[2] or "."
-                        block = line = ""
-                    now, block, line = (posixpath.normpath(posixpath.join(at, to))[:300]
-                                        for at in (now, block, line))
-            found[command.first] = next((f for f in (line, block) if f and not f.startswith("..")), now)
+                if words[0] in _CD:
+                    to = "" if words[0] == "popd" else words[-1].rstrip("/").rsplit("/", 1)[-1].lower()
+                    now = "." if to in repo or _ANY_FOLDER.search(to) else to
+                elif (i := parse_install(words)) is not None and any(map(_LOCAL.match, i.packages)):
+                    found.setdefault(command.first, now)
             if lines[command.first].lstrip().startswith("("):  # a subshell
-                now, block = before
+                now = before
         out.append(found)
-    return out
+    several = len({f for found in out for f in found.values()}) > 1
+    return out if several else [dict.fromkeys(found, ".") for found in out]
 
 
 def _entered(parsed: list[list[_Command]]) -> dict[str, int]:
