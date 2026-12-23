@@ -871,7 +871,9 @@ How it runs:
 
 1. Select repos with the GitHub search API (`language:python`, sorted by
    stars), without archived repos and forks. The list is frozen, three times
-   as long as needed.
+   as long as needed: `study/candidates.json`, searched for on Dec 23, 2026
+   with a GitHub login, as the machine's searches without one came back
+   incomplete.
 2. Go down the list with `unrot plan` until 500 READMEs have commands to try,
    and pin each to its commit of that moment. Passed over, and counted by
    reason: no README, not Markdown (`.rst`), no commands ("no install
@@ -911,8 +913,8 @@ on it, with extra isolation around Docker. Running strangers' commands needs
 network access, so it can't be offline, and GitHub's Actions terms restrict
 workloads unrelated to the repo. Decided (Dec 23): one Google Cloud
 `e2-standard-8` (8 CPUs, 32 GB of memory, 200 GB disk), about $7 a day for an
-expected 1 to 4 days, paid by Artyom. It is in a project of its own, has no
-service account and stops itself after 4 days.
+expected 1 to 4 days, which a $300 Google Cloud credit should cover. It is
+in a project of its own, has no service account and stops itself after 4 days.
 
 - Docker on gVisor (`--runtime runsc`), with `--allow-suid
   --overlay2=root:self,size=20g` as the runtime's arguments: `sudo` works and

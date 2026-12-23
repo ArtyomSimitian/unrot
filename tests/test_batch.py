@@ -304,6 +304,17 @@ def test_the_search_goes_on_past_its_limit(batch, tmp_path, monkeypatch) -> None
     assert len(s.repos) == 9
 
 
+def test_a_list_from_before_needs_no_search(batch, tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(batch.Study, "search", lambda *args: pytest.fail("searched"))
+    s = batch.Study(tmp_path / "out", count=500)
+    s.select()  # the one in the repo
+    assert len(s.repos) == 1500 and s.root.joinpath("candidates.json").exists()
+    assert all(batch.checked_name(r["repo"]) for r in s.repos)
+    assert not [r["repo"] for r in s.repos if r["repo"].lower() not in s.left_out and s.to_check(r)]
+    with pytest.raises(pytest.fail.Exception, match="searched"):
+        batch.Study(tmp_path / "more", count=501).select()  # too short for that
+
+
 def test_the_search_waits_when_github_says_so(batch, tmp_path, monkeypatch) -> None:
     waited = []
     monkeypatch.setattr(batch.Study, "pause", lambda self, seconds: waited.append(seconds))
