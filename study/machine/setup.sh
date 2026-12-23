@@ -106,6 +106,7 @@ systemctl restart unrot-network.service
 cd "$src"
 as_unrot uv sync --locked
 image=$(as_unrot uv run --locked python -c 'from unrot.image import ensure_image; print(ensure_image())')
+as_unrot uv run --locked python -c 'import sys; sys.path.insert(0, "study"); import batch; batch.ensure_tools_image()'
 printf 'UNROT_IMAGE=%s\nUV_PYTHON_DOWNLOADS=never\n' "$image" >"$STATE/env"
 
 "$LIB/check.sh" "$image"

@@ -265,6 +265,29 @@ def test_missing_tool_is_its_own_field() -> None:
     assert (b["reason"], b["missing_tool"]) == ("assumes a tool", "uv")
 
 
+@pytest.mark.parametrize("before, downloaded", [
+    ("[Linux](https://github.com/o/tool/releases/latest/download/tool)", True),
+    ("[Linux](https://github.com/o/tool/releases/download/v1.2/tool_1.2_amd64.deb)", True),
+    ("Get [the binary][b].\n\n[b]: https://github.com/o/tool/releases/latest/download/tool-linux", True),
+    ('<a href="https://github.com/o/tool/releases/latest/download/tool.AppImage">Download</a>', True),
+    ("[![Release](https://img.shields.io/x)](https://github.com/o/tool/releases)", False),  # a badge
+    ("[other](https://github.com/o/tool/releases/latest/download/toolbox)", False),
+    ("Install it: `pip install tool`, or\n[get it](https://github.com/o/tool/releases/latest/download/tool)",
+     False),  # there is a command too, and it didn't work
+    ("```sh\ncurl -LO https://github.com/o/tool/releases/latest/download/tool\n```", False),
+])
+def test_a_tool_the_readme_links_to_as_a_download(before: str, downloaded: bool) -> None:
+    text = f"{before}\n\n```sh\ntool --update\n```\n"
+    step = [s for s in prepare_all(parse(text), text) if "--update" in s.block.text][0]
+    result = BlockResult(127, "/opt/unrot/b.sh: line 1: tool: command not found\n", 1, 0.1)
+    b = report.block_report(step, result, before=before)
+    assert (b.status == "couldn't-verify") == downloaded
+    if downloaded:
+        assert (b.reason, b.missing_tool, b.detail) == (
+            "install by download", "tool", "install by download: tool (exit 127 at line 4)".replace(
+                "line 4", f"line {step.block.start_line}"))
+
+
 def test_ssh_key_reason() -> None:
     out = "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n"
     b = _one("```sh\ngit clone git@github.com:o/r.git\n```\n", BlockResult(128, out, 1, 0.1))

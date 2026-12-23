@@ -303,7 +303,8 @@ def _run(args: argparse.Namespace) -> int:
                     result = shell.run(step.script or "", timeout=budget)
                 results[step.block.index] = result
                 if not result.ok:
-                    if (report.block_report(step, result).status == COULDNT_VERIFY
+                    before = report.text_before(step, steps, markdown)
+                    if (report.block_report(step, result, before=before).status == COULDNT_VERIFY
                             and not result.shell_exited):
                         continue  # no SSH key, API key, GPU, ...: later blocks may still work
                     break  # a new user stops at the first failure (design doc, section 4)

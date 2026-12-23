@@ -653,6 +653,29 @@ def test_missing_tool_is_named(tmp_path, base_image, capsys) -> None:
 
 
 @pytest.mark.docker
+def test_the_run_goes_on_after_a_tool_that_is_a_download(tmp_path, base_image, capsys) -> None:
+    repo = _make_repo(tmp_path)
+    _write(repo, "[Get it](https://github.com/o/nope-t/releases/latest/download/nope-t)\n\n"
+                 "```bash\nnope-t -U\n```\n\n```bash\necho hi\n```\n")
+    assert main(["run", str(repo), "--image", base_image]) == EXIT_PASS
+    out = capsys.readouterr().out
+    assert "install by download: nope-t (exit 127 at line 4)" in out
+    assert "1 pass" in out and "README: couldn't-verify" in out
+
+
+@pytest.mark.docker
+def test_the_commands_of_an_ordinary_ubuntu_are_there(tmp_path, base_image, capsys) -> None:
+    repo = _make_repo(tmp_path)
+    tools = "add-apt-repository wget gpg lsb_release file rsync less nano vi ps killall lsof bc zip ping nc"
+    _write(repo, f"```bash\nfor t in {tools}; do command -v $t || exit 1; done\n"
+                 "sudo add-apt-repository --help\n"
+                 "[ $(command -v python3) = /usr/local/bin/python3 ] || "
+                 "[ $(command -v python3) = /opt/python/current/bin/python3 ]\n"
+                 "sudo python3 -m pip --version\n```\n")
+    assert main(["run", str(repo), "--image", base_image]) == EXIT_PASS, capsys.readouterr().out
+
+
+@pytest.mark.docker
 def test_installed_but_missing_tool_is_a_plain_failure(tmp_path, base_image, capsys) -> None:
     # The README does install uv (here a stand-in that installs nothing);
     # the failure is then the README's install step, not an assumption.

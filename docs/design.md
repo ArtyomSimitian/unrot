@@ -232,12 +232,16 @@ READMEs:
   a service, not a way to install pip's `redis`. From
   source may be spread over consecutive blocks of one section (the clone,
   then the install). In the sections about installing, and only once an
-  earlier block has installed the project, three more kinds of block are
+  earlier block has installed the project, four more kinds of block are
   alternatives as a whole:
   - **Docker as another way to run the project:** all its commands are
     Docker's (or a clone, `cd`, an alias), and it builds the repo's own image
     (`docker build .`) or uses one with the name of an installed package.
     `docker run postgres` and `docker compose up` still need Docker.
+  - **Another way to make a virtual environment:** blocks one after the
+    other in a section, here also before any install, that each only make and
+    activate one, with different tools (`python -m venv`, `uv venv`, `conda
+    create`; markitdown, found in the pilot, Dec 23).
   - **The same install again, in a place of its own:** a virtualenv or
     `apt-get install python3-pip`, then the `pip install x` that already ran.
   - **Changing an install that was left out**, with the same tool: after
@@ -612,7 +616,8 @@ what counts as shown output):
   fixed set of words, so nobody has to parse `detail`: `exit code`,
   `timed out`, `shell exited`, `output differs`, `server error` (what
   happened is in `server_error`), `README timeout`, `assumes a tool` (its
-  name is in `missing_tool`), `SSH key`, `may depend on an earlier step`
+  name is in `missing_tool`, which is also set with `exit code` when the
+  README does say how to install the tool), `install by download` (the same), `SSH key`, `may depend on an earlier step`
   (what went wrong is in `detail` and the other fields), or for a step unrot
   doesn't run `placeholder`, `secret`, `GPU`, `needs Docker`, `needs your
   file` or `other OS`. `secret`, `GPU`, `display`, `prompt` and `rate limit` can also come
@@ -670,7 +675,7 @@ Decided: three verdicts, always with a reason.
 |---|---|
 | `pass` | exit 0, shown output matched |
 | `fail` | exit 1 at README line 42; output differs; timed out; shell exited; assumes a tool the README doesn't install |
-| `couldn't-verify` | placeholder, secret, GPU, needs Docker, needs your file, other OS, SSH key, display, prompt, rate limit, out of memory, out of disk space, may depend on an earlier step |
+| `couldn't-verify` | placeholder, secret, GPU, needs Docker, needs your file, other OS, SSH key, display, prompt, rate limit, out of memory, out of disk space, install by download, may depend on an earlier step |
 
 `SSH key`: a `git clone git@github.com:...` is never intercepted, so real git
 runs and fails, as it would for a new user. The block is `couldn't-verify:
@@ -746,6 +751,13 @@ another OS (`brew install uv`): the README does say how, and the plain `fail`
 reason is the safer mistake. Otherwise it's the usual `fail` reason. A typo
 (`pyhton`) gets this reason too; it can't be told apart from a tool.
 
+`install by download`: a missing tool that nothing in the README installs by
+command, but that the README above links to as a release file named after it
+(`[Linux](https://github.com/o/tool/releases/latest/download/tool)`), is
+`couldn't-verify`. The README does say how to get it, in a step that is a
+click. Found in the study's pilot (yt-dlp, Dec 23). A link to the releases page
+alone doesn't count: most are a badge or a changelog.
+
 Separately from the verdict, a README whose install step only appears in
 prose gets a **"not copy-pasteable"** note (see 3.2).
 
@@ -765,7 +777,11 @@ Decided: one Docker image, `ghcr.io/artyomsimitian/unrot-base` (built
 locally from the packaged Dockerfile until it's published). Ubuntu 24.04 plus
 git, curl, openssh-client, build-essential, iproute2, unzip, xz-utils,
 Python 3.12, Node 26 LTS (npm, npx), Go 1.27 and Rust 1.100 (rustup, cargo,
-minimal profile). About 2.3 GB, most of it the three toolchains.
+minimal profile). About 2.3 GB, most of it the three toolchains. Also the
+commands an ordinary Ubuntu 24.04 install has and the bare Docker image leaves
+out (Dec 23): `add-apt-repository`, wget, gpg, lsb_release, file, rsync, less,
+nano, vi, ps, killall, lsof, time, bc, zip, ping and nc. The pilot blamed a
+README for using `add-apt-repository`.
 
 The base image digest, the exact Python, Node, Go, rustup and Rust versions,
 and a SHA-256 for every download are pinned, so a study run later gets the same machine; apt
@@ -896,6 +912,18 @@ stopped and started at any time.
 
 - Every `fail` is run a second time, after all others have had their first. A
   different result the second time is `unstable`, not a failure.
+- **Missing tools are a number of their own.** Decided (Dec 23), after a pilot
+  in which 11 of the first 12 failures were a missing tool, `uv` above all. A
+  README that stops for want of one of the usual tools (`TOOLS` in `batch.py`:
+  uv, conda, poetry, pnpm, gh, ...) is run again on the same image with all of
+  them installed (`study/tools/Dockerfile`), and that result counts. So the
+  headline is the READMEs that are broken even with the tools, and next to it is
+  how many need a tool that they never tell the reader to install. For the
+  second, `summary.json` says for each what the README says about the tool: how
+  to install it, only its name, or nothing. It is a hint for the review, not a
+  verdict. A README that lacks another tool still (`claude`) is `missing tool`, not
+  a failure. The plan is the same in both runs, so where a README offers pip and
+  uv, pip's way is the one that runs.
 - What ran out of time or memory is run again on its own at the end, with 24 GB
   and all CPUs, and that result counts. The time limits stay the same.
 - What isn't the README's fault (a clone that fails, an error in unrot) is tried

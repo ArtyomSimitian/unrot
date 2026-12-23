@@ -958,3 +958,36 @@ def test_the_clone_stays_for_a_requirements_file() -> None:
     assert _scripts(md)[0] == clone
     apart = _sh("pip install foo", "git clone https://github.com/x/foo.git", "cd foo\nuv sync")
     assert _scripts(_LIST + apart + "or\n\n" + _sh(pip))[2] == "cd foo\n"
+
+
+# -- ways to make a virtual environment ------------------------------------------
+
+_VENV = "python -m venv .venv\nsource .venv/bin/activate"
+_UV_VENV = "uv venv --python=3.12 .venv\nsource .venv/bin/activate\n# NOTE: use 'uv pip install' in it"
+_CONDA = "conda create -n demo python=3.12\nconda activate demo"
+
+
+def test_one_of_several_ways_to_make_an_environment() -> None:
+    # markitdown
+    first, uv, conda, install = _steps(_sh(_VENV, _UV_VENV, _CONDA, "pip install demo"))
+    assert first.script and install.script and not uv.script and not conda.script
+    assert uv.skip_reason == conda.skip_reason == "alternative to line 2"
+    # The one that can run, wherever it is; and the first if none can.
+    assert [bool(s) for s in _scripts(_sh(_CONDA, _VENV))] == [False, True]
+    assert [bool(s) for s in _scripts(_sh(_CONDA, _UV_VENV))] == [True, False]
+    assert [bool(s) for s in _scripts(_sh("pip install uv", _CONDA, _UV_VENV))] == [True, False, True]
+
+
+@pytest.mark.parametrize("blocks", [
+    (_VENV, "python -m venv other"),  # two environments
+    (_VENV, "pip install demo", _CONDA),  # not one after the other
+    (_VENV, "conda create -n demo python=3.12 numpy"),  # it installs something
+    (_VENV, "conda create -n demo python=3.12\npip install demo"),
+    ("python -m venv a", "uv venv b", "ls b/bin"),  # a later block needs it
+])
+def test_environments_that_are_not_alternatives(blocks: tuple[str, ...]) -> None:
+    assert all(_scripts(_sh(*blocks)))
+
+
+def test_environments_in_two_sections() -> None:
+    assert all(_scripts(f"# A\n\n## Use\n\n{_sh(_VENV)}\n## Develop\n\n{_sh(_UV_VENV)}"))

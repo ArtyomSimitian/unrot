@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import platform
 import sys
 import threading
 import time
@@ -13,11 +14,14 @@ from typing import Any
 
 import pytest
 
+from tests.test_checkout import _make_repo
+from unrot.cli import EXIT_PASS, main
+
 BATCH = Path(__file__).parents[1] / "study" / "batch.py"
 SHA = "a" * 40
 
 # Does what plan.txt / run-<n>.txt next to it say for the repo: a verdict, a
-# reason, an error, or how long to hang. Logs each call.
+# reason (and the missing tool), an error, or how long to hang. Logs each call.
 FAKE = '''
 import json, sys, time
 from pathlib import Path
@@ -43,7 +47,9 @@ if command == "plan":
     print(json.dumps({"target": target, "readme": "README.md", "blocks": [{"action": action}]}))
 else:
     verdict, _, reason = (said or "pass").partition(": ")
-    print(json.dumps({"verdict": verdict, "blocks": [{"reason": reason or None}]}))
+    reason, _, tool = reason.partition(": ")
+    block = {"reason": reason or None, "missing_tool": tool or None}
+    print(json.dumps({"verdict": verdict, "blocks": [block]}))
     sys.exit(verdict == "fail")
 '''
 
@@ -58,6 +64,8 @@ def batch(monkeypatch) -> ModuleType:
     monkeypatch.setattr(module, "get", lambda url, limit, timeout=30: url.encode())
     monkeypatch.setattr(module, "remove_containers", lambda: None)
     monkeypatch.setattr(module, "ensure_image", lambda: "img")
+    monkeypatch.setattr(module, "ensure_tools_image", lambda: None)
+    monkeypatch.setattr(module, "tools_tag", lambda: "with-tools")
     monkeypatch.setattr(module, "unrot_version", lambda: {"commit": "c0", "src": "s0"})
     monkeypatch.setattr(module, "SEARCH_PAUSE", 0)
     return module
@@ -121,6 +129,75 @@ def test_what_is_run_again_and_what_it_comes_to(study, tmp_path) -> None:
     broken = json.loads((s.root / "repos" / "o__broken" / "run-1.json").read_text())
     assert broken["error"] == "no JSON, exit code 1" and "Traceback" in broken["stderr"]
     assert _summary(s)["study"]["limits"] == {"--memory": "7g", "--cpus": "2"}
+
+
+def test_a_missing_tool_is_counted_apart(study, tmp_path) -> None:
+    assumes = "fail: assumes a tool: uv"
+    names = ("works", "broken", "flaky", "slow", "other", "second", "own", "later", "gone")
+    s = study([f"o/{name}" for name in names], {
+        "o/works": {"run": [assumes, "pass"]},
+        "o/broken": {"run": [assumes, "fail: exit code"]},
+        "o/flaky": {"run": [assumes, "fail: exit code", "pass"]},
+        "o/slow": {"run": [assumes, "fail: timed out", "pass"]},
+        "o/other": {"run": "fail: assumes a tool: claude"},
+        "o/second": {"run": [assumes, "fail: assumes a tool: claude"]},
+        "o/own": {"run": "fail: exit code: own"},  # the README installs it, but it isn't there
+        "o/later": {"run": ["couldn't-verify: may depend on an earlier step: conda",
+                            "couldn't-verify: secret"]},
+        "o/gone": {"run": [assumes, "crash"]},
+    })
+    s.go()
+    assert _statuses(s) == {
+        "o/works": "pass", "o/broken": "fail", "o/flaky": "unstable", "o/slow": "pass",
+        "o/other": "missing tool", "o/second": "missing tool", "o/own": "fail",
+        "o/later": "couldn't-verify", "o/gone": "not tested"}
+    runs = [c for c in _calls(tmp_path) if c.startswith("run")]
+    with_tools = "--image with-tools"
+    assert [with_tools in c for c in runs if "o/broken" in c] == [False, True, True]
+    assert [with_tools in c for c in runs if "o/other" in c] == [False, False]
+    assert with_tools in runs[-1] and "o/slow" in runs[-1] and "--memory 24g" in runs[-1]
+    summary = _summary(s)
+    assert summary["missing_tools"] == {"uv": 6, "claude": 1, "own": 1, "conda": 1}
+    assert summary["repos"][0]["missing_tool"] == "uv" and summary["repos"][0]["readme_says"] == "nothing"
+    n = len(_calls(tmp_path))
+    (s.root / "repos" / "o__broken" / "tools-2.json").unlink()
+    s.go()
+    assert sorted(c.split()[1] for c in _calls(tmp_path)[n:]) == ["o/broken"] + ["o/gone"] * 3
+
+
+@pytest.mark.parametrize(("readme", "says"), [
+    ("First, [install `uv`](https://docs.astral.sh/uv/getting-started/), then:", "how to install it"),
+    ("```sh\nuv sync\n```\n\n## Notes\n\n`pip install uv` works too.", "how to install it"),
+    ("Needs Python 3.11 and uv (or pipx):\n\n```sh\nuv sync\n```", "its name"),
+    ("Needs `uv`:\n\n```sh\nuv sync\n```", "its name"),
+    ("Run `uv sync` first.\n\n```sh\n# uv is fast\nuv sync\n```", "nothing"),
+    ("Install it with uvicorn or pre-uv:\n\n```sh\nuv sync\n```", "nothing"),
+])
+def test_what_the_readme_says_about_a_tool(study, readme: str, says: str) -> None:
+    s = study(["o/a"], {})
+    folder = s.root / "repos" / "o__a"
+    folder.mkdir(parents=True)
+    (folder / "README.md").write_text(readme)
+    assert s.readme_says({"repo": "o/a"}, "uv") == says
+
+
+@pytest.mark.docker
+@pytest.mark.network
+def test_the_image_with_tools(tmp_path, base_image, monkeypatch, capsys) -> None:
+    spec = importlib.util.spec_from_file_location("batch_tools", BATCH)
+    assert spec is not None and spec.loader is not None
+    batch = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "batch_tools", batch)
+    spec.loader.exec_module(batch)
+    if platform.machine() != "x86_64":
+        pytest.skip("x86_64 only")
+    batch.ensure_tools_image()  # checks that every tool is there
+    repo = _make_repo(tmp_path)
+    (repo / "README.md").write_text(
+        "```sh\nuv venv\nuv pip install six\n```\n\n"
+        "```sh\nconda create -n demo python\nconda activate demo\n```\n\n"
+        "```sh\n[ $(command -v python) = /opt/conda/envs/demo/bin/python ]\n```\n")
+    assert main(["run", str(repo), "--image", batch.tools_tag()]) == EXIT_PASS, capsys.readouterr().out
 
 
 def test_what_is_done_is_not_done_again(study, tmp_path) -> None:

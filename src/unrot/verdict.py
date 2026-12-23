@@ -27,6 +27,7 @@ COULDNT_VERIFY = "couldn't-verify"
 SSH_KEY = "SSH key"
 MAY_DEPEND = "may depend on an earlier step"
 ASSUMES_TOOL = "assumes a tool the README doesn't install"
+DOWNLOAD = "install by download"
 
 # git subcommands that talk to a remote and need the key.
 _GIT_REMOTE = {"clone", "fetch", "pull", "push", "submodule", "ls-remote"}
@@ -222,6 +223,16 @@ def installs(tool: str, text: str) -> bool:
             if pipes and any(in_url.search(u.group()) for u in _URL.finditer(part, 0, pipes[-1])):
                 return True
     return False
+
+
+def downloads(tool: str, text: str) -> bool:
+    """Whether `text` links to a release file named after the tool, e.g.
+    `[Linux](https://github.com/o/tool/releases/latest/download/tool)`: the
+    README says how to get it, in a step that isn't a command. A link to the
+    releases page alone doesn't count, as most are a badge or a changelog."""
+    return re.search(r"""(?:\]\(|\]:[ \t]?|href=["']?|<)<?https?://[^\s()"'<>]{1,300}/releases/"""
+                     rf"""(?:latest/download|download/[^\s()"'<>/]{{1,100}})/{re.escape(tool)}(?![a-z0-9])""",
+                     text, re.IGNORECASE) is not None
 
 
 def _without_comment(line: str) -> str:

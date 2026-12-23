@@ -18,6 +18,7 @@ import shlex
 from bisect import bisect_right
 from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass, replace
+from itertools import pairwise
 
 from unrot.parser import Block, InlineCode, first_heading
 from unrot.rules import for_other_os, for_this_os, names_ours
@@ -832,6 +833,8 @@ def alternatives(scripts: list[Candidate | None], all_headings: list[tuple[str, 
     for n, extra in _same_scripts(scripts, parsed, here, in_list, available).items():
         gone = {part.first for part in out.get(n, [])}
         out[n] = sorted([*out.get(n, []), *(p for p in extra if p.first not in gone)], key=lambda p: p.first)
+    for n, line in _other_environments(scripts, parsed, used, available).items():
+        out[n] = [LeftOut(c.first, c.last, line) for c in parsed[n]]
     moved_on: dict[int, int] = {}  # README lines that are left out in turn
     for n, line in repeats.items():
         if any(used.get(f, -1) > n for f in _made(parsed[n], tools.known)):
@@ -914,6 +917,64 @@ def _installed_by(groups: dict[tuple[object, str], list[_Option]],
 
 
 _ENVIRONMENTS = (("venv",), ("virtualenv",), ("uv", "venv"), ("conda", "create"))
+_CONDA_VALUES = {"-n", "--name", "-p", "--prefix", "-c", "--channel"}
+
+
+def _environment(cmds: list[_Command]) -> str | None:
+    """The tool of a block that only makes a virtual environment for Python
+    and activates it: `uv venv`, then `source .venv/bin/activate`."""
+    makes = set()
+    for words in (w for c in cmds for w in c.parts or [("?",)]):
+        bare = _unwrap(words)
+        if bare[:1] in _ENVIRONMENTS:
+            makes.add(bare[0])
+        elif bare[:2] == ("uv", "venv"):
+            makes.add("uv")
+        elif len(bare) > 2 and bare[0] in _CONDAS and bare[1] == "create":
+            packages = [w for before, w in pairwise(bare[1:])
+                        if not w.startswith("-") and before not in _CONDA_VALUES]
+            if not all(re.match(r"python(?![\w-])", p) for p in packages):
+                return None  # it installs things, too
+            makes.add("conda")
+        elif not (_activates(words) or bare[1:2] == ("activate",)):
+            return None
+    return makes.pop() if len(makes) == 1 else None
+
+
+def _other_environments(scripts: list[Candidate | None], parsed: list[list[_Command]], used: dict[str, int],
+                        available: Callable[[str, int], bool]) -> dict[int, int]:
+    """`python -m venv .venv`, "with uv:" `uv venv`, "with Anaconda:" `conda
+    create`, in blocks one after the other: ways to make one environment.
+    {step: README line of the block that runs instead}."""
+    out: dict[int, int] = {}
+    group: list[tuple[int, str]] = []
+
+    def leave_out() -> None:
+        if len({tool for _, tool in group}) < len(group):
+            return  # two environments, not two ways
+        chosen = next((n for n, tool in group if tool == "venv" or available(tool, n)),
+                      group[0][0] if group else 0)
+        for n, _ in group:
+            script, extra = scripts[n], _made(parsed[n], {"uv"}) - _made(parsed[chosen], {"uv"})
+            if n != chosen and script and not script.forced and not any(
+                    used.get(folder, -1) > group[-1][0] for folder in extra):
+                out[n] = scripts[chosen].lines[0]  # type: ignore[union-attr]
+
+    headings: tuple[str, ...] | None = None
+    for n, script in enumerate(scripts):
+        if script is None:
+            continue
+        tool = _environment(parsed[n])
+        if tool is None or script.headings != headings:
+            leave_out()
+            group = []
+        headings = script.headings
+        if tool is not None:
+            group.append((n, tool))
+    leave_out()
+    return out
+
+
 _PYTHON_PACKAGES = re.compile(r"python3?(?:-(?:pip|venv|dev|virtualenv|setuptools|wheel))?$|virtualenv$")
 
 

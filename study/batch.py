@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fcntl
+import hashlib
 import http.client
 import json
 import os
@@ -40,8 +41,10 @@ from typing import Any
 
 from unrot.cli import MAX_README_BYTES
 from unrot.image import default_tag, ensure_image
+from unrot.parser import parse
 from unrot.report import MEMORY, clean
 from unrot.runner import LABEL
+from unrot.verdict import installs
 
 HERE = Path(__file__).resolve().parent
 SEARCH = "https://api.github.com/search/repositories"
@@ -66,6 +69,12 @@ PROBES = ("https://github.com/ArtyomSimitian/unrot/info/refs?service=git-upload-
 LIMITS = {"--memory": "7g", "--cpus": "2"}  # four of these fit in 32 GB and 8 CPUs
 ALONE = {"--memory": "24g"}  # all CPUs. Same time limits, so they are the same rule for every README
 OUT_OF = ("timed out", "README timeout", MEMORY)  # reasons to repeat it with those
+
+# What tools/Dockerfile adds. A README that lacks one of them is run again with all.
+TOOLS = ("uv", "uvx", "conda", "mamba", "pipx", "poetry", "pdm", "hatch", "pipenv", "tox", "nox",
+         "pre-commit", "virtualenv", "just", "pnpm", "yarn", "bun", "bunx", "deno", "gh", "jq", "cmake",
+         "ninja", "ffmpeg")
+BUILD_KILL = 1800
 
 # As in unrot's CLI; GitHub has no owner with "_" or "." in it, so
 # owner__repo is one folder per repo.
@@ -467,6 +476,8 @@ class Study:
         args = ["run", _url(repo), "--json", "--ref", plan["report"]["target"]["sha"]]
         if self.runtime:
             args += ["--runtime", self.runtime]
+        if name.startswith("tools-"):
+            args += ["--image", tools_tag()]
         self.attempt(folder, name, args, limits, RUN_KILL)
         print(f"{repo['repo']}: {name}: {self.said(repo, name)}", flush=True)
 
@@ -477,14 +488,37 @@ class Study:
             return None
         return "error" if result["error"] else str(result["report"]["verdict"])
 
+    def blocks(self, repo: Json, name: str) -> list[Json]:
+        result = read(self.folder(repo) / f"{name}.json")
+        return [] if result is None or result["error"] else result["report"]["blocks"]
+
+    def missing(self, repo: Json, name: str) -> Json | None:
+        """The block that stopped for want of a tool."""
+        return next((b for b in self.blocks(repo, name) if b["missing_tool"]), None)
+
+    def series(self, repo: Json) -> str:
+        """Which runs count: those with the usual tools, if it needs one."""
+        block = self.missing(repo, "run-1")
+        return "tools" if block and block["missing_tool"] in TOOLS else "run"
+
     def needs_more(self, repo: Json) -> bool:
         """Out of time or memory, which four at once and gVisor make likelier."""
-        for name in ("run-1", "run-2"):
-            result = read(self.folder(repo) / f"{name}.json")
-            if result is not None and not result["error"] and any(
-                    b["reason"] in OUT_OF for b in result["report"]["blocks"]):
-                return True
-        return False
+        return any(b["reason"] in OUT_OF for n in "12" for b in self.blocks(repo, f"{self.series(repo)}-{n}"))
+
+    def readme_says(self, repo: Json, tool: str) -> str:
+        """What the README says about a tool that it needs, for the review:
+        how to install it, only its name (in a sentence, not a command), or
+        nothing."""
+        text = (self.folder(repo) / "README.md").read_bytes().decode(errors="replace")
+        if installs(tool, text):
+            return "how to install it"
+        lines = text.splitlines()
+        for block in parse(text):
+            lines[block.start_line - 1:block.end_line] = [""] * (block.end_line - block.start_line + 1)
+        prose = re.sub(r"`[^`\n]*\s[^`\n]*`", "", "\n".join(lines))
+        name = {"uvx": "uv", "bunx": "bun"}.get(tool, tool)
+        named = re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", prose, re.IGNORECASE)
+        return "its name" if named else "nothing"
 
     def to_check(self, repo: Json) -> list[str]:
         """The words that say a person should look at it before it runs."""
@@ -496,16 +530,21 @@ class Study:
     def status(self, repo: Json) -> str:
         if self.to_check(repo):
             return "to check"
-        first, second, alone = (self.said(repo, n) for n in ("run-1", "run-2", "run-alone"))
+        series = self.series(repo)
+        first, second, alone = (self.said(repo, f"{series}-{n}") for n in ("1", "2", "alone"))
         if first is None:
             return "not run"
         if "error" in (first, second, alone):
             return "not tested"
-        if alone is not None:
-            return alone
-        if self.needs_more(repo) or (first == "fail" and second is None):
+        if alone is None and (self.needs_more(repo) or (first == "fail" and second is None)):
             return "not run"  # not to its end
-        return first if first != "fail" or second == "fail" else "unstable"
+        if alone is None and first == "fail" and second != "fail":
+            return "unstable"
+        last = alone or first
+        block = self.missing(repo, f"{series}-{'alone' if alone else '1'}")
+        if last == "fail" and block and block["reason"] == "assumes a tool":
+            return "missing tool"  # one that isn't in TOOLS either
+        return last
 
     # all of it
 
@@ -521,15 +560,20 @@ class Study:
             self.watch.wait()
             remove_containers()
             ensure_image()
+            ensure_tools_image()
             self.each(pool, lambda r: self.run(r, "run-1", LIMITS), ready)
             self.summary(chosen, seen)
+            lacking = [r for r in ready if self.series(r) == "tools"]
+            self.each(pool, lambda r: self.run(r, "tools-1", LIMITS), lacking)
+            self.summary(chosen, seen)
             # A second time only now, hours later for most.
-            failed = [r for r in ready if self.said(r, "run-1") == "fail" and not self.needs_more(r)]
-            self.each(pool, lambda r: self.run(r, "run-2", LIMITS), failed)
+            failed = [r for r in ready
+                      if self.said(r, f"{self.series(r)}-1") == "fail" and not self.needs_more(r)]
+            self.each(pool, lambda r: self.run(r, f"{self.series(r)}-2", LIMITS), failed)
         remove_containers()
         for repo in ready:
             if self.needs_more(repo):
-                self.run(repo, "run-alone", ALONE)
+                self.run(repo, f"{self.series(repo)}-alone", ALONE)
         self.summary(chosen, seen)
         waiting = len(chosen) - len(ready)
         print(f"done, {waiting} to check first: see to_check in {self.root / 'summary.json'}" if waiting
@@ -545,7 +589,8 @@ class Study:
     def _same_unrot(self) -> None:
         """One set of results is from one version of unrot."""
         file = self.root / "study.json"
-        this = {**unrot_version(), "image": default_tag(), "runtime": self.runtime, "count": self.count,
+        this = {**unrot_version(), "image": default_tag(), "tools_image": tools_tag(),
+                "runtime": self.runtime, "count": self.count,
                 "limits": LIMITS, "limits_alone": ALONE}
         before = read(file)
         if before is None:
@@ -558,17 +603,25 @@ class Study:
 
     def summary(self, chosen: list[Json], seen: list[Json]) -> None:
         rows = []
+        lacking: list[Json] = []
         for repo in chosen:
             plan = read(self.folder(repo) / "plan.json")
             assert plan is not None
-            rows.append({"repo": repo["repo"], "stars": repo["stars"], "sha": plan["report"]["target"]["sha"],
-                         "status": self.status(repo)})
+            row = {"repo": repo["repo"], "stars": repo["stars"], "sha": plan["report"]["target"]["sha"],
+                   "status": self.status(repo)}
+            if block := self.missing(repo, "run-1"):  # on a new user's machine
+                tool = block["missing_tool"]
+                row |= {"missing_tool": tool, "readme_says": self.readme_says(repo, tool)}
+                lacking.append(row)
+            rows.append(row)
         passed = {r["repo"]: why for r in seen if (why := self.why_passed_over(r)) is not None}
         write(self.root / "summary.json", {
             "note": "What unrot said. No failure is the README's until it has been reviewed.",
             "written": now(), "study": read(self.root / "study.json"), "pilot": self.pilot,
             "wanted": 2 * PILOT if self.pilot else self.count, "chosen": len(chosen),
             "statuses": dict(Counter(r["status"] for r in rows).most_common()),
+            "missing_tools": dict(Counter(r["missing_tool"] for r in lacking).most_common()),
+            "readme_says": dict(Counter(r["readme_says"] for r in lacking).most_common()),
             "passed_over": dict(Counter(passed.values()).most_common()),
             "to_check": {r["repo"]: words for r in chosen if (words := self.to_check(r))},
             "repos": rows, "passed_over_repos": passed})
@@ -608,6 +661,26 @@ def _no_readme(report: Json) -> bool:
 
 def _to_try(plan: Json) -> bool:
     return any(b["action"] != "skip" for b in plan["blocks"])
+
+
+def tools_tag() -> str:
+    text = (HERE / "tools" / "Dockerfile").read_bytes()
+    return "unrot-study-tools:" + hashlib.sha256(b"\0".join(
+        [text, " ".join(TOOLS).encode(), default_tag().encode()])).hexdigest()[:12]
+
+
+def ensure_tools_image() -> None:
+    """Built from the image the study uses, which has to be there."""
+    tag = tools_tag()
+    if subprocess.run(["docker", "image", "inspect", tag], capture_output=True, check=False).returncode == 0:
+        return
+    print(f"building {tag}", flush=True)
+    built = subprocess.run(
+        ["docker", "build", "--progress=plain", "-t", tag, "--build-arg", f"BASE={default_tag()}",
+         "--build-arg", f"TOOLS={' '.join(TOOLS)}", str(HERE / "tools")],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False, timeout=BUILD_KILL)
+    if built.returncode != 0:
+        raise SystemExit(f"building {tag} failed:\n{built.stderr[-3000:]}")
 
 
 def remove_containers() -> None:
