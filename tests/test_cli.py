@@ -3,7 +3,6 @@
 import dataclasses
 import json
 import os
-import tarfile
 import time
 from pathlib import Path
 
@@ -879,13 +878,13 @@ def test_a_copy_that_fails_in_the_container_says_why(tmp_path) -> None:
 def test_a_copy_that_cannot_be_read_says_why(tmp_path, monkeypatch) -> None:
     (tmp_path / "repo").mkdir()
     (tmp_path / "repo" / "secret").write_text("x")
-    real = tarfile.bltn_open
+    real = open
 
     def no_secrets(name, *args, **kwargs):  # chmod wouldn't stop root
         if str(name).endswith("secret"):
             raise PermissionError(13, "Permission denied", str(name))
         return real(name, *args, **kwargs)
-    monkeypatch.setattr(tarfile, "bltn_open", no_secrets)
+    monkeypatch.setattr("tarfile.bltn_open", no_secrets)
     with pytest.raises(SessionError, match=r"couldn't read the repo .*Permission denied.*secret"):
         _session(tmp_path / "docker", "cat >/dev/null; exit 2")._copy_in(tmp_path / "repo", "/x")
 
