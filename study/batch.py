@@ -220,7 +220,8 @@ class Study:
     runtime: str | None = None
     unrot: tuple[str, ...] = (sys.executable, "-m", "unrot.cli")
     lists: tuple[Path, ...] = (HERE,)
-    """Folders with left_out.txt and checked.txt; the results' folder is one more."""
+    """Folders with left_out.txt and checked.txt, and maybe the candidates.json
+    of an earlier search; the results' folder is one more."""
     stop: threading.Event = field(default_factory=threading.Event)
     check: Callable[[], list[str]] | None = None
 
@@ -297,8 +298,14 @@ class Study:
     def select(self) -> None:
         """The candidates by stars, frozen. Archived repos and forks aren't in it."""
         file = self.root / "candidates.json"
+        wanted = POOL * self.count
         if (done := read(file)) is None:
-            wanted = POOL * self.count
+            for folder in self.lists:
+                listed = read(folder / "candidates.json")
+                if listed is not None and len(listed["repos"]) >= wanted:
+                    done = {**listed, "repos": listed["repos"][:wanted]}
+                    write(file, done)
+        if done is None:
             found: dict[str, Json] = {}
             most: int | None = None  # stars; results past the 1,000th need a new search from there
             while len(found) < wanted:
