@@ -58,6 +58,7 @@ select = ["E", "F", "W", "B", "UP", "PLW1510", "PYI"]
 [tool.mypy]
 python_version = "3.11"
 strict = true
+mypy_path = "src"  # for study/batch.py
 
 # Tests are type-checked too (`mypy src tests`), but pytest fixtures and
 # parametrized arguments don't need full annotations.

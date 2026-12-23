@@ -1,0 +1,36 @@
+# Repos whose name, description or topics have a word that batch.py stops at
+# (`_TO_CHECK`), but that don't attack or look up anybody by themselves. Judged
+# by Claude on Dec 23, 2026, from the description. Same format as left_out.txt.
+0xInfection/Awesome-WAF  # list
+ai-boost/awesome-prompts  # prompts
+anthropics/claude-code-security-review  # looks at local code
+anthropics/defending-code-reference-harness  # looks at local code
+axi0mX/ipwndfu  # needs a phone on USB
+bridgecrewio/checkov  # looks at local files
+elementalsouls/Claude-BugHunter  # skill files
+Gallopsled/pwntools  # library
+hugsy/gef  # debugger
+HypothesisWorks/hypothesis  # testing library
+instaloader/instaloader  # downloads posts one names
+Jakeschincariol/replica-skill  # skill files
+lintsinghua/DeepAudit  # looks at local code
+MDX-Tom/gpt-instruct  # prompts
+mitmproxy/mitmproxy  # proxy for one's own traffic
+MobSF/Mobile-Security-Framework-MobSF  # looks at app files
+mukul975/Anthropic-Cybersecurity-Skills  # skill files
+mvanhorn/last30days-skill  # searches public posts by topic
+NVIDIA/garak  # tests a language model
+NVIDIA/SkillSpector  # looks at local skill files
+OWASP/mastg  # book
+pwndbg/pwndbg  # debugger
+PyCQA/bandit  # looks at local code
+qazbnm456/awesome-web-security  # list of links
+rehan-remade/universal-modder  # game mods
+rwv/chinese-dos-games  # games
+sensepost/objection  # looks into an app on one's own phone
+SnailSploit/Claude-Red  # skill files
+stamparm/maltrail  # watches one's own network
+StevenBlack/hosts  # block lists
+SWE-agent/SWE-agent  # fixes issues in code
+TheKingOfDuck/fuzzDicts  # word lists
+trailofbits/skills  # skill files

@@ -45,7 +45,7 @@ jobs:
         run: uv run --locked ruff check src tests study
       - name: Type check
         run: |
-          uv run --locked mypy --strict src
+          uv run --locked mypy --strict src study/batch.py
           uv run --locked mypy src tests
       - name: Tests
         run: uv run --locked pytest -q -W error -m "not network"

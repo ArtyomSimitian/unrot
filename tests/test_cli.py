@@ -410,6 +410,9 @@ def test_missing_readme_names_the_repo_not_a_temp_path(tmp_path, capsys) -> None
     repo = _make_repo(tmp_path)
     assert main(["run", str(repo)]) == EXIT_ERROR
     assert "no README.md in example/demo" in capsys.readouterr().err
+    (repo / "Readme.rst").write_text("x")
+    assert main(["run", str(repo)]) == EXIT_ERROR
+    assert "no README.md in example/demo (only Readme.rst, which isn't Markdown)" in capsys.readouterr().err
 
 
 # -- targets (audit-2 PR 3) ---------------------------------------------------
@@ -894,8 +897,12 @@ def test_a_copy_that_cannot_be_read_says_why(tmp_path, monkeypatch) -> None:
 def test_a_container_killed_for_its_memory(tmp_path, events: str, of_memory: bool) -> None:
     # gVisor: `docker exec` finds no container, and only the events know why.
     shell = _session(tmp_path / "docker", f"[ $1 = events ] || exit 1; printf '%s\\n' {events}")
-    r = shell._with_memory(BlockResult(128, "", None, 1, shell_exited=True))
-    assert r.out_of_memory is of_memory
+    exited = BlockResult(128, "", None, 1, shell_exited=True)
+    if of_memory:
+        assert shell._with_memory(exited).out_of_memory
+    else:  # Docker or gVisor went down: not the README's failure
+        with pytest.raises(SessionError, match="docker inspect failed"):
+            shell._with_memory(exited)
     # Killed since the block before, by its server.
     shell = _session(tmp_path / "docker", f"[ $1 = events ] || exit 1; printf '%s\\n' {events}")
     if of_memory:
@@ -904,6 +911,15 @@ def test_a_container_killed_for_its_memory(tmp_path, events: str, of_memory: boo
     else:
         with pytest.raises(SessionError, match="docker exec failed"):
             shell.run("echo hi\n")
+
+
+def test_a_shell_that_exits_in_a_running_container_is_the_blocks_doing(tmp_path) -> None:
+    exited = BlockResult(3, "", None, 1, shell_exited=True)
+    shell = _session(tmp_path / "docker", "[ $1 != inspect ] || echo true")
+    assert shell._with_memory(exited) == exited
+    shell = _session(tmp_path / "docker", "[ $1 != inspect ] || echo false")
+    with pytest.raises(SessionError, match="the container stopped"):
+        shell._with_memory(exited)
 
 
 def test_nothing_runs_once_the_container_is_out_of_memory(tmp_path, monkeypatch, capsys) -> None:

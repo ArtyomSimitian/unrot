@@ -1,0 +1,14 @@
+[Unit]
+Description=Keep READMEs' containers off this machine and its network
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/unrot-study/network.sh
+
+[Install]
+WantedBy=multi-user.target

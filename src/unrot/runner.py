@@ -694,7 +694,13 @@ class ShellSession:
         if self.container_id is None:
             return result
         before, self._oom_kills = self._oom_kills, self._ran_out_of_memory()
-        return replace(result, out_of_memory=not result.ok and self._oom_kills > before)
+        result = replace(result, out_of_memory=not result.ok and self._oom_kills > before)
+        if result.shell_exited and not result.out_of_memory:
+            # Docker or gVisor went down, which isn't the README's doing.
+            # Raises if the container is no more.
+            if self._docker("inspect", "-f", "{{.State.Running}}", self.container_id).strip() != "true":
+                raise SessionError("the container stopped while the README ran")
+        return result
 
     # -- running blocks --------------------------------------------------
 

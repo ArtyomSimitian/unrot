@@ -1,0 +1,27 @@
+[Unit]
+Description=unrot's study of 500 READMEs
+Requires=docker.service unrot-network.service
+After=docker.service unrot-network.service google-startup-scripts.service
+StartLimitIntervalSec=1d
+StartLimitBurst=5
+
+[Service]
+Type=exec
+User=unrot
+WorkingDirectory=/var/lib/unrot-study/unrot
+EnvironmentFile=/var/lib/unrot-study/env
+# As root, and with the network rules set afresh: no safe machine, no study.
+ExecStartPre=+/usr/local/lib/unrot-study/network.sh
+ExecStartPre=+/usr/local/lib/unrot-study/check.sh ${UNROT_IMAGE} unrot-study-pilot.service
+ExecStart=/usr/local/bin/uv run --locked python study/batch.py --out /var/lib/unrot-study/results --count 500 --jobs 4 --runtime runsc
+TimeoutStartSec=30min
+Restart=on-failure
+RestartSec=60
+KillMode=mixed
+TimeoutStopSec=150
+NoNewPrivileges=yes
+ProtectSystem=full
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

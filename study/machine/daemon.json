@@ -1,0 +1,12 @@
+{
+  "runtimes": {
+    "runsc": {
+      "path": "/usr/bin/runsc",
+      "runtimeArgs": ["--allow-suid", "--overlay2=root:self,size=20g"]
+    }
+  },
+  "icc": false,
+  "ipv6": false,
+  "dns": ["8.8.8.8", "1.1.1.1"],
+  "mtu": 1460
+}
