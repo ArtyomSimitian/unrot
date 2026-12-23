@@ -911,7 +911,7 @@ on it, with extra isolation around Docker. Running strangers' commands needs
 network access, so it can't be offline, and GitHub's Actions terms restrict
 workloads unrelated to the repo. Decided (Dec 23): one Google Cloud
 `e2-standard-8` (8 CPUs, 32 GB of memory, 200 GB disk), about $7 a day for an
-expected 1 to 4 days, paid by Artyom. It is in a project of its own, has no
+expected 1 to 4 days, which a $300 Google Cloud credit should cover. It is in a project of its own, has no
 service account and stops itself after 4 days.
 
 - Docker on gVisor (`--runtime runsc`), with `--allow-suid
