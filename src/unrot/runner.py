@@ -579,7 +579,12 @@ class ShellSession:
                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=stderr)
             assert p.stdin is not None
             late = threading.Event()
-            timer = threading.Timer(timeout, lambda: (late.set(), p.kill()))
+
+            def give_up() -> None:
+                late.set()
+                p.kill()
+
+            timer = threading.Timer(timeout, give_up)
             timer.start()
             unread: OSError | None = None
             try:
