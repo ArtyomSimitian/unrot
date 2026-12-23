@@ -1,0 +1,64 @@
+# Repos the study doesn't run: their READMEs scan, attack or look people up on
+# machines and sites that aren't ours. The write-up says they were left out.
+# One "owner/repo  # reason" per line. What batch.py flags on top of these
+# waits until a person adds it here, or to checked.txt (same format) if it's fine.
+0x4m4/hexstrike-ai  # runs attack tools
+aboul3la/Sublist3r  # looks up subdomains
+AlessandroZ/LaZagne  # collects stored passwords
+andresriancho/w3af  # web attack scanner
+antoniaci/blackbird  # looks up people's accounts
+apache/caldera  # attack emulation
+apurvsinghgautam/robin  # searches the dark web
+BigBodyCobain/Shadowbroker  # tracks people
+BitterSecurity/Decepticon  # autonomous attacks
+blacklanternsecurity/bbot  # internet scanner
+byt3bl33d3r/CrackMapExec  # attacks networks
+calebstewart/pwncat  # reverse shells
+commixproject/commix  # command injection
+D4Vinci/Cr3dOv3r  # tries leaked passwords on sites
+Datalux/Osintgram  # looks up people's accounts
+derv82/wifite2  # attacks Wi-Fi networks
+dirkjanm/mitm6  # attacks networks
+EnableSecurity/wafw00f  # probes sites for firewalls
+epinna/tplmap  # template injection
+evilsocket/pwnagotchi  # attacks Wi-Fi networks
+fortra/impacket  # network protocol attacks
+gkbrk/slowloris  # denial of service
+GreyDGL/PentestGPT  # autonomous attacks
+guchangan1/All-Defense-Tool  # collection of attack tools
+jhao104/proxy_pool  # crawls open proxies
+jofpin/trape  # tracks people
+lanjelot/patator  # brute force
+lanmaster53/recon-ng  # reconnaissance
+laramies/theHarvester  # looks up people and domains
+lgandx/Responder  # attacks networks
+malwaredllc/byob  # botnet
+Manisso/fsociety  # collection of attack tools
+MatrixTM/MHDDoS  # denial of service
+maurosoria/dirsearch  # brute-forces paths on sites
+megadose/holehe  # looks up people's accounts
+mxrch/GHunt  # looks up people's accounts
+Oldcircle/geo-sleuth  # finds where a photo was taken
+oritera/Cairn  # autonomous attacks
+OWASP/Nettacker  # network scanner
+Pennyw0rth/NetExec  # attacks networks
+RhinoSecurityLabs/pacu  # attacks AWS accounts
+s0md3v/Arjun  # probes sites for parameters
+s0md3v/Photon  # crawls sites for reconnaissance
+s0md3v/XSStrike  # cross-site scripting scanner
+sherlock-project/sherlock  # looks up people's accounts
+shmilylty/OneForAll  # looks up subdomains
+smicallef/spiderfoot  # reconnaissance
+soxoj/maigret  # looks up people's accounts
+sqlmapproject/sqlmap  # SQL injection
+swisskyrepo/PayloadsAllTheThings  # attack payloads
+swisskyrepo/SSRFmap  # request forgery
+Tencent/AI-Infra-Guard  # scans servers
+threat9/routersploit  # attacks routers
+trustedsec/social-engineer-toolkit  # phishing
+usestrix/strix  # autonomous attacks
+wapiti-scanner/wapiti  # web attack scanner
+wifiphisher/wifiphisher  # attacks Wi-Fi networks
+yogeshojha/rengine  # reconnaissance
+ytisf/theZoo  # live malware
+Z4nzu/hackingtool  # collection of attack tools

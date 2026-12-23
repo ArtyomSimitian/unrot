@@ -870,19 +870,41 @@ repo, written and opened by Artyom over a few weeks.
 How it runs:
 
 1. Select repos with the GitHub search API (`language:python`, sorted by
-   stars), dropping archived repos, forks and repos whose README has no shell
-   blocks (counted separately, since "no install instructions" is a finding
-   too).
-2. Pin each repo to a commit SHA and record it, so every result can be
-   reproduced.
+   stars), without archived repos and forks. The list is frozen, three times
+   as long as needed.
+2. Go down the list with `unrot plan` until 500 READMEs have commands to try,
+   and pin each to its commit of that moment. Passed over, and counted by
+   reason: no README, not Markdown (`.rst`), no commands ("no install
+   instructions" is a finding too), and the scanning and attack tools in
+   `study/left_out.txt`, which would act on other people's machines. So these
+   are the first 500 with something to run, not the top 500, and the write-up
+   says so.
 3. Run `unrot run --json` per repo with the default timeouts (10 min per
-   block, 30 min per README), and keep the raw
-   JSON and logs.
+   block, 30 min per README), and keep the README, the plan with its scripts,
+   the raw JSON and stderr.
 4. Decided (Dec 21): Claude reviews every `fail` that is left, with the
    README and the output, before it counts as the README's mistake. Then
    Artyom hand-checks a random sample of 50 before any percentage is
    published, and the measured false-positive rate goes with the number.
 5. Publish the leaderboard as static JSON plus a small page.
+
+**The batch run** (`study/batch.py`). Four READMEs at a time, with 7 GB of
+memory and 2 CPUs each. Every step is written once complete, so the batch can be
+stopped and started at any time.
+
+- Every `fail` is run a second time, after all others have had their first. A
+  different result the second time is `unstable`, not a failure.
+- What ran out of time or memory is run again on its own at the end, with 24 GB
+  and all CPUs, and that result counts. The time limits stay the same.
+- What isn't the README's fault (a clone that fails, an error in unrot) is tried
+  three times, then `not tested`. While GitHub, PyPI, npm or the Ubuntu archive
+  doesn't answer nothing starts, and what ran in the meantime is run again.
+- A repo whose name, description or topics sound like a scanner or an attack
+  tool isn't run until it has been looked at and added to `left_out.txt` or `checked.txt`.
+- One folder of results is from one version of unrot: with other code it
+  refuses to go on.
+- `--pilot` runs 10 from the top and 10 at random among the first 500, in a
+  folder of their own. Its results don't count.
 
 **Where the study runs.** Decided (Dec 22): on a rented machine with no secrets
 on it, with extra isolation around Docker. Running strangers' commands needs
@@ -899,6 +921,10 @@ service account and stops itself after 4 days.
 - Containers can't reach private and link-local addresses (the cloud's
   metadata server above all), the machine itself or each other. The rules are
   set again at every boot, and checked before the study starts.
+- Known and accepted: Docker's `/etc/hosts`, `/etc/hostname` and
+  `/etc/resolv.conf` are files on the machine itself, so a README that means to
+  can write past the 20 GB there. The batch starts nothing while less than 10 GB
+  are free, and a container's files go with it.
 - gVisor costs some speed, about 1.3 times the time on one README with many
   pip installs, and has gaps of its own, so a failure that looks like gVisor's
   is not counted as the README's.
@@ -924,7 +950,7 @@ src/unrot/
   cli.py         # `unrot plan`, `unrot run`
   docker/Dockerfile  # the unrot-base image, shipped inside the package
 tests/fixtures/    # small READMEs with their expected parse() output
-study/             # labeled blocks and their score; batch runs later (not shipped)
+study/             # labeled blocks and their score; the batch run (not shipped)
 ```
 
 Python 3.11+, packaged with `pyproject.toml` for `uvx unrot`. Dependencies kept

@@ -441,7 +441,8 @@ def _find_readme(root: Path, name: str | None, where: str) -> Path:
                 p = _inside(root, entry, entry.name)
                 if p.is_file():
                     return p.relative_to(root)
-    raise UnrotError(f"no README.md in {where}")
+    other = next((e.name for e in entries if e.name.lower().split(".")[0] == "readme"), None)
+    raise UnrotError(f"no README.md in {where}" + (f" (only {other}, which isn't Markdown)" if other else ""))
 
 
 _MAX_PATH = 4096  # Linux's; resolving a path takes quadratic time

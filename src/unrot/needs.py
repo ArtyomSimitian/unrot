@@ -85,7 +85,8 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
         )),
         (RATE_LIMIT, (
             r"(?i:\bAPI rate limit exceeded\b|\breached your (?:\w+ )?pull rate limit\b"
-            r"|\b429\b.{0,20}Too Many Requests)",
+            r"|\b429\b.{0,20}Too Many Requests"
+            r"|\breturned error: 429\b|\bHTTP error 429\b)",  # git's and curl's, pip's
             r"^[\w.]*RateLimitError:",  # openai's and others' exceptions
         )),
     ))

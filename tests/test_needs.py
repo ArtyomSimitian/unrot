@@ -56,6 +56,9 @@ def _need(output: str) -> str | None:
     ("display", "qt.qpa.xcb: could not connect to display\nAborted (core dumped)"),
     ("secret", "Usage: tool [OPTIONS]\n\nError: Missing option '--token' (env var: 'API_TOKEN')."),
     ("rate limit", "curl: (22) The requested URL returned error: 429 Too Many Requests"),
+    ("rate limit", "fatal: unable to access 'https://github.com/a/b/': "
+                   "The requested URL returned error: 429"),
+    ("rate limit", "ERROR: HTTP error 429 while getting https://files.pythonhosted.org/x.whl"),
     ("rate limit", '{"message":"API rate limit exceeded for 1.2.3.4."}'),
     ("out of disk space", "dd: error writing '/dev/shm/x': No space left on device\n"
                           "65+0 records in\n64+0 records out"),
