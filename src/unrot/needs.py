@@ -20,6 +20,7 @@ from textwrap import dedent
 from unrot.rules import GPU, SECRET
 
 DISPLAY, PROMPT, RATE_LIMIT = "display", "prompt", "rate limit"
+DISK = "out of disk space"  # the container's limit, or the machine's
 
 _LAST_LINES = 15  # how far up from the end an error can start
 _LINE_CHARS = 1000  # a minified bundle in a stack trace is one long line
@@ -36,6 +37,13 @@ _SET_IT = r"(?i:please|\bset (?:the|your|an?)\b|\bsetting\b|\bprovide\b|\bno\b|m
 
 _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
     (need, re.compile("|".join(patterns), re.MULTILINE)) for need, patterns in (
+        (DISK, (
+            # As the end of an error, not in a sentence about it. After it:
+            # Python's file name, Rust's "(os error 28)", Node's ", open '/x'".
+            r"(?:[:\](]|ENOSPC:) ?[Nn]o space left on device(?: \((?:os error )?28\))?"
+            r"(?:: ['\"b][^\n]*|, [a-z]+(?: ['\"/][^\n]*)?)?[\s'\")\].]*$",
+            r"^E: You don't have enough free space in ",  # apt
+        )),
         (SECRET, (
             rf"^KeyError: ['\"]{_KEY}['\"]$",
             rf"{_KEY}[^\n]{{0,80}}{_UNSET}",

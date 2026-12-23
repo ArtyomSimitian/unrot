@@ -28,9 +28,12 @@ import re
 import secrets
 import shlex
 import subprocess
+import tarfile
+import tempfile
 import threading
 import time
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import IO, Self
 
 from unrot.checkout import Checkout
@@ -476,6 +479,10 @@ class ShellSession:
             # A custom image's ENTRYPOINT must not wrap `sleep`; with no log
             # driver, a noisy background process can't fill the host's disk.
             "--entrypoint", "", "--log-driver", "none", *self.limits.options(),
+            # Block files in memory, so a README that fills the disk doesn't
+            # stop unrot. It also keeps gVisor from putting all of /tmp in
+            # memory, which it does if nothing in the image or mounted is there.
+            "--tmpfs", f"{BLOCK_DIR}:mode=0755,size=64m",
             self.image, "sleep", str(math.ceil(self.lifetime)),
         )
         cid = self.container_id
@@ -488,10 +495,9 @@ class ShellSession:
             raise SessionError(
                 f"image {self.image!r} runs as a user without a home directory (HOME={self.home!r})"
             )
-        # Root-owned and not writable by the README, so a block can't plant
-        # or replace the next block's file.
-        self._docker("exec", "-u", "root", cid, "sh", "-c",
-                     f"mkdir -p {BLOCK_DIR} /opt/unrot && chmod 755 {BLOCK_DIR} /opt/unrot")
+        # Root-owned and not writable by the README, like BLOCK_DIR, where a
+        # block can't plant or replace the next block's file.
+        self._docker("exec", "-u", "root", cid, "sh", "-c", "mkdir -p /opt/unrot && chmod 755 /opt/unrot")
         # Nobody is there to press Y when apt asks, as a reader would. In the
         # container, not the image, so it holds for --image too. apt still
         # refuses what it wants typed out, such as removing itself.
@@ -507,10 +513,9 @@ class ShellSession:
         workdir = self.home
         co = self.checkout
         if co is not None:
-            # `docker cp SRC/. cid:/opt/unrot/repo` creates repo/ with SRC's contents.
-            self._docker("cp", f"{co.path}/.", f"{cid}:{TEMPLATE_DIR}", timeout=600)
+            self._copy_in(co.path, TEMPLATE_DIR)
             self._docker("exec", "-u", "root", cid, "sh", "-c", _SANITIZE_GIT_CONFIG, "sh", TEMPLATE_DIR)
-            # docker cp keeps host ownership; the user must own the copy so
+            # It is root's so far; the user must own the copy so
             # that `cp -a` and later `pip install -e .` work without sudo.
             self._docker("exec", "-u", "root", cid, "chown", "-R", owner, TEMPLATE_DIR, timeout=600)
             if co.slug:
@@ -561,6 +566,51 @@ class ShellSession:
         self._docker("exec", "-u", "root", self.container_id, "sh", "-c",
                      "! command -v apt-get >/dev/null || "
                      "apt-get -qq -o APT::Update::Error-Mode=any update", timeout=300)
+
+    def _copy_in(self, src: Path, dest: str, timeout: float = 600) -> None:
+        """Copy a folder's contents to `dest` in the container, as root's.
+        Not with `docker cp`: it writes to the container's files from the
+        outside, and gVisor keeps those inside the sandbox."""
+        assert self.container_id is not None
+        with tempfile.TemporaryFile() as stderr:  # not a pipe, which could fill up while we write
+            p = subprocess.Popen(
+                [self.docker, "exec", "-i", "-u", "root", self.container_id, "sh", "-c",
+                 'mkdir -p "$1" && exec tar -xpf - -C "$1"', "sh", dest],
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=stderr)
+            assert p.stdin is not None
+            late = threading.Event()
+
+            def give_up() -> None:
+                late.set()
+                p.kill()
+
+            timer = threading.Timer(timeout, give_up)
+            timer.start()
+            unread: OSError | None = None
+            try:
+                # GNU's format holds long names and names that aren't UTF-8,
+                # and every tar reads it. "/.": src itself may be a symlink.
+                with p.stdin, tarfile.open(fileobj=p.stdin, mode="w|", format=tarfile.GNU_FORMAT,
+                                           encoding="utf-8", errors="surrogateescape") as tar:
+                    tar.add(f"{src}/.", ".", filter=_as_root)
+            except BrokenPipeError:
+                pass  # the other end gave up, and says why
+            except OSError as e:
+                unread = e
+            except BaseException:
+                p.kill()
+                raise
+            finally:
+                p.wait()
+                timer.cancel()
+            stderr.seek(0)
+            said = _decode(stderr.read()).strip()[-500:]
+        if late.is_set():
+            raise SessionError(f"copying the repo into the container did not finish within {timeout:.0f}s")
+        if unread is not None:
+            raise SessionError(f"couldn't read the repo to copy it into the container: {unread}")
+        if p.returncode != 0:
+            raise SessionError(f"copying the repo into the container failed (exit {p.returncode}): {said}")
 
     def _install_wrapper(self, slug: str) -> None:
         assert self.container_id is not None
@@ -621,9 +671,23 @@ class ShellSession:
                 "cat /sys/fs/cgroup/memory.events /sys/fs/cgroup/memory/memory.oom_control 2>/dev/null || :",
                 timeout=30)
         except SessionError:
-            return self._oom_kills  # the container is gone
+            return self._oom_kills + self._died_of_memory()
         found = re.search(r"^oom_kill (\d+)$", out, re.MULTILINE)
         return int(found[1]) if found else 0
+
+    def _died_of_memory(self) -> bool:
+        """Whether the container is gone because it hit its memory limit. On
+        gVisor the kernel sees one process, the sandbox, and kills it whole.
+        With --rm there is nothing left to inspect, but Docker's events tell.
+        They can come a moment after the end, so wait for them."""
+        try:
+            out = self._docker(
+                "events", "--since", "1", "--until", f"{time.time() + 2:.0f}", "--format", "{{.Action}}",
+                "--filter", f"container={self.container_id}", "--filter", "event=oom",
+                "--filter", "event=die", timeout=30)
+        except SessionError:
+            return False
+        return {"oom", "die"} <= set(out.split())
 
     def _with_memory(self, result: BlockResult) -> BlockResult:
         # After each block: a kill in one that passed isn't the next one's.
@@ -648,11 +712,18 @@ class ShellSession:
         downloader = _pipes_download(text)
         # Writing the file is plumbing with its own time limit: a block with
         # a tiny budget left must time out as a block, not fail to start.
-        self._docker(
-            "exec", "-i", "-u", "root", self.container_id, "sh", "-c",
-            'umask 022 && cat > "$1" && chmod 444 "$1"', "sh", path,
-            input=text.encode(), timeout=60,
-        )
+        try:
+            self._docker(
+                "exec", "-i", "-u", "root", self.container_id, "sh", "-c",
+                'umask 022 && cat > "$1" && chmod 444 "$1"', "sh", path,
+                input=text.encode(), timeout=60,
+            )
+        except SessionError:
+            if not self._died_of_memory():
+                raise
+            # A server from an earlier block took the container down since.
+            self._dead = True
+            return BlockResult(137, "", None, time.monotonic() - start, shell_exited=True)
         with self._cond:
             # Output past the buffer limit is dropped, but bash's error
             # messages in it are still needed for the verdict.
@@ -972,6 +1043,13 @@ class ShellSession:
                     self._base += cut
                     self._dropped = True
                 self._cond.notify_all()
+
+
+def _as_root(entry: tarfile.TarInfo) -> tarfile.TarInfo:
+    """The host's users mean nothing in the container."""
+    entry.uid = entry.gid = 0
+    entry.uname = entry.gname = ""
+    return entry
 
 
 _PIPED = re.compile(

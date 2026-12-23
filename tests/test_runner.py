@@ -1,5 +1,6 @@
 """Integration tests: each one starts a real container."""
 
+import os
 import subprocess
 
 import pytest
@@ -1025,12 +1026,49 @@ def test_the_container_has_its_limits(base_image: str) -> None:
         assert found == [str(300 << 20), str(300 << 20), "200", "500000000"]
         # What runs out of memory is told apart from what fails on its own.
         r = shell.run("python3 -c 'x = bytearray(900 << 20)'\n", timeout=60)
-        assert (r.exit_code, r.out_of_memory) == (137, True), r
+        assert r.out_of_memory, r
+        if r.shell_exited:
+            return  # gVisor: the whole container is gone
+        assert r.exit_code == 137, r
         # Not if the block passed all the same, nor for the next one.
         r = shell.run("python3 -c 'x = bytearray(900 << 20)' || echo skipped\n", timeout=60)
         assert (r.exit_code, r.out_of_memory) == (0, False), r
         r = shell.run("sh -c 'kill -9 $$'\n")
         assert (r.exit_code, r.out_of_memory) == (137, False), r
+
+
+def test_block_files_are_not_on_the_containers_disk(shell: ShellSession) -> None:
+    # So that a README that fills the disk doesn't stop unrot.
+    assert shell.run("stat -f -c %T /tmp/unrot\n").output == "tmpfs\n"
+    r = shell.run("touch /tmp/unrot/x\n")
+    assert r.exit_code == 1 and "Permission denied" in r.output
+
+
+def test_the_repo_is_copied_as_it_is(base_image: str, tmp_path) -> None:
+    checkout = _repo(tmp_path)
+    repo = tmp_path / "demo"
+    (repo / "run.sh").write_text("#!/bin/sh\necho ran\n")
+    (repo / "run.sh").chmod(0o750)
+    (repo / "private").write_text("p\n")
+    (repo / "private").chmod(0o600)
+    (repo / "empty").mkdir()
+    (repo / "empty").chmod(0o700)
+    (repo / "dead").symlink_to("/nowhere")
+    (repo / "link").symlink_to("hello.txt")
+    os.link(repo / "hello.txt", repo / "hard")
+    long = "d" * 120 + "/" + "f" * 200
+    (repo / long).parent.mkdir()
+    (repo / long).write_text("long\n")
+    with open(os.fsencode(repo) + b"/caf\xe9", "w") as f:
+        f.write("latin\n")
+    with ShellSession(base_image, checkout=checkout) as shell:
+        r = shell.run("stat -c '%a %U:%G %N' run.sh private empty dead link\n./run.sh\n"
+                      f"cat hard {long} caf$'\\xe9'\ngit status --short hello.txt\n")
+        assert r.ok, r.output
+        assert r.output == ("750 ubuntu:ubuntu 'run.sh'\n600 ubuntu:ubuntu 'private'\n"
+                            "700 ubuntu:ubuntu 'empty'\n777 ubuntu:ubuntu 'dead' -> '/nowhere'\n"
+                            "777 ubuntu:ubuntu 'link' -> 'hello.txt'\n"
+                            "ran\nhello\nlong\nlatin\n")
 
 
 def test_a_package_that_asks_gets_its_defaults(base_image: str) -> None:

@@ -267,6 +267,8 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                 b = replace(b, status=COULDNT_VERIFY, reason=MAY_DEPEND,
                             detail=f"may depend on line {unverified_line} ({b.detail})")
             stopped = b.status
+        if result is not None and result.shell_exited:
+            stopped = b.status  # out of memory, say: no shell for what comes next
         blocks.append(b)
     return RunReport(readme=str(readme), blocks=blocks, notes=notes(steps))
 

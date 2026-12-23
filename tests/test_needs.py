@@ -57,6 +57,18 @@ def _need(output: str) -> str | None:
     ("secret", "Usage: tool [OPTIONS]\n\nError: Missing option '--token' (env var: 'API_TOKEN')."),
     ("rate limit", "curl: (22) The requested URL returned error: 429 Too Many Requests"),
     ("rate limit", '{"message":"API rate limit exceeded for 1.2.3.4."}'),
+    ("out of disk space", "dd: error writing '/dev/shm/x': No space left on device\n"
+                          "65+0 records in\n64+0 records out"),
+    ("out of disk space", TRACE + "OSError: [Errno 28] No space left on device: '/tmp/x'"),
+    ("out of disk space", "ERROR: Could not install packages due to an OSError: "
+                          "[Errno 28] No space left on device"),
+    ("out of disk space", "npm error nospc ENOSPC: no space left on device, write"),
+    ("out of disk space", "Error: ENOSPC: no space left on device, open '/tmp/x'"),
+    ("out of disk space", "error: could not write output: No space left on device (os error 28)"),
+    ("out of disk space", "/tmp/unrot/block_1_ab.sh: line 1: echo: write error: No space left on device"),
+    ("out of disk space", "dpkg: error processing archive x.deb (--unpack):\n cannot copy extracted data for "
+                          "'./x' to '/x.dpkg-new': failed to write (No space left on device)"),
+    ("out of disk space", "E: You don't have enough free space in /var/cache/apt/archives/."),
 ])
 def test_an_error_that_names_the_need(need: str, output: str) -> None:
     assert _need(output + "\n") == need
@@ -98,6 +110,10 @@ def test_an_error_that_names_the_need(need: str, output: str) -> None:
     "ERROR: Could not find a version that satisfies the requirement gpu-tool==9",
     "E: Unable to locate package jq",
     "curl: (22) The requested URL returned error: 404",
+    # It only talks about a full disk.
+    "If you see: No space left on device, run docker system prune.\nError: no such file",
+    "Checks for 'No space left on device' errors\nError: no such file",
+    "Error: ENOSPC: System limit for number of file watchers reached, watch '/r'",
     # The need was only a warning, and something else went wrong.
     "WARNING: HF_TOKEN is not set\nError: no such file: data.csv",
     "No GPU found, using CPU\nError: no such file: data.csv",
@@ -153,6 +169,7 @@ def test_other_failures_are_not_excused(result: BlockResult) -> None:
 
 
 @pytest.mark.parametrize("output", [
+    ": No space left on device: '" * 30_000,
     "A_" * 500_000, "no " * 300_000, "API_KEY " * 100_000, "x\n" * 500_000, "? " * 300_000 + "Abort",
     "FAILED a::b - " + "KEY_" * 200_000, "no api " * 200_000, "_ " * 500_000 + "x\nFAILED a::b",
     "___ a ___\nE  x\n" * 100_000 + "FAILED a::b",

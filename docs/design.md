@@ -1,7 +1,6 @@
 # unrot design
 
-Status: accepted Dec 20, 2026; last updated Dec 22, 2026. Only the setup and
-cost of the study's machine (section 7) are still open.
+Status: accepted Dec 20, 2026; last updated Dec 23, 2026.
 
 ## 1. What unrot is
 
@@ -362,11 +361,18 @@ How a block runs (accepted Dec 21, revised after the second audit):
    (`--pids-limit`), both far above what installing and trying a package
    takes. `--cpus` has no default: a busy loop only slows the machine down until
    its timeout, and Docker refuses more CPUs than there are. `--runtime runsc` runs it
-   on gVisor, where that is installed. There is no disk limit.
+   on gVisor, where that is installed; its runtime needs `--allow-suid`, or
+   `sudo` fails. unrot sets no disk limit itself: gVisor has one,
+   `--overlay2=root:self,size=20g` in the runtime's arguments.
+   On gVisor, running out of memory ends the whole container and not only one
+   process. unrot learns the cause from Docker's events, and the later blocks
+   are `not reached`.
 2. Each block is written as root to `/tmp/unrot/block_<n>_<random>.sh`,
    mode 0444, in a root-owned directory, so a block can't replace a later
    block's file (a FIFO or a link to `/dev/null` would hang it or fake a
-   pass).
+   pass). The directory is a small tmpfs, so unrot can still write there
+   when a README has filled the disk. It also keeps the rest of `/tmp` on the
+   container's disk on gVisor, which otherwise puts an empty `/tmp` in memory.
 3. The shell checks it with `"$BASH" -O extglob -n`, then runs
    `\builtin source FILE </dev/null`. `source`, not `bash FILE`, is what
    keeps state. stdin from `/dev/null` stops `pip` or `apt` from reading
@@ -426,7 +432,8 @@ How a block runs (accepted Dec 21, revised after the second audit):
 
 **The repo in the container.** The host's checkout (a local folder as it
 is, or unrot's own blobless clone at a pinned commit) is copied to
-`/opt/unrot/repo`. Before any block runs, every git config in it (the
+`/opt/unrot/repo`, as a tar stream into `docker exec`: `docker cp` can't
+see the files of a container on gVisor. Before any block runs, every git config in it (the
 repo's, `config.worktree`, each submodule's under `.git/modules`, and those
 of other clones inside the folder) is scrubbed of credentials:
 `http.*.extraheader` (where `actions/checkout` keeps its token), cookie
@@ -663,7 +670,7 @@ Decided: three verdicts, always with a reason.
 |---|---|
 | `pass` | exit 0, shown output matched |
 | `fail` | exit 1 at README line 42; output differs; timed out; shell exited; assumes a tool the README doesn't install |
-| `couldn't-verify` | placeholder, secret, GPU, needs Docker, needs your file, other OS, SSH key, display, prompt, rate limit, out of memory, may depend on an earlier step |
+| `couldn't-verify` | placeholder, secret, GPU, needs Docker, needs your file, other OS, SSH key, display, prompt, rate limit, out of memory, out of disk space, may depend on an earlier step |
 
 `SSH key`: a `git clone git@github.com:...` is never intercepted, so real git
 runs and fails, as it would for a new user. The block is `couldn't-verify:
@@ -690,11 +697,13 @@ names something only this machine lacks:
 | `display` | `no display name and no $DISPLAY environment variable` |
 | `prompt` | `EOF when reading a line`; click's `Name: Aborted!` |
 | `rate limit` | `API rate limit exceeded`; `429 Too Many Requests`; `RateLimitError: ...` |
+| `out of disk space` | `write error: No space left on device`; `[Errno 28] No space left on device`; apt's `You don't have enough free space`. Only as the end of an error, not in a sentence about it |
 
 And whatever the error says, a block that exited with a failure (not one that
 timed out) while the kernel killed one
-of its processes for the container's memory limit (3.3) is `couldn't-verify: out
-of memory`: the limit is unrot's, not the README's.
+of its processes, or the whole container, for the container's memory limit (3.3)
+is `couldn't-verify: out of memory`: the limit is unrot's, not the README's. If
+that took the shell with it, the run stops there.
 
 A wrong match would hide a broken README, so only the last 15 lines of the
 output count, or the last exception of a Python traceback; warnings don't;
@@ -878,10 +887,21 @@ How it runs:
 **Where the study runs.** Decided (Dec 22): on a rented machine with no secrets
 on it, with extra isolation around Docker. Running strangers' commands needs
 network access, so it can't be offline, and GitHub's Actions terms restrict
-workloads unrelated to the repo. Proposed: Docker on gVisor (`--runtime
-runsc`) with the limits of 3.3. Still open: the setup and its cost, which Artyom
-approves before anything is rented, and a disk limit, which `docker run` only
-has on some storage drivers.
+workloads unrelated to the repo. Decided (Dec 23): one Google Cloud
+`e2-standard-8` (8 CPUs, 32 GB of memory, 200 GB disk), about $7 a day for an
+expected 1 to 4 days, paid by Artyom. It is in a project of its own, has no
+service account and stops itself after 4 days.
+
+- Docker on gVisor (`--runtime runsc`), with `--allow-suid
+  --overlay2=root:self,size=20g` as the runtime's arguments: `sudo` works and
+  each container has a disk limit of 20 GB. Docker's own `--storage-opt size=`
+  is no use here: Docker 29's default image store ignores it without a word.
+- Containers can't reach private and link-local addresses (the cloud's
+  metadata server above all), the machine itself or each other. The rules are
+  set again at every boot, and checked before the study starts.
+- gVisor costs some speed, about 1.3 times the time on one README with many
+  pip installs, and has gaps of its own, so a failure that looks like gVisor's
+  is not counted as the README's.
 
 ## 8. Repo layout (planned)
 
@@ -925,9 +945,7 @@ Docker SDK, which keeps the install small; tradeoff: parsing CLI output).
 
 ## 10. Open questions
 
-**The study's machine.** Decided (Dec 22): rented, no secrets, extra isolation
-around Docker. Setup and cost are to be written up for approval before week 4
-(section 7).
+None. The study's machine was settled on Dec 23, 2026 (section 7).
 
 Settled on Dec 20, 2026: Python without the PEP 668 lock and `python` ->
 `python3`; normal user with passwordless `sudo`; stop at the first failure;

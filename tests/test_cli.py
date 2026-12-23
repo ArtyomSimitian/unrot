@@ -855,6 +855,79 @@ def test_a_container_that_cannot_start_is_a_setup_error(tmp_path) -> None:
         ShellSession("img", docker=docker).start()
 
 
+def _session(docker: Path, script: str) -> ShellSession:
+    """A session with a container, on a `docker` that is the given script."""
+    docker.write_text(f"#!/bin/sh\n{script}\n")
+    docker.chmod(0o755)
+    shell = ShellSession("img", docker=str(docker))
+    shell.container_id = "c0ffee"
+    return shell
+
+
+def test_a_copy_that_fails_in_the_container_says_why(tmp_path) -> None:
+    (tmp_path / "repo").mkdir()
+    (tmp_path / "repo" / "big").write_bytes(bytes(5 << 20))  # more than a pipe holds
+    shell = _session(tmp_path / "docker", "echo 'tar: big: No space left on device' >&2; exit 2")
+    with pytest.raises(SessionError, match=r"\(exit 2\): tar: big: No space left on device"):
+        shell._copy_in(tmp_path / "repo", "/x")
+    shell = _session(tmp_path / "docker", "exec sleep 60")
+    with pytest.raises(SessionError, match="did not finish within 0s"):
+        shell._copy_in(tmp_path / "repo", "/x", timeout=0.3)
+
+
+def test_a_copy_that_cannot_be_read_says_why(tmp_path, monkeypatch) -> None:
+    (tmp_path / "repo").mkdir()
+    (tmp_path / "repo" / "secret").write_text("x")
+    real = open
+
+    def no_secrets(name, *args, **kwargs):  # chmod wouldn't stop root
+        if str(name).endswith("secret"):
+            raise PermissionError(13, "Permission denied", str(name))
+        return real(name, *args, **kwargs)
+    monkeypatch.setattr("tarfile.bltn_open", no_secrets)
+    with pytest.raises(SessionError, match=r"couldn't read the repo .*Permission denied.*secret"):
+        _session(tmp_path / "docker", "cat >/dev/null; exit 2")._copy_in(tmp_path / "repo", "/x")
+
+
+@pytest.mark.parametrize(("events", "of_memory"), [
+    ("oom die", True), ("die", False), ("oom", False), ("", False)])
+def test_a_container_killed_for_its_memory(tmp_path, events: str, of_memory: bool) -> None:
+    # gVisor: `docker exec` finds no container, and only the events know why.
+    shell = _session(tmp_path / "docker", f"[ $1 = events ] || exit 1; printf '%s\\n' {events}")
+    r = shell._with_memory(BlockResult(128, "", None, 1, shell_exited=True))
+    assert r.out_of_memory is of_memory
+    # Killed since the block before, by its server.
+    shell = _session(tmp_path / "docker", f"[ $1 = events ] || exit 1; printf '%s\\n' {events}")
+    if of_memory:
+        r = shell.run("echo hi\n")
+        assert r.out_of_memory and r.shell_exited
+    else:
+        with pytest.raises(SessionError, match="docker exec failed"):
+            shell.run("echo hi\n")
+
+
+def test_nothing_runs_once_the_container_is_out_of_memory(tmp_path, monkeypatch, capsys) -> None:
+    ran = []
+
+    class Shell:
+        def __init__(self, *args, **kwargs) -> None: ...
+        def __enter__(self):
+            return self
+        def __exit__(self, *exc) -> None: ...
+        def run(self, script: str, timeout: float) -> BlockResult:
+            ran.append(script)
+            return BlockResult(128, "", None, 0.1, shell_exited=True, out_of_memory=True)
+    monkeypatch.setattr(cli, "ShellSession", Shell)
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "img")
+    repo = _make_repo(tmp_path)
+    (repo / "README.md").write_text("```sh\nmake\n```\n\n```sh\nmake test\n```\n")
+    assert main(["run", str(repo)]) == EXIT_PASS
+    out = capsys.readouterr().out
+    assert ran == ["make\n"]
+    assert "couldn't-verify  out of memory (shell exited with 128)" in out
+    assert "not reached      an earlier block couldn't be verified" in out
+
+
 @pytest.mark.parametrize(("script", "rc", "errors", "earlier"), [
     ("cd x && ls\npython3 a.py\n", "1 2", [1], 1),
     ("cd x && ls\npython3 a.py && echo ok\n", "1 ", [1], 1),  # no line from the trap
