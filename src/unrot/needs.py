@@ -54,6 +54,11 @@ _UNSET = (r"(?i:not (?:been )?(?:set|found|provided|defined|configured|specified
           r"|missing|required|must be|undefined|unset|unbound|empty)")
 _SET_IT = r"(?i:please|\bset (?:the|your|an?)\b|\bsetting\b|\bprovide\b|\bno\b|missing)"
 
+# What Python says when a command (or a file) isn't there.
+_NO_COMMAND = r"FileNotFoundError: \[Errno 2\] [^\n]*:"
+
+_NO_LATER_ERROR = r"(?![\s\S]*\n\W*(?i:error|fatal)\b(?![^\n]*(?i:terminal|interactive|tty)))"
+
 _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
     (need, re.compile("|".join(patterns), re.MULTILINE)) for need, patterns in (
         (DISK, (
@@ -64,14 +69,17 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
             r"^E: You don't have enough free space in ",  # apt
         )),
         # A program that looks for one itself: "Error: 'claude' not found in PATH".
+        # The exceptions are Python's for a command, not a file (_reason).
         *((need, (rf"['\"`](?:{names})['\"`] (?:was )?(?i:not found (?:in|on) (?:your )?path\b)",
-                  rf"^FileNotFoundError: \[Errno 2\] [^\n]*: '(?:{names})'$"))
+                  rf"^{_NO_COMMAND} '(?:{names})'$"))
           for need, names in ((PRODUCT, "|".join(sorted(_PRODUCTS))), (DOCKER, "|".join(sorted(_DOCKER))))),
         (DOCKER, (
             r"(?i:\bcannot connect to the docker daemon\b|\bdocker daemon is not running\b"
             r"|\b(?:could not|couldn't|failed to|unable to) start (?:the )?docker daemon\b)",
-            r"(?i:\bdocker (?:executable |command )?(?:was )?not (?:found|installed)\b"
-            r"|\bdocker is (?:required|not installed)\b|\b(?:requires?|needs|runs on) docker\b)",
+            # Not a tip, or a program that goes on without it.
+            r"(?i:^(?!\W*(?:hint|tip)\b)(?![^\n]*\b(?:instead|locally|continuing|without)\b)[^\n]*"
+            r"\bdocker (?:(?:executable |command )?(?:was |is )?not (?:found|installed)|is required)\b)",
+            r"(?i:^\W*(?:error|fatal)\b[^\n]*\b(?:requires?|needs|runs on) docker\b)",
             r"\bError while fetching server API version\b",  # docker's Python package
         )),
         (SYSTEMD, (r"^System has not been booted with systemd as init system\b",)),
@@ -113,7 +121,7 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
             r"(?i:\b(?:cannot|can't|could not|couldn't|unable to|failed to) "
             r"(?:open|connect to) (?:x )?display\b)",
             r"\bNoSuchDisplayException\b|\bDisplayNameError\b|\bNo available video device\b",
-            r"\bheaded browser without having a XServer\b|\bno Qt platform plugin could be initialized\b",
+            r"\bheaded browser without having a XServer\b",
         )),
         (PROMPT, (
             r"^EOFError: EOF when reading a line$",
@@ -122,9 +130,11 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
             # want to continue? [Y/n] Abort.` (apt, if told to ask). A lone `Aborted!` can be anything.
             r"\S.*[\])?:]\s*Abort(?:ed)?[.!]$",
             r"(?i:\b(?:requires|needs) (?:an interactive|a) terminal\b"
-            r"|\b(?:stdin|input) is not a (?:tty|terminal)\b"
-            r"|\bnon-interactive (?:environment|terminal|shell) detected\b|\bunable to run interactively\b)",
-            r"/dev/tty: No such device or address",
+            r"|\bstdin is not a (?:tty|terminal)\b|\bunable to run interactively\b)",
+            # Only a remark, if another error comes after it.
+            r"(?:(?i:\binput is not a (?:tty|terminal)\b"
+            r"|\bnon-interactive (?:environment|terminal|shell) detected\b)"
+            rf"|/dev/tty: No such device or address){_NO_LATER_ERROR}",
         )),
         (RATE_LIMIT, (
             r"(?i:\bAPI rate limit exceeded\b|\breached your (?:\w+ )?pull rate limit\b"
@@ -205,6 +215,8 @@ def _reason(lines: list[str]) -> list[str]:
         return [line for line in lines if line.strip()][-_LAST_LINES:]
     # Below the header the frames are indented; the exception is not.
     error = next((i for i in range(start + 1, len(lines)) if lines[i][:1].strip()), len(lines))
+    if not any("_execute_child" in line for line in lines[start:error]):  # subprocess: it is a command
+        return [ln for ln in lines[error:error + _LAST_LINES] if not re.match(_NO_COMMAND, ln)]
     return lines[error:error + _LAST_LINES]
 
 

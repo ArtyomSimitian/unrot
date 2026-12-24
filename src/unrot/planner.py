@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_right
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass, replace
 
 from unrot.check import is_installer
@@ -25,6 +25,7 @@ from unrot.script import (PROMPT_LANGS, SHELL_LANGS, Scanner, fence_language, fr
 IN_PROSE = "install command in prose"
 USAGE = "usage syntax"
 CHAT = "typed in an AI assistant"
+BY_HAND = "noted by hand"
 RUN, BACKGROUND, SKIP, COULDNT_VERIFY = "run", "background", "skip", "couldn't-verify"
 
 # <!-- unrot: skip -->, "SKIP", "skip: needs db", 'skip "needs db"', "no-run".
@@ -164,9 +165,13 @@ _TO_DO = re.compile(r"(?:then,? )?(?:to|get)\b(?!.*\b(?:outputs?|results?|respon
                     r" +\S+ +\S", re.IGNORECASE)
 
 
-def prepare_all(blocks: list[Block], markdown: str, exists: Exists | None = None) -> list[Step]:
+def prepare_all(blocks: list[Block], markdown: str, exists: Exists | None = None,
+                skip_lines: Collection[int] = (), stop_lines: Collection[int] = ()) -> list[Step]:
     """prepare() for every block, then the rules that need more than one
-    block, each on what the one before it left:
+    block, each on what the one before it left. `skip_lines` and `stop_lines`
+    are README lines that a person said more about than these rules can tell:
+    the block with such a line is skipped, as with a directive, or its script
+    ends before the command there, `unverified`.
 
     1. blocks for another OS are skipped, or all of them if the project
        itself is for another OS (rules.py);
@@ -186,6 +191,8 @@ def prepare_all(blocks: list[Block], markdown: str, exists: Exists | None = None
     6. an install command that is only in prose becomes a step, unless the
        project is for another OS."""
     markdown = markdown.replace("\r\n", "\n").replace("\r", "\n")  # the parser's line ends
+    blocks = [replace(b, directive=f"skip: {BY_HAND}")
+              if any(b.start_line <= line <= b.end_line for line in skip_lines) else b for b in blocks]
     # What the shell-tagged blocks run tells which untagged ones are commands.
     tagged = [s.script for b in blocks if language(b.info) and (s := prepare(b)).script is not None]
     names = readme_commands(tagged, markdown)
@@ -197,9 +204,16 @@ def prepare_all(blocks: list[Block], markdown: str, exists: Exists | None = None
     lines_md = split_lines(markdown)
     steps = [_with_told_server(s, lines_md) for s in steps]  # server patterns are in prepare()
     rules = Rules(blocks, markdown, exists)
-    steps = [_until_unverified(rules, s) for s in steps]
+    steps = [_until_unverified(rules, s, stop_lines) for s in steps]
     steps = _with_shown_output(steps, lines_md)
-    return steps if not_for_us else _with_prose_install(steps, markdown)
+    if not not_for_us:
+        steps = _with_prose_install(steps, markdown)
+    noted = {*skip_lines, *stop_lines}
+    for line in noted:
+        if not any(s.block.start_line <= line <= s.block.end_line for s in steps):
+            raise ValueError(f"line {line} isn't in a code block")
+    return [Step(s.block, None, (), f"directive: skip ({BY_HAND})")
+            if s.in_prose and s.block.start_line in noted else s for s in steps]
 
 
 def _with_shown_output(steps: list[Step], lines_md: list[str]) -> list[Step]:
@@ -406,13 +420,21 @@ def _without_chat_commands(step: Step) -> Step:
     return replace(_only(step, keep), left_out=step.left_out + left_out)
 
 
-def _until_unverified(rules: Rules, step: Step) -> Step:
+def _until_unverified(rules: Rules, step: Step, stop_lines: Collection[int] = ()) -> Step:
     """End the script before the first command that needs something this
-    machine doesn't have."""
+    machine doesn't have, or that is on one of `stop_lines`."""
     if step.script is None:
         return step
     found = rules.check(step.script, step.line_map, forced=step.forced)
-    if found is None or step.forced:
+    if found is not None and step.forced:
+        found = None
+    # The command with that line in it, which may start above.
+    starts = [first for first, _ in commands_by_line(split_lines(step.script))]
+    noted = [starts[max(bisect_right(starts, i) - 1, 0)] for i, line in enumerate(step.line_map)
+             if line in stop_lines and starts]
+    if noted and (found is None or min(noted) <= found[0]):
+        found = min(noted), BY_HAND
+    if found is None:
         return step
     stop, reason = found
     cut = _only(step, list(range(stop)))

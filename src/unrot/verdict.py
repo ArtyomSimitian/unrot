@@ -29,6 +29,7 @@ MAY_DEPEND = "may depend on an earlier step"
 ASSUMES_TOOL = "assumes a tool the README doesn't install"
 DOWNLOAD = "install by download"
 SHOWN_FIRST = "installed further down"
+PORT_TAKEN = "port taken"
 
 # git subcommands that talk to a remote and need the key.
 _GIT_REMOTE = {"clone", "fetch", "pull", "push", "submodule", "ls-remote"}
@@ -40,7 +41,7 @@ _SSH_URL = re.compile(r"^(?:ssh|git\+ssh|ssh\+git)://|^[\w.-]+@[\w.-]+:(?!//)")
 
 # What ssh prints when there is no key for the host, or no way to reach it.
 _SSH_REFUSED = re.compile(
-    r"Permission denied \([\w,-]*publickey|^Host key verification failed|^ssh: ", re.MULTILINE)
+    r"Permission denied \([\w,-]*publickey|^\s*Host key verification failed|^\s*ssh: ", re.MULTILINE)
 # git's own line after any ssh failure, but also after a bad local path.
 _NO_REMOTE = "Could not read from remote repository"
 

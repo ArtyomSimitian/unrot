@@ -81,12 +81,12 @@ done
 if [ "$(inside sudo -n id -u)" = 0 ]; then say "ok: sudo works"; else bad "sudo doesn't work"; fi
 
 # More than the limit in daemon.json. "No space" has to come before the end.
-written=$(inside bash -c 'dd if=/dev/zero of=~/fill bs=1M count=21504 2>&1; stat -c "%s bytes" ~/fill')
+written=$(inside bash -c 'dd if=/dev/zero of=~/fill bs=1M count=37888 2>&1; stat -c "%s bytes" ~/fill')
 bytes=$(sed -n 's/ bytes$//p' <<<"$written" | tail -1)
-if grep -q "No space left on device" <<<"$written" && [ "${bytes:-0}" -ge $((18 << 30)) ]; then
+if grep -q "No space left on device" <<<"$written" && [ "${bytes:-0}" -ge $((32 << 30)) ]; then
     say "ok: a container's disk is full at $((bytes >> 20)) MB"
 else
-    bad "the 20 GB disk limit doesn't hold: ${written##*$'\n'}"
+    bad "the 35 GB disk limit doesn't hold: ${written##*$'\n'}"
 fi
 
 rmdir "$empty"

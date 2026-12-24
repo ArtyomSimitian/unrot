@@ -49,11 +49,13 @@ else:
     verdict, _, reason = (said or "pass").partition(": ")
     reason, _, tool = reason.partition(": ")
     line, _, reason = reason.rpartition("@")  # "2@timed out": the block on line 1 passed
-    blocks = [{"reason": None, "missing_tool": None, "status": "pass", "start_line": n, "output_tail": ""}
+    blocks = [{"reason": None, "missing_tool": None, "status": "pass", "start_line": n, "output_tail": "",
+               "line": None, "exit_code": 0, "timed_out": False}
               for n in range(1, int(line or 1))]
     no_venv = tool == "venv"
     blocks.append({"reason": reason or None, "missing_tool": None if no_venv else tool or None,
-                   "status": verdict, "start_line": int(line or 1),
+                   "status": verdict, "start_line": int(line or 1), "line": None, "exit_code": 1,
+                   "timed_out": False,
                    "output_tail": "error: No virtual environment found; run `uv venv`" if no_venv else "x"})
     print(json.dumps({"verdict": verdict, "blocks": blocks}))
     sys.exit(verdict == "fail")
@@ -145,7 +147,7 @@ def test_a_block_that_fails_only_sometimes(study) -> None:
         "o/same": {"run": ["fail: 2@exit code", "fail: 2@exit code"]},
     })
     s.go()
-    assert _statuses(s) == {"o/docling": "unstable", "o/further": "unstable", "o/slow": "fail",
+    assert _statuses(s) == {"o/docling": "unstable", "o/further": "unstable", "o/slow": "out of time",
                             "o/same": "fail"}
 
 
@@ -476,3 +478,35 @@ def test_only_one_batch_at_a_time(batch, tmp_path) -> None:
 def test_the_list_in_the_repo_is_valid(batch) -> None:
     left_out = batch.names(BATCH.parent / "left_out.txt")
     assert "sqlmapproject/sqlmap" in left_out and all(left_out.values())
+
+
+def test_what_the_review_noted(study, batch, tmp_path) -> None:
+    lists = tmp_path / "lists"
+    lists.mkdir()
+    old = "b" * 40
+    (lists / "pinned.json").write_text(json.dumps({
+        "o/noted": {"sha": old, "notes": [{"line": 7, "do": "skip", "why": "x"},
+                                         {"line": 9, "do": "stop", "why": "y"}]},
+        "o/pinned": {"sha": old}}))
+    s = study(["o/noted", "o/pinned", "o/new"], {"o/pinned": {"run": "couldn't-verify: needs Docker"}},
+              lists=(lists,))
+    s.go()
+    assert sorted(_calls(tmp_path))[:3] == [
+        "plan o/new --json", f"plan o/noted --json --ref {old} --skip-line=7 --stop-line=9",
+        f"plan o/pinned --json --ref {old}"]
+    [run] = [c for c in _calls(tmp_path) if c.startswith("run o/noted")]
+    assert "--skip-line=7 --stop-line=9" in run
+    noted, pinned, new = _summary(s)["repos"]
+    assert noted["notes"] == 2 and "notes" not in pinned and "not_verified" not in new
+    assert pinned["not_verified"] == {"1": "needs Docker"}
+    (lists / "pinned.json").write_text("{}")
+    with pytest.raises(SystemExit, match="results of another pinned"):
+        study(["o/noted"], {}, lists=(lists,)).go()
+
+
+def test_the_notes_in_the_repo_are_valid(batch) -> None:
+    pinned = json.loads((BATCH.parent / "pinned.json").read_text())
+    for repo, entry in pinned.items():
+        assert batch.checked_name(repo) == repo and len(entry["sha"]) == 40
+        for note in entry.get("notes", ()):
+            assert note["do"] in ("skip", "stop") and note["line"] > 0 and note["why"], repo

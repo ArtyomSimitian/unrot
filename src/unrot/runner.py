@@ -52,7 +52,8 @@ BG_DIR = "/tmp/unrot-bg"
 # down. Far above what installing and trying a package takes.
 DEFAULT_MEMORY = "8g"
 DEFAULT_PIDS = 4096
-SERVER_WAIT = 60.0  # seconds a server gets to start listening (design doc, 3.3)
+SERVER_WAIT = 300.0  # seconds a server gets to start listening; `npm run dev` may install first (3.3)
+SETTLE = 10.0  # seconds a guessed one must stay up: `./start.sh` may start a second one that fails
 _SERVER_LOG_LINES = 20
 _RUN_GRACE = 10.0  # seconds an interrupted `docker run -d` gets to name its container
 # Put in front of a server's command, on the same line: note the ports
@@ -898,10 +899,12 @@ class ShellSession:
         loading the app. A server that exits 0 with a new port listening
         put itself in the background (`npm start` running a process
         manager), which works in a terminal too. A `guessed` one may exit 0
-        without a port, and has no exit code if the time runs out."""
+        without a port, has no exit code if the time runs out, and must stay
+        up for SETTLE seconds."""
         before = _listen_ports(self._ask(r"""\builtin printf '%s\n' "$__unrot_before" """)[1])
         until = time.monotonic() + allowed
         seen: set[int] = set()
+        since: float | None = None  # when the first port was seen
         while True:
             # Ports first, then the server: if it is up now, it was up when
             # the port was read.
@@ -920,7 +923,10 @@ class ShellSession:
                     return None, 0, None
                 when = "right after it started listening" if seen else "before listening"
                 return None, code, f"exited with {code} {when}"
-            if new & seen:
+            if new and since is None:
+                since = time.monotonic()
+            settled = not guessed or (since is not None and time.monotonic() - since >= SETTLE)
+            if new & seen and (settled or time.monotonic() >= until):
                 return min(new & seen), 0, None
             if time.monotonic() >= until and (seen or not new):  # a port just seen gets its second poll
                 # Killed by unrot, so it has no exit code of its own.

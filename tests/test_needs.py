@@ -13,6 +13,9 @@ from unrot.planner import prepare_all
 from unrot.runner import BlockResult
 
 TRACE = 'Traceback (most recent call last):\n  File "a.py", line 1\n    raise X("no API key found")\n'
+# subprocess, for a command that isn't there.
+RAN = ('Traceback (most recent call last):\n  File "/usr/lib/python3.12/subprocess.py", line 1955, in '
+       '_execute_child\n    raise child_exception_type(errno_num, err_msg, err_filename)\n')
 
 
 def _need(output: str) -> str | None:
@@ -75,8 +78,8 @@ def _need(output: str) -> str | None:
     # From the study's first full run.
     ("another product", "Error: 'claude' not found in PATH.\nInstall Claude Code: https://docs.anthropic.com/x"),
     ("another product", "`claude` not found on PATH. Install it with: curl -fsSL https://claude.ai/x | bash"),
-    ("another product", TRACE + "FileNotFoundError: [Errno 2] No such file or directory: 'claude'"),
-    ("needs Docker", TRACE + "FileNotFoundError: [Errno 2] No such file or directory: 'docker'"),
+    ("another product", RAN + "FileNotFoundError: [Errno 2] No such file or directory: 'claude'"),
+    ("needs Docker", RAN + "FileNotFoundError: [Errno 2] No such file or directory: 'docker'"),
     ("needs Docker", "docker executable not found. Is Docker installed?"),
     ("needs Docker", "Error: Docker daemon is not running. Please start Docker."),
     ("needs Docker", "[WARN] Docker daemon is not running\n[INFO] Starting Docker daemon...\n"
@@ -95,8 +98,6 @@ def _need(output: str) -> str | None:
     ("folder already there", "Cloning into 'ccxt'...\n"
                              "fatal: destination path 'ccxt' already exists and is not an empty directory."),
     ("GPU", "Error: No supported GPU found"),
-    ("display", "This application failed to start because no Qt platform plugin could be initialized. "
-                "Reinstalling the application may fix this problem.\nx.sh: line 1:   129 Aborted   labelme"),
     ("prompt", "sh: 537: cannot open /dev/tty: No such device or address"),
     ("prompt", "/tmp/x: line 36: /dev/tty: No such device or address\n"
                "[ERROR] Interactive input requires a terminal. Re-run with --yes."),
@@ -166,6 +167,15 @@ def test_an_error_that_names_the_need(need: str, output: str) -> None:
     "Error: OPENAI_API_KEY is not set\n" + "line\n" * 20 + "Error: no such file",
     "SKIPPED [2] tests/test_a.py: OPENAI_API_KEY not set\nFAILED tests/test_b.py::test_x - assert 1 == 2",
     "FAILED tests/a.py::test_x - KeyError: 'OPENAI_API_KEY'\nFAILED tests/b.py::test_y - assert 1 == 2",
+    # Only named in passing: a file with a tool's name, a tip, a program that does without.
+    TRACE + "FileNotFoundError: [Errno 2] No such file or directory: 'docker'",
+    "Hint: if Docker is not installed, see the docs\nerror: no such file: data.csv",
+    "Docker not found, running locally\nerror: no such file: data.csv",
+    "Docker not installed: using the local sandbox instead\nerror: no such file: data.csv",
+    "Non-interactive environment detected, using defaults\nERROR: no such file: data.csv",
+    # A library is missing, on a desktop too.
+    "This application failed to start because no Qt platform plugin could be initialized. "
+    "Reinstalling the application may fix this problem.\nx.sh: line 1:   129 Aborted   labelme",
 ])
 def test_an_error_that_stays_a_failure(output: str) -> None:
     assert _need(output + "\n") is None

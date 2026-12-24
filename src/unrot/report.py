@@ -16,14 +16,14 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
 
-from unrot.check import Mismatch
+from unrot.check import Mismatch, is_installer
 from unrot.needs import assumed_product, missing_need
 from unrot.runner import BlockResult
 from unrot.planner import BACKGROUND, IN_PROSE, RUN, SKIP, Step, notes
 from unrot.script import language
-from unrot.verdict import (ASSUMES_TOOL, COULDNT_VERIFY, DOWNLOAD, MAY_DEPEND, SHOWN_FIRST, SSH_KEY,
-                           before_tool, command_at, downloads, installs, missing_tool, readme_verdict,
-                           ssh_key_missing)
+from unrot.verdict import (ASSUMES_TOOL, COULDNT_VERIFY, DOWNLOAD, MAY_DEPEND, PORT_TAKEN, SHOWN_FIRST,
+                           SSH_KEY, before_tool, command_at, downloads, installs, missing_tool,
+                           readme_verdict, ssh_key_missing)
 
 SCHEMA = 1  # bump only for a change that breaks existing JSON consumers
 TAIL_LINES = 20  # failure tail in the table
@@ -121,11 +121,12 @@ class RunReport:
 def block_report(step: Step, result: BlockResult | None, out_of_time: bool = False,
                  total_timeout: float = 0, mismatch: Mismatch | None = None,
                  before: str = "", stopped: str | None = None,
-                 shown_first: Collection[str] = ()) -> BlockReport:
+                 shown_first: Collection[str] = (), serving: int | None = None) -> BlockReport:
     """One block's row. `before` is the README text before it, to tell
     whether a missing tool was ever installed (only a failed block needs
     it); `stopped` is the status of the block the run stopped at, if it
-    stopped before this one; `shown_first` is from own_installed_later."""
+    stopped before this one; `shown_first` is from own_installed_later, and
+    `serving` the README line of the last server that is still running."""
     r = _block_report(step, result, out_of_time, total_timeout, mismatch, stopped)
     if result is None or r.status != "fail" or r.diff is not None:
         return r
@@ -136,6 +137,11 @@ def block_report(step: Step, result: BlockResult | None, out_of_time: bool = Fal
     lines = (step.script or "").split("\n")
     # As a terminal shows it: an error may follow a progress bar's "\r".
     output = "\n".join(screen_lines(result.output))
+    if serving is not None and _port_taken(output) and missing_tool(output, result.failed_line,
+                                                                    result.exit_code) is None:
+        # A reader stops the first one, or starts only one of the two.
+        return replace(r, status=COULDNT_VERIFY, reason=PORT_TAKEN,
+                       detail=f"{PORT_TAKEN} by line {serving}'s server ({r.detail})")
     if result.server_error is not None:
         # A server's own exit code: 127 if bash didn't find its command.
         server = (step.server_line or 0) + 1
@@ -158,6 +164,21 @@ def block_report(step: Step, result: BlockResult | None, out_of_time: bool = Fal
             return _assumes_tool(r, tool, before, shown_first)
         return replace(r, missing_tool=tool)
     return replace(r, missing_tool=tool) if tool is not None else _unless_needs(r, result)
+
+
+# Python's and most others', Node's, and what start scripts say.
+_PORT_TAKEN = re.compile(
+    r"\baddress (?:is )?already in use\b|\bEADDRINUSE\b"
+    r"|\bport:? \d{2,5} (?:is |already )*(?:in use|taken|occupied)\b|\balready responding on \S*:\d{2,5}\b",
+    re.IGNORECASE)
+
+
+# A program that goes on with another port: whatever it ended with is something else.
+_OTHER_PORT = re.compile(r"\b(?:trying|using|instead|another one|continuing)\b", re.IGNORECASE)
+
+
+def _port_taken(output: str) -> bool:
+    return any(_PORT_TAKEN.search(ln) and not _OTHER_PORT.search(ln) for ln in output.split("\n"))
 
 
 def _assumed(tool: str, lines: list[str], line: int | None, before: str) -> bool:
@@ -271,24 +292,47 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
     blocks: list[BlockReport] = []
     stopped: str | None = None
     unverified_line: int | None = None  # of the last block that couldn't be verified
+    shown_line: int | None = None  # of a command shown before its install
+    serving: int | None = None
     for s in steps:
         result = results.get(s.block.index)
         failed = result is not None and not result.ok
         before = text_before(s, steps, markdown) if failed else ""
         b = block_report(s, result, s.block.index == out_of_time, total_timeout,
                          mismatches.get(s.block.index), before, stopped,
-                         own_installed_later(s, markdown, own) if failed else ())
+                         own_installed_later(s, markdown, own) if failed else (), serving)
         if b.status == COULDNT_VERIFY:
-            unverified_line = b.line or b.start_line
+            if b.reason != SHOWN_FIRST or not _did_nothing(s, b):
+                unverified_line = b.line or b.start_line
+            else:
+                shown_line = b.line
         elif b.status == "fail":
+            # An install doesn't need what the command would have made; `cd demo` may.
+            if unverified_line is None and not _installs(s, b):
+                unverified_line = shown_line
             if unverified_line is not None:
                 b = replace(b, status=COULDNT_VERIFY, reason=MAY_DEPEND,
                             detail=f"may depend on line {unverified_line} ({b.detail})")
             stopped = b.status
         if result is not None and (result.shell_exited or result.timed_out):
             stopped = b.status  # out of memory, say: no shell for what comes next
+        if b.status == "pass" and b.port is not None:
+            serving = s.readme_line((s.server_line or 0) + 1)
         blocks.append(b)
     return RunReport(readme=str(readme), blocks=blocks, notes=notes(steps))
+
+
+def _installs(step: Step, b: BlockReport) -> bool:
+    lines = (step.script or "").split("\n")
+    at = step.line_map.index(b.line) + 1 if b.line in step.line_map else None
+    return is_installer(command_at(lines, at)[1])
+
+
+def _did_nothing(step: Step, b: BlockReport) -> bool:
+    """Whether a block failed at its very first command, which isn't there."""
+    lines = (step.script or "").split("\n")
+    first = next((i for i, ln in enumerate(lines) if ln.strip() and not ln.lstrip().startswith("#")), 0)
+    return b.line is not None and b.line <= step.readme_line(first + 1)
 
 
 def text_before(step: Step, steps: list[Step], markdown: str) -> str:

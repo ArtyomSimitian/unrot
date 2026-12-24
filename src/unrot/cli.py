@@ -29,6 +29,7 @@ from unrot.runner import (DEFAULT_LIFETIME, DEFAULT_MEMORY, DEFAULT_PIDS, BlockR
 from unrot import report
 from unrot.check import Mismatch, compare
 from unrot.planner import COULDNT_VERIFY, Step, apt_without_update, prepare_all
+from unrot.verdict import MAY_DEPEND
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
 _README_NAMES = ("readme.md", "readme.markdown")  # in order of preference
@@ -88,6 +89,12 @@ def _parser() -> argparse.ArgumentParser:
         command_parser.add_argument("target", help="local folder, owner/repo, or GitHub URL")
         command_parser.add_argument("--ref", help="commit, tag or branch to check out (remote targets)")
         command_parser.add_argument("--file", help="markdown file, relative to the repo (default: README.md)")
+        command_parser.add_argument("--skip-line", type=int, action="append", default=[], metavar="N",
+                                    help="skip the code block with this README line, like "
+                                         "<!-- unrot: skip --> above it (repeatable)")
+        command_parser.add_argument("--stop-line", type=int, action="append", default=[], metavar="N",
+                                    help="end the block with this README line before the command there, "
+                                         "which can't be verified (repeatable)")
     plan.add_argument("--json", action="store_true",
                       help="print the plan as one JSON object on stdout, instead of the table")
     run.add_argument(
@@ -242,7 +249,11 @@ def _load(args: argparse.Namespace, tmp: str) -> _Loaded:
     rel = _find_readme(checkout.path, args.file, where)
     markdown = _read_markdown(checkout.path, rel)
     with _time_limit(PLAN_TIMEOUT, f"planning {rel} took longer than {PLAN_TIMEOUT}s"):
-        steps = prepare_all(parse(markdown), markdown, _repo_files(checkout.path))
+        try:
+            steps = prepare_all(parse(markdown), markdown, _repo_files(checkout.path),
+                                args.skip_line, args.stop_line)
+        except ValueError as e:
+            raise UnrotError(f"{rel}: {e}") from None
     sha = f" @ {checkout.sha[:12]}" if checkout.sha else ""
     to_run = sum(s.script is not None for s in steps)
     print(f"unrot: {_clean(where)}{sha}, {_clean(str(rel))}: {to_run} of {len(steps)} blocks to run",
@@ -330,10 +341,9 @@ def _run(args: argparse.Namespace) -> int:
                     result = shell.run(step.script or "", timeout=budget)
                 results[step.block.index] = result
                 if not result.ok:
-                    before = report.text_before(step, steps, markdown)
-                    shown_first = report.own_installed_later(step, markdown, own)
-                    if (report.block_report(step, result, before=before, shown_first=shown_first).status
-                            == COULDNT_VERIFY
+                    so_far = report.build(rel, steps, results, markdown=markdown, own=own)
+                    b = next(b for b in so_far.blocks if b.index == step.block.index)
+                    if (b.status == COULDNT_VERIFY and b.reason != MAY_DEPEND
                             and not result.shell_exited and not result.timed_out):
                         continue  # no SSH key, API key, GPU, ...: later blocks may still work
                     break  # a new user stops at the first failure (design doc, section 4)

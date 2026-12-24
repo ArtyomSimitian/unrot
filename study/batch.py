@@ -233,7 +233,9 @@ class Study:
     unrot: tuple[str, ...] = (sys.executable, "-m", "unrot.cli")
     lists: tuple[Path, ...] = (HERE,)
     """Folders with left_out.txt and checked.txt, and maybe the candidates.json
-    of an earlier search; the results' folder is one more."""
+    of an earlier search and a pinned.json; the results' folder is one more.
+    pinned.json has the commit to run a repo at, as an earlier run did, and
+    what its review noted about lines of that README."""
     stop: threading.Event = field(default_factory=threading.Event)
     check: Callable[[], list[str]] | None = None
 
@@ -247,6 +249,9 @@ class Study:
         folders = (*self.lists, self.root)
         self.left_out = names(*(f / "left_out.txt" for f in folders))
         self.checked = names(*(f / "checked.txt" for f in folders))
+        self.pinned: dict[str, Json] = {}
+        for f in folders:
+            self.pinned |= read(f / "pinned.json") or {}
 
     def _down(self) -> list[str]:
         down = [urllib.parse.urlsplit(url).netloc for url in PROBES if not answers(url)]
@@ -346,7 +351,7 @@ class Study:
     # 2. plan
 
     def plan(self, repo: Json) -> None:
-        """Pin the repo to its commit of now, and keep its README and plan."""
+        """Pin the repo to its commit in pinned.json, or else of now, and keep its README and plan."""
         folder = self.folder(repo)
         if repo["repo"].lower() in self.left_out or (folder / "plan.json").exists():
             return
@@ -366,7 +371,13 @@ class Study:
             write(folder / "README.md", text)
             return ""
 
-        self.attempt(folder, "plan", ["plan", _url(repo), "--json"], {}, PLAN_KILL, keep_readme)
+        sha = self.pinned.get(repo["repo"], {}).get("sha")
+        args = ["plan", _url(repo), "--json", *(["--ref", sha] if sha else []), *self.notes(repo)]
+        self.attempt(folder, "plan", args, {}, PLAN_KILL, keep_readme)
+
+    def notes(self, repo: Json) -> list[str]:
+        """The review's notes on this README, as unrot's options."""
+        return [f"--{n['do']}-line={n['line']}" for n in self.pinned.get(repo["repo"], {}).get("notes", ())]
 
     def why_passed_over(self, repo: Json) -> str | None:
         """None if the README has commands to try."""
@@ -476,7 +487,8 @@ class Study:
             return
         plan = read(folder / "plan.json")
         assert plan is not None
-        args = ["run", _url(repo), "--json", "--ref", plan["report"]["target"]["sha"]]
+        args = ["run", _url(repo), "--json", "--ref", plan["report"]["target"]["sha"],
+                *self.notes(repo)]
         if self.runtime:
             args += ["--runtime", self.runtime]
         if name.startswith("tools-"):
@@ -537,9 +549,7 @@ class Study:
     def lacks_venv(self, repo: Json) -> bool:
         """Whether it fails because it never makes the virtual environment
         that its `uv pip install` needs."""
-        runs = (self.blocks(repo, f"{self.series(repo)}-{n}") for n in ("alone", "1"))
-        return any(b["status"] == "fail" and _NO_VENV.search(b["output_tail"] or "")
-                   for b in next(filter(None, runs), []))
+        return any(b["status"] == "fail" and _NO_VENV.search(b["output_tail"] or "") for b in self.last(repo))
 
     def to_check(self, repo: Json) -> list[str]:
         """The words that say a person should look at it before it runs."""
@@ -567,7 +577,14 @@ class Study:
         block = self.missing(repo, f"{series}-{'alone' if alone else '1'}")
         if last == "fail" and block and block["reason"] == "assumes a tool":
             return "missing tool"  # one that isn't in TOOLS either
+        if last == "fail" and all(b["reason"] in OUT_OF for b in self.last(repo) if b["status"] == "fail"):
+            return "out of time"  # also with the machine to itself: nothing broke that we saw
         return last
+
+    def last(self, repo: Json) -> list[Json]:
+        """The blocks of the run that counts."""
+        series = self.series(repo)
+        return self.blocks(repo, f"{series}-alone") or self.blocks(repo, f"{series}-1")
 
     # all of it
 
@@ -614,7 +631,8 @@ class Study:
         file = self.root / "study.json"
         this = {**unrot_version(), "image": default_tag(), "tools_image": tools_tag(),
                 "runtime": self.runtime, "count": self.count,
-                "limits": LIMITS, "limits_alone": ALONE}
+                "limits": LIMITS, "limits_alone": ALONE,
+                "pinned": hashlib.sha256(json.dumps(self.pinned, sort_keys=True).encode()).hexdigest()[:12]}
         before = read(file)
         if before is None:
             write(file, {"started": now(), **this})
@@ -638,6 +656,13 @@ class Study:
                 lacking.append(row)
             if row["status"] == "fail" and self.lacks_venv(repo):
                 row["no_virtual_environment"] = True
+            # For the review: a real failure can hide in one of these.
+            if unsure := {b["line"] or b["start_line"]: b["reason"] for b in self.last(repo)
+                          if b["status"] == "couldn't-verify"
+                          and (b["exit_code"] or b["timed_out"] or b["reason"] == MAY_DEPEND)}:
+                row["not_verified"] = unsure
+            if noted := self.pinned.get(repo["repo"], {}).get("notes"):
+                row["notes"] = len(noted)
             rows.append(row)
         passed = {r["repo"]: why for r in seen if (why := self.why_passed_over(r)) is not None}
         write(self.root / "summary.json", {
