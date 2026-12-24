@@ -42,8 +42,9 @@ jobs:
           docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$TOKEN"
           if docker buildx imagetools inspect "$image" 2>err.txt; then
             published=true
-          elif grep -qiE 'not found|manifest unknown|name unknown|denied|403' err.txt; then
+          elif sed "s|$image||g" err.txt | grep -qiE 'not found|unknown|denied|forbidden'; then
             # Before the first push there is no package, and ghcr says "denied".
+            # The publish job looks again before it writes the tag.
             published=false
           else
             cat err.txt
@@ -109,9 +110,15 @@ jobs:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$TOKEN"
-          docker buildx imagetools create -t "$IMAGE" \
-            --annotation "index:org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-            --annotation "index:org.opencontainers.image.revision=$GITHUB_SHA" \
-            --annotation "index:org.opencontainers.image.description=The fresh Ubuntu machine that unrot runs READMEs on" \
-            "$IMAGE-amd64" "$IMAGE-arm64"
+          # The package exists by now, so a free tag can only be "not found".
+          if docker buildx imagetools inspect "$IMAGE" 2>err.txt; then
+            echo "::notice::$IMAGE is published already, left as it is"
+            exit 0
+          elif ! grep -qi 'not found' err.txt; then
+            cat err.txt
+            echo "::error::couldn't ask ghcr.io about $IMAGE"
+            exit 1
+          fi
+          # No --annotation: it fails on images pushed by the runner's Docker 28.
+          docker buildx imagetools create -t "$IMAGE" "$IMAGE-amd64" "$IMAGE-arm64"
           docker buildx imagetools inspect "$IMAGE"

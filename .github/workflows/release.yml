@@ -11,6 +11,7 @@ permissions:
 
 jobs:
   build:
+    if: ${{ !github.event.release.prerelease }}  # nothing is uploaded for those
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -51,7 +52,10 @@ jobs:
   # Without a login, as a user would. If the package is still private, make it
   # public (docs/releasing.md) and re-run the failed jobs.
   image-is-public:
-    needs: image
+    needs: [build, image]
+    # With an image that is published already, image.yml skips its jobs, and
+    # without this GitHub would skip this one and the upload too.
+    if: ${{ !cancelled() && !failure() && needs.build.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -70,6 +74,7 @@ jobs:
 
   pypi:
     needs: [build, image-is-public]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.image-is-public.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment:

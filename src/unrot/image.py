@@ -51,6 +51,7 @@ def is_default(tag: str) -> bool:
 # Timeouts for docker itself: a hung daemon or registry must not hang unrot.
 INSPECT_TIMEOUT = 60
 PULL_TIMEOUT = 30 * 60
+PUBLISHED_TIMEOUT = 10 * 60  # building takes a few minutes, so don't wait longer than that
 BUILD_TIMEOUT = 30 * 60
 
 
@@ -102,20 +103,26 @@ def _pull_published(tag: str, docker: str) -> bool:
     """Download the published image and give it the local name `tag`, the one
     a build would have. False if that didn't work, whatever the reason: a
     Dockerfile that was edited or not published yet, or no way to ghcr."""
+    from unrot.report import clean  # here, as report imports runner, which imports this module
+
     published = published_tag()
     print(f"unrot: downloading {published} (first run only)...", file=sys.stderr)
-    pulled = _docker(docker, ["pull", "-q", published], PULL_TIMEOUT)
-    if pulled.returncode == 0:
-        pulled = _docker(docker, ["tag", published, tag], INSPECT_TIMEOUT)
-    if pulled.returncode != 0:
-        reason = (pulled.stderr.strip().splitlines() or ["docker pull failed"])[-1]
-        print(f"unrot: couldn't download it: {reason}", file=sys.stderr)
-    return pulled.returncode == 0
+    try:
+        r = _docker(docker, ["pull", "-q", published], PUBLISHED_TIMEOUT)
+        if r.returncode == 0:
+            r = _docker(docker, ["tag", published, tag], INSPECT_TIMEOUT)
+        if r.returncode == 0:
+            return True
+        reason = (r.stderr.strip().splitlines() or ["docker pull failed"])[-1]
+    except ImageError as e:  # it took too long
+        reason = str(e)
+    print(f"unrot: couldn't download it: {clean(reason)}", file=sys.stderr)
+    return False
 
 
 def _docker(docker: str, args: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
     try:
-        return subprocess.run([docker, *args], capture_output=True, text=True, check=False,
+        return subprocess.run([docker, *args], capture_output=True, text=True, errors="replace", check=False,
                               stdin=subprocess.DEVNULL, timeout=timeout)
     except FileNotFoundError:
         raise ImageError(f"{docker}: not found (is Docker installed?)") from None

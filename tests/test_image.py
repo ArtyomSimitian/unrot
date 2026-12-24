@@ -10,7 +10,7 @@ from unrot.image import ImageError, default_tag, ensure_image
 
 
 def _fake_docker(tmp_path: Path, have: set[str], pull_ok: bool = True, build_ok: bool = True,
-                 daemon_up: bool = True) -> tuple[str, Path]:
+                 daemon_up: bool = True, pull: str = "exit 0", tag: str = "exit 0") -> tuple[str, Path]:
     log = tmp_path / "calls"
     script = tmp_path / "docker"
     script.write_text(
@@ -21,7 +21,7 @@ def _fake_docker(tmp_path: Path, have: set[str], pull_ok: bool = True, build_ok:
         + 'case "$1" in\n'
         f'  image) for t in {" ".join(have) or "none"}; do [ "$3" = "$t" ] && exit 0; done\n'
         '         echo "Error response from daemon: No such image: $3" >&2; exit 1 ;;\n'
-        + ("  pull) exit 0 ;;\n" if pull_ok else '  pull) echo "denied" >&2; exit 1 ;;\n')
+        + (f"  pull) {pull} ;;\n  tag) {tag} ;;\n" if pull_ok else '  pull) echo "denied" >&2; exit 1 ;;\n')
         + ("  build) exit 0 ;;\n" if build_ok else
            '  build) echo "#7 ERROR: process \\"apt-get install nope\\" did not complete" >&2; exit 1 ;;\n')
         + "esac\n"
@@ -49,13 +49,14 @@ def test_default_image_is_built_when_missing(tmp_path: Path) -> None:
 
 
 def test_published_image_is_downloaded_and_named_like_a_built_one(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.delenv(image.BASE_ENV, raising=False)
     docker, log = _fake_docker(tmp_path, have=set())
     assert ensure_image(docker=docker) == default_tag()
     published = image.published_tag()
     assert published == "ghcr.io/artyomsimitian/" + default_tag()
     assert log.read_text().splitlines()[1:] == [f"pull -q {published}", f"tag {published} {default_tag()}"]
+    assert capsys.readouterr().out == ""  # stdout is for --json
 
 
 def test_unpublished_image_is_built(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -64,7 +65,25 @@ def test_unpublished_image_is_built(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     docker, log = _fake_docker(tmp_path, have=set(), pull_ok=False)
     assert ensure_image(docker=docker) == default_tag()
     assert [c.split()[0] for c in log.read_text().splitlines()] == ["image", "pull", "build"]
-    assert "couldn't download it: denied" in capsys.readouterr().err
+    out, err = capsys.readouterr()
+    assert out == "" and "couldn't download it: denied" in err
+
+
+@pytest.mark.parametrize(("pull", "tag", "calls"), [
+    ("exec sleep 30", "exit 0", ["image", "pull", "build"]),  # a registry that never answers
+    ("exit 0", "exit 1", ["image", "pull", "tag", "build"]),
+    (r"printf '\377\033[31m##[warning]x\n' >&2; exit 1", "exit 0", ["image", "pull", "build"]),
+])
+def test_any_failed_download_ends_in_a_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                             capsys: pytest.CaptureFixture[str],
+                                             pull: str, tag: str, calls: list[str]) -> None:
+    monkeypatch.delenv(image.BASE_ENV, raising=False)
+    monkeypatch.setattr(image, "PUBLISHED_TIMEOUT", 1)
+    docker, log = _fake_docker(tmp_path, have=set(), pull=pull, tag=tag)
+    assert ensure_image(docker=docker) == default_tag()
+    assert [c.split()[0] for c in log.read_text().splitlines()] == calls
+    err = capsys.readouterr().err
+    assert "\x1b" not in err and "##[warning]" not in err
 
 
 def test_another_base_is_never_downloaded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

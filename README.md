@@ -10,14 +10,18 @@ you trust it.
 ## Try it
 
 You need Linux, Python 3.11 or newer, and git. `unrot run` also needs Docker.
+(It hasn't been tested on macOS or Windows.)
 
 ```sh
+python3 -m venv ~/.unrot
+source ~/.unrot/bin/activate
 pip install git+https://github.com/ArtyomSimitian/unrot
 unrot plan ArtyomSimitian/unrot
 ```
 
 `plan` shows what would run, what wouldn't, and why. It runs nothing. `run` is
-the real thing, on a folder, `owner/repo` or a GitHub URL:
+the real thing, on a folder, `owner/repo` or a GitHub URL. From your repo's
+folder:
 
 <!-- unrot: skip "needs Docker" -->
 ```sh
@@ -44,18 +48,24 @@ Output from README.md:11 (last 20 lines):
 
 A block can pass, fail, be skipped (not a command, or for another system), or
 be `couldn't-verify`: it needs something the container doesn't have, such as an
-API key or a GPU. When the README shows a command's output, that has to match
-too. unrot stops at the first failure, as a new user would.
+API key or a GPU. When the README shows a command's output, that has to appear
+too, though versions, dates, paths and extra lines may differ. unrot stops at the
+first failure, as a new user would, but usually carries on after a
+`couldn't-verify`.
 
-The exit code is 0 if nothing failed, 1 if the README is broken, and 2 if unrot
-itself couldn't do the job. `--json` prints everything for a script to read, and
-`unrot run --help` lists the time, memory and CPU limits.
+The exit code is 0 if nothing failed (even if some of it couldn't be verified),
+1 if the README is broken, and 2 if unrot itself couldn't do the job. `--json` prints everything for a script to read, and
+`unrot run --help` lists the limits you can change: by default 10 minutes per
+block, 30 minutes in total and 8 GB of memory.
 
-**Is it safe?** The commands run as a normal user in a container that is deleted
-afterwards. They have network access and a copy of the folder you point at, with
-everything in it (a `.env` file too), but nothing else from your machine. A
-container is not a strong wall, though: for a README you don't
-trust, use a throwaway machine, or gVisor with `--runtime runsc`.
+A folder is copied as it is, files that git ignores included. To see what a new
+user gets, run unrot on a clean clone or on `owner/repo`.
+
+**Is it safe?** The commands run in a container that is deleted afterwards, as a
+user who can `sudo` inside it. They get a copy of the folder you point at (a
+`.env` file in it too), but not your other files or your environment variables.
+They can reach the internet, your local network and servers on your machine. For
+a README you don't trust, use a throwaway machine.
 
 ## GitHub Action
 
@@ -76,7 +86,7 @@ jobs:
       - uses: ArtyomSimitian/unrot@main  # pin a commit SHA for real use
         # with:
         #   path: .             # repo folder, relative to the workspace
-        #   file: docs/INSTALL.md
+        #   file: docs/INSTALL.md  # relative to path; default README.md
         #   block-timeout: 600  # seconds per block
         #   total-timeout: 1800 # seconds per README
 ```
@@ -86,7 +96,8 @@ The job fails when a README step fails, or when unrot can't run. The action's
 
 ## When unrot guesses wrong
 
-Put a comment right above the code block. It doesn't show on the rendered page:
+Put one of these comments right above the code block. It doesn't show on the
+rendered page:
 
 ```markdown
 <!-- unrot: skip "needs a running Postgres" -->
@@ -94,7 +105,7 @@ Put a comment right above the code block. It doesn't show on the rendered page:
 <!-- unrot: background -->
 ```
 
-`run` runs a block that unrot would leave out. `background` is for a server that
+`run` runs a shell block that unrot would leave out. `background` is for a server that
 the next blocks talk to. If unrot blames a README that is fine, please
 [open an issue](https://github.com/ArtyomSimitian/unrot/issues).
 

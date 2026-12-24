@@ -17,7 +17,8 @@ after deleting it.
    reserve the name; only the first release does.
 2. **A last check before PyPI.** In the repo's Settings > Environments, create
    `pypi` and add yourself under "Required reviewers". Every release then waits
-   for your click before it goes to PyPI.
+   for your click before it goes to PyPI. If you skip this, a release goes to
+   PyPI without asking.
 3. **The image.** In Actions > Image, press "Run workflow". It builds the image
    for x86_64 and ARM, runs the Docker tests in it, and pushes it as a private
    package. Then open the package from your GitHub profile > Packages, go to
@@ -29,7 +30,7 @@ after deleting it.
    `uv.lock`), and merge that once CI is green. For the first release, also
    change the README's install lines from the GitHub address to `uvx unrot`.
 2. On GitHub, draft a new release from `main` with the tag `v0.1.0`, and publish
-   it.
+   it. (One marked as a pre-release isn't uploaded.)
 3. The workflow checks that the tag is the version, publishes the image if its
    Dockerfile is new, checks that anyone can download it, and waits for your
    approval. Then it uploads to PyPI.
