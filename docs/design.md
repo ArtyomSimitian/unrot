@@ -191,12 +191,13 @@ Rules run in order; the first match wins, and the match is the reason:
    dev`, `docker compose up` (no `-d`); any `x serve`, `x server` or
    `x-server` with a `--port`; or a command whose own comment ends in a
    `http://localhost:5000` address -> `background`. So is any other last
-   command that has a `--port 8000`, that is called a server (`fcc-server`,
-   from the pilot), or that is followed by a paragraph with a `localhost:8000` address, unless it is a client (`curl`, `psql`,
+   command that has a `--port 8000`, that is called a server or an app
+   (`fcc-server`, `python webui.py`, `./start.sh`, `nanobot gateway`; the
+   names come from the study's READMEs), or that is followed by a paragraph with a `localhost:8000` address, unless it is a client (`curl`, `psql`,
    `x-client`) or only prepares something (`install`, `init`, `build`). A
-   bare `x serve` without such an address runs as it is: many talk over stdin
-   and would never listen. A server known only from a `--port`, its name, its
-   comment's address or the text below is a guess (3.3).
+   server known only from a `--port`, its name, its comment's address or the
+   text below is a guess (3.3): many a bare `x serve` talks over stdin and
+   never listens.
 7. Otherwise -> `run`.
 
 Decided (Dec 21): **install commands written in prose are run too.** Black's
@@ -523,9 +524,16 @@ a variable or folder that it set is lost. Known gap: a port isn't matched to
 the server's own process, so a slow service started by an earlier line of
 the block could be taken for it, and a guessed server that listens and then
 fails right away passes.
+
+No list of names finds them all (`python main.py`). So when a block's time is
+up, unrot looks for a TCP port that is open and wasn't before the block. If
+there is one, the block is `couldn't-verify: still serving`, not a failure:
+the server came up, but it holds the shell, so the blocks after it aren't
+reached. Known gap: a hung training run that opened a port counts as one.
+
 Only the last command, and only as its own command: a server in the middle
 of a block, `cd app && uvicorn ...` or `uvicorn ... | tee` run in the
-foreground as written (and time out, as they would block a terminal), and
+foreground as written (and end as `still serving`, as they would block a terminal), and
 a command that already ends in `&` is left alone. Decided: ship this and
 grow it only if the study shows many READMEs need more. The log directory
 belongs to the image's user (`/tmp/unrot` holds the block files and is
@@ -625,7 +633,8 @@ what counts as shown output):
   README does say how to install the tool), `install by download` (the same), `SSH key`, `may depend on an earlier step`
   (what went wrong is in `detail` and the other fields), or for a step unrot
   doesn't run `placeholder`, `secret`, `GPU`, `needs Docker`, `needs your
-  file` or `other OS`. `secret`, `GPU`, `display`, `prompt` and `rate limit` can also come
+  file` or `other OS`. `still serving` is a server that was running when the
+  block's time was up, on `port`. `secret`, `GPU`, `display`, `prompt` and `rate limit` can also come
   from a failed command's error (section 4); then `exit_code` isn't 0. Null
   for any other status.
   `README timeout` is a block that never started because

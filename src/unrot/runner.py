@@ -336,7 +336,9 @@ class BlockResult:
     after a marker line, and its first line may be cut."""
 
     port: int | None = None
-    """For a block that starts a server: the TCP port it started listening on."""
+    """For a block that starts a server: the TCP port it started listening on.
+    With `timed_out`: one that opened during the block and still is, so the
+    block started a server that the plan didn't see coming."""
 
     out_of_memory: bool = False
     """The container hit its memory limit during the block, and the kernel
@@ -746,11 +748,11 @@ class ShellSession:
         # Writing the file is plumbing with its own time limit: a block with
         # a tiny budget left must time out as a block, not fail to start.
         try:
-            self._docker(
+            listening = _listen_ports(self._docker(
                 "exec", "-i", "-u", "root", self.container_id, "sh", "-c",
-                'umask 022 && cat > "$1" && chmod 444 "$1"', "sh", path,
+                f'umask 022 && cat > "$1" && chmod 444 "$1" && {_READ_PORTS}', "sh", path,
                 input=text.encode(), timeout=60,
-            )
+            ).encode())
         except SessionError:
             if not self._died_of_memory():
                 raise
@@ -790,12 +792,23 @@ class ShellSession:
             return BlockResult(code, output, fatal[-1] if fatal else None, duration,
                                shell_exited=True, truncated=truncated)
         if rc is None:
+            port = self._new_port(listening)
             self.close()
-            return BlockResult(None, output, None, duration, timed_out=True, truncated=truncated)
+            return BlockResult(None, output, None, duration, timed_out=True, truncated=truncated, port=port)
         rc, _, pipe = rc.partition("/")
         if downloader and pipe in _STOPPED_READING[downloader]:
             rc = "0 "  # the script had what it needed before its end
         return replace(_result(rc, text, errors, output, duration), truncated=truncated)
+
+    def _new_port(self, before: set[int]) -> int | None:
+        """A port that is open now and wasn't before the block, which is
+        still running."""
+        try:
+            now = self._docker("exec", "-u", "root", self.container_id or "", "sh", "-c", _READ_PORTS,
+                               timeout=30)
+        except SessionError:
+            return None
+        return min(_listen_ports(now.encode()) - before, default=None)
 
     def run_server(self, text: str, server_line: int, timeout: float = 600,
                    wait: float = SERVER_WAIT, guessed: bool = False) -> BlockResult:
@@ -1190,6 +1203,9 @@ def _error_pattern(path: str) -> re.Pattern[bytes]:
     # At the start of a line, as bash prints it; a `set -x` trace starts
     # with PS4 ("+ ") instead.
     return re.compile(rb"(?:^|\n)" + re.escape(path.encode()) + rb": line (\d+): ([^\n]*)")
+
+
+_READ_PORTS = "{ cat /proc/net/tcp /proc/net/tcp6 2>/dev/null || :; }"
 
 
 def _listen_ports(proc_net_tcp: bytes) -> set[int]:

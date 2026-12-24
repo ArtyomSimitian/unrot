@@ -531,11 +531,19 @@ _CLIENTS = re.compile(r"(?:curl|wget|http|open|xdg-open|echo|docker)\b|(?:export
 # http://localhost:8000". Not a command that talks to a server, or that gets
 # something ready for one.
 _PORT = re.compile(r".*\s--port[\s=]\d")
-# Or one that is called a server: `fcc-server`.
-_NAMED = re.compile(r"(?:[A-Za-z_]\w*=\S*\s+)*(?:(?:uvx|uv\s+run|npx)\s+)?(?:[\w./-]*[-_./])?server(?!\S)")
+# Or one that is called a server or an app, going by the study's READMEs:
+# `fcc-server`, `python webui.py`, `sh start.sh`, `mpt webui`, `nanobot gateway`.
+_NAMED = re.compile(
+    r"(?:[A-Za-z_]\w*=\S*\s+)*(?:(?:uvx|uv\s+run|poetry\s+run|pipenv\s+run|npx)\s+)?(?:"
+    r"(?:python3?\s+-m\s+)?(?:[\w./-]*[-_./])?(?:server|webui)"
+    r"|(?:(?:python3?|sh|bash)\s+)?(?:[\w./-]*[-_./])?"
+    r"(?:(?:server|web_?ui|web|app|api|demo|gradio)(?:[-_][\w-]*)?\.(?:py|sh)|(?:start|launch)(?:[-_][\w-]*)?\.sh)"
+    r"|[\w./-]+\s+(?:[\w-]+\s+)?(?:serve|server|web-?ui|web|ui|dashboard|studio|gateway)(?:\s+start)?"
+    r")(?!\S)")
 _TOLD = re.compile(r"(?i)\b(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d|https?://localhost\b")
 _NO_SERVER = re.compile(
     r"(?:\S{0,60}client\S{0,60}|aws|gcloud|kubectl|ssh|scp|psql|mysql|redis-cli|nc|telnet|git|cd|cp|mv|mkdir"
+    r"|ls|rm|touch|chmod|chown|tree|find|grep|du|man|which|code|vim|nano|kill|pkill|killall|tar|unzip|pytest"
     r"|export|source|cat|sudo|apt|apt-get|brew|conda|pip3?|pipx|npx|uv (?:sync|add|pip|venv|tool)"
     r"|poetry (?:install|add))(?:\s|$)"
     r"|(?:.*\s)?(?:(?:[\w./][\w./-]{0,60})?build[\w./-]{0,60}|install|init\w*|create\w*|setup|config|configure"

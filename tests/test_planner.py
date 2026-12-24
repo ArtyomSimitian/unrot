@@ -458,6 +458,15 @@ def test_a_command_that_prepares_is_no_server(command: str) -> None:
     ("fcc-server", True), ("./bin/my_server --debug", True), ("uvx some-server", True), ("server", True),
     ("mcp-server install", False), ("my-server --help", False), ("ls server", False), ("observer", False),
     ("npm install some-server", False),
+    # From the study's first READMEs.
+    ("mpt webui", True), ("python webui.py", True), ("uv run webui.py --model_dir m", True),
+    ("python3 gradio_app.py --model x", True), ("python examples/web/webui.py", True), ("./start.sh", True),
+    ("sh webui.sh", True), ("nanobot gateway", True), ("prefect server start", True),
+    ("unsloth studio", True), ("tool serve", True), ("rm -rf web", False), ("ls web", False),
+    ("python -m fastchat.serve.gradio_web_server", True), ("ollama serve", True), ("skill-seekers ui", True),
+    ("python apply.py", False), ("python train.py", False), ("mpt cli", False), ("git web", False),
+    ("cat start.sh", False), ("tool server install", False), ("python webui.py --help", False),
+    ("pip install webui", False), ("source start.sh", False),
 ])
 def test_a_command_called_a_server_may_be_one(command: str, guessed: bool) -> None:
     [s] = _steps(f"```sh\n{command}\n```\n")

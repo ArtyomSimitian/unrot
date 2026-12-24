@@ -933,6 +933,18 @@ def test_a_guessed_server_may_be_a_command_that_finishes(shell: ShellSession) ->
     assert r.timed_out and (r.exit_code, r.server_error, r.output) == (None, None, "waiting\n"), r
 
 
+def test_a_block_still_serving_when_its_time_is_up_says_so(base_image: str) -> None:
+    with ShellSession(base_image) as shell:
+        assert shell.run_server("python3 -m http.server 8141\n", 0, timeout=60).port == 8141
+        # An earlier block's server isn't this one's.
+        r = shell.run("curl -sf localhost:8141 >/dev/null; python3 -m http.server 8142; true\n", timeout=6)
+        assert (r.timed_out, r.port, r.exit_code) == (True, 8142, None), r
+    with ShellSession(base_image) as shell:
+        assert shell.run_server("python3 -m http.server 8141\n", 0, timeout=60).port == 8141
+        r = shell.run("sleep 60\n", timeout=3)
+        assert (r.timed_out, r.port) == (True, None), r
+
+
 def test_an_explicit_server_that_exits_0_still_fails(shell: ShellSession) -> None:
     r = shell.run_server("echo config broken\n", 0, timeout=60)
     assert not r.ok and r.server_error == "exited with 0 before listening"
