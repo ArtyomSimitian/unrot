@@ -3,6 +3,7 @@
 import io
 import json
 import os
+from collections.abc import Collection
 from contextlib import redirect_stdout
 from pathlib import Path
 from typing import Any
@@ -507,3 +508,45 @@ def test_json_keeps_a_bash_pattern_as_it_is(capsys: pytest.CaptureFixture[str]) 
     target = report.Target("local", None, "x", None, None)
     report.print_json(report.plan_json("README.md", [step], target, True))
     assert json.loads(capsys.readouterr().out)["blocks"][0]["script"] == "v=${path##[a-z]*/}\n"
+
+
+def _build(md: str, *results: BlockResult, own: Collection[str] = ()) -> list[report.BlockReport]:
+    steps = prepare_all(parse(md), md)
+    return report.build("README.md", steps, dict(enumerate(results)), markdown=md, own=own).blocks
+
+
+@pytest.mark.parametrize("output", [
+    "OSError: [Errno 98] Address already in use\n",
+    "Error: listen EADDRINUSE: address already in use :::3000\n",
+    "ERROR: [Errno 98] error while attempting to bind on address ('0.0.0.0', 8000): address already in use\n",
+    "Port 8000 is already in use\n" + "x\n" * 30, "Error: port 8501 is taken\n",
+])
+def test_a_port_that_an_earlier_server_of_the_readme_has(output: str) -> None:
+    md = "```sh\nuvicorn a:app\n```\n\n```sh\npython3 -m demo\n```\n"
+    failed = BlockResult(1, output, 1, 0.1)
+    [_, b] = _build(md, BlockResult(0, "", None, 0.1, port=8000), failed)
+    assert (b.status, b.reason, b.detail) == (
+        "couldn't-verify", "port taken", "port taken by line 2's server (exit 1 at line 6)")
+    # A program that goes on with another port failed for something else.
+    other = BlockResult(1, "Port 8000 is in use, trying another one...\nError: no module 'react'\n", 1, 0.1)
+    assert _build(md, BlockResult(0, "", None, 0.1, port=8000), other)[1].status == "fail"
+    # Not one of the README's own servers.
+    [_, b] = _build(md, BlockResult(0, "", None, 0.1), failed)
+    assert (b.status, b.reason) == ("fail", "exit code")
+
+
+def test_a_command_shown_before_its_install_leaves_the_rest_as_it_is() -> None:
+    md = "```sh\n{}demo x\n```\n\n```sh\npip install demo\n```\n"
+    failed = BlockResult(1, "ERROR: no matching distribution\n", 1, 0.1)
+    first = BlockResult(127, _not_found("demo", 1), 1, 0.1)
+    [a, b] = _build(md.format(""), first, failed, own={"demo"})
+    assert (a.reason, b.status) == ("installed further down", "fail")
+    # Only an install can't have needed it: this may be a folder that `demo x` makes.
+    cd = BlockResult(1, "cd: out: No such file or directory\n", 1, 0.1)
+    [a, b] = _build("```sh\ndemo x\n```\n\n```sh\ncd out\n```\n\n```sh\npip install demo\n```\n",
+                    first, cd, own={"demo"})[:2]
+    assert (a.reason, b.reason) == ("installed further down", "may depend on an earlier step")
+    # What the block did before may matter.
+    second = BlockResult(127, _not_found("demo", 2), 2, 0.1)
+    [a, b] = _build(md.format("cd x\n"), second, failed, own={"demo"})
+    assert (a.reason, b.reason) == ("installed further down", "may depend on an earlier step")

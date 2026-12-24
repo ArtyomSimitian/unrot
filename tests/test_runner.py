@@ -915,6 +915,17 @@ def test_an_error_on_an_earlier_line_is_kept(shell: ShellSession) -> None:
     assert (r.exit_code, r.failed_line, r.earlier_error) == (3, 2, 1), r.output
 
 
+def test_a_guessed_server_must_stay_up(shell: ShellSession, monkeypatch) -> None:
+    monkeypatch.setattr("unrot.runner.SETTLE", 6.0)
+    # A start script: its first server listens, the second one fails.
+    script = "bash -c 'python3 -m http.server 8141 & sleep 3; echo no frontend; kill %1; exit 1'\n"
+    r = shell.run_server(script, 0, timeout=60, guessed=True)
+    assert (r.exit_code, r.server_error) == (1, "exited with 1 right after it started listening"), r
+    assert "no frontend" in r.output
+    r = shell.run_server("python3 -m http.server 8142\n", 0, timeout=60, guessed=True)
+    assert r.ok and r.port == 8142 and r.duration >= 6
+
+
 def test_a_guessed_server_may_be_a_command_that_finishes(shell: ShellSession) -> None:
     r = shell.run_server("printf 'a '\necho seeded --port 5432\n", 1, timeout=60, guessed=True)
     assert r.ok and r.port is None and r.output == "a seeded --port 5432\n", r

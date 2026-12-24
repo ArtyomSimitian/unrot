@@ -371,7 +371,7 @@ How a block runs (accepted Dec 21, revised after the second audit):
    its timeout, and Docker refuses more CPUs than there are. `--runtime runsc` runs it
    on gVisor, where that is installed; its runtime needs `--allow-suid`, or
    `sudo` fails. unrot sets no disk limit itself: gVisor has one,
-   `--overlay2=root:self,size=20g` in the runtime's arguments.
+   `--overlay2=root:self,size=35g` in the runtime's arguments.
    On gVisor, running out of memory ends the whole container and not only one
    process. unrot learns the cause from Docker's events, and the later blocks
    are `not reached`.
@@ -515,7 +515,8 @@ from /proc rather than `ss`, so a custom `--image` needs nothing extra). A
 server that exits 0 once its port is up put itself in the background, and
 passes too. The block fails if the server exits first ("server exited with
 N before listening", with N as the block's exit code; for 127, the
-missing-tool rule applies) or no port shows up within 60 s ("server never
+missing-tool rule applies) or no port shows up within 5 minutes (`npm run dev`
+may install or compile first; it was 60 s until the first full run; "server never
 listened", exit code 1), with the tail of its log; what is left of its
 process group is then killed. The server keeps running for later blocks
 like `curl localhost:8000` and dies with the container. Output the README
@@ -524,12 +525,13 @@ shows for a block whose server came up isn't compared.
 A server that only a port or an address points to (3.2, rule 6) is a guess:
 `python seed.py --port 5432` isn't one. If it exits with 0 without listening,
 it was an ordinary command: the block passes, and its shown output is
-compared. If it isn't listening after 60 s it gets the rest of the block's
-timeout, and then fails as `timed out`. It still ran as a background job, so
+compared. It gets the whole of the block's timeout to listen, and then fails as
+`timed out`. Once it listens it must stay up for 10 s: a `./start.sh` may start
+one server and then fail at the second. It still ran as a background job, so
 a variable or folder that it set is lost. Known gap: a port isn't matched to
 the server's own process, so a slow service started by an earlier line of
-the block could be taken for it, and a guessed server that listens and then
-fails right away passes.
+the block could be taken for it, and a guessed server that fails later than 10 s
+after its first port opened passes.
 
 No list of names finds them all (`python main.py`). So when a block's time is
 up, unrot looks for a TCP port that is open and wasn't before the block. If
@@ -698,7 +700,7 @@ Decided: three verdicts, always with a reason.
 |---|---|
 | `pass` | exit 0, shown output matched |
 | `fail` | exit 1 at README line 42; output differs; timed out; shell exited; assumes a tool the README doesn't install |
-| `couldn't-verify` | placeholder, secret, GPU, needs Docker, needs your file, other OS, SSH key, display, prompt, rate limit, root, systemd, folder already there, another product, another Python version, out of memory, out of disk space, install by download, installed further down, may depend on an earlier step |
+| `couldn't-verify` | placeholder, secret, GPU, needs Docker, needs your file, other OS, SSH key, display, prompt, rate limit, root, systemd, folder already there, another product, another Python version, out of memory, out of disk space, install by download, installed further down, port taken, noted by hand, may depend on an earlier step |
 
 `SSH key`: a `git clone git@github.com:...` is never intercepted, so real git
 runs and fails, as it would for a new user. The block is `couldn't-verify:
@@ -794,7 +796,12 @@ study blamed about 40 READMEs for them (Dec 24):
   Makefile, ...; the list is in `needs.py`).
 - `another Python version`: `python3.10 -m venv x` says itself what it needs.
 - `installed further down`: the project's own command, in a README that shows what
-  it does before `## Installation`. For any other tool, too late is a `fail`.
+  it does before `## Installation`. For any other tool, too late is a `fail`. If it
+  was the block's first command, an install that fails later doesn't "depend" on it.
+
+`port taken` is a command that couldn't listen on a port, after an earlier block
+of the README started a server that still runs. A reader stops the first one,
+or starts only one of the two.
 
 If the README above the command does install the tool, and it still isn't there,
 it stays a `fail`. A README that wrongly says it works without Docker is
@@ -917,6 +924,11 @@ DATABASE_URL = "postgres://localhost/test"
 `background` does too, and starts its last command as a server. Neither
 turns a block tagged as another language into shell.
 
+`--skip-line N` and `--stop-line N` say the same from outside, for a README that
+isn't ours to edit: skip the block with README line N, or end its script before
+the command there (`couldn't-verify: noted by hand`). A line in no block is an
+error. The study uses them for what its review found (section 7).
+
 Tradeoff: the hash keeps the README clean but goes stale when the block is
 edited; `plan` prints stale hashes as warnings. The HTML comment survives edits
 but is visible in the raw README. Decided: file name `.unrot.toml` (TOML,
@@ -981,10 +993,26 @@ stopped and started at any time.
   doesn't answer nothing starts, and what ran in the meantime is run again.
 - A repo whose name, description or topics sound like a scanner or an attack
   tool isn't run until it has been looked at and added to `left_out.txt` or `checked.txt`.
-- One folder of results is from one version of unrot: with other code it
-  refuses to go on.
+- What is still out of time then is `out of time`, not a failure. The first full run
+  had 34 of these, and the review found no clear mistake of the README's in any.
+- One folder of results is from one version of unrot: with other code or other
+  notes it refuses to go on.
+- `not_verified` in `summary.json` lists, for each README, the commands that failed
+  for a reason that isn't held against it. The review reads these too: a real
+  failure can hide there.
 - `--pilot` runs 10 from the top and 10 at random among the first 500, in a
   folder of their own. Its results don't count.
+
+**The second full run.** Decided (Dec 24): the review of the first one (500 READMEs,
+270 failures) found that most failures were unrot's own mistake: a sample
+session, a step for contributors, a folder that the README told the reader to
+make. A rule for each would break others (week 3), so what was found is written
+down by hand in `study/pinned.json`: the commit of each repo in the first run, so
+that the notes fit, and per README the lines to skip or to stop at, with the
+reason. A line got a note if it failed unfairly, or surely would once the run gets that
+far; none that the review thinks is the README's mistake, or isn't sure about.
+A README can pass without the lines left out, so the write-up says how many have
+notes (`notes` in `summary.json`); the notes are public with the code.
 
 **Where the study runs.** Decided (Dec 22): on a rented machine with no secrets
 on it, with extra isolation around Docker. Running strangers' commands needs
@@ -995,15 +1023,16 @@ expected 1 to 4 days, which a $300 Google Cloud credit should cover. It is
 in a project of its own, has no service account and stops itself after 4 days.
 
 - Docker on gVisor (`--runtime runsc`), with `--allow-suid
-  --overlay2=root:self,size=20g` as the runtime's arguments: `sudo` works and
-  each container has a disk limit of 20 GB. Docker's own `--storage-opt size=`
+  --overlay2=root:self,size=35g` as the runtime's arguments: `sudo` works and
+  each container has a disk limit of 35 GB (20 GB was too little for 7 READMEs of the
+  first full run). Docker's own `--storage-opt size=`
   is no use here: Docker 29's default image store ignores it without a word.
 - Containers can't reach private and link-local addresses (the cloud's
   metadata server above all), the machine itself or each other. The rules are
   set again at every boot, and checked before the study starts.
 - Known and accepted: Docker's `/etc/hosts`, `/etc/hostname` and
   `/etc/resolv.conf` are files on the machine itself, so a README that means to
-  can write past the 20 GB there. The batch starts nothing while less than 10 GB
+  can write past the 35 GB there. The batch starts nothing while less than 10 GB
   are free, and a container's files go with it.
 - gVisor costs some speed, about 1.3 times the time on one README with many
   pip installs, and has gaps of its own, so a failure that looks like gVisor's

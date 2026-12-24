@@ -2,7 +2,7 @@
   "runtimes": {
     "runsc": {
       "path": "/usr/bin/runsc",
-      "runtimeArgs": ["--allow-suid", "--overlay2=root:self,size=20g"]
+      "runtimeArgs": ["--allow-suid", "--overlay2=root:self,size=35g"]
     }
   },
   "icc": false,

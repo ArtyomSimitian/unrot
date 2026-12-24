@@ -316,3 +316,22 @@ def test_github_slug_rejects_dot_segments() -> None:
 ])
 def test_the_folder_that_a_later_clone_makes(block: str, folder: str | None) -> None:
     assert clones_into(block, "o/demo") == folder
+
+
+def test_a_commit_is_checked_out_on_the_default_branch(tmp_path: Path) -> None:
+    src = _make_repo(tmp_path)
+    first = from_local(src).sha
+    subprocess.run(["git", "-C", str(src), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                    "commit", "-q", "--allow-empty", "-m", "second"], check=True)
+    assert first
+    # git's short name for the branch is heads/main then.
+    subprocess.run(["git", "-C", str(src), "tag", "main", first], check=True)
+    co = clone(f"file://{src}", tmp_path / "out", ref=first)
+    assert co.sha == first
+
+    def git(*args: str) -> str:
+        return subprocess.run(["git", "-C", str(co.path), *args], check=True, capture_output=True,
+                              text=True).stdout.strip()
+    assert git("symbolic-ref", "HEAD") == "refs/heads/main"
+    git("pull", "--quiet")  # as in "to update: git pull"
+    assert git("rev-parse", "HEAD") == from_local(src).sha

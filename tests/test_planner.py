@@ -1,3 +1,5 @@
+from typing import Any
+
 import pytest
 
 from unrot.parser import parse
@@ -607,3 +609,34 @@ def test_a_path_is_a_command(script: str) -> None:
 
 def test_a_directive_runs_a_command_for_an_ai_assistant() -> None:
     assert prepare(parse("<!-- unrot: run -->\n```bash\n/setup\n```\n")[0]).script is not None
+
+
+NOTED = "```sh\nmake a\nmake \\\n  b\nmake c\n```\n\n```sh\nmake d\n```\n"  # lines 2 to 5, and 9
+
+
+def test_a_line_noted_by_hand() -> None:
+    def noted(skip: list[int], stop: list[int], md: str = NOTED) -> list[Any]:
+        steps = prepare_all(parse(md), md, None, skip, stop)
+        return [s.script if s.script is not None else s.reason for s in steps]
+    assert noted([], []) == ["make a\nmake \\\n  b\nmake c\n", "make d\n"]
+    assert noted([3], []) == ["directive: skip (noted by hand)", "make d\n"]
+    # Before the whole command, also if the note is on its second line.
+    for line in (3, 4):
+        assert noted([], [line]) == ["make a\n", "make d\n"]
+    assert noted([], [9])[1] == "noted by hand at line 9"
+    [first, _] = prepare_all(parse(NOTED), NOTED, None, [], [4])
+    assert (first.unverified, first.stop_line) == ("noted by hand", 3)
+    # What an earlier rule stops at stays the reason.
+    [s] = prepare_all(parse(md := "```sh\ndemo <your-file>\nmake\n```\n"), md, None, [], [3])
+    assert s.unverified == "placeholder"
+    # An install that is only in prose is a step too.
+    assert noted([3], [], "# X\n\nInstall it with `pip install x`.\n") == ["directive: skip (noted by hand)"]
+    for line in (1, 7, 99):
+        with pytest.raises(ValueError, match=f"line {line} isn't in a code block"):
+            noted([], [line])
+
+
+def test_a_block_left_out_by_hand_gives_way_to_the_other_way_to_install() -> None:
+    md = "```sh\npip install demo\n```\n\nor\n\n```sh\nuv tool install demo\n```\n"
+    assert [s.action for s in prepare_all(parse(md), md)] == ["run", "skip"]
+    assert [s.action for s in prepare_all(parse(md), md, None, [2])] == ["skip", "run"]

@@ -80,9 +80,12 @@ def looks_like_commands(lines: Iterable[str], names: Collection[str] = ()) -> bo
 # First lines no command has. A label or YAML key ("Passed Checks: 1"), a
 # folder in a file tree ("tests/"), a record ("@article{x",
 # 'requests{code="200"} 3'), and an image name on its own ("host/app:1.0").
+# Python's text over several lines or list ('"""Hi', "[1, 2]"), and a line of
+# /etc/hosts ("127.0.0.1 localhost").
 _NOT_A_COMMAND = re.compile(r"""
     [A-Za-z][\w()/-]*(?:[ ][\w()/]+){0,4}:(?:\s|$) | \w[\w.-]*/$ | @\w+\{ | \w+\{\w+=
-    | \w[\w.-]*(?:/[\w.-]+)+:[\w.-]+$""", re.VERBOSE)
+    | \w[\w.-]*(?:/[\w.-]+)+:[\w.-]+$
+    | \"{3} | '{3} | \[[^\s\[] | \d{1,3}(?:\.\d{1,3}){3}\s""", re.VERBOSE)
 # A first word with no letter or digit in it ("***", "├──") isn't a command
 # either, except these.
 _SYMBOLS = {".", ":", "!", "{", "(", "((", "[", "[["}

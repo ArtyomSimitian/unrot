@@ -140,11 +140,16 @@ def _git_env() -> dict[str, str]:
     return env
 
 
+_COMMIT = re.compile(r"[0-9a-f]{40}")
+
+
 def clone(url: str, dest: str | Path, ref: str | None = None) -> Checkout:
     """Blobless clone: full history and tags, so tools that read the
     version from git (setuptools-scm) work, but file contents are only
     downloaded for the commit that is checked out. With a ref, nothing is
-    checked out until that ref is."""
+    checked out until that ref is. A commit is checked out on the default
+    branch, moved back to it: a reader's clone is on a branch, where a plain
+    `git pull` works."""
     if ref is not None and (not ref or ref.startswith("-")):
         raise ValueError(f"not a valid ref: {ref!r}")
     dest = Path(dest)
@@ -158,8 +163,10 @@ def clone(url: str, dest: str | Path, ref: str | None = None) -> Checkout:
         timeout=CLONE_TIMEOUT,
     )
     if ref is not None:
+        on = _git(dest, "symbolic-ref", "HEAD") if _COMMIT.fullmatch(ref) else None
+        branch = ["-B", on.removeprefix("refs/heads/")] if on else []  # not --short: a tag may have the name
         subprocess.run(
-            [*_ISOLATED_GIT, "-C", str(dest), "checkout", "--quiet", ref, "--"],
+            [*_ISOLATED_GIT, "-C", str(dest), "checkout", "--quiet", *branch, ref, "--"],
             check=True, capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env,
             timeout=CLONE_TIMEOUT,
         )
