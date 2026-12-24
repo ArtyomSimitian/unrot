@@ -162,6 +162,13 @@ def test_no_virtual_environment_has_a_line_of_its_own(study) -> None:
         "o/transformers", "o/slow"]
 
 
+def test_another_product_is_not_a_missing_tool(study) -> None:
+    s = study(["o/skill"], {"o/skill": {"run": "couldn't-verify: another product: claude"}})
+    s.go()
+    summary = _summary(s)
+    assert _statuses(s) == {"o/skill": "couldn't-verify"} and summary["missing_tools"] == {}
+
+
 def test_a_missing_tool_is_counted_apart(study, tmp_path) -> None:
     assumes = "fail: assumes a tool: uv"
     names = ("works", "broken", "flaky", "slow", "other", "second", "own", "later", "gone")

@@ -83,6 +83,7 @@ def test_github_slug_rejects(url: str) -> None:
         "env -i PATH=/usr/bin git clone https://github.com/psf/requests\n",
         "sh -c 'git clone https://github.com/psf/requests'\n",
         "bash -c \"cd /tmp && git clone https://github.com/psf/requests\"\n",
+        "git clone https://github.com/kennethreitz/requests.git\n",  # its owner before, or a fork's original
     ],
 )
 def test_clones_itself(script: str) -> None:

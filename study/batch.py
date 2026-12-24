@@ -44,7 +44,7 @@ from unrot.image import default_tag, ensure_image
 from unrot.parser import parse
 from unrot.report import MEMORY, clean
 from unrot.runner import LABEL
-from unrot.verdict import installs
+from unrot.verdict import MAY_DEPEND, installs
 
 HERE = Path(__file__).resolve().parent
 SEARCH = "https://api.github.com/search/repositories"
@@ -496,8 +496,11 @@ class Study:
         return [] if result is None or result["error"] else result["report"]["blocks"]
 
     def missing(self, repo: Json, name: str) -> Json | None:
-        """The block that stopped for want of a tool."""
-        return next((b for b in self.blocks(repo, name) if b["missing_tool"]), None)
+        """The block that stopped for want of a tool. Not one that unrot
+        doesn't hold against the README (`another product`, `install by
+        download`): the run goes on after it."""
+        return next((b for b in self.blocks(repo, name)
+                     if b["missing_tool"] and (b["status"] == "fail" or b["reason"] == MAY_DEPEND)), None)
 
     def series(self, repo: Json) -> str:
         """Which runs count: those with the usual tools, if it needs one."""

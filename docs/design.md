@@ -131,7 +131,10 @@ Rules run in order; the first match wins, and the match is the reason:
    [options] FILE`), a choice (`<s | m | l>`), or a blank for the command
    itself (`<command> | tool`). `[--flag]` alone doesn't count, and neither
    does a command with something to fill in (`path/to/x`, `<your-file>`):
-   that is a real command, `couldn't-verify` by rule 5.
+   that is a real command, `couldn't-verify` by rule 5. Commands for an AI
+   assistant (`/plugin install x`, `/seo:audit`: a first word with one slash,
+   at its start) are left out, or the block is skipped if it has nothing
+   else -> `typed in an AI assistant`.
 3. Prompt style: in `console` blocks or blocks where lines start with `$ ` or
    `% `, only prompt lines are commands; the other lines are the expected
    output shown in the README.
@@ -466,7 +469,10 @@ because sudo's `PATH` leaves the wrapper out.
 
 **Where the shell starts.** Inside the repo, unless the README clones the
 repo in the same top-level section as its first runnable block (then in
-`~`, so the clone has somewhere to go). The top-level section is a block's
+`~`, so the clone has somewhere to go). A clone from another owner counts too
+(`deepmind/alphafold` in google-deepmind/alphafold's README): the repo has moved
+since, which about 1 in 40 of the study's READMEs still show. That clone is the
+real git's. The top-level section is a block's
 first heading below the title; the title is a `#` heading over every block.
 A later block that clones the repo with no folder of its own, from a root that
 has a file or folder of that name, starts in an empty folder, as git would
@@ -630,11 +636,14 @@ what counts as shown output):
   `timed out`, `shell exited`, `output differs`, `server error` (what
   happened is in `server_error`), `README timeout`, `assumes a tool` (its
   name is in `missing_tool`, which is also set with `exit code` when the
-  README does say how to install the tool), `install by download` (the same), `SSH key`, `may depend on an earlier step`
+  README does say how to install the tool), `install by download`,
+  `installed further down`, `another product` and `another Python version` (the
+  same), `SSH key`, `may depend on an earlier step`
   (what went wrong is in `detail` and the other fields), or for a step unrot
   doesn't run `placeholder`, `secret`, `GPU`, `needs Docker`, `needs your
   file` or `other OS`. `still serving` is a server that was running when the
-  block's time was up, on `port`. `secret`, `GPU`, `display`, `prompt` and `rate limit` can also come
+  block's time was up, on `port`. `secret`, `GPU`, `needs Docker` and the
+  other reasons of `needs.py` (`display`, `prompt`, `root`, ...) can also come
   from a failed command's error (section 4); then `exit_code` isn't 0. Null
   for any other status.
   `README timeout` is a block that never started because
@@ -689,7 +698,7 @@ Decided: three verdicts, always with a reason.
 |---|---|
 | `pass` | exit 0, shown output matched |
 | `fail` | exit 1 at README line 42; output differs; timed out; shell exited; assumes a tool the README doesn't install |
-| `couldn't-verify` | placeholder, secret, GPU, needs Docker, needs your file, other OS, SSH key, display, prompt, rate limit, out of memory, out of disk space, install by download, may depend on an earlier step |
+| `couldn't-verify` | placeholder, secret, GPU, needs Docker, needs your file, other OS, SSH key, display, prompt, rate limit, root, systemd, folder already there, another product, another Python version, out of memory, out of disk space, install by download, installed further down, may depend on an earlier step |
 
 `SSH key`: a `git clone git@github.com:...` is never intercepted, so real git
 runs and fails, as it would for a new user. The block is `couldn't-verify:
@@ -713,8 +722,13 @@ names something only this machine lacks:
 |---|---|
 | `secret` | `KeyError: 'OPENAI_API_KEY'`; `Unable to locate credentials`; `Not logged in` |
 | `GPU` | `Found no NVIDIA driver`; `Torch not compiled with CUDA enabled` |
+| `needs Docker` | `Docker daemon is not running`; `docker is required but was not found` |
+| `another product` | `'claude' not found in PATH`; `No such file or directory: 'claude'` |
 | `display` | `no display name and no $DISPLAY environment variable` |
-| `prompt` | `EOF when reading a line`; click's `Name: Aborted!` |
+| `prompt` | `EOF when reading a line`; click's `Name: Aborted!`; `/dev/tty: No such device or address` |
+| `root` | apt's `are you root?`; `must be run as root` |
+| `systemd` | `System has not been booted with systemd` |
+| `folder already there` | git's `destination path 'x' already exists`: the README shows two ways to clone, or unrot started in the repo |
 | `rate limit` | `API rate limit exceeded`; `429 Too Many Requests`; `RateLimitError: ...` |
 | `out of disk space` | `write error: No space left on device`; `[Errno 28] No space left on device`; apt's `You don't have enough free space`. Only as the end of an error, not in a sentence about it |
 
@@ -771,6 +785,20 @@ command, but that the README above links to as a release file named after it
 `couldn't-verify`. The README does say how to get it, in a step that is a
 click. Found in the study's pilot (yt-dlp, Dec 23). A link to the releases page
 alone doesn't count: most are a badge or a changelog.
+
+Three more kinds of missing tool are `couldn't-verify`. The first full run of the
+study blamed about 40 READMEs for them (Dec 24):
+
+- `another product`, or `needs Docker`: what the README adds to, which its reader
+  has already (`claude`, `codex`, `ollama`, `kubectl`, `vim`, `docker` inside a
+  Makefile, ...; the list is in `needs.py`).
+- `another Python version`: `python3.10 -m venv x` says itself what it needs.
+- `installed further down`: the project's own command, in a README that shows what
+  it does before `## Installation`. For any other tool, too late is a `fail`.
+
+If the README above the command does install the tool, and it still isn't there,
+it stays a `fail`. A README that wrongly says it works without Docker is
+excused too: the study's review looks at these.
 
 Separately from the verdict, a README whose install step only appears in
 prose gets a **"not copy-pasteable"** note (see 3.2).

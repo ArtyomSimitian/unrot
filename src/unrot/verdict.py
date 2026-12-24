@@ -28,6 +28,7 @@ SSH_KEY = "SSH key"
 MAY_DEPEND = "may depend on an earlier step"
 ASSUMES_TOOL = "assumes a tool the README doesn't install"
 DOWNLOAD = "install by download"
+SHOWN_FIRST = "installed further down"
 
 # git subcommands that talk to a remote and need the key.
 _GIT_REMOTE = {"clone", "fetch", "pull", "push", "submodule", "ls-remote"}

@@ -72,6 +72,39 @@ def _need(output: str) -> str | None:
     ("out of disk space", "dpkg: error processing archive x.deb (--unpack):\n cannot copy extracted data for "
                           "'./x' to '/x.dpkg-new': failed to write (No space left on device)"),
     ("out of disk space", "E: You don't have enough free space in /var/cache/apt/archives/."),
+    # From the study's first full run.
+    ("another product", "Error: 'claude' not found in PATH.\nInstall Claude Code: https://docs.anthropic.com/x"),
+    ("another product", "`claude` not found on PATH. Install it with: curl -fsSL https://claude.ai/x | bash"),
+    ("another product", TRACE + "FileNotFoundError: [Errno 2] No such file or directory: 'claude'"),
+    ("needs Docker", TRACE + "FileNotFoundError: [Errno 2] No such file or directory: 'docker'"),
+    ("needs Docker", "docker executable not found. Is Docker installed?"),
+    ("needs Docker", "Error: Docker daemon is not running. Please start Docker."),
+    ("needs Docker", "[WARN] Docker daemon is not running\n[INFO] Starting Docker daemon...\n"
+                     "[ERROR] Could not start Docker daemon.\n[ERROR] Please start Docker manually."),
+    ("needs Docker", "Source ref: main\nError: docker is required but was not found"),
+    ("needs Docker", "error: DocsGPT runs on Docker. Install it (https://docs.docker.com/engine/) first."),
+    ("needs Docker", "\u2570\u2500\u256f\nDockerException: Error while fetching server API version: "
+                     "('Connection \naborted.', FileNotFoundError(2, 'No such file or directory'))"),
+    ("systemd", "System has not been booted with systemd as init system (PID 1). Can't operate.\n"
+                "Failed to connect to bus: Host is down"),
+    ("root", "E: Could not open lock file /var/lib/dpkg/lock-frontend - open (13: Permission denied)\n"
+             "E: Unable to acquire the dpkg frontend lock (/var/lib/dpkg/lock-frontend), are you root?"),
+    ("root", "Reading package lists...\n"
+             "E: List directory /var/lib/apt/lists/partial is missing. - Acquire (13: Permission denied)"),
+    ("root", "[ERROR] This script must be run as root"),
+    ("folder already there", "Cloning into 'ccxt'...\n"
+                             "fatal: destination path 'ccxt' already exists and is not an empty directory."),
+    ("GPU", "Error: No supported GPU found"),
+    ("display", "This application failed to start because no Qt platform plugin could be initialized. "
+                "Reinstalling the application may fix this problem.\nx.sh: line 1:   129 Aborted   labelme"),
+    ("prompt", "sh: 537: cannot open /dev/tty: No such device or address"),
+    ("prompt", "/tmp/x: line 36: /dev/tty: No such device or address\n"
+               "[ERROR] Interactive input requires a terminal. Re-run with --yes."),
+    ("prompt", "error: Unable to run interactively. Run with -y to accept defaults"),
+    ("prompt", "Non-interactive environment detected.\nPlease edit config.yaml directly.\n"
+               "make: *** [Makefile:75: setup] Error 1"),
+    ("prompt", "AIHawk needs a terminal to show its screen: run this in a terminal window."),
+    ("prompt", "Warning: Input is not a terminal (fd=0).\nAborted!"),
 ])
 def test_an_error_that_names_the_need(need: str, output: str) -> None:
     assert _need(output + "\n") == need
@@ -117,6 +150,15 @@ def test_an_error_that_names_the_need(need: str, output: str) -> None:
     "If you see: No space left on device, run docker system prune.\nError: no such file",
     "Checks for 'No space left on device' errors\nError: no such file",
     "Error: ENOSPC: System limit for number of file watchers reached, watch '/r'",
+    # A product or Docker is only mentioned, or is not what is missing.
+    "Error: 'claude-helper' not found in PATH.",
+    TRACE + "FileNotFoundError: [Errno 2] No such file or directory: 'claude.json'",
+    TRACE + "FileNotFoundError: [Errno 2] No such file or directory: 'ffmpeg'",
+    "Tip: docker compose up works too.\nError: no such file: data.csv",
+    "WARNING: Docker is not installed\nError: no such file: data.csv",
+    "mkdir: cannot create directory '/opt/x': Permission denied",
+    "PermissionError: [Errno 13] Permission denied: '/data'",
+    "cp: cannot stat 'x': No such file or directory",
     # The need was only a warning, and something else went wrong.
     "WARNING: HF_TOKEN is not set\nError: no such file: data.csv",
     "No GPU found, using CPU\nError: no such file: data.csv",

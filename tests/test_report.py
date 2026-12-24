@@ -211,6 +211,35 @@ def test_an_install_after_the_failing_command_does_not_count() -> None:
         assert _failed(md, _not_found("uv", 1), 1).detail == f"{assumes} (exit 127 at line 2)"
 
 
+@pytest.mark.parametrize(("tool", "reason"), [
+    ("claude", "another product"), ("ollama", "another product"), ("vim", "another product"),
+    ("docker", "needs Docker"), ("python3.10", "another Python version")])
+def test_what_the_reader_has_already_is_no_failure(tool: str, reason: str) -> None:
+    b = _failed(f"```sh\n{tool} x\n```\n", _not_found(tool, 1), 1)
+    assert (b.status, b.reason, b.missing_tool) == ("couldn't-verify", reason, tool)
+    assert b.detail == f"{reason}: {tool} (exit 127 at line 2)"
+    # The README did install it, and it still isn't there.
+    b = _failed(f"```sh\npip install {tool}\n{tool} x\n```\n", _not_found(tool, 2), 2)
+    assert (b.status, b.reason) == ("fail", "exit code")
+
+
+@pytest.mark.parametrize(("tool", "install", "own", "status"), [
+    ("you-get", "pip install you-get", {"you-get"}, "couldn't-verify"),
+    ("you_get", "pip install you-get", {"you-get"}, "couldn't-verify"),
+    ("vibe", "pip install vibe-ai", {"vibe", "vibe-ai"}, "couldn't-verify"),
+    ("you-get", "make", {"you-get"}, "fail"),  # it never is
+    ("uv", "pip install uv", {"you-get"}, "fail"),  # a tool that comes too late
+    ("uv", "pip install you-get", {"you-get"}, "fail"),
+])
+def test_a_project_shown_before_it_is_installed(tool: str, install: str, own: set[str], status: str) -> None:
+    md = f"```sh\n{tool} x\n```\n\n## Installation\n\n```sh\n{install}\n```\n"
+    steps = prepare_all(parse(md), md)
+    result = BlockResult(127, _not_found(tool, 1), 1, 0.1)
+    b = report.build("README.md", steps, {0: result}, markdown=md, own=own).blocks[0]
+    assert (b.status, b.reason) == (
+        status, "installed further down" if status != "fail" else "assumes a tool")
+
+
 def test_an_install_on_the_failing_line_counts_if_it_comes_first() -> None:
     b = _failed("```sh\npip install uv && uv sync\n```\n", _not_found("uv", 1), 1)
     assert b.detail == "exit 127 at line 2"

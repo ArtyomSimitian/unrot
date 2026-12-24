@@ -17,10 +17,29 @@ from __future__ import annotations
 import re
 from textwrap import dedent
 
-from unrot.rules import GPU, SECRET
+from unrot.rules import DOCKER, GPU, SECRET
 
 DISPLAY, PROMPT, RATE_LIMIT = "display", "prompt", "rate limit"
 DISK = "out of disk space"  # the container's limit, or the machine's
+ROOT, SYSTEMD = "root", "systemd"  # a README for a server, where you are root
+PRODUCT, PYTHON_VERSION = "another product", "another Python version"
+ALREADY_THERE = "folder already there"
+
+# What a README adds to but doesn't install: the reader has it already, or
+# wouldn't read on ("add this skill to Claude Code").
+_PRODUCTS = {
+    "adb", "agy", "claude", "code", "codex", "copilot", "cursor", "cursor-agent", "emacs", "flatpak", "gedit",
+    "gemini", "helm", "kubectl", "minikube", "nvim", "ollama", "openclaw", "opencode", "snap", "vim"}
+_DOCKER = {"docker", "docker-compose", "podman"}
+_PYTHON = re.compile(r"python3\.\d{1,2}")
+
+
+def assumed_product(tool: str) -> str | None:
+    """Why a command that isn't there says nothing about the README, if so."""
+    if _PYTHON.fullmatch(tool):
+        return PYTHON_VERSION  # `python3.10 -m venv x`: it says which one you need
+    return DOCKER if tool in _DOCKER else PRODUCT if tool in _PRODUCTS else None
+
 
 _LAST_LINES = 15  # how far up from the end an error can start
 _LINE_CHARS = 1000  # a minified bundle in a stack trace is one long line
@@ -44,6 +63,26 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
             r"(?:: ['\"b][^\n]*|, [a-z]+(?: ['\"/][^\n]*)?)?[\s'\")\].]*$",
             r"^E: You don't have enough free space in ",  # apt
         )),
+        # A program that looks for one itself: "Error: 'claude' not found in PATH".
+        *((need, (rf"['\"`](?:{names})['\"`] (?:was )?(?i:not found (?:in|on) (?:your )?path\b)",
+                  rf"^FileNotFoundError: \[Errno 2\] [^\n]*: '(?:{names})'$"))
+          for need, names in ((PRODUCT, "|".join(sorted(_PRODUCTS))), (DOCKER, "|".join(sorted(_DOCKER))))),
+        (DOCKER, (
+            r"(?i:\bcannot connect to the docker daemon\b|\bdocker daemon is not running\b"
+            r"|\b(?:could not|couldn't|failed to|unable to) start (?:the )?docker daemon\b)",
+            r"(?i:\bdocker (?:executable |command )?(?:was )?not (?:found|installed)\b"
+            r"|\bdocker is (?:required|not installed)\b|\b(?:requires?|needs|runs on) docker\b)",
+            r"\bError while fetching server API version\b",  # docker's Python package
+        )),
+        (SYSTEMD, (r"^System has not been booted with systemd as init system\b",)),
+        (ROOT, (
+            r"^E: [^\n]*\bare you root\?$|^E: [^\n]*/var/lib/(?:apt|dpkg)/[^\n]*\(13: Permission denied\)$",
+            r"(?i:\b(?:must|needs? to|has to|should) be run (?:as|with) (?:the )?(?:root|sudo)\b"
+            r"|\bplease run (?:this (?:script )?)?(?:as|with) (?:root|sudo)\b)",
+        )),
+        # The README shows two ways to clone, or unrot started inside the repo.
+        (ALREADY_THERE, (
+            r"^fatal: destination path '[^\n]*' already exists and is not an empty directory\.$",)),
         (SECRET, (
             rf"^KeyError: ['\"]{_KEY}['\"]$",
             rf"{_KEY}[^\n]{{0,80}}{_UNSET}",
@@ -65,7 +104,8 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
             r"torch\.cuda\.is_available\(\) is False|no CUDA-capable device",
             r"couldn't communicate with the NVIDIA driver|CUDA_HOME environment variable is not set",
             r"^(?:ImportError|OSError): lib(?:cuda|nvidia-ml)\.so",
-            r"(?i:\bno (?:cuda |nvidia )?gpus? (?:was |were |is |are )?(?:found|detected|available))",
+            r"(?i:\bno (?:cuda |nvidia |supported |compatible )?gpus? "
+            r"(?:was |were |is |are )?(?:found|detected|available))",
             r"(?i:\b(?:requires?|needs?) (?:an? )?(?:cuda|nvidia|gpu)\b(?! (?:toolkit|version)))",
         )),
         (DISPLAY, (
@@ -73,7 +113,7 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
             r"(?i:\b(?:cannot|can't|could not|couldn't|unable to|failed to) "
             r"(?:open|connect to) (?:x )?display\b)",
             r"\bNoSuchDisplayException\b|\bDisplayNameError\b|\bNo available video device\b",
-            r"\bheaded browser without having a XServer\b",
+            r"\bheaded browser without having a XServer\b|\bno Qt platform plugin could be initialized\b",
         )),
         (PROMPT, (
             r"^EOFError: EOF when reading a line$",
@@ -81,7 +121,10 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
             # The prompt has no line end: `Name: Aborted!` (click), `Do you
             # want to continue? [Y/n] Abort.` (apt, if told to ask). A lone `Aborted!` can be anything.
             r"\S.*[\])?:]\s*Abort(?:ed)?[.!]$",
-            r"(?i:\brequires an interactive terminal\b|\b(?:stdin|input) is not a (?:tty|terminal)\b)",
+            r"(?i:\b(?:requires|needs) (?:an interactive|a) terminal\b"
+            r"|\b(?:stdin|input) is not a (?:tty|terminal)\b"
+            r"|\bnon-interactive (?:environment|terminal|shell) detected\b|\bunable to run interactively\b)",
+            r"/dev/tty: No such device or address",
         )),
         (RATE_LIMIT, (
             r"(?i:\bAPI rate limit exceeded\b|\breached your (?:\w+ )?pull rate limit\b"
@@ -93,9 +136,11 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
 
 # Not why it failed: a warning, or a program that went on without it, or says
 # it needs no key. And a name the code gets wrong or an argument the README
-# leaves out, which is a mistake wherever it runs.
+# leaves out, which is a mistake wherever it runs. ("Warning: Input is not a
+# terminal" is all that Python's prompt_toolkit says before it gives up.)
 _NOT_IT = re.compile(
-    r"(?i:\bwarn(?:ing)?\b|\w+Warning\b|\bskip|\bfall(?:ing|s)? ?back\b|\busing (?:the )?cpu\b|\boptional"
+    r"(?i:\bwarn(?:ing)?\b(?!: Input is not a terminal)"
+    r"|\w+Warning\b|\bskip|\bfall(?:ing|s)? ?back\b|\busing (?:the )?cpu\b|\boptional"
     r"|^\W*(?:info|debug|note)\b|^\W*(?:error: )?missing argument\b"
     r"|\b(?:no|without(?: an?)?) (?:\w+ ){0,2}(?:api[ _-]?key|token)s? (?:is |are )?"
     r"(?:required|needed|necessary)\b"
