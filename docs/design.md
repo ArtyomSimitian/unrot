@@ -786,7 +786,10 @@ minimal profile). About 2.3 GB, most of it the three toolchains. Also the
 commands an ordinary Ubuntu 24.04 install has and the bare Docker image leaves
 out (Dec 23): `add-apt-repository`, wget, gpg, lsb_release, file, rsync, less,
 nano, vi, ps, killall, lsof, time, bc, zip, ping and nc. The pilot blamed a
-README for using `add-apt-repository`.
+README for using `add-apt-repository`. And the shared libraries of an Ubuntu
+desktop that Python packages load without shipping them (libGL, libSM, libXext,
+libglib, ...): `import cv2` fails without them, which only happens on a server or in
+a container (ControlNet, in the second pilot).
 
 The base image digest, the exact Python, Node, Go, rustup and Rust versions,
 and a SHA-256 for every download are pinned, so a study run later gets the same machine; apt

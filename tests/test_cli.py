@@ -677,6 +677,14 @@ def test_the_commands_of_an_ordinary_ubuntu_are_there(tmp_path, base_image, caps
 
 
 @pytest.mark.docker
+@pytest.mark.network
+def test_opencv_finds_the_libraries_of_a_desktop(tmp_path, base_image, capsys) -> None:
+    repo = _make_repo(tmp_path)
+    _write(repo, "```bash\npip install opencv-python==4.12.0.88\npython -c 'import cv2'\n```\n")
+    assert main(["run", str(repo), "--image", base_image]) == EXIT_PASS, capsys.readouterr().out
+
+
+@pytest.mark.docker
 def test_installed_but_missing_tool_is_a_plain_failure(tmp_path, base_image, capsys) -> None:
     # The README does install uv (here a stand-in that installs nothing);
     # the failure is then the README's install step, not an assumption.
