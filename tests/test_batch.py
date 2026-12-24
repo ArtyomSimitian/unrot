@@ -48,8 +48,12 @@ if command == "plan":
 else:
     verdict, _, reason = (said or "pass").partition(": ")
     reason, _, tool = reason.partition(": ")
-    block = {"reason": reason or None, "missing_tool": tool or None}
-    print(json.dumps({"verdict": verdict, "blocks": [block]}))
+    line, _, reason = reason.rpartition("@")  # "2@timed out": the block on line 1 passed
+    blocks = [{"reason": None, "missing_tool": None, "status": "pass", "start_line": n}
+              for n in range(1, int(line or 1))]
+    blocks.append({"reason": reason or None, "missing_tool": tool or None, "status": verdict,
+                   "start_line": int(line or 1)})
+    print(json.dumps({"verdict": verdict, "blocks": blocks}))
     sys.exit(verdict == "fail")
 '''
 
@@ -129,6 +133,18 @@ def test_what_is_run_again_and_what_it_comes_to(study, tmp_path) -> None:
     broken = json.loads((s.root / "repos" / "o__broken" / "run-1.json").read_text())
     assert broken["error"] == "no JSON, exit code 1" and "Traceback" in broken["stderr"]
     assert _summary(s)["study"]["limits"] == {"--memory": "7g", "--cpus": "2"}
+
+
+def test_a_block_that_fails_only_sometimes(study) -> None:
+    s = study(["o/docling", "o/further", "o/slow", "o/same"], {
+        "o/docling": {"run": ["fail: 1@exit code", "fail: 2@timed out", "fail: 1@exit code"]},
+        "o/further": {"run": ["fail: 1@exit code", "fail: 2@exit code"]},
+        "o/slow": {"run": ["fail: 1@timed out", "fail: 2@timed out"]},  # alone, it gets further
+        "o/same": {"run": ["fail: 2@exit code", "fail: 2@exit code"]},
+    })
+    s.go()
+    assert _statuses(s) == {"o/docling": "unstable", "o/further": "unstable", "o/slow": "fail",
+                            "o/same": "fail"}
 
 
 def test_a_missing_tool_is_counted_apart(study, tmp_path) -> None:

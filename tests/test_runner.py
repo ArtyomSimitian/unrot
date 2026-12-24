@@ -1165,3 +1165,21 @@ def test_a_server_after_a_heredoc(shell: ShellSession) -> None:
                          "python3 app.py\n", 4, timeout=60)
     assert r.ok and r.port == 8124, r
     assert shell.run("curl -s localhost:8124/app.py | head -1\n").output == "import http.server as h\n"
+
+
+def test_a_project_of_the_readers_own(base_image: str, tmp_path) -> None:
+    with ShellSession(base_image, checkout=_repo(tmp_path)) as shell:
+        shell.leave_project()
+        assert shell.run("pwd\n").output == "/home/ubuntu/demo\n"
+        shell.enter_project()
+        r = shell.run("pwd\npython -c 'import tomllib; tomllib.load(open(\"pyproject.toml\", \"rb\"))'\n"
+                      "echo '# mine' >> pyproject.toml\nmkdir sub\ncd sub\n")
+        assert r.ok and r.output == "/home/ubuntu/my-project\n", r.output
+        shell.leave_project()
+        assert shell.run("pwd\n").output == "/home/ubuntu/demo\n"
+        shell.enter_project()
+        assert "# mine" in shell.run("cat pyproject.toml\n").output
+        shell.enter_project()  # where a README's own `uv init` left the shell
+        assert shell.run("mkdir /tmp/x; cd /tmp/x; touch pyproject.toml\n").ok
+        shell.enter_project()
+        assert shell.run("pwd\n").output == "/tmp/x\n"

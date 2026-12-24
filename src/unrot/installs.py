@@ -916,6 +916,23 @@ def _installed_by(groups: dict[tuple[object, str], list[_Option]],
     return done
 
 
+def adds_to_project(script: str, names: Collection[str]) -> bool:
+    """Whether a script adds one of these packages to a project it expects
+    the shell to be in: `uv add x`, without a `uv init` or `cd` before it."""
+    for words in (w for c in commands(script) for w in c.parts):
+        bare = _unwrap(words)
+        if bare[:1] in (("uv",), ("poetry",), ("pdm",)) and bare[1:2] == ("add",):
+            found = parse_install(words)
+            return found is not None and any(p.split("[", 1)[0] in names for p in found.packages)
+        if bare[:1] and (bare[0] in _CD or bare[1:2] in (("init",), ("new",))):
+            return False
+    return False
+
+
+def for_contributors(headings: tuple[str, ...]) -> bool:
+    return any(map(_CONTRIBUTING.search, headings))
+
+
 _ENVIRONMENTS = (("venv",), ("virtualenv",), ("uv", "venv"), ("conda", "create"))
 _CONDA_VALUES = {"-n", "--name", "-p", "--prefix", "-c", "--channel"}
 

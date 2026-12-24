@@ -542,7 +542,7 @@ _HTML = {"a", "b", "body", "br", "button", "code", "div", "em", "form", "h1", "h
 _QUOTED_ANGLE = re.compile(r"(?<![A-Za-z<])<(?![\s<(&=/!?])([^<>\n]{1,60})>")
 _ASKS = re.compile(r"(?i)your|key|token|secret|password|path|name|url|\bid\b|[_-]")
 _YOURS = re.compile(
-    r"(?i)(?<![a-z])your(?:[-_.]?[a-z]\w*|$)|(?<![\w.])/?path[/\\]to\b|(?<![\w.])path_to_"
+    r"(?i)(?<![a-z])your(?:[-_.]?[a-z]\w*|$)|(?<![\w.])/?path(?:[/\\]to\b|[_-]to[_-])"
     r"|(?<![a-z0-9])x{3,}(?![a-z0-9])|(?<=[a-wyz0-9])x{4,}(?![a-z0-9])"
     r"|(?<![\w-])(?:user|username|me|root)@(?:host|hostname|server|remote|ip|your)\b"
     r"|(?<![\w-])(?:user|username|owner|org|organization)/(?:repo|repository|project|private-repo)\b"

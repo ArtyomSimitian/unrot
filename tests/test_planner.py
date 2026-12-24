@@ -454,6 +454,16 @@ def test_a_command_that_prepares_is_no_server(command: str) -> None:
     assert not s.background and not s.server_guessed
 
 
+@pytest.mark.parametrize(("command", "guessed"), [
+    ("fcc-server", True), ("./bin/my_server --debug", True), ("uvx some-server", True), ("server", True),
+    ("mcp-server install", False), ("my-server --help", False), ("ls server", False), ("observer", False),
+    ("npm install some-server", False),
+])
+def test_a_command_called_a_server_may_be_one(command: str, guessed: bool) -> None:
+    [s] = _steps(f"```sh\n{command}\n```\n")
+    assert s.server_guessed == guessed
+
+
 def test_a_guessed_server_keeps_the_output_shown() -> None:
     shown = "\n```\ndone\n```\n"
     for command, after in (("python seed.py --port 5432", ""),

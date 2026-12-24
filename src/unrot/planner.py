@@ -531,6 +531,8 @@ _CLIENTS = re.compile(r"(?:curl|wget|http|open|xdg-open|echo|docker)\b|(?:export
 # http://localhost:8000". Not a command that talks to a server, or that gets
 # something ready for one.
 _PORT = re.compile(r".*\s--port[\s=]\d")
+# Or one that is called a server: `fcc-server`.
+_NAMED = re.compile(r"(?:[A-Za-z_]\w*=\S*\s+)*(?:(?:uvx|uv\s+run|npx)\s+)?(?:[\w./-]*[-_./])?server(?!\S)")
 _TOLD = re.compile(r"(?i)\b(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d|https?://localhost\b")
 _NO_SERVER = re.compile(
     r"(?:\S{0,60}client\S{0,60}|aws|gcloud|kubectl|ssh|scp|psql|mysql|redis-cli|nc|telnet|git|cd|cp|mv|mkdir"
@@ -593,7 +595,7 @@ def _with_server(step: Step, always: bool = False, told: bool = False) -> Step:
     comment = " " + lines[-1].rpartition(" #")[2] if " #" in lines[-1] else ""
     known = always or bool(_SERVER.match(command) or _SERVES.match(command))
     server = (known or (_ADDRESS.search(comment[:300]) and not _CLIENTS.match(command))
-              or ((told or _PORT.match(command))
+              or ((told or _PORT.match(command) or _NAMED.match(command))
                   and not _CLIENTS.match(command) and not _NO_SERVER.match(command)))
     if not always and (not server or _NOT_ALONE.search(command)):
         return step

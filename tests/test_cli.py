@@ -10,6 +10,7 @@ import pytest
 
 from tests.test_checkout import _make_repo
 from unrot import cli, runner
+from unrot.checkout import Checkout
 from unrot.cli import EXIT_ERROR, EXIT_FAIL, EXIT_PASS, main
 from unrot.parser import parse
 from unrot.planner import prepare_all
@@ -762,6 +763,12 @@ class FakeShell:
     def leave_repo(self, name: str) -> None:
         self.calls.append(("leave_repo", name))
 
+    def enter_project(self) -> None:
+        self.calls.append(("enter_project",))
+
+    def leave_project(self) -> None:
+        self.calls.append(("leave_project",))
+
     def run(self, text: str, timeout: float) -> BlockResult:
         self.calls.append(("run", text))
         return self.results.pop(0)
@@ -1020,3 +1027,30 @@ def test_the_shell_leaves_the_repo_before_a_second_clone(fake_run) -> None:
     md = "# D\n\n## Use\n\n```sh\nls\n```\n\n## Contributing\n\n```sh\ngit clone https://github.com/example/demo\n```\n"
     code, blocks, calls = fake_run(md, OK, OK)
     assert code == EXIT_PASS and [c[0] for c in calls] == ["run", "leave_repo", "run"]
+
+
+def test_uv_add_of_the_repos_own_package_runs_in_a_project(fake_run) -> None:
+    dev = "\n## Development\n\n```sh\nuv sync\n```\n"
+    for command in ("uv add demo", "uv add 'Demo[all]>=1'", "poetry add demo", "pdm add demo"):
+        blocks = "\n".join(f"```sh\n{b}\n```\n" for b in ("pip install uv poetry pdm", command, "ls"))
+        md = f"# D\n\n## Use\n\n{blocks}"
+        code, _, calls = fake_run(md + dev, OK, OK, OK, OK)
+        assert code == EXIT_PASS and [c[0] for c in calls] == [
+            "run", "enter_project", "run", "run", "leave_project", "run"], command
+    for command in ("uv add other", "uv init x\ncd x\nuv add demo", "uv pip install demo", "uv sync"):
+        _, _, calls = fake_run(f"```sh\n{command}\n```\n" + dev, OK, OK)
+        assert {c[0] for c in calls} == {"run"}, command
+
+
+def test_the_package_may_have_another_name_than_the_repo(tmp_path) -> None:
+    def names(text: str | None) -> set[str]:
+        if text is not None:
+            (tmp_path / "pyproject.toml").write_text(text)
+        return cli._package_names(Checkout(tmp_path, "My.Repo", None, None))
+    assert names(None) == {"my-repo"}
+    assert names('[project]\nname = "Its_Name"\n') == {"my-repo", "its-name"}
+    for bad in ("[project", "project = 1", "[project]\nname = 3"):
+        assert names(bad) == {"my-repo"}
+    (tmp_path / "pyproject.toml").unlink()
+    (tmp_path / "pyproject.toml").symlink_to("/dev/zero")
+    assert names(None) == {"my-repo"}
