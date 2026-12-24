@@ -823,10 +823,10 @@ earlier ones.
 ## 5. The "brand-new user" environment
 
 Decided: one Docker image, `ghcr.io/artyomsimitian/unrot-base` (built
-locally from the packaged Dockerfile until it's published). Ubuntu 24.04 plus
+locally from the packaged Dockerfile if it can't be downloaded). Ubuntu 24.04 plus
 git, curl, openssh-client, build-essential, iproute2, unzip, xz-utils,
 Python 3.12, Node 26 LTS (npm, npx), Go 1.27 and Rust 1.100 (rustup, cargo,
-minimal profile). About 2.3 GB, most of it the three toolchains. Also the
+minimal profile). About 2.8 GB, most of it the three toolchains. Also the
 commands an ordinary Ubuntu 24.04 install has and the bare Docker image leaves
 out (Dec 23): `add-apt-repository`, wget, gpg, lsb_release, file, rsync, less,
 nano, vi, ps, killall, lsof, time, bc, zip, ping and nc. The pilot blamed a
@@ -837,8 +837,9 @@ a container (ControlNet, in the second pilot).
 
 The base image digest, the exact Python, Node, Go, rustup and Rust versions,
 and a SHA-256 for every download are pinned, so a study run later gets the same machine; apt
-packages come from the 24.04 archive at build time. The local tag carries a
-hash of the Dockerfile, so a changed Dockerfile builds a new image. An image
+packages come from the 24.04 archive at build time. The tag carries a
+hash of the Dockerfile, on ghcr and locally, so a changed Dockerfile means a new
+image, and a published tag is never replaced (docs/releasing.md). An image
 given with `--image` is pulled if missing but never built, and runs as its
 own user in its own `$HOME`.
 
@@ -1055,7 +1056,7 @@ src/unrot/
   report.py      # one run report -> table, JSON
   annotate.py    # GitHub ::error lines, escaped
   checkout.py    # repo on the host + "does this block clone it?"
-  image.py       # build unrot-base on first use
+  image.py       # download or build unrot-base on first use
   cli.py         # `unrot plan`, `unrot run`
   docker/Dockerfile  # the unrot-base image, shipped inside the package
 tests/fixtures/    # small READMEs with their expected parse() output

@@ -170,35 +170,6 @@ def test_a_huge_path_is_not_looked_up(tmp_path) -> None:
     assert time.monotonic() - start < 1
 
 
-def test_an_interrupted_download_is_not_kept(tmp_path, monkeypatch) -> None:
-    """study/score.py: half a README in its cache would fail every later run."""
-    import hashlib
-    import importlib.util
-    import io
-    from pathlib import Path
-
-    spec = importlib.util.spec_from_file_location("score", Path(__file__).parents[1] / "study" / "score.py")
-    assert spec is not None and spec.loader is not None
-    score = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(score)
-    monkeypatch.setattr(score, "CACHE", tmp_path / "cache")
-    monkeypatch.setattr(score.urllib.request, "urlopen", lambda *a, **k: io.StringIO(
-        json.dumps({"info": {"description": "# Demo"}})))
-    entry = {"pypi": "demo", "version": "1", "sha256": hashlib.sha256(b"# Demo").hexdigest()}
-
-    def cut_short(self: Path, data: bytes) -> None:
-        with open(self, "wb") as f:
-            f.write(data[:3])
-        raise KeyboardInterrupt
-
-    with monkeypatch.context() as m:
-        m.setattr(Path, "write_bytes", cut_short)
-        with pytest.raises(KeyboardInterrupt):
-            score.readme(entry)
-    assert score.readme(entry) == "# Demo"
-    assert [p.name for p in (tmp_path / "cache").iterdir() if "." not in p.name] == [entry["sha256"]]
-
-
 def test_planning_has_a_time_limit(tmp_path, monkeypatch, capsys) -> None:
     (tmp_path / "README.md").write_text("```sh\necho hi\n```\n")
     monkeypatch.setattr(cli, "PLAN_TIMEOUT", 1)

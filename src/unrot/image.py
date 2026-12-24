@@ -1,8 +1,9 @@
-"""The unrot-base image: built locally from the Dockerfile in this package
-the first time it's needed. Publishing it to ghcr comes later.
+"""The unrot-base image: downloaded from ghcr the first time it's needed, or
+built locally from the Dockerfile in this package if it isn't published there.
 
-The default tag carries a hash of the Dockerfile, so upgrading unrot (or
-editing the Dockerfile) builds a fresh image instead of reusing a stale one.
+Both tags carry a hash of the Dockerfile, so upgrading unrot (or editing the
+Dockerfile) gets a fresh image instead of reusing a stale one, and an edited
+Dockerfile is always built, never swapped for the published image.
 An image passed with --image is the caller's: it is pulled if missing, but
 never built from this Dockerfile.
 """
@@ -16,6 +17,7 @@ import sys
 from importlib.resources import as_file, files
 
 REPO = "unrot-base"
+PUBLISHED = "ghcr.io/artyomsimitian/unrot-base"  # pushed by .github/workflows/image.yml
 
 # Workspace and CI escape hatch: build FROM another base (for example one with
 # an extra CA certificate for a TLS proxy). The tag changes with it.
@@ -35,6 +37,11 @@ def default_tag() -> str:
     if base := os.environ.get(BASE_ENV):
         h.update(b"\0" + base.encode())
     return f"{REPO}:{h.hexdigest()[:12]}"
+
+
+def published_tag() -> str:
+    """Where the image for this Dockerfile is published, if it is."""
+    return f"{PUBLISHED}:{default_tag().split(':')[1]}"
 
 
 def is_default(tag: str) -> bool:
@@ -75,7 +82,9 @@ def ensure_image(tag: str | None = None, docker: str = "docker") -> str:
         if r.returncode != 0:
             raise ImageError(f"image {tag!r} not found locally and could not be pulled: {r.stderr.strip()}")
         return tag
-    print(f"unrot: building {tag} (first run only, about a minute)...", file=sys.stderr)
+    if not os.environ.get(BASE_ENV) and _pull_published(tag, docker):
+        return tag
+    print(f"unrot: building {tag} (first run only, a few minutes)...", file=sys.stderr)
     # --progress=plain rather than -q: the output is captured either way,
     # and on failure it holds the failing step's own error messages.
     args = ["build", "--progress=plain", "-t", tag]
@@ -87,6 +96,21 @@ def ensure_image(tag: str | None = None, docker: str = "docker") -> str:
         log = (r.stderr.strip() + "\n" + r.stdout.strip()).strip()  # the legacy builder logs to stdout
         raise ImageError(f"building {tag} failed:\n{log[-3000:]}")
     return tag
+
+
+def _pull_published(tag: str, docker: str) -> bool:
+    """Download the published image and give it the local name `tag`, the one
+    a build would have. False if that didn't work, whatever the reason: a
+    Dockerfile that was edited or not published yet, or no way to ghcr."""
+    published = published_tag()
+    print(f"unrot: downloading {published} (first run only)...", file=sys.stderr)
+    pulled = _docker(docker, ["pull", "-q", published], PULL_TIMEOUT)
+    if pulled.returncode == 0:
+        pulled = _docker(docker, ["tag", published, tag], INSPECT_TIMEOUT)
+    if pulled.returncode != 0:
+        reason = (pulled.stderr.strip().splitlines() or ["docker pull failed"])[-1]
+        print(f"unrot: couldn't download it: {reason}", file=sys.stderr)
+    return pulled.returncode == 0
 
 
 def _docker(docker: str, args: list[str], timeout: float) -> subprocess.CompletedProcess[str]:

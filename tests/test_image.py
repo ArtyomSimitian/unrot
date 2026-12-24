@@ -21,7 +21,7 @@ def _fake_docker(tmp_path: Path, have: set[str], pull_ok: bool = True, build_ok:
         + 'case "$1" in\n'
         f'  image) for t in {" ".join(have) or "none"}; do [ "$3" = "$t" ] && exit 0; done\n'
         '         echo "Error response from daemon: No such image: $3" >&2; exit 1 ;;\n'
-        f"  pull) exit {0 if pull_ok else 1} ;;\n"
+        + ("  pull) exit 0 ;;\n" if pull_ok else '  pull) echo "denied" >&2; exit 1 ;;\n')
         + ("  build) exit 0 ;;\n" if build_ok else
            '  build) echo "#7 ERROR: process \\"apt-get install nope\\" did not complete" >&2; exit 1 ;;\n')
         + "esac\n"
@@ -42,10 +42,36 @@ def test_default_tag_tracks_the_dockerfile(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_default_image_is_built_when_missing(tmp_path: Path) -> None:
-    docker, log = _fake_docker(tmp_path, have=set())
+    docker, log = _fake_docker(tmp_path, have=set(), pull_ok=False)
     assert ensure_image(docker=docker) == default_tag()
     calls = log.read_text().splitlines()
     assert calls[-1].startswith(f"build --progress=plain -t {default_tag()} ")
+
+
+def test_published_image_is_downloaded_and_named_like_a_built_one(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(image.BASE_ENV, raising=False)
+    docker, log = _fake_docker(tmp_path, have=set())
+    assert ensure_image(docker=docker) == default_tag()
+    published = image.published_tag()
+    assert published == "ghcr.io/artyomsimitian/" + default_tag()
+    assert log.read_text().splitlines()[1:] == [f"pull -q {published}", f"tag {published} {default_tag()}"]
+
+
+def test_unpublished_image_is_built(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                    capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.delenv(image.BASE_ENV, raising=False)
+    docker, log = _fake_docker(tmp_path, have=set(), pull_ok=False)
+    assert ensure_image(docker=docker) == default_tag()
+    assert [c.split()[0] for c in log.read_text().splitlines()] == ["image", "pull", "build"]
+    assert "couldn't download it: denied" in capsys.readouterr().err
+
+
+def test_another_base_is_never_downloaded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(image.BASE_ENV, "my-ubuntu")
+    docker, log = _fake_docker(tmp_path, have=set())
+    ensure_image(docker=docker)
+    assert [c.split()[0] for c in log.read_text().splitlines()] == ["image", "build"]
 
 
 def test_build_passes_the_base_and_keeps_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

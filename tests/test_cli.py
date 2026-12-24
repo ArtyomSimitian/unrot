@@ -4,6 +4,7 @@ import dataclasses
 import json
 import os
 import time
+from importlib.metadata import version
 from pathlib import Path
 
 import pytest
@@ -1072,3 +1073,10 @@ def test_the_package_may_have_another_name_than_the_repo(tmp_path) -> None:
     (tmp_path / "pyproject.toml").unlink()
     (tmp_path / "pyproject.toml").symlink_to("/dev/zero")
     assert names(None) == {"my-repo"}
+
+
+def test_version(capsys) -> None:
+    with pytest.raises(SystemExit) as e:
+        main(["--version"])
+    assert e.value.code == 0
+    assert capsys.readouterr().out == f"unrot {version('unrot')}\n"
