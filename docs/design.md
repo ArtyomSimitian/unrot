@@ -575,9 +575,10 @@ what counts as shown output):
 - **Output fence:** a fence with no language, or `text`, `txt`, `output`,
   `plaintext`, `stdout`, or `console`/`shell-session` without prompts, right after a
   runnable block with no shown output of its own. Only blank lines, or one
-  short lead-in ending in a colon (`Output:`, `**You should see:**`, at most
-  80 characters), may sit between them: not a heading, a second paragraph,
-  a rule, a list item, a quote, a table or HTML. The fence is then listed as
+  short lead-in ending in a colon (at most 80 characters) that announces
+  output (`Output:`, `**You should see:**`, not `Tell it what you want:` or
+  `Add:`), may sit between them: not a heading, a second paragraph, a rule, a
+  list item, a quote, a table or HTML. The fence is then listed as
   `skipped: output shown for line N`. A fence that is skipped as another OS,
   another install option or usage syntax isn't output, unless its lead-in
   says so (`Output on macOS:`).
