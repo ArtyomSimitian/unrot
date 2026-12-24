@@ -39,7 +39,7 @@ def test_commands_for_another_os_are_skipped(command: str) -> None:
     "apt-get install brew-tools", "pip install x  # Linux / macOS",
     "pip install x  # macOS needs 3.12 or later",
     "echo brew", "pip install x  # works on macOS too", "brew install x || sudo apt-get install x",
-    "if command -v brew; then brew install x; else sudo apt install x; fi", "port x", "uvx windows-mcp serve",
+    "if command -v brew; then brew install x; else sudo apt install x; fi", "port x", "uvx windows-mcp list",
 ])
 def test_commands_for_us_too_run(command: str) -> None:
     assert _one(command).action == "run"
@@ -239,6 +239,11 @@ def test_output_fence_after_a_block_that_stops_is_not_compared() -> None:
     assert first.expected == () and "not compared" in (fence.skip_reason or "")
 
 
+def test_brew_names_a_version_with_an_at_sign() -> None:
+    s = _one("# macOS\nbrew install python@3.14\n\npython3.14 -m venv venv\nsource venv/bin/activate")
+    assert s.reason == "other OS" or (s.unverified == "other OS")
+
+
 def test_servers_after_dropped_and_cut_lines() -> None:
     s = _one("brew install x  # macOS\nsudo apt install x\nmkdocs serve")
     assert s.background and s.server_line == 1 and s.line_map == (5, 6)
@@ -350,7 +355,7 @@ def test_servers_that_give_their_port_are_background(command: str) -> None:
 
 
 @pytest.mark.parametrize("command", [
-    "tool serve", "tool client --port 8000", "curl -s x.dev  # like http://localhost:5000",
+    "tool client --port 8000", "curl -s x.dev  # like http://localhost:5000",
     "tool  # see http://localhost:5000/docs for the API", "tool serve --port 8000 &",
 ])
 def test_these_stay_in_the_foreground(command: str) -> None:

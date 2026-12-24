@@ -29,6 +29,7 @@ TAIL_LINES = 20  # failure tail in the table
 JSON_TAIL_LINES = 50  # output tail per block in --json
 JSON_TAIL_CHARS = 8000
 MEMORY = "out of memory"  # the container's limit, not the README's fault
+STILL_SERVING = "still serving"  # a server unrot only recognized when its time was up
 
 
 @dataclass(frozen=True)
@@ -58,7 +59,7 @@ class BlockReport:
     output: str | None = None
     """The block's output, as the runner kept it (None if it didn't run)."""
     port: int | None = None
-    """For a dev server started in the background: the port it listens on."""
+    """For a dev server: the port it listens on."""
     diff: tuple[str, ...] | None = None
     """For `output differs`: the shown line that wasn't found and the real
     lines near where it was expected (check.Mismatch.diff)."""
@@ -66,8 +67,8 @@ class BlockReport:
     """Why the block failed or couldn't be verified, as one of a fixed set of
     words (docs/design.md, 3.5), so nobody has to parse `detail`: `exit code`,
     `timed out`, `shell exited`, `output differs`, `server error`,
-    `README timeout`, `assumes a tool`, `SSH key`, what the error says is
-    missing (needs.py), `may depend on an earlier step`, or the planner's
+    `README timeout`, `still serving`, `assumes a tool`, `SSH key`, what the
+    error says is missing (needs.py), `may depend on an earlier step`, or the planner's
     reason (Step.unverified). None otherwise."""
     missing_tool: str | None = None
     """For `assumes a tool`: the command that wasn't found."""
@@ -226,6 +227,10 @@ def _block_report(step: Step, result: BlockResult | None, out_of_time: bool, tot
             return BlockReport(**base, **ran, status="pass", port=result.port,
                                detail=f"server listening on port {result.port} ({result.duration:.1f}s)")
         return BlockReport(**base, **ran, status="pass", detail=f"{result.duration:.1f}s")
+    if result.timed_out and result.port is not None:
+        # It did what it should, but unrot has no shell left for what comes next.
+        return BlockReport(**base, **ran, status=COULDNT_VERIFY, reason=STILL_SERVING, port=result.port,
+                           detail=f"{STILL_SERVING} on port {result.port} after {result.duration:.0f}s")
     if result.timed_out:
         return BlockReport(**base, **ran, status="fail", reason="timed out",
                            detail=f"timed out after {result.duration:.0f}s")
@@ -272,7 +277,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                 b = replace(b, status=COULDNT_VERIFY, reason=MAY_DEPEND,
                             detail=f"may depend on line {unverified_line} ({b.detail})")
             stopped = b.status
-        if result is not None and result.shell_exited:
+        if result is not None and (result.shell_exited or result.timed_out):
             stopped = b.status  # out of memory, say: no shell for what comes next
         blocks.append(b)
     return RunReport(readme=str(readme), blocks=blocks, notes=notes(steps))

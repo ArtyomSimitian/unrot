@@ -825,6 +825,16 @@ def test_output_shown_past_the_stop_is_not_compared(fake_run) -> None:
     assert (code, block["status"], block["line"]) == (EXIT_PASS, "couldn't-verify", 4)
 
 
+def test_a_server_found_when_time_is_up_ends_the_run_without_a_failure(fake_run) -> None:
+    code, [block, after], calls = fake_run(
+        "```sh\npython3 -m demo\n```\n\n```sh\necho hi\n```\n",
+        BlockResult(None, "Running on http://127.0.0.1:7860", None, 600.0, timed_out=True, port=7860), OK)
+    assert (code, block["status"], block["reason"], block["port"]) == (
+        EXIT_PASS, "couldn't-verify", "still serving", 7860)
+    assert block["detail"] == "still serving on port 7860 after 600s" and block["timed_out"]
+    assert after["status"] == "not reached" and len(calls) == 1
+
+
 def test_run_knows_which_files_the_repo_has(fake_run) -> None:
     code, [block], calls = fake_run("```sh\npython missing.py\n```\n")
     assert (code, block["reason"], calls) == (EXIT_PASS, "needs your file", [])

@@ -971,7 +971,9 @@ def split_by_os(lines: list[str]) -> tuple[list[int], int | None]:
             for c in commands:
                 args = c.args()
                 if "install" in args:
-                    dropped.update(args[args.index("install") + 1:])
+                    names = args[args.index("install") + 1:]
+                    # `brew install python@3.14` brings python3.14.
+                    dropped.update(names, (w.replace("@", "") for w in names))
                 elif c.name in ("pacman", "yay", "paru", "apk"):
                     dropped.update(args)
             continue
