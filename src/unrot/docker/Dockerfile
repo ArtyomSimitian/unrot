@@ -11,10 +11,15 @@ FROM ${BASE}
 ARG DEBIAN_FRONTEND=noninteractive
 ENV LANG=C.UTF-8
 
+# The second group is what an ordinary Ubuntu 24.04 install comes with (its
+# ubuntu-minimal, ubuntu-standard and ubuntu-server packages) and the bare
+# Docker image leaves out: a README may take these commands for granted.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl git openssh-client build-essential sudo iproute2 \
       unzip xz-utils \
+      software-properties-common wget gnupg lsb-release file rsync less nano \
+      vim-tiny procps psmisc lsof time bc zip iputils-ping netcat-openbsd \
  && rm -rf /var/lib/apt/lists/*
 
 # A normal user with passwordless sudo, like a developer's laptop.
@@ -31,7 +36,8 @@ RUN printf '%s\n' \
 
 # Python without the PEP 668 lock, owned by the user so a plain
 # `pip install foo` works, as with pyenv or the python.org installer.
-# `python` and `pip` point at it; Ubuntu's own python3 is not installed.
+# `python`, `python3` and `pip` are this one: it comes before Ubuntu's own
+# /usr/bin/python3, which add-apt-repository needs.
 # uv is only used to fetch a standalone CPython build, then removed with
 # its cache, so nothing of it is left for a README to rely on.
 ARG UV_VERSION=0.11.32

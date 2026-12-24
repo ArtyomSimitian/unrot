@@ -21,8 +21,8 @@ from unrot.needs import missing_need
 from unrot.runner import BlockResult
 from unrot.planner import BACKGROUND, IN_PROSE, RUN, SKIP, Step, notes
 from unrot.script import language
-from unrot.verdict import (ASSUMES_TOOL, COULDNT_VERIFY, MAY_DEPEND, SSH_KEY, before_tool, command_at,
-                           installs, missing_tool, readme_verdict, ssh_key_missing)
+from unrot.verdict import (ASSUMES_TOOL, COULDNT_VERIFY, DOWNLOAD, MAY_DEPEND, SSH_KEY, before_tool,
+                           command_at, downloads, installs, missing_tool, readme_verdict, ssh_key_missing)
 
 SCHEMA = 1  # bump only for a change that breaks existing JSON consumers
 TAIL_LINES = 20  # failure tail in the table
@@ -138,21 +138,23 @@ def block_report(step: Step, result: BlockResult | None, out_of_time: bool = Fal
         server = (step.server_line or 0) + 1
         tool = missing_tool(output, server, result.exit_code)
         if tool is not None and not installs(tool, "\n".join([before, *lines[:server - 1]])):
-            return _assumes_tool(r, tool)
-        return r if tool is not None else _unless_needs(r, result)
+            return _assumes_tool(r, tool, before)
+        return replace(r, missing_tool=tool) if tool is not None else _unless_needs(r, result)
     earlier = result.earlier_error
     if earlier is None and ssh_key_missing(command_at(lines, result.failed_line)[1], output):
         return replace(r, status=COULDNT_VERIFY, detail=f"{SSH_KEY} ({r.detail})", reason=SSH_KEY)
     tool = missing_tool(output, result.failed_line, result.exit_code)
     if tool is not None and _assumed(tool, lines, result.failed_line, before):
-        return _assumes_tool(r, tool)
+        return _assumes_tool(r, tool, before)
     if earlier is not None:
         # Whatever the last error asks for, this line went wrong before it.
         at = step.readme_line(earlier)
         r = replace(r, line=at, detail=f"exit {result.exit_code} at line {at}")
         tool = missing_tool(output, earlier, None)
-        return _assumes_tool(r, tool) if tool is not None and _assumed(tool, lines, earlier, before) else r
-    return r if tool is not None else _unless_needs(r, result)
+        if tool is not None and _assumed(tool, lines, earlier, before):
+            return _assumes_tool(r, tool, before)
+        return replace(r, missing_tool=tool)
+    return replace(r, missing_tool=tool) if tool is not None else _unless_needs(r, result)
 
 
 def _assumed(tool: str, lines: list[str], line: int | None, before: str) -> bool:
@@ -161,7 +163,10 @@ def _assumed(tool: str, lines: list[str], line: int | None, before: str) -> bool
     return not installs(tool, "\n".join([before, *lines[:first], before_tool(command, tool)]))
 
 
-def _assumes_tool(r: BlockReport, tool: str) -> BlockReport:
+def _assumes_tool(r: BlockReport, tool: str, before: str) -> BlockReport:
+    if downloads(tool, before):
+        return replace(r, status=COULDNT_VERIFY, detail=f"{DOWNLOAD}: {tool} ({r.detail})", reason=DOWNLOAD,
+                       missing_tool=tool)
     return replace(r, detail=f"{ASSUMES_TOOL}: {tool} ({r.detail})", reason="assumes a tool",
                    missing_tool=tool)
 
@@ -257,7 +262,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
     unverified_line: int | None = None  # of the last block that couldn't be verified
     for s in steps:
         result = results.get(s.block.index)
-        before = _text_before(s, steps, markdown) if result is not None and not result.ok else ""
+        before = text_before(s, steps, markdown) if result is not None and not result.ok else ""
         b = block_report(s, result, s.block.index == out_of_time, total_timeout,
                          mismatches.get(s.block.index), before, stopped)
         if b.status == COULDNT_VERIFY:
@@ -273,7 +278,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
     return RunReport(readme=str(readme), blocks=blocks, notes=notes(steps))
 
 
-def _text_before(step: Step, steps: list[Step], markdown: str) -> str:
+def text_before(step: Step, steps: list[Step], markdown: str) -> str:
     """The README above a block's first content line."""
     if markdown:
         return "\n".join(re.split(r"\r\n?|\n", markdown)[:step.block.start_line - 1])
