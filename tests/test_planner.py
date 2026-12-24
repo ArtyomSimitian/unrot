@@ -582,3 +582,28 @@ def test_usage_that_the_command_prints_is_output() -> None:
 def test_a_tool_whose_name_starts_like_cd_can_be_a_server() -> None:
     [s] = _plan("```sh\ncd-server run  # http://localhost:3000\n```\n")
     assert s.background
+
+
+@pytest.mark.parametrize("command", [
+    "/plugin marketplace add a/b", "/setup", "/claude-seo:audit https://x.com", '/research "a; b"', "/a:b:c"])
+def test_a_command_for_an_ai_assistant_is_skipped(command: str) -> None:
+    step = prepare(parse(f"```bash\n# In Claude Code:\n{command}\n/plugin install x\n```\n")[0])
+    assert (step.action, step.reason) == ("skip", "typed in an AI assistant")
+
+
+def test_only_the_commands_for_an_ai_assistant_are_left_out() -> None:
+    md = "```bash\ngit clone https://x.y/z\n\n# in the chat\n/init a \\\n  b\nls\n```\n"
+    step = prepare(parse(md)[0])
+    assert step.script == "git clone https://x.y/z\n\n# in the chat\nls\n"
+    assert step.line_map == (2, 3, 4, 7) and step.left_out == ((5, "typed in an AI assistant"),)
+
+
+@pytest.mark.parametrize("script", [
+    "/bin/ls", "./setup", "/opt/x/run a", "ls /tmp", "cat <<EOF\n/plugin x\nEOF", "echo a \\\n  /b"])
+def test_a_path_is_a_command(script: str) -> None:
+    step = prepare(parse(f"```bash\n{script}\n```\n")[0])
+    assert step.script is not None and step.script.rstrip("\n") == script and not step.left_out
+
+
+def test_a_directive_runs_a_command_for_an_ai_assistant() -> None:
+    assert prepare(parse("<!-- unrot: run -->\n```bash\n/setup\n```\n")[0]).script is not None

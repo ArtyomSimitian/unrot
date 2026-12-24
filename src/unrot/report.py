@@ -10,19 +10,20 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field, replace
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
 
 from unrot.check import Mismatch
-from unrot.needs import missing_need
+from unrot.needs import assumed_product, missing_need
 from unrot.runner import BlockResult
 from unrot.planner import BACKGROUND, IN_PROSE, RUN, SKIP, Step, notes
 from unrot.script import language
-from unrot.verdict import (ASSUMES_TOOL, COULDNT_VERIFY, DOWNLOAD, MAY_DEPEND, SSH_KEY, before_tool,
-                           command_at, downloads, installs, missing_tool, readme_verdict, ssh_key_missing)
+from unrot.verdict import (ASSUMES_TOOL, COULDNT_VERIFY, DOWNLOAD, MAY_DEPEND, SHOWN_FIRST, SSH_KEY,
+                           before_tool, command_at, downloads, installs, missing_tool, readme_verdict,
+                           ssh_key_missing)
 
 SCHEMA = 1  # bump only for a change that breaks existing JSON consumers
 TAIL_LINES = 20  # failure tail in the table
@@ -119,11 +120,12 @@ class RunReport:
 
 def block_report(step: Step, result: BlockResult | None, out_of_time: bool = False,
                  total_timeout: float = 0, mismatch: Mismatch | None = None,
-                 before: str = "", stopped: str | None = None) -> BlockReport:
+                 before: str = "", stopped: str | None = None,
+                 shown_first: Collection[str] = ()) -> BlockReport:
     """One block's row. `before` is the README text before it, to tell
     whether a missing tool was ever installed (only a failed block needs
     it); `stopped` is the status of the block the run stopped at, if it
-    stopped before this one."""
+    stopped before this one; `shown_first` is from own_installed_later."""
     r = _block_report(step, result, out_of_time, total_timeout, mismatch, stopped)
     if result is None or r.status != "fail" or r.diff is not None:
         return r
@@ -139,21 +141,21 @@ def block_report(step: Step, result: BlockResult | None, out_of_time: bool = Fal
         server = (step.server_line or 0) + 1
         tool = missing_tool(output, server, result.exit_code)
         if tool is not None and not installs(tool, "\n".join([before, *lines[:server - 1]])):
-            return _assumes_tool(r, tool, before)
+            return _assumes_tool(r, tool, before, shown_first)
         return replace(r, missing_tool=tool) if tool is not None else _unless_needs(r, result)
     earlier = result.earlier_error
     if earlier is None and ssh_key_missing(command_at(lines, result.failed_line)[1], output):
         return replace(r, status=COULDNT_VERIFY, detail=f"{SSH_KEY} ({r.detail})", reason=SSH_KEY)
     tool = missing_tool(output, result.failed_line, result.exit_code)
     if tool is not None and _assumed(tool, lines, result.failed_line, before):
-        return _assumes_tool(r, tool, before)
+        return _assumes_tool(r, tool, before, shown_first)
     if earlier is not None:
         # Whatever the last error asks for, this line went wrong before it.
         at = step.readme_line(earlier)
         r = replace(r, line=at, detail=f"exit {result.exit_code} at line {at}")
         tool = missing_tool(output, earlier, None)
         if tool is not None and _assumed(tool, lines, earlier, before):
-            return _assumes_tool(r, tool, before)
+            return _assumes_tool(r, tool, before, shown_first)
         return replace(r, missing_tool=tool)
     return replace(r, missing_tool=tool) if tool is not None else _unless_needs(r, result)
 
@@ -164,9 +166,11 @@ def _assumed(tool: str, lines: list[str], line: int | None, before: str) -> bool
     return not installs(tool, "\n".join([before, *lines[:first], before_tool(command, tool)]))
 
 
-def _assumes_tool(r: BlockReport, tool: str, before: str) -> BlockReport:
-    if downloads(tool, before):
-        return replace(r, status=COULDNT_VERIFY, detail=f"{DOWNLOAD}: {tool} ({r.detail})", reason=DOWNLOAD,
+def _assumes_tool(r: BlockReport, tool: str, before: str, shown_first: Collection[str]) -> BlockReport:
+    reason = (DOWNLOAD if downloads(tool, before) else SHOWN_FIRST if package_name(tool) in shown_first
+              else assumed_product(tool))
+    if reason is not None:
+        return replace(r, status=COULDNT_VERIFY, detail=f"{reason}: {tool} ({r.detail})", reason=reason,
                        missing_tool=tool)
     return replace(r, detail=f"{ASSUMES_TOOL}: {tool} ({r.detail})", reason="assumes a tool",
                    missing_tool=tool)
@@ -253,10 +257,12 @@ def _block_report(step: Step, result: BlockResult | None, out_of_time: bool, tot
 
 def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult],
           out_of_time: int | None = None, total_timeout: float = 0,
-          mismatches: dict[int, Mismatch] | None = None, markdown: str = "") -> RunReport:
+          mismatches: dict[int, Mismatch] | None = None, markdown: str = "",
+          own: Collection[str] = ()) -> RunReport:
     """`markdown` is the README itself: a failed block's reason depends on
     all the text before it, not only on the blocks and what is right above
-    them. Without it, that is all there is to go on.
+    them. Without it, that is all there is to go on. `own` is what the
+    repo's package is called (package_name).
 
     The run goes on after a block that couldn't be verified, but what fails
     after it isn't blamed on the README: the step that didn't happen could
@@ -267,9 +273,11 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
     unverified_line: int | None = None  # of the last block that couldn't be verified
     for s in steps:
         result = results.get(s.block.index)
-        before = text_before(s, steps, markdown) if result is not None and not result.ok else ""
+        failed = result is not None and not result.ok
+        before = text_before(s, steps, markdown) if failed else ""
         b = block_report(s, result, s.block.index == out_of_time, total_timeout,
-                         mismatches.get(s.block.index), before, stopped)
+                         mismatches.get(s.block.index), before, stopped,
+                         own_installed_later(s, markdown, own) if failed else ())
         if b.status == COULDNT_VERIFY:
             unverified_line = b.line or b.start_line
         elif b.status == "fail":
@@ -289,6 +297,20 @@ def text_before(step: Step, steps: list[Step], markdown: str) -> str:
         return "\n".join(re.split(r"\r\n?|\n", markdown)[:step.block.start_line - 1])
     earlier = [s.block for s in steps if s.block.start_line < step.block.start_line]
     return "\n".join([*(f"{b.prose_before or ''}\n{b.text}" for b in earlier), step.block.prose_before or ""])
+
+
+def package_name(name: str) -> str:
+    """A package's name as pip compares it."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def own_installed_later(step: Step, markdown: str, own: Collection[str]) -> Collection[str]:
+    """`own`, the names of the repo's package, if the README installs one of
+    them below this block: many start by showing what the tool does. Only
+    for the README's own tool: another one that is installed too late is a
+    step in the wrong place."""
+    after = "\n".join(re.split(r"\r\n?|\n", markdown)[step.block.end_line:])
+    return own if any(installs(name, after) for name in own) else ()
 
 
 # -- the terminal tables ------------------------------------------------------

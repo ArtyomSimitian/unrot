@@ -331,6 +331,14 @@ def _clone_args(words: list[str]) -> list[str] | None:
     return None
 
 
+def _is_clone_of(url: str, slug: str) -> bool:
+    """Whether a URL is this repo's, also under an owner it had before:
+    GitHub sends that one on (google-deepmind/alphafold's README clones
+    deepmind/alphafold). A fork's README names the original the same way."""
+    named = github_slug(url)
+    return named is not None and named.split("/")[1] == slug.split("/")[1]
+
+
 def clones_itself(block_text: str, slug: str | None) -> bool:
     """True if the block runs `git clone` on this repo, by any URL form,
     SSH included. This only decides where the shell starts: whether
@@ -341,7 +349,7 @@ def clones_itself(block_text: str, slug: str | None) -> bool:
         return False
     for words in _commands(block_text):
         args = _clone_args(words)
-        if args and any(github_slug(a) == slug for a in args):
+        if args and any(_is_clone_of(a, slug) for a in args):
             return True
     return False
 
@@ -387,7 +395,7 @@ def clones_into(block_text: str, slug: str) -> str | None:
         args = _clone_args(words) or []
         plain = [a for i, a in enumerate(args)
                  if not a.startswith("-") and not (i and args[i - 1] in _WITH_VALUE)]
-        if any(github_slug(a) == slug for a in args):
+        if any(_is_clone_of(a, slug) for a in args):
             if "-C" in words[: len(words) - len(args)]:
                 return None
             return plain[0].rstrip("/").rsplit("/", 1)[-1].removesuffix(".git") if len(plain) == 1 else None

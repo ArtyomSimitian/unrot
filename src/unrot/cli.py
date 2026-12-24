@@ -201,7 +201,7 @@ def _package_names(checkout: Checkout) -> set[str]:
         names |= {name} if isinstance(name, str) else set()
     except (OSError, ValueError, AttributeError):
         pass  # no such file, or not one to go by
-    return {re.sub(r"[-_.]+", "-", name).lower() for name in names}
+    return {report.package_name(name) for name in names}
 
 
 class _Loaded(NamedTuple):
@@ -272,10 +272,12 @@ def _run(args: argparse.Namespace) -> int:
         runnable = [s for s in steps if s.script is not None]
         annotated = _annotation_path(checkout, rel)
         rel = Path(_clean(str(rel)))  # from here on only printed
+        own = _package_names(checkout)
 
         def finish(results: dict[int, BlockResult], out_of_time: int | None = None,
                    mismatches: dict[int, Mismatch] | None = None) -> int:
-            r = report.build(rel, steps, results, out_of_time, args.total_timeout, mismatches, markdown)
+            r = report.build(rel, steps, results, out_of_time, args.total_timeout, mismatches, markdown,
+                             own)
             r.target, r.duration = target, time.monotonic() - started
             if args.json:
                 report.print_json(report.to_json(r))
@@ -304,7 +306,7 @@ def _run(args: argparse.Namespace) -> int:
             # The README's budget starts once the container is up: building
             # or pulling the image and copying the repo aren't its fault.
             deadline = time.monotonic() + args.total_timeout
-            own, in_project = _package_names(checkout), False
+            in_project = False
             for step in runnable:
                 budget = min(args.block_timeout, deadline - time.monotonic())
                 if budget <= 0:
@@ -329,7 +331,9 @@ def _run(args: argparse.Namespace) -> int:
                 results[step.block.index] = result
                 if not result.ok:
                     before = report.text_before(step, steps, markdown)
-                    if (report.block_report(step, result, before=before).status == COULDNT_VERIFY
+                    shown_first = report.own_installed_later(step, markdown, own)
+                    if (report.block_report(step, result, before=before, shown_first=shown_first).status
+                            == COULDNT_VERIFY
                             and not result.shell_exited and not result.timed_out):
                         continue  # no SSH key, API key, GPU, ...: later blocks may still work
                     break  # a new user stops at the first failure (design doc, section 4)

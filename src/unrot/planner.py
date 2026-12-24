@@ -24,6 +24,7 @@ from unrot.script import (PROMPT_LANGS, SHELL_LANGS, Scanner, fence_language, fr
 
 IN_PROSE = "install command in prose"
 USAGE = "usage syntax"
+CHAT = "typed in an AI assistant"
 RUN, BACKGROUND, SKIP, COULDNT_VERIFY = "run", "background", "skip", "couldn't-verify"
 
 # <!-- unrot: skip -->, "SKIP", "skip: needs db", 'skip "needs db"', "no-run".
@@ -68,7 +69,8 @@ class Step:
     it `unverified`."""
     left_out: tuple[tuple[int, str], ...] = ()
     """Commands of a block that runs which aren't in `script`, as (README
-    line, why): `alternative to line N` or `other OS`."""
+    line, why): `alternative to line N`, `other OS` or `typed in an AI
+    assistant`."""
 
     in_prose: bool = False
     """Not a code block, but an install command in the README's prose:
@@ -381,6 +383,29 @@ def _for_this_os(step: Step) -> Step:
     return _with_server(replace(_only(step, keep), left_out=step.left_out + left_out))
 
 
+# `/plugin install x`, `/claude-seo:audit`: typed in Claude Code and the
+# like. No program sits right in the root folder.
+_CHAT_COMMAND = re.compile(r"/[A-Za-z][\w-]*(?::[\w-]+)*")
+
+
+def _without_chat_commands(step: Step) -> Step:
+    """Without the commands for an AI assistant, which READMEs also put in
+    shell blocks."""
+    lines = split_lines(step.script or "")
+    spans = list(commands_by_line(lines))
+    chat = {first for first, commands in spans if commands and _CHAT_COMMAND.fullmatch(commands[0].name)}
+    if not chat:
+        return step
+    if len(chat) == len(spans):
+        return Step(step.block, None, (), CHAT)
+    starts = [first for first, _ in spans]
+    # A command goes on up to the next one; a comment in between stays.
+    keep = [i for i, line in enumerate(lines) if line.lstrip().startswith("#") or not line.strip()
+            or starts[max(bisect_right(starts, i) - 1, 0)] not in chat]
+    left_out = tuple((step.line_map[i], CHAT) for i in sorted(chat))
+    return replace(_only(step, keep), left_out=step.left_out + left_out)
+
+
 def _until_unverified(rules: Rules, step: Step) -> Step:
     """End the script before the first command that needs something this
     machine doesn't have."""
@@ -492,6 +517,10 @@ def prepare(block: Block, names: frozenset[str] = frozenset()) -> Step:
         step = Step(block, text, numbers, forced=bool(forced))
     if not forced and usage_syntax(step.script or ""):
         return Step(block, None, (), USAGE)
+    if not forced:
+        step = _without_chat_commands(step)
+        if step.script is None:
+            return step
     return _with_server(step, always=bool(forced) and (block.directive or "").strip().lower() == "background")
 
 
