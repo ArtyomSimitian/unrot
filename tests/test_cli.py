@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from tests.test_checkout import _make_repo
+from tests.timing import cpu_limit
 from unrot import cli, runner
 from unrot.checkout import Checkout
 from unrot.cli import EXIT_ERROR, EXIT_FAIL, EXIT_PASS, main
@@ -304,9 +305,8 @@ def test_handled_errors(script: str, line: int, ok: bool) -> None:
 def test_a_long_line_of_quotes_is_fast() -> None:
     from unrot.runner import _handled
     for line in ("x " + '"\\' * 100_000, "x '" * 100_000, "x " + '\\"' * 100_000, "# " * 100_000):
-        start = time.process_time()
-        _handled([line], 1)
-        assert time.process_time() - start < 3, line[:9]
+        with cpu_limit(3, line[:9]):
+            _handled([line], 1)
 
 
 def test_tail_cuts_on_character_boundaries() -> None:

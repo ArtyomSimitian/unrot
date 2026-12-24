@@ -2,6 +2,7 @@ from typing import Any
 
 import pytest
 
+from tests.timing import cpu_limit
 from unrot.parser import parse
 from unrot.planner import prepare, prepare_all
 
@@ -181,12 +182,9 @@ def test_here_string_is_not_a_heredoc(cmd: str) -> None:
 
 
 def test_many_operators_on_one_line_are_fast() -> None:
-    import time
-
     md = "```console\n$ " + "true; " * 50000 + "\n```\n"
-    start = time.process_time()
-    _steps(md)
-    assert time.process_time() - start < 3.0
+    with cpu_limit(3):
+        _steps(md)
 
 
 def test_compound_commands_in_console_block() -> None:
@@ -213,12 +211,9 @@ def test_quotes_bash_accepts() -> None:
 
 
 def test_long_unclosed_quote_is_fast() -> None:
-    import time
-
     md = "```console\n$ echo \"" + "\nx" * 20000 + "\n```\n"
-    start = time.process_time()
-    _steps(md)
-    assert time.process_time() - start < 3.0  # loose: CI is slow; quadratic would take minutes
+    with cpu_limit(3):  # loose: CI is slow; quadratic would take minutes
+        _steps(md)
 
 
 def test_indented_output_is_not_a_prompt() -> None:

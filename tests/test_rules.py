@@ -1,9 +1,8 @@
 """The rules about what a fresh Linux machine can't run (rules.py)."""
 
-import time
-
 import pytest
 
+from tests.timing import cpu_limit
 from unrot.parser import parse
 from unrot.planner import Step, prepare_all
 from unrot.rules import simple_commands
@@ -281,9 +280,8 @@ def test_unfinished_input_does_not_crash(text: str) -> None:
 ])
 def test_long_lines_take_linear_time(piece: str) -> None:
     md = f"## {piece * 5000}\n\n{piece * 5000}:\n\n```bash\nx {piece * 20000}\n```\n"
-    start = time.process_time()
-    _steps(md, files=set())
-    assert time.process_time() - start < 3
+    with cpu_limit(3):
+        _steps(md, files=set())
 
 
 # -- rules from the first half of the labeled blocks -------------------------------
@@ -465,9 +463,8 @@ def test_more_stand_ins(command: str, why: str | None) -> None:
 
 def test_new_patterns_are_linear() -> None:
     for text in ("[" * 20_000, "![a](" * 5_000, "a-" * 20_000, "<a " * 10_000, "on the " * 10_000):
-        start = time.process_time()
-        _steps(f"# X\n\n{text}\n\n```sh\n{text}\nx serve # {text}\n# add {text}\n```\n")
-        assert time.process_time() - start < 5, text[:6]
+        with cpu_limit(5, text[:6]):
+            _steps(f"# X\n\n{text}\n\n```sh\n{text}\nx serve # {text}\n# add {text}\n```\n")
 
 
 @pytest.mark.parametrize("piece", [
@@ -475,9 +472,8 @@ def test_new_patterns_are_linear() -> None:
 ])
 def test_long_words_take_linear_time(piece: str) -> None:
     text = piece * 10_000
-    start = time.process_time()
-    _steps(f"# X\n\n```sh\n{text}!\n```\n{text}\n\n```sh\nx {text}\nx serve {text}\n```\n")
-    assert time.process_time() - start < 3
+    with cpu_limit(3):
+        _steps(f"# X\n\n```sh\n{text}!\n```\n{text}\n\n```sh\nx {text}\nx serve {text}\n```\n")
 
 
 # -- valid shell the rules must read right -----------------------------------------
@@ -689,10 +685,9 @@ def test_a_file_the_readme_asks_for_later_was_not_asked_for_yet() -> None:
         "array", "backquotes", "files"])
 def test_crafted_blocks_take_linear_time(block: str) -> None:
     md = f"# X\n\n```sh\n{block}\n```\n"
-    start = time.process_time()
-    _steps(md, files={"l", *("/".join(["l"] * n) for n in range(2, 2_100))})
-    # Loose: a slow machine takes twice as long as CI, and quadratic would take minutes.
-    assert time.process_time() - start < 25
+    with cpu_limit(25):
+        _steps(md, files={"l", *("/".join(["l"] * n) for n in range(2, 2_100))})
+        # Loose: a slow machine takes twice as long as CI, and quadratic would take minutes.
 
 
 def test_a_folder_name_stays_within_the_systems_limit() -> None:
@@ -721,16 +716,14 @@ def test_what_follows_a_case_in_a_substitution() -> None:
                *(f"a{i}" for i in range(20_000))]),
 ])
 def test_more_crafted_blocks_take_linear_time(block: str) -> None:
-    start = time.process_time()
-    _one(block)
-    assert time.process_time() - start < 10
+    with cpu_limit(10):
+        _one(block)
 
 
 def test_many_blocks_that_stop_take_linear_time() -> None:
     blocks = [f"foo a{i}.csv" for i in range(5_000)] + ["x init && docker x"] * 5_000
-    start = time.process_time()
-    steps = _steps("".join(f"```sh\n{b}\n```\n" for b in blocks))
-    assert time.process_time() - start < 15
+    with cpu_limit(15):
+        steps = _steps("".join(f"```sh\n{b}\n```\n" for b in blocks))
     assert steps[-1].reason.startswith("needs Docker")
 
 

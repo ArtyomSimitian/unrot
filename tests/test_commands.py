@@ -1,9 +1,8 @@
 """Which blocks without a language tag count as commands."""
 
-import time
-
 import pytest
 
+from tests.timing import cpu_limit
 from unrot.commands import cannot_be_commands, looks_like_commands, readme_commands, usage_syntax
 from unrot.parser import parse
 from unrot.planner import prepare_all
@@ -230,10 +229,9 @@ def test_usage_syntax(text: str, usage: bool) -> None:
 def test_many_names_are_fast() -> None:
     n = 20_000
     names = frozenset(f"tool{i}" for i in range(n))
-    start = time.process_time()
-    assert not looks_like_commands(["a-" * 200_000], names)
-    assert looks_like_commands([f"tool{i}-x go" for i in range(n)], names)
-    assert time.process_time() - start < 10
+    with cpu_limit(10):
+        assert not looks_like_commands(["a-" * 200_000], names)
+        assert looks_like_commands([f"tool{i}-x go" for i in range(n)], names)
 
 
 def test_long_lines_are_fast() -> None:
@@ -241,13 +239,12 @@ def test_long_lines_are_fast() -> None:
                  "X=1 " * 100_000, "make " + "| " * 100_000, "a.b-" * 100_000,
                  "a/b" * 100_000, "a (" * 100_000, "x [" * 100_000, "x <a |" * 50_000, "x [a <b " * 50_000,
                  "[a \n" * 100_000, " " * 200_000 + "[", "* " * 100_000, "from a" * 100_000):
-        start = time.process_time()
-        _looks(text)
-        cannot_be_commands(text.split("\n"))
-        usage_syntax(text)
-        readme_commands([text], f"pip install {text}")
-        # Each takes under 0.5 s, on a slow CI machine 1.
-        assert time.process_time() - start < 3, text[:9]
+        with cpu_limit(3, text[:9]):
+            _looks(text)
+            cannot_be_commands(text.split("\n"))
+            usage_syntax(text)
+            readme_commands([text], f"pip install {text}")
+            # Each takes under 0.5 s, on a slow CI machine 1.
 
 
 def test_a_command_that_cannot_run_is_not_output() -> None:

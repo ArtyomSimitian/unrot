@@ -1,11 +1,10 @@
 """Install alternatives and install commands in prose (docs/design.md, 3.2)."""
 
 import json
-import time
-
 import pytest
 
 from tests.test_checkout import _make_repo
+from tests.timing import cpu_limit
 from unrot.cli import EXIT_PASS, main
 from unrot.installs import Install, _words, parse_install
 from unrot.parser import inline_code, parse
@@ -551,9 +550,8 @@ def test_hostile_readmes_take_linear_time() -> None:
                                  for i in range(n // 2)]),
         _sh(*["cd a\nconda env create", "pip install -r requirements.txt"] * (n // 10)),
     ):
-        started = time.process_time()
-        _steps(md)
-        assert time.process_time() - started < 10, md[:80]
+        with cpu_limit(10, md[:80]):
+            _steps(md)
 
 
 def test_many_options_take_linear_time() -> None:
@@ -566,9 +564,8 @@ def test_many_options_take_linear_time() -> None:
         _sh(*[f"mkdir a{i}\nconda install x\ncd b{i}" for i in range(n // 5)], "import " * n,
             "pip install x"),
     ):
-        started = time.process_time()
-        _steps(md)
-        assert time.process_time() - started < 15, md[:80]
+        with cpu_limit(15, md[:80]):
+            _steps(md)
 
 
 def test_a_folder_that_is_only_entered_later_is_still_made() -> None:
