@@ -13,13 +13,17 @@ ENV LANG=C.UTF-8
 
 # The second group is what an ordinary Ubuntu 24.04 install comes with (its
 # ubuntu-minimal, ubuntu-standard and ubuntu-server packages) and the bare
-# Docker image leaves out: a README may take these commands for granted.
+# Docker image leaves out: a README may take these commands for granted. The
+# third is libraries that any Ubuntu desktop has and Python packages load
+# without shipping them, OpenCV and Qt above all.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl git openssh-client build-essential sudo iproute2 \
       unzip xz-utils \
       software-properties-common wget gnupg lsb-release file rsync less nano \
       vim-tiny procps psmisc lsof time bc zip iputils-ping netcat-openbsd \
+      libgl1 libegl1 libglib2.0-0t64 libsm6 libxext6 libxrender1 libxkbcommon0 \
+      libfontconfig1 libdbus-1-3 libasound2t64 \
  && rm -rf /var/lib/apt/lists/*
 
 # A normal user with passwordless sudo, like a developer's laptop.
