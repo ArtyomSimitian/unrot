@@ -75,6 +75,9 @@ TOOLS = ("uv", "uvx", "conda", "mamba", "pipx", "poetry", "pdm", "hatch", "pipen
          "pre-commit", "virtualenv", "just", "pnpm", "yarn", "bun", "bunx", "deno", "gh", "jq", "cmake",
          "ninja", "ffmpeg")
 BUILD_KILL = 1800
+# What uv says to `uv pip install` outside a virtual environment. Counted as a
+# failure, with a line of its own.
+_NO_VENV = re.compile(r"^error: No virtual environment found", re.MULTILINE)
 
 # As in unrot's CLI; GitHub has no owner with "_" or "." in it, so
 # owner__repo is one folder per repo.
@@ -528,6 +531,13 @@ class Study:
         return any(b["status"] == "fail" and b["reason"] not in OUT_OF and b["start_line"] in passed
                    for run in runs for b in run)
 
+    def lacks_venv(self, repo: Json) -> bool:
+        """Whether it fails because it never makes the virtual environment
+        that its `uv pip install` needs."""
+        runs = (self.blocks(repo, f"{self.series(repo)}-{n}") for n in ("alone", "1"))
+        return any(b["status"] == "fail" and _NO_VENV.search(b["output_tail"] or "")
+                   for b in next(filter(None, runs), []))
+
     def to_check(self, repo: Json) -> list[str]:
         """The words that say a person should look at it before it runs."""
         if repo["repo"].lower() in self.checked:
@@ -623,6 +633,8 @@ class Study:
                 tool = block["missing_tool"]
                 row |= {"missing_tool": tool, "readme_says": self.readme_says(repo, tool)}
                 lacking.append(row)
+            if row["status"] == "fail" and self.lacks_venv(repo):
+                row["no_virtual_environment"] = True
             rows.append(row)
         passed = {r["repo"]: why for r in seen if (why := self.why_passed_over(r)) is not None}
         write(self.root / "summary.json", {
@@ -630,6 +642,7 @@ class Study:
             "written": now(), "study": read(self.root / "study.json"), "pilot": self.pilot,
             "wanted": 2 * PILOT if self.pilot else self.count, "chosen": len(chosen),
             "statuses": dict(Counter(r["status"] for r in rows).most_common()),
+            "fail_for_no_virtual_environment": sum("no_virtual_environment" in r for r in rows),
             "missing_tools": dict(Counter(r["missing_tool"] for r in lacking).most_common()),
             "readme_says": dict(Counter(r["readme_says"] for r in lacking).most_common()),
             "passed_over": dict(Counter(passed.values()).most_common()),

@@ -49,10 +49,12 @@ else:
     verdict, _, reason = (said or "pass").partition(": ")
     reason, _, tool = reason.partition(": ")
     line, _, reason = reason.rpartition("@")  # "2@timed out": the block on line 1 passed
-    blocks = [{"reason": None, "missing_tool": None, "status": "pass", "start_line": n}
+    blocks = [{"reason": None, "missing_tool": None, "status": "pass", "start_line": n, "output_tail": ""}
               for n in range(1, int(line or 1))]
-    blocks.append({"reason": reason or None, "missing_tool": tool or None, "status": verdict,
-                   "start_line": int(line or 1)})
+    no_venv = tool == "venv"
+    blocks.append({"reason": reason or None, "missing_tool": None if no_venv else tool or None,
+                   "status": verdict, "start_line": int(line or 1),
+                   "output_tail": "error: No virtual environment found; run `uv venv`" if no_venv else "x"})
     print(json.dumps({"verdict": verdict, "blocks": blocks}))
     sys.exit(verdict == "fail")
 '''
@@ -145,6 +147,19 @@ def test_a_block_that_fails_only_sometimes(study) -> None:
     s.go()
     assert _statuses(s) == {"o/docling": "unstable", "o/further": "unstable", "o/slow": "fail",
                             "o/same": "fail"}
+
+
+def test_no_virtual_environment_has_a_line_of_its_own(study) -> None:
+    s = study(["o/transformers", "o/broken", "o/slow"], {
+        "o/transformers": {"run": ["fail: assumes a tool: uv", "fail: exit code: venv"]},
+        "o/broken": {"run": "fail: exit code"},
+        "o/slow": {"run": ["fail: timed out", "fail: exit code: venv"]},
+    })
+    s.go()
+    summary = _summary(s)
+    assert set(_statuses(s).values()) == {"fail"} and summary["fail_for_no_virtual_environment"] == 2
+    assert [r["repo"] for r in summary["repos"] if r.get("no_virtual_environment")] == [
+        "o/transformers", "o/slow"]
 
 
 def test_a_missing_tool_is_counted_apart(study, tmp_path) -> None:

@@ -918,6 +918,10 @@ stopped and started at any time.
 - Every `fail` is run a second time, after all others have had their first. A
   different result the second time is `unstable`, not a failure. So is a block that
   passes in one run and fails in another, other than for time or memory.
+- Decided (Dec 23): a README that runs `uv pip install` without making a virtual
+  environment is a failure, as uv stops with an error on any machine. The
+  write-up says how many failures are this one, so that they can be subtracted
+  (`fail_for_no_virtual_environment` in `summary.json`).
 - **Missing tools are a number of their own.** Decided (Dec 23), after a pilot
   in which 11 of the first 12 failures were a missing tool, `uv` above all. A
   README that stops for want of one of the usual tools (`TOOLS` in `batch.py`:
