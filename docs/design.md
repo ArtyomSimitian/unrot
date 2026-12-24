@@ -191,12 +191,12 @@ Rules run in order; the first match wins, and the match is the reason:
    dev`, `docker compose up` (no `-d`); any `x serve`, `x server` or
    `x-server` with a `--port`; or a command whose own comment ends in a
    `http://localhost:5000` address -> `background`. So is any other last
-   command that has a `--port 8000`, or that is followed by a paragraph with
-   a `localhost:8000` address, unless it is a client (`curl`, `psql`,
+   command that has a `--port 8000`, that is called a server (`fcc-server`,
+   from the pilot), or that is followed by a paragraph with a `localhost:8000` address, unless it is a client (`curl`, `psql`,
    `x-client`) or only prepares something (`install`, `init`, `build`). A
    bare `x serve` without such an address runs as it is: many talk over stdin
-   and would never listen. A server known only from a `--port`, its comment's
-   address or the text below is a guess (3.3).
+   and would never listen. A server known only from a `--port`, its name, its
+   comment's address or the text below is a guess (3.3).
 7. Otherwise -> `run`.
 
 Decided (Dec 21): **install commands written in prose are run too.** Black's
@@ -470,6 +470,11 @@ first heading below the title; the title is a `#` heading over every block.
 A later block that clones the repo with no folder of its own, from a root that
 has a file or folder of that name, starts in an empty folder, as git would
 refuse to clone there. The blocks after it go on from there.
+A block that adds the repo's own package to a project (`uv add x`, `poetry
+add x`, `pdm add x`) is about the reader's project: it runs in a new one,
+`~/my-project` with a minimal `pyproject.toml`, and so do the blocks after it, up
+to a section for contributors. In x's own repo uv refuses it (sqlmodel, found in
+the pilot, Dec 23). A README that makes a project itself (`uv init`) stays in it.
 
 Alternatives I rejected:
 
@@ -911,7 +916,8 @@ memory and 2 CPUs each. Every step is written once complete, so the batch can be
 stopped and started at any time.
 
 - Every `fail` is run a second time, after all others have had their first. A
-  different result the second time is `unstable`, not a failure.
+  different result the second time is `unstable`, not a failure. So is a block that
+  passes in one run and fails in another, other than for time or memory.
 - **Missing tools are a number of their own.** Decided (Dec 23), after a pilot
   in which 11 of the first 12 failures were a missing tool, `uv` above all. A
   README that stops for want of one of the usual tools (`TOOLS` in `batch.py`:

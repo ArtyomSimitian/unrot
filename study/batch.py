@@ -520,6 +520,14 @@ class Study:
         named = re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", prose, re.IGNORECASE)
         return "its name" if named else "nothing"
 
+    def passed_before(self, repo: Json, series: str, last: str) -> bool:
+        """Whether a block passed in one run and failed in another, except
+        for a lack of time or memory: docling's command, in the pilot."""
+        runs = [self.blocks(repo, f"{series}-{n}") for n in dict.fromkeys(("1", "2", last))]
+        passed = {b["start_line"] for run in runs for b in run if b["status"] == "pass"}
+        return any(b["status"] == "fail" and b["reason"] not in OUT_OF and b["start_line"] in passed
+                   for run in runs for b in run)
+
     def to_check(self, repo: Json) -> list[str]:
         """The words that say a person should look at it before it runs."""
         if repo["repo"].lower() in self.checked:
@@ -541,6 +549,8 @@ class Study:
         if alone is None and first == "fail" and second != "fail":
             return "unstable"
         last = alone or first
+        if last == "fail" and self.passed_before(repo, series, "alone" if alone else "2"):
+            return "unstable"
         block = self.missing(repo, f"{series}-{'alone' if alone else '1'}")
         if last == "fail" and block and block["reason"] == "assumes a tool":
             return "missing tool"  # one that isn't in TOOLS either

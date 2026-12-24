@@ -13,6 +13,7 @@ import threading
 import sys
 import tempfile
 import time
+import tomllib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -21,6 +22,7 @@ from typing import NamedTuple
 from unrot.annotate import command
 from unrot.checkout import Checkout, CheckoutError, clone, clones_into, clones_itself, from_local, github_path
 from unrot.image import ImageError, ensure_image
+from unrot.installs import adds_to_project, for_contributors
 from unrot.parser import parse
 from unrot.runner import (DEFAULT_LIFETIME, DEFAULT_MEMORY, DEFAULT_PIDS, BlockResult, Limits, SessionError,
                           ShellSession)
@@ -187,6 +189,21 @@ def _start_in_repo(steps: list[Step], slug: str | None) -> bool:
     return section(first_clone) != section(runnable[0])
 
 
+def _package_names(checkout: Checkout) -> set[str]:
+    """What the repo's package is called: the repo's name, and the one in
+    its pyproject.toml."""
+    names = {checkout.name}
+    file = checkout.path / "pyproject.toml"
+    try:
+        # A link in a stranger's repo could go anywhere, /dev/zero say.
+        text = "" if file.is_symlink() or file.stat().st_size > MAX_README_BYTES else file.read_text("utf-8")
+        name = tomllib.loads(text).get("project", {}).get("name")
+        names |= {name} if isinstance(name, str) else set()
+    except (OSError, ValueError, AttributeError):
+        pass  # no such file, or not one to go by
+    return {re.sub(r"[-_.]+", "-", name).lower() for name in names}
+
+
 class _Loaded(NamedTuple):
     """What `plan` and `run` both start from."""
     checkout: Checkout
@@ -287,6 +304,7 @@ def _run(args: argparse.Namespace) -> int:
             # The README's budget starts once the container is up: building
             # or pulling the image and copying the repo aren't its fault.
             deadline = time.monotonic() + args.total_timeout
+            own, in_project = _package_names(checkout), False
             for step in runnable:
                 budget = min(args.block_timeout, deadline - time.monotonic())
                 if budget <= 0:
@@ -296,6 +314,13 @@ def _run(args: argparse.Namespace) -> int:
                 if checkout.slug and (name := clones_into(step.script or "", checkout.slug)):
                     # A reader who gets to "Contributing" isn't in the repo yet.
                     shell.leave_repo(name)
+                if adds_to_project(step.script or "", own):
+                    # `uv add x` is for the reader's project, and uv refuses it in x's own repo.
+                    shell.enter_project()
+                    in_project = True
+                elif in_project and for_contributors(step.block.headings):
+                    shell.leave_project()
+                    in_project = False
                 if step.server_line is not None:
                     result = shell.run_server(step.script or "", step.server_line, timeout=budget,
                                               guessed=step.server_guessed)

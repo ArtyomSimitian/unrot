@@ -655,11 +655,38 @@ class ShellSession:
         `name`, where git would refuse to make another. Plumbing: a README's
         own `cd`, `mktemp` or PATH has no say in it. If the shell is gone,
         the next block's result says so."""
+        self._go(rf"if [[ -e .git && ( -e {shlex.quote(name)} || -L {shlex.quote(name)} ) ]]; then "
+                 r'\builtin cd -- "$(\builtin command -p mktemp -d)"; fi 2>/dev/null')
+
+    def enter_project(self) -> None:
+        """Go to a new, empty Python project if the shell is in the repo, or
+        in a folder that is no project: where a reader runs `uv add x`."""
+        project = shlex.quote(self._project_folder())
+        self._go(rf"if [[ $PWD == {shlex.quote(self._repo_folder())} || ! -e pyproject.toml ]]; then "
+                 rf"\builtin command mkdir -p {project} && \builtin cd -- {project} && "
+                 r"""{ [[ -e pyproject.toml ]] || \builtin printf '%s\n' '[project]' """
+                 r"""'name = "my-project"' 'version = "0.1.0"' 'requires-python = ">=3.12"' """
+                 r"""'dependencies = []' >pyproject.toml; }; """
+                 "fi 2>/dev/null")
+
+    def leave_project(self) -> None:
+        """Back to the repo, for the parts of a README about working on it."""
+        self._go(rf"if [[ $PWD == {shlex.quote(self._project_folder())}* ]]; then "
+                 rf"\builtin cd -- {shlex.quote(self._repo_folder())}; fi 2>/dev/null")
+
+    def _project_folder(self) -> str:
+        return f"{self.home.rstrip('/')}/my-project"
+
+    def _repo_folder(self) -> str:
+        home = self.home.rstrip("/")
+        return f"{home}/{self.checkout.name}" if self.checkout and self.start_in_repo else home
+
+    def _go(self, command: str) -> None:
+        """As in leave_repo(), whatever the README has done to the shell."""
         if self._dead:
             return
         try:
-            self._ask(rf"if [[ -e .git && ( -e {shlex.quote(name)} || -L {shlex.quote(name)} ) ]]; then "
-                      r'\builtin cd -- "$(\builtin command -p mktemp -d)"; fi 2>/dev/null')
+            self._ask(command)
         except _ShellGone:
             pass
 

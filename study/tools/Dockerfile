@@ -8,8 +8,17 @@ FROM ${BASE}
 USER root
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
- && apt-get install -y --no-install-recommends cmake ffmpeg gh jq ninja-build \
+ && apt-get install -y --no-install-recommends cmake ffmpeg jq ninja-build \
  && rm -rf /var/lib/apt/lists/*
+
+# Ubuntu's own gh is from 2024 and lacks commands that READMEs use (`gh skill`).
+ARG GH_VERSION=2.105.0
+ARG GH_SHA256=79e7ab5db738c48777b696e374f8b428f0647debfb424f44d2f426370407fe2f
+RUN curl -fsSL -o /tmp/gh.tar.gz \
+      "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz" \
+ && echo "$GH_SHA256  /tmp/gh.tar.gz" | sha256sum -c - \
+ && tar -xzf /tmp/gh.tar.gz -C /usr/local --strip-components=1 --no-same-owner --wildcards '*/bin/gh' \
+ && rm /tmp/gh.tar.gz
 
 # conda, as after its installer and `conda init`: BASH_ENV gives every bash
 # the `conda` function, without which `conda activate` fails. It answers Y, as
