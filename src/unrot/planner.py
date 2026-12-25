@@ -157,9 +157,10 @@ _LIST_ITEM = re.compile(r"(?:[-*+]|\d+[.)])(?:\s|$)")
 _NOT_PROSE = re.compile(rf"#|>|\||<|=+$|-+$|([-*_])(?:\s*\1){{2,}}\s*$|{_LIST_ITEM.pattern}")
 
 
-# A lead-in that announces output rather than a next command ("Then run:").
+# A lead-in that announces output, not a next command ("Then run:") or
+# something to type or put in a file ("Tell it what you want:", "Add:").
 _SHOWS_OUTPUT = re.compile(r"\b(?:output|outputs|results?|see|prints?|shows?|returns?|displays?|looks? like|"
-                           r"responds?|response|get)\b", re.IGNORECASE)
+                           r"responds?|response|get|gives?|yields?|produces?|expected)\b", re.IGNORECASE)
 # "To see all options:", but not "To see:" or "Get this output:".
 _TO_DO = re.compile(r"(?:then,? )?(?:to|get)\b(?!.*\b(?:outputs?|results?|response|this|following)\b)"
                     r" +\S+ +\S", re.IGNORECASE)
@@ -227,6 +228,8 @@ def _with_shown_output(steps: list[Step], lines_md: list[str]) -> list[Step]:
         if lead_in is None or _is_other_option(step, nxt, lead_in) or (
                 nxt.action != SKIP and _is_next_command(step, nxt, lead_in)):
             continue
+        if lead_in and not _SHOWS_OUTPUT.search(lead_in):
+            continue  # "Then tell it what you want:", "Add to the file:"
         nxt = Step(nxt.block, None, ())
         shown_from = f"output shown for line {step.block.start_line}"
         if step.unverified is not None or step.script is None:
@@ -461,7 +464,7 @@ def _is_next_command(step: Step, nxt: Step, lead_in: str) -> bool:
     output of the one before it. Directly below a command that isn't an
     installer, "demo done" may be either: only a well-known command counts."""
     if lead_in:  # "To see all options, run:" announces a command too
-        return not _SHOWS_OUTPUT.search(lead_in) or bool(_TO_DO.match(lead_in))
+        return bool(_TO_DO.match(lead_in))
     return (any(is_installer(line) for line in (step.script or "").split("\n"))
             or looks_like_commands(split_lines(nxt.block.text)))
 

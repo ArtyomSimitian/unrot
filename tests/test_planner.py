@@ -550,6 +550,16 @@ def test_a_lead_in_that_says_what_to_do(lead_in: str, runs: bool) -> None:
     assert (nxt.script is not None) is runs and (step.expected == ()) is runs
 
 
+@pytest.mark.parametrize(("lead_in", "text", "shown"), [
+    ("Open the project in your assistant and tell it what you want:", '"Make a short video"', False),
+    ("Add to `~/.config/x`:", "[Service]\nPORT=1", False), ("For example:", "some text", False),
+    ("Output:", "done", True), ("This gives:", "done", True), ("Expected:", "done", True), ("", "done", True),
+])
+def test_only_a_lead_in_about_output_makes_a_fence_output(lead_in: str, text: str, shown: bool) -> None:
+    step, nxt = _plan(f"```sh\n./demo\n```\n\n{lead_in}\n\n```\n{text}\n```\n")
+    assert bool(step.expected) is shown and nxt.script is None
+
+
 def test_a_setting_with_an_address_is_no_server() -> None:
     [s] = _plan("```sh\nexport LLM_URL=$HOME  # default: http://localhost:11434\n```\n")
     assert not s.background
