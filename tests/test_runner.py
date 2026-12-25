@@ -1208,3 +1208,43 @@ def test_a_project_of_the_readers_own(base_image: str, tmp_path) -> None:
         assert shell.run("mkdir /tmp/x; cd /tmp/x; touch pyproject.toml\n").ok
         shell.enter_project()
         assert shell.run("pwd\n").output == "/tmp/x\n"
+
+
+@pytest.fixture
+def quick(monkeypatch) -> None:
+    monkeypatch.setattr("unrot.runner.HOLDS", 1.0)
+    monkeypatch.setattr("unrot.runner._POLL", 0.5)
+
+
+def test_a_web_server_nobody_saw_coming_keeps_its_terminal(shell: ShellSession, quick: None) -> None:
+    serve = "import http.server as http; http.test(http.SimpleHTTPRequestHandler, port=8143)"
+    r = shell.run(f"mkdir 'a b' && cd 'a b'\nexport FOO=1\n\npython3 -c '{serve}'\n", timeout=60)
+    assert (r.ok, r.port, r.kept_terminal, r.lines_left) == (True, 8143, True, False), r
+    # The next block is in the same place, and can use it.
+    r = shell.run("echo $FOO ${PWD##*/}\ncurl -sf localhost:8143 >/dev/null\nls /nope\n")
+    assert (r.output.splitlines()[0], r.failed_line) == ("1 a b", 3), r
+    # One that more commands come after, and one that takes the shell's place.
+    r = shell.run("(exec python3 -m http.server 8144); true\necho next\n", timeout=60)
+    assert (r.ok, r.exit_code, r.port, r.lines_left, r.timed_out) == (False, None, 8144, True, False), r
+    assert shell.run("exec python3 -m http.server 8145\n", timeout=60).kept_terminal
+    assert shell.run("echo $FOO\n").output == "1\n"
+
+
+def test_an_open_port_alone_is_no_web_server(shell: ShellSession, quick: None) -> None:
+    r = shell.run("python3 -c 'import socket, time; s = socket.create_server((\"\", 8146)); time.sleep(4)'\n",
+                  timeout=60)
+    assert r.ok and not r.kept_terminal, r
+
+
+def test_enter_is_pressed_for_a_command_that_asks(shell: ShellSession) -> None:
+    ask = "python3 -c 'print(\"hello\", input(\"Name? \") or \"you\")'"
+    script = f"export A=1\n{ask}\necho $A done\nls /nope\n"
+    r = shell.run(script)
+    assert (r.failed_line, "EOF when reading" in r.output) == (2, True), r
+    done = shell.answer(script, 2)
+    assert done is not None and done.answered and done.failed_line == 4, done
+    assert "hello you" in done.output and "1 done" in done.output
+    done = shell.answer("bash -c 'read -p \"Sure? [y/N] \" x </dev/tty; [[ $x ]] || echo Cancelled'\n", 1)
+    assert done is None
+    assert shell.answer("cd /tmp && ls\n", 1) is None
+    assert shell.answer("ls /nope\n", 1) is None

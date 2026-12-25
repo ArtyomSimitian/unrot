@@ -246,7 +246,7 @@ def test_run_goes_on_after_a_missing_key(tmp_path, base_image, capsys) -> None:
     (repo / "README.md").write_text(
         "```sh\npython3 -c 'import os; os.environ[\"DEMO_API_KEY\"]'\n```\n\n"  # 2
         "```sh\necho fine\n```\n\n"                                            # 6
-        "```sh\npython3 -c 'input(\"Name: \")'\n```\n")                          # 10
+        "```sh\npython3 -c 'input(\"Name: \") or exit(1)'\n```\n")               # 10
     assert main(["run", "--strict", str(repo)]) == EXIT_PASS
     out = capsys.readouterr().out
     assert "secret (exit 1 at line 2)" in out and "1 pass, 2 couldn't-verify" in out

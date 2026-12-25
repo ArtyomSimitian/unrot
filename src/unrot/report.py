@@ -23,7 +23,7 @@ from unrot.installs import for_contributors
 from unrot.needs import PYTHON_VERSION, assumed_product, missing_need
 from unrot.runner import BlockResult
 from unrot.planner import BACKGROUND, IN_PROSE, RUN, SKIP, Step, notes
-from unrot.script import language, split_lines
+from unrot.script import language, split_lines, statements
 from unrot.usage import Import, only_installs
 from unrot.verdict import (ASSUMES_TOOL, COMMON_TOOLS, COULDNT_VERIFY, DOWNLOAD, MAY_DEPEND, PORT_TAKEN,
                            SHOWN_FIRST, SSH_KEY, UNCLEAR_ERROR, before_tool, command_at, downloads, installs,
@@ -34,7 +34,8 @@ TAIL_LINES = 20  # failure tail in the table
 JSON_TAIL_LINES = 50  # output tail per block in --json
 JSON_TAIL_CHARS = 8000
 MEMORY = "out of memory"  # the container's limit, not the README's fault
-STILL_SERVING = "still serving"  # a server unrot only recognized when its time was up
+# A server the plan didn't see coming, with more of its block to run or only a port to tell by.
+STILL_SERVING = "still serving"
 
 
 @dataclass(frozen=True)
@@ -65,6 +66,9 @@ class BlockReport:
     """The block's output, as the runner kept it (None if it didn't run)."""
     port: int | None = None
     """For a dev server: the port it listens on."""
+    answered: bool = False
+    """A command of the block asked something, and passed once unrot pressed
+    Enter for the defaults."""
     diff: tuple[str, ...] | None = None
     """For `output differs`: the shown line that wasn't found and the real
     lines near where it was expected (check.Mismatch.diff)."""
@@ -246,7 +250,7 @@ def _block_report(step: Step, result: BlockResult | None, out_of_time: bool, tot
                            else "an earlier block failed")
     ran: dict[str, Any] = dict(exit_code=result.exit_code, timed_out=result.timed_out,
                                shell_exited=result.shell_exited, duration=result.duration,
-                               output=result.output)
+                               output=result.output, answered=result.answered)
     if result.server_error is not None:
         at = step.readme_line((step.server_line or 0) + 1)
         return BlockReport(**base, **ran, status="fail", line=at, reason="server error",
@@ -260,11 +264,15 @@ def _block_report(step: Step, result: BlockResult | None, out_of_time: bool, tot
     if result.ok and step.unverified is not None:
         # The commands before the one that can't run here passed.
         return BlockReport(**base, **ran, **unverified)
+    if result.kept_terminal and result.lines_left:
+        return BlockReport(**base, **ran, status=COULDNT_VERIFY, reason=STILL_SERVING, port=result.port,
+                           detail=f"{STILL_SERVING} on port {result.port}, so what comes after it didn't run")
     if result.ok:
         if result.port is not None:
             return BlockReport(**base, **ran, status="pass", port=result.port,
                                detail=f"server listening on port {result.port} ({result.duration:.1f}s)")
-        return BlockReport(**base, **ran, status="pass", detail=f"{result.duration:.1f}s")
+        answered = ", after Enter at each question" if result.answered else ""
+        return BlockReport(**base, **ran, status="pass", detail=f"{result.duration:.1f}s{answered}")
     if result.timed_out and result.port is not None:
         # It did what it should, but unrot has no shell left for what comes next.
         return BlockReport(**base, **ran, status=COULDNT_VERIFY, reason=STILL_SERVING, port=result.port,
@@ -350,7 +358,9 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                 stopped = b.status
         if s.block.index == out_of_time or result is not None and (result.shell_exited or result.timed_out):
             stopped = b.status  # out of memory, say: no shell, or no time, for what comes next
-        if b.status == "pass" and b.port is not None:
+        if result is not None and result.kept_terminal:
+            serving = s.readme_line(statements(s.script or "")[-1][0] + 1)
+        elif b.status == "pass" and b.port is not None:
             serving = s.readme_line((s.server_line or 0) + 1)
         blocks.append(b)
     r = RunReport(readme=str(readme), blocks=blocks, notes=notes(steps))
@@ -588,6 +598,7 @@ def to_json(report: RunReport) -> dict[str, Any]:
             "shell_exited": b.shell_exited,
             "duration": None if b.duration is None else round(b.duration, 3),
             "port": b.port,
+            "answered": b.answered,
             "evidence": b.evidence,
             "evidence_reason": b.evidence_reason,
             "output_diff": None if b.diff is None else [_plain(d) for d in b.diff],

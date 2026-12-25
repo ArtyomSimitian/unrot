@@ -28,7 +28,7 @@ from unrot.runner import (DEFAULT_LIFETIME, DEFAULT_MEMORY, DEFAULT_PIDS, BlockR
                           ShellSession)
 from unrot import report
 from unrot.check import Mismatch, compare
-from unrot.needs import missing_need
+from unrot.needs import PROMPT, missing_need
 from unrot.planner import COULDNT_VERIFY, Step, apt_without_update, prepare_all
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
@@ -350,6 +350,14 @@ def _run(args: argparse.Namespace) -> int:
                                               guessed=step.server_guessed)
                 else:
                     result = shell.run(step.script or "", timeout=budget)
+                while step.server_line is None and result.failed_line is not None and (
+                        missing_need(report.screen_lines(result.output)) == PROMPT):
+                    print("unrot: it asks something; again, with Enter for the defaults ...", file=sys.stderr)
+                    answered = shell.answer(step.script or "", result.failed_line,
+                                            max(1.0, min(args.block_timeout, deadline - time.monotonic())))
+                    if answered is None or answered.failed_line == result.failed_line:
+                        break
+                    result = answered
                 results[step.block.index] = result
                 # Exit 0, but not what the README says you'll see: a failure too.
                 # A server's own output goes to its log, not here; what was only
@@ -358,6 +366,7 @@ def _run(args: argparse.Namespace) -> int:
                 expected = step.expected if step.stop_line is None else tuple(
                     shown for shown in step.expected if shown[0] < step.stop_line)
                 is_server = step.background and not (step.server_guessed and result.port is None)
+                is_server = is_server or result.kept_terminal or result.answered
                 if result.ok and expected and not is_server and (
                         mismatch := compare(expected, result.output, result.truncated)):
                     mismatches[step.block.index] = mismatch

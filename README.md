@@ -57,7 +57,9 @@ be `couldn't-verify`: it needs something the container doesn't have, such as an
 API key or a GPU, or its error doesn't show whose mistake it is. When the
 README shows a command's output, that has to appear too, though versions,
 dates, paths and extra lines may differ. unrot stops at the first failure, as a
-new user would, but usually carries on after a `couldn't-verify`.
+new user would, but usually carries on after a `couldn't-verify`. When a command
+asks something, unrot presses Enter for the default. A web server stays up for the
+steps after it.
 
 The exit code is 0 if nothing failed (even if some of it couldn't be verified),
 1 if the README is broken, and 2 if unrot itself couldn't do the job. `--json` prints everything for a script to read, and

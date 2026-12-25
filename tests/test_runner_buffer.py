@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from unrot.runner import (_BUFFER_LIMIT, _KEPT_ERRORS, _KEPT_MESSAGE, ShellSession, _error_pattern, _matches,
@@ -23,7 +25,8 @@ class _Pipe:
 def _feed(chunks: list[bytes]) -> ShellSession:
     s = ShellSession("img")
     s._error_pattern = _error_pattern(PATH)
-    s._read_loop(_Pipe(chunks))  # type: ignore[arg-type]
+    s._proc = SimpleNamespace(stdout=_Pipe(chunks))  # type: ignore[assignment]
+    s._read_loop(s._proc)  # type: ignore[arg-type]
     return s
 
 
