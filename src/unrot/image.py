@@ -18,6 +18,7 @@ from importlib.resources import as_file, files
 
 REPO = "unrot-base"
 PUBLISHED = "ghcr.io/artyomsimitian/unrot-base"  # pushed by .github/workflows/image.yml
+IMAGE_PYTHON = 12  # Python 3's minor version in the Dockerfile
 
 # Workspace and CI escape hatch: build FROM another base (for example one with
 # an extra CA certificate for a TLS proxy). The tag changes with it.

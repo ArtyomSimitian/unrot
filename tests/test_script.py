@@ -56,3 +56,10 @@ def test_what_is_left_of_a_script_is_still_valid(info: str) -> None:
             left = step.script or ""
             check = subprocess.run(["bash", "-n"], input=left, capture_output=True, text=True, check=False)
             assert check.returncode == 0, (text, left)
+
+
+def test_a_prompt_that_bash_would_take_for_a_redirection() -> None:
+    md = "```bash\n> # first\n> pip install 'x[y]'\nfine\n> x go\n```\n\n```bash\n> log.txt\necho hi\n```\n"
+    steps = prepare_all(parse(md), md)
+    assert steps[0].script == "# first\npip install 'x[y]'\nx go\n" and steps[0].line_map == (2, 3, 5)
+    assert steps[1].script == "> log.txt\necho hi\n"

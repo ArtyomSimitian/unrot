@@ -289,8 +289,8 @@ READMEs:
   run in the same shell.
 - **After a `couldn't-verify` block the run goes on** (section 4). A later
   block that passes counts. One that fails becomes `couldn't-verify: may depend on line
-  N`, since the step that wasn't run could be the cause. This can hide a real
-  error, but never blames a README unfairly.
+  N` if the step that wasn't run could be the cause, and stays a `fail` if
+  its error shows that it isn't (section 4).
 - **The good lines before a placeholder run.** In `pip install x` followed by
   `export KEY="your-api-key"`, the install runs and can fail for real; then
   the block stops, `couldn't-verify` at the placeholder's line.
@@ -628,8 +628,11 @@ what counts as shown output):
   reached), `detail` (the table's column),
   `skip_reason`, `reason`, `missing_tool`, `server_error`, `line` (README
   line a failure, or a step that can't be verified, points at), `exit_code`,
-  `timed_out`, `shell_exited`, `duration`, `port` (a background dev server's port, else null), `output_diff` (for `output differs`: the missing shown line and nearby real lines) and `output_tail` (last 50
-  lines, at most 8000 characters, control characters stripped). When unrot
+  `evidence` (of a failure: `clear` or `unclear`, section 4) and
+  `evidence_reason` (what shows it), `timed_out`, `shell_exited`, `duration`, `port` (a background dev server's port, else null), `output_diff` (for `output differs`: the missing shown line and nearby real lines) and `output_tail` (last 50
+  lines, at most 8000 characters, control characters stripped). Beside `notes`, `only_installs` says
+  that a `pass` only proves the install, and `import` (`module` and `error`, or null)
+  what importing the package came to (section 4). When unrot
   itself fails (exit 2), stdout is `{"schema", "unrot", "error",
   "exit_code"}`. Both the table and the JSON render from one `RunReport`
   (`report.py`).
@@ -759,10 +762,12 @@ before the study counts it (section 7).
 
 After a `couldn't-verify` block, whether the planner stopped it or a failed
 command needed something missing here, the run goes on. A later block that passes is a `pass`. One
-that goes wrong in any way (including a timeout, and `--total-timeout`
+that goes wrong (including a timeout, and `--total-timeout`
 running out) is `couldn't-verify: may depend on line N`, with what happened
-in parentheses and N the last line that couldn't be verified; the run stops
-there. If a planned stop has commands before it, those run first, and their
+in parentheses and N the last line that couldn't be verified. The run goes on
+after that too, unless the shell is gone or the time is up. A clear failure
+(below) that none of the steps left undone could cause stays a `fail`: a
+package that isn't on PyPI doesn't appear because an API key was set. If a planned stop has commands before it, those run first, and their
 failure is a `fail` like any other. A README where nothing can run needs no
 container.
 
@@ -806,8 +811,37 @@ If the README above the command does install the tool, and it still isn't there,
 it stays a `fail`. A README that wrongly says it works without Docker is
 excused too: the study's review looks at these.
 
+**Clear and unclear failures** (`evidence.py`). Many failures are unrot's
+mistake, not the README's, and what tells them apart best is the error itself. So
+each `fail` says whether its error shows what's wrong with the README:
+
+- `clear`: a package or version that doesn't exist or doesn't fit, an extra
+  that doesn't exist, a build that fails, `uv pip install` without a virtual
+  environment, an import that fails right after its install, versions that
+  clash, a file that isn't in the repo's folder but in another one, code too
+  old for this Python, a missing system library, a dead link, an option the
+  tool doesn't have, a well-known tool the README doesn't install.
+- `unclear`: everything else, such as a timeout, an exit code without a known
+  error, or a missing file. The table says to read the output before blaming
+  the README.
+
+Each kind names what an earlier step could have done about it (made a
+folder, installed something, set a variable). Only a step like that makes
+"may depend" of a clear failure. The kinds were tuned on the study's READMEs, with
+labels made by Claude that no person checked.
+
+A README that says which Python versions it supports, without the image's
+one, is `couldn't-verify: another Python version` when a package or a build
+fails for that.
+
 Separately from the verdict, a README whose install step only appears in
 prose gets a **"not copy-pasteable"** note (see 3.2).
+
+So does a `pass` that only installs things (`usage.py`): **"only the install was
+tested"**, as no command uses what was installed. If the README
+installed the repo's own Python package, unrot then imports it, with the README's Python and from an empty folder, and the note says whether that
+works: some packages install, but crash on import. It never changes the verdict. A package
+that can't be found, takes more than two minutes, or needs a GPU or a screen, isn't mentioned.
 
 Skipped blocks (`not shell`, `other OS`, `illustrative`) are listed in `plan`
 but don't get a verdict. A README's verdict is `fail` if any block fails,

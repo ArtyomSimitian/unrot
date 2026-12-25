@@ -20,7 +20,7 @@ from unrot.parser import Block, inline_code
 from unrot.rules import (OTHER_OS, Exists, Rules, Simple, commands_by_line, for_other_os, for_this_os,
                          project_for_other_os, split_by_os)
 from unrot.script import (PROMPT_LANGS, SHELL_LANGS, Scanner, fence_language, from_prompts, language, prompt,
-                          split_lines)
+                          split_lines, with_dollars)
 
 IN_PROSE = "install command in prose"
 USAGE = "usage syntax"
@@ -517,6 +517,9 @@ def prepare(block: Block, names: frozenset[str] = frozenset()) -> Step:
 
     text = block.text.replace("\r\n", "\n")
     lines = split_lines(text)
+    if lang in SHELL_LANGS:
+        lines = with_dollars(lines)
+        text = "\n".join(lines) + "\n" * text.endswith("\n")
     # No shell language, or console without prompts: may be output or prose.
     prompts = lang in PROMPT_LANGS and any(map(prompt, lines))
     if not forced and not prompts and (not lang or lang in PROMPT_LANGS) \

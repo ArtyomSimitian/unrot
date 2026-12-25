@@ -17,12 +17,16 @@ from pathlib import Path
 from typing import Any
 
 from unrot.check import Mismatch, is_installer
-from unrot.needs import assumed_product, missing_need
+from unrot.evidence import (BUILD, CLEAR, PACKAGE, TOOL, UNCLEAR, WRONG_FOLDER, Kind, clear_error,
+                            left_to_reader, may_come_from, needs_python, wants_other_python)
+from unrot.installs import for_contributors
+from unrot.needs import PYTHON_VERSION, assumed_product, missing_need
 from unrot.runner import BlockResult
 from unrot.planner import BACKGROUND, IN_PROSE, RUN, SKIP, Step, notes
-from unrot.script import language
-from unrot.verdict import (ASSUMES_TOOL, COULDNT_VERIFY, DOWNLOAD, MAY_DEPEND, PORT_TAKEN, SHOWN_FIRST,
-                           SSH_KEY, before_tool, command_at, downloads, installs, missing_tool,
+from unrot.script import language, split_lines
+from unrot.usage import Import, only_installs
+from unrot.verdict import (ASSUMES_TOOL, COMMON_TOOLS, COULDNT_VERIFY, DOWNLOAD, MAY_DEPEND, PORT_TAKEN,
+                           SHOWN_FIRST, SSH_KEY, before_tool, command_at, downloads, installs, missing_tool,
                            readme_verdict, ssh_key_missing)
 
 SCHEMA = 1  # bump only for a change that breaks existing JSON consumers
@@ -78,6 +82,11 @@ class BlockReport:
     left_out: tuple[tuple[int, str], ...] = ()
     """Commands of the block that weren't meant to run, as (README line, why):
     Step.left_out."""
+    evidence: str | None = None
+    """For a failure: `clear` if the error itself shows that the step can't
+    work for a new user, else `unclear` (evidence.py)."""
+    evidence_reason: str | None = None
+    """For `clear`: what the error shows, e.g. `package not found`."""
 
 
 @dataclass(frozen=True)
@@ -99,6 +108,10 @@ class RunReport:
     target: Target | None = None
     duration: float | None = None
     notes: list[str] = field(default_factory=list)
+    only_installs: bool = False
+    """It passed, but nothing it ran uses what it installed (usage.py)."""
+    imported: Import | None = None
+    """What importing the installed package came to, if that was tried."""
 
     @property
     def failed(self) -> bool:
@@ -279,20 +292,23 @@ def _block_report(step: Step, result: BlockResult | None, out_of_time: bool, tot
 def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult],
           out_of_time: int | None = None, total_timeout: float = 0,
           mismatches: dict[int, Mismatch] | None = None, markdown: str = "",
-          own: Collection[str] = ()) -> RunReport:
+          own: Collection[str] = (), python: int | None = None) -> RunReport:
     """`markdown` is the README itself: a failed block's reason depends on
     all the text before it, not only on the blocks and what is right above
     them. Without it, that is all there is to go on. `own` is what the
-    repo's package is called (package_name).
+    repo's package is called (package_name), `python` the machine's Python 3
+    minor version, if known.
 
     The run goes on after a block that couldn't be verified, but what fails
-    after it isn't blamed on the README: the step that didn't happen could
-    be the cause. That failure ends the run, like any other."""
+    after it isn't blamed on the README if the step that didn't happen could
+    be the cause: unless the error is one that nothing left out there explains
+    (evidence.py), it `may depend` on it, and the run goes on again."""
     mismatches = mismatches or {}
     blocks: list[BlockReport] = []
     stopped: str | None = None
     unverified_line: int | None = None  # of the last block that couldn't be verified
     shown_line: int | None = None  # of a command shown before its install
+    undone: list[str] = []  # the commands that couldn't be verified
     serving: int | None = None
     for s in steps:
         result = results.get(s.block.index)
@@ -301,31 +317,91 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
         b = block_report(s, result, s.block.index == out_of_time, total_timeout,
                          mismatches.get(s.block.index), before, stopped,
                          own_installed_later(s, markdown, own) if failed else (), serving)
+        kind = None
+        if b.status == "fail" and result is not None:
+            kind = _clear_kind(s, b, result, markdown, own)
+            if python is not None and _other_python(kind, result) and wants_other_python(markdown, python):
+                b = replace(b, status=COULDNT_VERIFY, reason=PYTHON_VERSION,
+                            detail=f"{PYTHON_VERSION} ({b.detail})")
         if b.status == COULDNT_VERIFY:
             if b.reason != SHOWN_FIRST or not _did_nothing(s, b):
                 unverified_line = b.line or b.start_line
+                undone.append(_undone(s, b))
             else:
                 shown_line = b.line
         elif b.status == "fail":
             # An install doesn't need what the command would have made; `cd demo` may.
             if unverified_line is None and not _installs(s, b):
                 unverified_line = shown_line
-            if unverified_line is not None:
+            if unverified_line is not None and (kind is None or may_come_from(kind, undone)):
                 b = replace(b, status=COULDNT_VERIFY, reason=MAY_DEPEND,
                             detail=f"may depend on line {unverified_line} ({b.detail})")
-            stopped = b.status
-        if result is not None and (result.shell_exited or result.timed_out):
-            stopped = b.status  # out of memory, say: no shell for what comes next
+                unverified_line = b.line or b.start_line
+                undone.append(_undone(s, b))
+            else:
+                b = replace(b, evidence=UNCLEAR if kind is None else CLEAR,
+                            evidence_reason=None if kind is None else kind.what)
+                stopped = b.status
+        if s.block.index == out_of_time or result is not None and (result.shell_exited or result.timed_out):
+            stopped = b.status  # out of memory, say: no shell, or no time, for what comes next
         if b.status == "pass" and b.port is not None:
             serving = s.readme_line((s.server_line or 0) + 1)
         blocks.append(b)
-    return RunReport(readme=str(readme), blocks=blocks, notes=notes(steps))
+    r = RunReport(readme=str(readme), blocks=blocks, notes=notes(steps))
+    ran = [s.script or "" for s, b in zip(steps, blocks, strict=True) if b.status == "pass"]
+    r.only_installs = r.verdict == "pass" and only_installs(ran)
+    return r
+
+
+def usage_note(report: RunReport) -> str | None:
+    """What a `pass` leaves open when the README only installs things."""
+    if not report.only_installs:
+        return None
+    note = "only the install was tested: no command here uses what it installs"
+    if (tried := report.imported) is None:
+        return note
+    if tried.error is None:
+        return f"{note} (`import {tried.module}` works)"
+    return f"{note}, and `import {tried.module}` fails: {tried.error}"
+
+
+def _failed_command(step: Step, b: BlockReport) -> str:
+    lines = (step.script or "").split("\n")
+    at = step.line_map.index(b.line) + 1 if b.line in step.line_map else None
+    return command_at(lines, at)[1]
 
 
 def _installs(step: Step, b: BlockReport) -> bool:
-    lines = (step.script or "").split("\n")
-    at = step.line_map.index(b.line) + 1 if b.line in step.line_map else None
-    return is_installer(command_at(lines, at)[1])
+    return is_installer(_failed_command(step, b))
+
+
+def _clear_kind(step: Step, b: BlockReport, result: BlockResult, markdown: str,
+                own: Collection[str]) -> Kind | None:
+    """What the error of a failed block shows is wrong with the README, if
+    it does. An earlier line that went wrong, a time limit, or a section for
+    contributors leaves it open."""
+    if result.timed_out or result.shell_exited or b.diff is not None or for_contributors(b.headings):
+        return None
+    if b.reason == "assumes a tool":
+        known = b.missing_tool in COMMON_TOOLS and not left_to_reader(b.missing_tool, markdown)
+        return TOOL if known else None
+    if b.missing_tool is not None:
+        return None
+    at = step.line_map.index(b.line) if b.line in step.line_map else None
+    above = "\n".join((step.script or "").split("\n")[:at])
+    kind = clear_error(screen_lines(result.output), _failed_command(step, b), above, markdown, own)
+    return kind if result.earlier_error is None or kind is WRONG_FOLDER else None
+
+
+def _other_python(kind: Kind | None, result: BlockResult) -> bool:
+    """Whether another Python version could be all that a failure needs."""
+    return kind in (PACKAGE, BUILD) or needs_python(screen_lines(result.output))
+
+
+def _undone(step: Step, b: BlockReport) -> str:
+    """The commands of a block from the one that couldn't be verified on."""
+    at = b.line or b.start_line
+    return "\n".join(split_lines(step.block.text)[max(at - step.block.start_line, 0):])
 
 
 def _did_nothing(step: Step, b: BlockReport) -> bool:
@@ -385,9 +461,15 @@ def print_plan(readme: Path | str, steps: list[Step], start_in_repo: bool) -> No
         print(f"Note: {clean(note)}")
 
 
+def _all_notes(report: RunReport) -> list[str]:
+    note = usage_note(report)
+    return [*report.notes, *([note] if note else [])]
+
+
 def _table_detail(b: BlockReport) -> str:
     left_out = "".join(f", line {line} left out ({why})" for line, why in b.left_out)
-    return f"{b.detail}{f' ({IN_PROSE})' if b.in_prose else ''}{left_out}"
+    sure = f" [clear: {b.evidence_reason}]" if b.evidence == CLEAR else " [unclear]" if b.evidence else ""
+    return f"{b.detail}{f' ({IN_PROSE})' if b.in_prose else ''}{sure}{left_out}"
 
 
 def print_table(report: RunReport) -> None:
@@ -411,7 +493,9 @@ def print_table(report: RunReport) -> None:
         print("Nothing was verified: no block could be run.")
     else:
         print(f"README: {report.verdict}")
-    for note in report.notes:
+        if any(b.evidence == UNCLEAR for b in report.blocks):
+            print("The error doesn't show whose mistake it is: read the output before you blame the README.")
+    for note in _all_notes(report):
         print(f"Note: {clean(note)}")
 
     # The block the run stopped at is the last that went wrong. One whose
@@ -472,7 +556,10 @@ def to_json(report: RunReport) -> dict[str, Any]:
         "verdict": report.verdict,
         "exit_code": report.exit_code,
         "duration": None if report.duration is None else round(report.duration, 3),
-        "notes": [_plain(n) for n in report.notes],
+        "notes": [_plain(n) for n in _all_notes(report)],
+        "only_installs": report.only_installs,
+        "import": None if report.imported is None else {
+            "module": _plain(report.imported.module), "error": text(report.imported.error)},
         "blocks": [{
             "index": b.index,
             "start_line": b.start_line,
@@ -494,6 +581,8 @@ def to_json(report: RunReport) -> dict[str, Any]:
             "shell_exited": b.shell_exited,
             "duration": None if b.duration is None else round(b.duration, 3),
             "port": b.port,
+            "evidence": b.evidence,
+            "evidence_reason": b.evidence_reason,
             "output_diff": None if b.diff is None else [_plain(d) for d in b.diff],
             "output_tail": _tail(b.output),
         } for b in report.blocks],

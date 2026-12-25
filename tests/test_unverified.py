@@ -54,14 +54,12 @@ def test_cut_block_that_fails_before_the_stop_is_a_failure() -> None:
 
 
 @pytest.mark.parametrize(("result", "kw", "detail"), [
-    (BAD, {}, "exit 1 at line 6"),
     (BlockResult(None, "", None, 9, timed_out=True), {}, "timed out after 9s"),
     (BlockResult(3, "", None, 0.1, shell_exited=True), {}, "shell exited with 3"),
-    (OK, {"mismatches": {1: Mismatch(6, "x", ("fine",))}}, "output differs at line 6"),
     (None, {"out_of_time": 1, "total_timeout": 5},
      "README timeout: --total-timeout 5s used up before this block"),
 ])
-def test_what_goes_wrong_later_may_depend_on_it(result, kw, detail) -> None:
+def test_what_ends_the_run_later_may_depend_on_it(result, kw, detail) -> None:
     results = {} if result is None else {1: result}
     r = report.build("README.md", _steps("STOP\n", "echo b\n", "echo c\n", "STOP\n"), results, **kw)
     assert [b.status for b in r.blocks] == ["couldn't-verify"] * 2 + ["not reached"] * 2
@@ -69,6 +67,42 @@ def test_what_goes_wrong_later_may_depend_on_it(result, kw, detail) -> None:
     assert r.blocks[1].reason == "may depend on an earlier step"
     assert r.blocks[2].detail == "an earlier block couldn't be verified"
     assert (r.verdict, r.exit_code) == ("couldn't-verify", 0)
+
+
+@pytest.mark.parametrize(("result", "kw", "detail"), [
+    (BAD, {}, "exit 1 at line 6"),
+    (OK, {"mismatches": {1: Mismatch(6, "x", ("fine",))}}, "output differs at line 6"),
+])
+def test_run_goes_on_after_what_may_depend_on_it(result, kw, detail) -> None:
+    steps = _steps("STOP\n", "echo b\n", "echo c\n", "echo d\n", "STOP\n")
+    r = report.build("README.md", steps, {1: result, 2: OK, 3: BAD}, **kw)
+    assert [b.status for b in r.blocks] == ["couldn't-verify"] * 2 + ["pass"] + ["couldn't-verify"] * 2
+    assert r.blocks[1].detail == f"may depend on line 2 ({detail})"
+    assert r.blocks[3].detail == "may depend on line 6 (exit 1 at line 14)"
+    assert (r.verdict, r.exit_code) == ("couldn't-verify", 0)
+
+
+NO_PACKAGE = BlockResult(1, "ERROR: No matching distribution found for no-such-package\n", 1, 0.1)
+
+
+def test_a_clear_error_that_nothing_undone_explains_is_a_failure() -> None:
+    steps = _steps("docker run STOP\n", "pip install no-such-package\n", "echo c\n")
+    r = report.build("README.md", steps, {1: NO_PACKAGE})
+    assert [b.status for b in r.blocks] == ["couldn't-verify", "fail", "not reached"]
+    assert (r.blocks[1].evidence, r.blocks[1].evidence_reason) == ("clear", "package not found")
+
+
+@pytest.mark.parametrize("undone", [
+    "conda create -n x python=3.10 STOP\n", "sudo add-apt-repository STOP\n", "./setup.sh STOP\n"])
+def test_a_clear_error_that_the_undone_step_may_explain_is_not(undone) -> None:
+    r = report.build("README.md", _steps(undone, "pip install no-such-package\n"), {1: NO_PACKAGE})
+    assert r.blocks[1].reason == "may depend on an earlier step" and r.blocks[1].evidence is None
+
+
+def test_what_failed_and_may_depend_counts_as_undone_too() -> None:
+    steps = _steps("docker run STOP\n", "conda create -n x python=3.10\n", "pip install no-such-package\n")
+    r = report.build("README.md", steps, {1: BAD, 2: NO_PACKAGE})
+    assert r.blocks[2].detail.startswith("may depend on line 6 ")
 
 
 def test_names_the_last_unverified_line() -> None:
@@ -128,7 +162,7 @@ def test_run_goes_on_and_keeps_the_good_lines(tmp_path, base_image, capsys, cut_
     assert "README.md:2   console  couldn't-verify  placeholder at line 4" in out
     assert "README.md:9   sh       pass" in out
     assert "README.md:13  sh       couldn't-verify  may depend on line 4 (exit 2 at line 13)" in out
-    assert "README.md:17  sh       not reached" in out
+    assert "README.md:17  sh       pass" in out  # it goes on after that, too
 
 
 @pytest.mark.docker

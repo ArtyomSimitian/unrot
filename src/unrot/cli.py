@@ -21,15 +21,15 @@ from typing import NamedTuple
 
 from unrot.annotate import command
 from unrot.checkout import Checkout, CheckoutError, clone, clones_into, clones_itself, from_local, github_path
-from unrot.image import ImageError, ensure_image
+from unrot.image import IMAGE_PYTHON, ImageError, ensure_image
 from unrot.installs import adds_to_project, for_contributors
 from unrot.parser import parse
 from unrot.runner import (DEFAULT_LIFETIME, DEFAULT_MEMORY, DEFAULT_PIDS, BlockResult, Limits, SessionError,
                           ShellSession)
 from unrot import report
 from unrot.check import Mismatch, compare
+from unrot.needs import missing_need
 from unrot.planner import COULDNT_VERIFY, Step, apt_without_update, prepare_all
-from unrot.verdict import MAY_DEPEND
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
 _README_NAMES = ("readme.md", "readme.markdown")  # in order of preference
@@ -285,11 +285,18 @@ def _run(args: argparse.Namespace) -> int:
         annotated = _annotation_path(checkout, rel)
         rel = Path(_clean(str(rel)))  # from here on only printed
         own = _package_names(checkout)
+        python = IMAGE_PYTHON if args.image is None else None
 
         def finish(results: dict[int, BlockResult], out_of_time: int | None = None,
-                   mismatches: dict[int, Mismatch] | None = None) -> int:
+                   mismatches: dict[int, Mismatch] | None = None, shell: ShellSession | None = None) -> int:
             r = report.build(rel, steps, results, out_of_time, args.total_timeout, mismatches, markdown,
-                             own)
+                             own, python)
+            if shell is not None and r.only_installs:
+                print("unrot: importing what the README installs ...", file=sys.stderr)
+                tried = shell.try_import(own)
+                # Without a GPU or a screen it can't work here.
+                if tried and (tried.error is None or missing_need([tried.error]) is None):
+                    r.imported = tried
             r.target, r.duration = target, time.monotonic() - started
             if args.json:
                 report.print_json(report.to_json(r))
@@ -341,13 +348,6 @@ def _run(args: argparse.Namespace) -> int:
                 else:
                     result = shell.run(step.script or "", timeout=budget)
                 results[step.block.index] = result
-                if not result.ok:
-                    so_far = report.build(rel, steps, results, markdown=markdown, own=own)
-                    b = next(b for b in so_far.blocks if b.index == step.block.index)
-                    if (b.status == COULDNT_VERIFY and b.reason != MAY_DEPEND
-                            and not result.shell_exited and not result.timed_out):
-                        continue  # no SSH key, API key, GPU, ...: later blocks may still work
-                    break  # a new user stops at the first failure (design doc, section 4)
                 # Exit 0, but not what the README says you'll see: a failure too.
                 # A server's own output goes to its log, not here; what was only
                 # taken for one and finished is a command like any other.
@@ -355,12 +355,19 @@ def _run(args: argparse.Namespace) -> int:
                 expected = step.expected if step.stop_line is None else tuple(
                     shown for shown in step.expected if shown[0] < step.stop_line)
                 is_server = step.background and not (step.server_guessed and result.port is None)
-                if expected and not is_server and (
+                if result.ok and expected and not is_server and (
                         mismatch := compare(expected, result.output, result.truncated)):
                     mismatches[step.block.index] = mismatch
-                    break
+                if result.ok and step.block.index not in mismatches:
+                    continue
+                so_far = report.build(rel, steps, results, mismatches=mismatches, markdown=markdown, own=own,
+                                      python=python)
+                b = next(b for b in so_far.blocks if b.index == step.block.index)
+                if b.status != COULDNT_VERIFY or result.shell_exited or result.timed_out:
+                    break  # a new user stops at the first failure (design doc, section 4)
+                # No SSH key, API key, GPU, ..., or what may come from that: later blocks may still work.
 
-        return finish(results, out_of_time, mismatches)
+            return finish(results, out_of_time, mismatches, shell)
 
 
 def _annotation_path(checkout: Checkout, rel: Path) -> str:

@@ -108,13 +108,15 @@ def test_image_is_a_new_users_laptop(shell: ShellSession) -> None:
         "python -c 'import os, sysconfig; "
         "print(os.path.exists(os.path.join(sysconfig.get_path(\"stdlib\"), \"EXTERNALLY-MANAGED\")))'\n"
         "git --version >/dev/null && gcc --version >/dev/null && echo tools-ok\n"
+        # Whatever Docker was started with: pipx refuses to work with 000.
+        "umask\n"
     )
     assert r.ok, r.output
     lines = r.output.splitlines()
     assert lines[0] == "ubuntu"
     assert lines[1] == "sudo-ok"
     assert lines[2].startswith("Python 3.12")
-    assert lines[3:] == ["pip-ok", "False", "tools-ok"]
+    assert lines[3:] == ["pip-ok", "False", "tools-ok", "0022"]
 
 
 def test_image_has_node_go_and_rust(shell: ShellSession) -> None:
