@@ -32,13 +32,15 @@ import tarfile
 import tempfile
 import threading
 import time
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import IO, Self
 
+from unrot.answer import called_off, press_enter
 from unrot.checkout import Checkout
 from unrot.image import check_name, default_tag
+from unrot.script import statements
 from unrot.usage import IMPORT_TIMEOUT, Import, import_command, read_import
 
 BLOCK_DIR = "/tmp/unrot"
@@ -56,6 +58,10 @@ DEFAULT_MEMORY = "8g"
 DEFAULT_PIDS = 4096
 SERVER_WAIT = 300.0  # seconds a server gets to start listening; `npm run dev` may install first (3.3)
 SETTLE = 10.0  # seconds a guessed one must stay up: `./start.sh` may start a second one that fails
+# A command that keeps the terminal, says nothing for HOLDS seconds and answers
+# HTTP on the same new port all that time is a server the plan didn't see.
+HOLDS = 30.0
+_POLL = 10.0
 _SERVER_LOG_LINES = 20
 _RUN_GRACE = 10.0  # seconds an interrupted `docker run -d` gets to name its container
 # Put in front of a server's command, on the same line: note the ports
@@ -67,6 +73,31 @@ _BEFORE_SERVER = (
     r"{ __unrot_before=$(\builtin command cat /proc/net/tcp /proc/net/tcp6) || \builtin :; "
     r"\builtin export -n __unrot_before; \builtin set -m; } 2>/dev/null; "
 )
+ANSWER_TIME = 300.0  # seconds a command gets that is answered with Enter
+_IN_A_TERMINAL = (  # its size, as `script` has none to pass on
+    '. "$1" || exit; export TERM="${TERM:-xterm-256color}"; '
+    """exec script -qefc "stty cols 120 rows 40; bash '$1.cmd'" /dev/null""")
+_CHANGES_SHELL = re.compile(
+    r"(?m)(?:^|[;&|(])\s*(?:builtin\s+)?(?:cd|pushd|popd|source|\.|export|alias|unset|eval)\s")
+# Both addresses: some servers listen on only one of them.
+_ASK_HTTP = (
+    "for a in 127.0.0.1 ::1; do ("
+    "  exec 3<>/dev/tcp/$a/$1 && printf 'GET / HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 &&"
+    "  timeout 5 head -c 5 <&3) 2>/dev/null; done; :")
+# The environment is the running command's, as the shell's own file has only
+# what it started with. The shell's variables that aren't exported are lost.
+_SAME_PLACE = r"""
+cd "/proc/$1/cwd" && cd -- "$(pwd -P)" || exit 1
+child=/proc/$1 newest=0  # itself, if the README said `exec`
+for s in /proc/[0-9]*/stat; do
+  { read -r line <"$s"; } 2>/dev/null || continue
+  line=${line##*) }; line=${line#* }
+  [[ ${line%% *} == "$1" ]] || continue
+  pid=${s//[!0-9]/}
+  (( pid < newest )) || child=/proc/$pid newest=$pid
+done
+mapfile -d '' -t vars <"$child/environ" && exec env -i "${vars[@]}" bash --noprofile --norc
+"""
 LABEL = "dev.unrot.session"  # `docker ps --filter label=dev.unrot.session` finds strays
 # The control shell keeps its own copy of the output pipe here, so a block's
 # `exec >/dev/null` can't swallow the sentinel. Far from the fds READMEs use
@@ -352,6 +383,18 @@ class BlockResult:
     with 1 before listening", "never listened within 60s"). The output
     then ends with the tail of the server's log."""
 
+    kept_terminal: bool = False
+    """The block runs a web server that the plan didn't see coming: it stays
+    up in its terminal, and the next blocks get a new one."""
+
+    lines_left: bool = False
+    """With `kept_terminal`: it isn't the last command, so the block's other
+    ones didn't run."""
+
+    answered: bool = False
+    """A command of the block asked something, and passed once unrot pressed
+    Enter for the defaults."""
+
     earlier_error: int | None = None
     """1-based script line of the first unhandled error bash printed
     (`cd: x: No such file or directory`) above the command that failed, if
@@ -442,6 +485,12 @@ class ShellSession:
         self.container_id: str | None = None
         self._proc: subprocess.Popen[bytes] | None = None
         self._reader: threading.Thread | None = None
+        self._shell_pid = ""  # in the container
+        # Terminals that a server keeps, and what reads their output.
+        self._kept: list[tuple[subprocess.Popen[bytes], threading.Thread]] = []
+        self._last_output = 0.0
+        self._serves = False  # the running block turned out to be a web server
+        self._port_since: tuple[int, float] | None = None
         # Filled by the reader thread, bounded to _BUFFER_LIMIT; _cond guards
         # all four. _base counts bytes ever removed from the front, so a scan
         # position survives the reader trimming the buffer.
@@ -536,13 +585,26 @@ class ShellSession:
                     "sh", workdir, timeout=600,
                 )
 
-        self._proc = subprocess.Popen(
-            [self.docker, "exec", "-i", "-w", workdir, cid, "bash", "--noprofile", "--norc"],
+        self._open_shell(["bash", "--noprofile", "--norc"], workdir)
+        if co is not None and co.slug:
+            self._setup_shell([f"export PATH={WRAPPER_DIR}:$PATH"])
+        else:
+            self._setup_shell()
+
+    def _open_shell(self, command: list[str], workdir: str) -> None:
+        assert self.container_id is not None
+        proc = subprocess.Popen(
+            [self.docker, "exec", "-i", "-w", workdir, self.container_id, *command],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
-        self._reader = threading.Thread(target=self._read_loop, args=(self._proc.stdout,), daemon=True)
-        self._reader.start()
+        reader = threading.Thread(target=self._read_loop, args=(proc,), daemon=True)
+        with self._cond:
+            self._proc, self._reader = proc, reader
+            self._take_all_locked()
+            self._eof = False
+        reader.start()
 
+    def _setup_shell(self, more: Collection[str] = ()) -> None:
         setup = [
             f"exec {OUT_FD}>&1",
             # `docker exec` takes Docker's own, whatever the machine set it to;
@@ -555,13 +617,14 @@ class ShellSession:
             # Aliases work as in a terminal; non-interactive bash turns them off.
             "shopt -s expand_aliases",
             f"mkdir -p {BG_DIR}",
+            *more,
+            "echo $$",
         ]
-        if co is not None and co.slug:
-            setup.append(f"export PATH={WRAPPER_DIR}:$PATH")
-        # Wait for the setup to finish and check it printed nothing, so a
+        # Wait for the setup to finish and check it printed nothing else, so a
         # broken wrapper can't leak errors into the first block's output.
         rc, out, _, ended = self._control("\n".join(setup), timeout=60)
-        if ended or rc != "0" or out.strip():
+        self._shell_pid = _decode(out).strip()
+        if ended or rc != "0" or not self._shell_pid.isdecimal():
             raise SessionError(f"shell setup failed (exit {rc}): {_decode(out)[-500:]}")
 
     def update_apt(self) -> None:
@@ -634,16 +697,18 @@ class ShellSession:
 
     def close(self) -> None:
         self._dead = True
-        proc, self._proc = self._proc, None
-        if proc is not None:
+        shells, self._kept = [*self._kept], []
+        if self._proc is not None and self._reader is not None:
+            shells.append((self._proc, self._reader))
+        self._proc = None
+        for proc, reader in shells:
             if proc.poll() is None:
                 proc.kill()
             proc.wait()
             # Join the reader before closing its pipe: once closed, the fd
             # number can be reused (by the next session, say) while a
             # still-running reader would read from it.
-            if self._reader is not None:
-                self._reader.join(timeout=10)
+            reader.join(timeout=10)
             for pipe in (proc.stdin, proc.stdout):
                 if pipe is not None:
                     try:
@@ -758,7 +823,9 @@ class ShellSession:
             raise RuntimeError("session is not running")
         self._count += 1
         path = self._path = f"{BLOCK_DIR}/block_{self._count}_{secrets.token_hex(4)}.sh"
+        at_last = f"{BG_DIR}/{self._count}.last"
         start = time.monotonic()
+        self._serves, self._port_since = False, None
         text = text.replace("\r\n", "\n")
         downloader = _pipes_download(text)
         # Writing the file is plumbing with its own time limit: a block with
@@ -767,7 +834,7 @@ class ShellSession:
             listening = _listen_ports(self._docker(
                 "exec", "-i", "-u", "root", self.container_id, "sh", "-c",
                 f'umask 022 && cat > "$1" && chmod 444 "$1" && {_READ_PORTS}', "sh", path,
-                input=text.encode(), timeout=60,
+                input=_note_the_last(text, at_last).encode(), timeout=60,
             ).encode())
         except SessionError:
             if not self._died_of_memory():
@@ -785,6 +852,7 @@ class ShellSession:
                 _RUN_BLOCK.format(path=path, options="-o pipefail" if downloader else ""),
                 timeout=max(0.1, timeout - (time.monotonic() - start)),
                 status='"$__unrot_rc $__unrot_line/$__unrot_pipe"',
+                serving=lambda: self._web_server(listening),
             )
         except _ShellGone:
             with self._cond:
@@ -809,6 +877,9 @@ class ShellSession:
                                shell_exited=True, truncated=truncated)
         if rc is None:
             port = self._new_port(listening)
+            if self._serves and port is not None and (last := self._new_terminal(at_last)) is not None:
+                return BlockResult(0 if last else None, output, None, duration, truncated=truncated,
+                                   port=port, kept_terminal=True, lines_left=not last)
             self.close()
             return BlockResult(None, output, None, duration, timed_out=True, truncated=truncated, port=port)
         rc, _, pipe = rc.partition("/")
@@ -825,6 +896,79 @@ class ShellSession:
         except SessionError:
             return None
         return min(_listen_ports(now.encode()) - before, default=None)
+
+    def _web_server(self, before: set[int]) -> bool:
+        """Whether the running block has a new port that answers HTTP. Only a
+        port isn't enough: a training run opens one for its workers."""
+        port = self._new_port(before)
+        if port is None:
+            self._port_since = None
+            return False
+        if self._port_since is None or self._port_since[0] != port:
+            self._port_since = port, time.monotonic()
+        if time.monotonic() - self._port_since[1] < HOLDS:
+            return False
+        try:
+            answer = self._docker("exec", self.container_id or "", "bash", "-c", _ASK_HTTP, "bash", str(port),
+                                  timeout=30)
+        except SessionError:
+            return False
+        self._serves = "HTTP/" in answer
+        self._port_since = None  # if not, ask again later
+        return self._serves
+
+    def _new_terminal(self, at_last: str) -> bool | None:
+        """Leave the shell to the server that it runs, and go on in a new one,
+        with the same folder and environment: a reader's second terminal.
+        Whether the server is the block's last command; None if the new
+        shell didn't come up."""
+        assert self._proc is not None and self._reader is not None
+        kept = self._proc, self._reader
+        try:
+            last = self._docker("exec", self.container_id or "", "sh", "-c",
+                                '[ ! -e "$1" ] || echo yes', "sh", at_last).strip() == "yes"
+            self._open_shell(["bash", "--noprofile", "--norc", "-c", _SAME_PLACE, "bash", self._shell_pid],
+                             self.home)
+            self._kept.append(kept)
+            self._setup_shell()
+        except (SessionError, _ShellGone):
+            return None
+        return last
+
+    def answer(self, text: str, failed_line: int, timeout: float = ANSWER_TIME) -> BlockResult | None:
+        """Run the command on this 1-based script line again, which wanted an
+        answer, and press Enter at each question; then the lines after it.
+        None if it didn't pass like that. It runs in a shell of its own, so
+        a command that changes this one isn't tried."""
+        if self._dead or self.container_id is None:
+            raise RuntimeError("session is not running")
+        start = time.monotonic()
+        lines = text.replace("\r\n", "\n").split("\n")
+        found = next(((a, b) for a, b in statements("\n".join(lines)) if a < failed_line <= b), None)
+        if found is None:
+            return None
+        first, end = found
+        command = "\n".join(lines[first:end])
+        if _CHANGES_SHELL.search(command):
+            return None
+        where = f"{BG_DIR}/{self._count}.env"
+        try:
+            self._ask(rf'{{ \builtin export -p; \builtin printf "cd -- %q\n" "$PWD"; }} >|{where}')
+            self._docker("exec", "-i", self.container_id, "sh", "-c", 'cat > "$1"', "sh", f"{where}.cmd",
+                         input=command.encode() + b"\n")
+            code, output = press_enter(
+                [self.docker, "exec", "-i", self.container_id, "bash", "-c", _IN_A_TERMINAL, "bash", where],
+                min(timeout, ANSWER_TIME))
+        except (SessionError, _ShellGone):
+            return None
+        if code != 0 or called_off(output):
+            return None
+        # Blank lines in front, so the line numbers stay the block's.
+        rest = "\n" * end + "\n".join(lines[end:])
+        left = max(1.0, timeout - (time.monotonic() - start))
+        result = self.run(rest, left) if rest.strip() else BlockResult(0, "", None, 0.0)
+        return replace(result, output=_tail((output + result.output).encode()), answered=True,
+                       duration=time.monotonic() - start)
 
     def run_server(self, text: str, server_line: int, timeout: float = 600,
                    wait: float = SERVER_WAIT, guessed: bool = False) -> BlockResult:
@@ -983,12 +1127,14 @@ class ShellSession:
     # -- plumbing --------------------------------------------------------
 
     def _control(self, command: str, timeout: float, status: str = '"$?"',
-                 ) -> tuple[str | None, bytes, bool, bool]:
+                 serving: Callable[[], bool] | None = None) -> tuple[str | None, bytes, bool, bool]:
         """Send a command, then a sentinel line carrying `status`, and wait.
 
         Returns (status text or None on timeout, output, output truncated?,
         shell ended?). The sentinel's nonce keeps a README that prints
-        "__UNROT_" from faking the end of a block.
+        "__UNROT_" from faking the end of a block. While the command says
+        nothing, `serving` is asked now and then; once it says yes, waiting
+        is over, as if the time was up.
         """
         marker = f"__UNROT_{secrets.token_hex(8)}".encode()
         # The leading \n puts the sentinel on its own line even when the
@@ -997,6 +1143,7 @@ class ShellSession:
         sentinel = re.compile(b"\n" + re.escape(marker) + rb" ([^\n]*)\n")
 
         deadline = time.monotonic() + timeout
+        next_poll = time.monotonic() + _POLL
         scan_at = 0  # absolute stream position to search from
         with self._cond:
             while True:
@@ -1032,6 +1179,17 @@ class ShellSession:
                     finally:
                         self._cond.acquire()
                     self._eof = True
+                    continue
+                now = time.monotonic()
+                if serving is not None and now >= max(next_poll, self._last_output + _POLL):
+                    self._cond.release()
+                    try:
+                        is_server = serving()
+                    finally:
+                        self._cond.acquire()
+                    next_poll = time.monotonic() + _POLL
+                    if is_server:
+                        return None, self._take_all_locked(), self._dropped, False
                     continue
                 self._cond.wait(timeout=min(remaining, 1.0))
 
@@ -1084,7 +1242,8 @@ class ShellSession:
         except (BrokenPipeError, OSError, ValueError):
             raise _ShellGone from None
 
-    def _read_loop(self, stdout: IO[bytes] | None) -> None:
+    def _read_loop(self, proc: subprocess.Popen[bytes]) -> None:
+        stdout: IO[bytes] | None = proc.stdout
         assert stdout is not None
         while True:
             try:
@@ -1092,6 +1251,11 @@ class ShellSession:
             except (OSError, ValueError):
                 chunk = b""
             with self._cond:
+                if self._proc is not proc:  # a server has this terminal now
+                    if chunk:
+                        continue
+                    return
+                self._last_output = time.monotonic()
                 if not chunk:
                     self._eof = True
                     self._cond.notify_all()
@@ -1110,6 +1274,17 @@ class ShellSession:
                     self._base += cut
                     self._dropped = True
                 self._cond.notify_all()
+
+
+def _note_the_last(script: str, path: str) -> str:
+    """The script, which leaves a file at `path` before its last command. On
+    that command's own line, so line numbers stay the block's."""
+    commands = statements(script)
+    if not commands:
+        return script
+    lines, at = script.split("\n"), commands[-1][0]
+    lines[at] = rf"{{ \builtin : >|{path}; }} 2>/dev/null; {lines[at]}"
+    return "\n".join(lines)
 
 
 def _as_root(entry: tarfile.TarInfo) -> tarfile.TarInfo:

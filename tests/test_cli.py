@@ -758,6 +758,7 @@ class FakeShell:
     results: list[BlockResult] = []
     calls: list[tuple[object, ...]] = []
     imported: Import | None = None
+    answers: list[BlockResult] = []
 
     def __init__(self, *args, **kwargs) -> None:
         pass
@@ -770,6 +771,10 @@ class FakeShell:
 
     def update_apt(self) -> None:
         self.calls.append(("update_apt",))
+
+    def answer(self, text: str, failed_line: int, timeout: float) -> BlockResult | None:
+        self.calls.append(("answer", failed_line))
+        return self.answers.pop(0) if self.answers else None
 
     def leave_repo(self, name: str) -> None:
         self.calls.append(("leave_repo", name))
@@ -851,6 +856,39 @@ def test_a_server_found_when_time_is_up_ends_the_run_without_a_failure(fake_run)
         EXIT_PASS, "couldn't-verify", "still serving", 7860)
     assert block["detail"] == "still serving on port 7860 after 600s" and block["timed_out"]
     assert after["status"] == "not reached" and len(calls) == 1
+
+
+def test_a_server_in_its_own_terminal_does_not_end_the_run(fake_run) -> None:
+    md = "```sh\npython3 -m demo\necho more\n```\n\n```sh\necho hi\n```\n"
+    server = BlockResult(0, "", None, 40.0, port=7860, kept_terminal=True)
+    code, blocks, _ = fake_run(md, server, OK)
+    assert (code, [b["status"] for b in blocks], blocks[0]["port"]) == (EXIT_PASS, ["pass", "pass"], 7860)
+    code, blocks, _ = fake_run(md, dataclasses.replace(server, exit_code=None, lines_left=True), OK)
+    assert (code, [b["status"] for b in blocks]) == (EXIT_PASS, ["couldn't-verify", "pass"])
+    assert blocks[0]["reason"] == "still serving"
+    # The next one that wants the port isn't to blame.
+    taken = BlockResult(1, "OSError: [Errno 98] Address already in use\n", 1, 0.1)
+    code, blocks, _ = fake_run(md, server, taken)
+    assert (blocks[1]["status"], blocks[1]["reason"]) == ("couldn't-verify", "port taken")
+    assert "line 3's server" in blocks[1]["detail"]
+
+
+def test_questions_are_answered(fake_run, monkeypatch) -> None:
+    md = "```console\n$ demo init\nName? me\nHello me\n$ demo go\n```\n"
+    asks = BlockResult(1, "Name? \nEOFError: EOF when reading a line\n", 1, 0.1)
+    done = BlockResult(0, "Name? \nHello\n", None, 3.0, answered=True)
+    # The next command asks too.
+    monkeypatch.setattr(FakeShell, "answers", [dataclasses.replace(asks, failed_line=2), done])
+    code, [block], calls = fake_run(md, asks)
+    assert (code, block["status"], block["answered"]) == (EXIT_PASS, "pass", True)
+    assert block["detail"] == "3.0s, after Enter at each question"
+    assert calls[1:] == [("answer", 1), ("answer", 2)]
+    code, [block], calls = fake_run(md, asks)
+    assert (code, block["status"], block["reason"], block["answered"]) == (
+        EXIT_PASS, "couldn't-verify", "prompt", False)
+    assert len(calls) == 2
+    code, _, calls = fake_run(md, BlockResult(1, "boom\n", 1, 0.1))
+    assert len(calls) == 1
 
 
 def test_run_knows_which_files_the_repo_has(fake_run) -> None:

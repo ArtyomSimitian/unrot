@@ -7,7 +7,7 @@ import pytest
 
 from unrot.parser import parse
 from unrot.planner import prepare_all
-from unrot.script import Scanner
+from unrot.script import Scanner, statements
 
 COMMANDS = [
     "for x in a b; do\necho $x\ndone", "for x in a b\ndo\necho $x\ndone", "for x\ndo\necho $x\ndone",
@@ -63,3 +63,10 @@ def test_a_prompt_that_bash_would_take_for_a_redirection() -> None:
     steps = prepare_all(parse(md), md)
     assert steps[0].script == "# first\npip install 'x[y]'\nx go\n" and steps[0].line_map == (2, 3, 5)
     assert steps[1].script == "> log.txt\necho hi\n"
+
+
+def test_statements() -> None:
+    script = "# a\ncd x &&\n  make\n\ncat <<EOF\nif\nEOF\nfor i in 1; do\n  echo $i\ndone\nls\n"
+    assert statements(script) == [(1, 3), (4, 7), (7, 10), (10, 11)]
+    assert statements("ls\necho 'open\n") == [(0, 1), (1, 3)]
+    assert statements("# only this\n\n") == []

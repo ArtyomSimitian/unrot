@@ -400,3 +400,22 @@ class Scanner:
             self._word(word)
         if self.heredocs and not self.continued and not self.quote:
             self.body = self.heredocs.popleft()
+
+
+def statements(script: str) -> list[tuple[int, int]]:
+    """The 0-based line range [first, end) of each command that starts on a
+    line of its own, without blank and comment lines between them."""
+    found: list[tuple[int, int]] = []
+    scanner = Scanner()
+    start: int | None = None
+    for i, line in enumerate(script.split("\n")):
+        if start is None and (not line.strip() or line.lstrip().startswith("#")):
+            continue
+        start = i if start is None else start
+        scanner.feed(line)
+        if not scanner.needs_more():
+            found.append((start, i + 1))
+            start = None
+    if start is not None:
+        found.append((start, len(script.split("\n"))))
+    return found

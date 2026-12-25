@@ -496,6 +496,22 @@ Likely sources of bugs: the sentinel appearing inside command output (hence a
 random nonce), output buffering when reading stdout and stderr, and killing a
 background server's child processes on timeout.
 
+**Questions** (`answer.py`). Blocks have no terminal, so a command that asks
+something fails, and its error says so (`prompt`, section 4). A reader would
+take the defaults: unrot runs that one command again, in a terminal of its
+own (util-linux's `script`, in a shell with the same folder and exported
+variables), and presses Enter whenever it has been quiet for 2 s. If it says
+that nothing is selected, a space goes first, which ticks the entry under
+the cursor. If the command then exits 0, the block goes on after it, and
+passes with "after Enter at each question" in its detail (`answered` in the
+JSON). Otherwise the first result stands, `couldn't-verify: prompt`: after 5
+minutes, 40 Enters, or the same question for the fourth time (it wants a
+real answer), if the command fails, or if it ends with "cancelled" or
+"aborted" (Enter meant no). The second run is never a failure of the
+README's, as Enter may be the wrong answer. A command that changes the shell itself (`cd`, `source`,
+`export`) isn't tried. Known gap: what the first try left behind can change
+the second one's course.
+
 **Background blocks** (week 2, minimal and port-based): a block whose
 *last* command is a dev server (`planner.SERVERS`: uvicorn, gunicorn,
 `flask run`, `python -m http.server`, `manage.py runserver`, `npm start`,
@@ -532,15 +548,23 @@ the server's own process, so a slow service started by an earlier line of
 the block could be taken for it, and a guessed server that fails later than 10 s
 after its first port opened passes.
 
-No list of names finds them all (`python main.py`). So when a block's time is
-up, unrot looks for a TCP port that is open and wasn't before the block. If
-there is one, the block is `couldn't-verify: still serving`, not a failure:
-the server came up, but it holds the shell, so the blocks after it aren't
-reached. Known gap: a hung training run that opened a port counts as one.
+No list of names finds them all (`python main.py`). So while a block says
+nothing, unrot looks for a TCP port that is open and wasn't before the block.
+If the same one stays open for 30 s and answers HTTP, the block runs a web
+server. unrot then does what a reader does: it leaves the server in its
+terminal and opens a second one, a new shell in the same folder with the
+server's environment (functions, aliases and variables that aren't exported
+are lost). If the server is the block's last command, the block passes like
+that of any other server. If more commands come after it, they didn't run, so
+the block is `couldn't-verify: still serving`. The next blocks run either way.
+
+A port that doesn't answer HTTP proves less: a training run opens one for its
+workers. Such a block goes on until its time is up, and is then
+`couldn't-verify: still serving`, with no shell left for the blocks after it.
 
 Only the last command, and only as its own command: a server in the middle
 of a block, `cd app && uvicorn ...` or `uvicorn ... | tee` run in the
-foreground as written (and end as `still serving`, as they would block a terminal), and
+foreground as written (and are found by their port, as above), and
 a command that already ends in `&` is left alone. Decided: ship this and
 grow it only if the study shows many READMEs need more. The log directory
 belongs to the image's user (`/tmp/unrot` holds the block files and is
@@ -629,7 +653,7 @@ what counts as shown output):
   `skip_reason`, `reason`, `missing_tool`, `server_error`, `line` (README
   line a failure, or a step that can't be verified, points at), `exit_code`,
   `evidence` (of a failure: `clear` or `unclear`, section 4) and
-  `evidence_reason` (what shows it), `timed_out`, `shell_exited`, `duration`, `port` (a background dev server's port, else null), `output_diff` (for `output differs`: the missing shown line and nearby real lines) and `output_tail` (last 50
+  `evidence_reason` (what shows it), `timed_out`, `shell_exited`, `duration`, `port` `port` (a background dev server's port, else null), `answered` (a command got Enter for an answer, 3.3), `output_diff` (for `output differs`: the missing shown line and nearby real lines) and `output_tail` (last 50
   lines, at most 8000 characters, control characters stripped). Beside `notes`, `only_installs` says
   that a `pass` only proves the install, and `import` (`module` and `error`, or null)
   what importing the package came to (section 4). When unrot
@@ -646,8 +670,8 @@ what counts as shown output):
   same), `SSH key`, `unclear error` and `may depend on an earlier step`
   (what went wrong is in `detail` and the other fields), or for a step unrot
   doesn't run `placeholder`, `secret`, `GPU`, `needs Docker`, `needs your
-  file` or `other OS`. `still serving` is a server that was running when the
-  block's time was up, on `port`. `secret`, `GPU`, `needs Docker` and the
+  file` or `other OS`. `still serving` is a server on `port` that the plan
+  didn't see coming and that kept something else from running (3.3). `secret`, `GPU`, `needs Docker` and the
   other reasons of `needs.py` (`display`, `prompt`, `root`, ...) can also come
   from a failed command's error (section 4); then `exit_code` isn't 0. Null
   for any other status.
