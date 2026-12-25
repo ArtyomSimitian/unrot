@@ -93,6 +93,19 @@ def language(info: str) -> str:
     return fence_language(info)[0]
 
 
+_FISH = re.compile(r"([ \t]*)> (?=[A-Za-z#][^\s]* )")
+
+
+def with_dollars(lines: list[str]) -> list[str]:
+    """`> pip install x`: some READMEs use another prompt (fish's), which bash
+    would take for writing to a file `pip`. Only if the first line has it."""
+    m = _FISH.match(next((line for line in lines if line.strip()), ""))
+    if m is None:
+        return lines
+    before = f"{m[1]}> "
+    return [f"{m[1]}$ {line[len(before):]}" if line.startswith(before) else line for line in lines]
+
+
 def from_prompts(lines: list[str], start_line: int) -> Script | None:
     """The script in a prompt-style block, or None if no prompt has a
     command. Keep prompt lines (minus the prompt) and the lines that continue
