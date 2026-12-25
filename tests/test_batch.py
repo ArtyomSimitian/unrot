@@ -140,20 +140,20 @@ def test_what_is_run_again_and_what_it_comes_to(study, tmp_path) -> None:
 
 
 def test_a_block_that_fails_only_sometimes(study) -> None:
-    s = study(["o/docling", "o/further", "o/slow", "o/same"], {
-        "o/docling": {"run": ["fail: 1@exit code", "fail: 2@timed out", "fail: 1@exit code"]},
+    s = study(["o/sometimes", "o/further", "o/slow", "o/same"], {
+        "o/sometimes": {"run": ["fail: 1@exit code", "fail: 2@timed out", "fail: 1@exit code"]},
         "o/further": {"run": ["fail: 1@exit code", "fail: 2@exit code"]},
         "o/slow": {"run": ["fail: 1@timed out", "fail: 2@timed out"]},  # alone, it gets further
         "o/same": {"run": ["fail: 2@exit code", "fail: 2@exit code"]},
     })
     s.go()
-    assert _statuses(s) == {"o/docling": "unstable", "o/further": "unstable", "o/slow": "out of time",
+    assert _statuses(s) == {"o/sometimes": "unstable", "o/further": "unstable", "o/slow": "out of time",
                             "o/same": "fail"}
 
 
 def test_no_virtual_environment_has_a_line_of_its_own(study) -> None:
-    s = study(["o/transformers", "o/broken", "o/slow"], {
-        "o/transformers": {"run": ["fail: assumes a tool: uv", "fail: exit code: venv"]},
+    s = study(["o/no-venv", "o/broken", "o/slow"], {
+        "o/no-venv": {"run": ["fail: assumes a tool: uv", "fail: exit code: venv"]},
         "o/broken": {"run": "fail: exit code"},
         "o/slow": {"run": ["fail: timed out", "fail: exit code: venv"]},
     })
@@ -161,7 +161,7 @@ def test_no_virtual_environment_has_a_line_of_its_own(study) -> None:
     summary = _summary(s)
     assert set(_statuses(s).values()) == {"fail"} and summary["fail_for_no_virtual_environment"] == 2
     assert [r["repo"] for r in summary["repos"] if r.get("no_virtual_environment")] == [
-        "o/transformers", "o/slow"]
+        "o/no-venv", "o/slow"]
 
 
 def test_another_product_is_not_a_missing_tool(study) -> None:

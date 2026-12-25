@@ -245,7 +245,7 @@ READMEs:
   - **Another way to make a virtual environment:** blocks one after the
     other in a section, here also before any install, that each only make and
     activate one, with different tools (`python -m venv`, `uv venv`, `conda
-    create`; markitdown, found in the pilot, Dec 23).
+    create`).
   - **The same install again, in a place of its own:** a virtualenv or
     `apt-get install python3-pip`, then the `pip install x` that already ran.
   - **Changing an install that was left out**, with the same tool: after
@@ -470,8 +470,7 @@ because sudo's `PATH` leaves the wrapper out.
 **Where the shell starts.** Inside the repo, unless the README clones the
 repo in the same top-level section as its first runnable block (then in
 `~`, so the clone has somewhere to go). A clone from another owner counts too
-(`deepmind/alphafold` in google-deepmind/alphafold's README): the repo has moved
-since, which about 1 in 40 of the study's READMEs still show. That clone is the
+(`old-owner/x` in new-owner/x's README): the repo has moved since. That clone is the
 real git's. The top-level section is a block's
 first heading below the title; the title is a `#` heading over every block.
 A later block that clones the repo with no folder of its own, from a root that
@@ -480,8 +479,8 @@ refuse to clone there. The blocks after it go on from there.
 A block that adds the repo's own package to a project (`uv add x`, `poetry
 add x`, `pdm add x`) is about the reader's project: it runs in a new one,
 `~/my-project` with a minimal `pyproject.toml`, and so do the blocks after it, up
-to a section for contributors. In x's own repo uv refuses it (sqlmodel, found in
-the pilot, Dec 23). A README that makes a project itself (`uv init`) stays in it.
+to a section for contributors. In x's own repo uv refuses it. A README that
+makes a project itself (`uv init`) stays in it.
 
 Alternatives I rejected:
 
@@ -786,11 +785,10 @@ reason is the safer mistake. Otherwise it's the usual `fail` reason. A typo
 command, but that the README above links to as a release file named after it
 (`[Linux](https://github.com/o/tool/releases/latest/download/tool)`), is
 `couldn't-verify`. The README does say how to get it, in a step that is a
-click. Found in the study's pilot (yt-dlp, Dec 23). A link to the releases page
-alone doesn't count: most are a badge or a changelog.
+click. A link to the releases page alone doesn't count: most are a badge or a
+changelog.
 
-Three more kinds of missing tool are `couldn't-verify`. The first full run of the
-study blamed about 40 READMEs for them (Dec 24):
+Three more kinds of missing tool are `couldn't-verify` (Dec 24):
 
 - `another product`, or `needs Docker`: what the README adds to, which its reader
   has already (`claude`, `codex`, `ollama`, `kubectl`, `vim`, `docker` inside a
@@ -830,11 +828,10 @@ Python 3.12, Node 26 LTS (npm, npx), Go 1.27 and Rust 1.100 (rustup, cargo,
 minimal profile). About 2.3 GB, most of it the three toolchains. Also the
 commands an ordinary Ubuntu 24.04 install has and the bare Docker image leaves
 out (Dec 23): `add-apt-repository`, wget, gpg, lsb_release, file, rsync, less,
-nano, vi, ps, killall, lsof, time, bc, zip, ping and nc. The pilot blamed a
-README for using `add-apt-repository`. And the shared libraries of an Ubuntu
-desktop that Python packages load without shipping them (libGL, libSM, libXext,
+nano, vi, ps, killall, lsof, time, bc, zip, ping and nc. And the shared
+libraries of an Ubuntu desktop that Python packages load without shipping them (libGL, libSM, libXext,
 libglib, ...): `import cv2` fails without them, which only happens on a server or in
-a container (ControlNet, in the second pilot).
+a container.
 
 The base image digest, the exact Python, Node, Go, rustup and Rust versions,
 and a SHA-256 for every download are pinned, so a study run later gets the same machine; apt
@@ -976,7 +973,7 @@ stopped and started at any time.
   write-up says how many failures are this one, so that they can be subtracted
   (`fail_for_no_virtual_environment` in `summary.json`).
 - **Missing tools are a number of their own.** Decided (Dec 23), after a pilot
-  in which 11 of the first 12 failures were a missing tool, `uv` above all. A
+  in which most failures were a missing tool. A
   README that stops for want of one of the usual tools (`TOOLS` in `batch.py`:
   uv, conda, poetry, pnpm, gh, ...) is run again on the same image with all of
   them installed (`study/tools/Dockerfile`), and that result counts. So the
@@ -994,8 +991,7 @@ stopped and started at any time.
   doesn't answer nothing starts, and what ran in the meantime is run again.
 - A repo whose name, description or topics sound like a scanner or an attack
   tool isn't run until it has been looked at and added to `left_out.txt` or `checked.txt`.
-- What is still out of time then is `out of time`, not a failure. The first full run
-  had 34 of these, and the review found no clear mistake of the README's in any.
+- What is still out of time then is `out of time`, not a failure.
 - One folder of results is from one version of unrot: with other code or other
   notes it refuses to go on.
 - `not_verified` in `summary.json` lists, for each README, the commands that failed
@@ -1004,11 +1000,10 @@ stopped and started at any time.
 - `--pilot` runs 10 from the top and 10 at random among the first 500, in a
   folder of their own. Its results don't count.
 
-**The second full run.** Decided (Dec 24): the review of the first one (500 READMEs,
-270 failures) found that most failures were unrot's own mistake: a sample
-session, a step for contributors, a folder that the README told the reader to
-make. A rule for each would break others (week 3), so what was found is written
-down by hand in `study/pinned.json`: the commit of each repo in the first run, so
+**The second full run.** Decided (Dec 24): the review of the first one found that
+most failures weren't the README's fault: a sample session, a step for contributors, a
+folder that the README told the reader to make. A rule for each would break others
+(week 3), so what was found is written down by hand in `study/pinned.json`: the commit of each repo in the first run, so
 that the notes fit, and per README the lines to skip or to stop at, with the
 reason. A line got a note if it failed unfairly, or surely would once the run gets that
 far; none that the review thinks is the README's mistake, or isn't sure about.
@@ -1025,8 +1020,8 @@ in a project of its own, has no service account and stops itself after 4 days.
 
 - Docker on gVisor (`--runtime runsc`), with `--allow-suid
   --overlay2=root:self,size=35g` as the runtime's arguments: `sudo` works and
-  each container has a disk limit of 35 GB (20 GB was too little for 7 READMEs of the
-  first full run). Docker's own `--storage-opt size=`
+  each container has a disk limit of 35 GB (20 GB was too little for some
+  READMEs). Docker's own `--storage-opt size=`
   is no use here: Docker 29's default image store ignores it without a word.
 - Containers can't reach private and link-local addresses (the cloud's
   metadata server above all), the machine itself or each other. The rules are
