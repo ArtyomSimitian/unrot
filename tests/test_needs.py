@@ -1,5 +1,6 @@
 """What a failed command's error says it needs (docs/design.md, section 4)."""
 
+from functools import partial
 import pytest
 
 from tests.test_checkout import _make_repo
@@ -10,6 +11,9 @@ from unrot.needs import missing_need
 from unrot.parser import parse
 from unrot.planner import prepare_all
 from unrot.runner import BlockResult
+
+# These are about the other rules: every failure counts here.
+_strict = partial(report.build, strict=True)
 
 TRACE = 'Traceback (most recent call last):\n  File "a.py", line 1\n    raise X("no API key found")\n'
 # subprocess, for a command that isn't there.
@@ -196,7 +200,7 @@ def test_tests_that_all_need_the_same_thing() -> None:
 
 
 def _block(md: str, result: BlockResult) -> report.BlockReport:
-    return report.build("README.md", prepare_all(parse(md), md), {0: result}, markdown=md).blocks[0]
+    return _strict("README.md", prepare_all(parse(md), md), {0: result}, markdown=md).blocks[0]
 
 
 NO_KEY = "Error: OPENAI_API_KEY is not set\n"
@@ -243,12 +247,12 @@ def test_run_goes_on_after_a_missing_key(tmp_path, base_image, capsys) -> None:
         "```sh\npython3 -c 'import os; os.environ[\"DEMO_API_KEY\"]'\n```\n\n"  # 2
         "```sh\necho fine\n```\n\n"                                            # 6
         "```sh\npython3 -c 'input(\"Name: \")'\n```\n")                          # 10
-    assert main(["run", str(repo)]) == EXIT_PASS
+    assert main(["run", "--strict", str(repo)]) == EXIT_PASS
     out = capsys.readouterr().out
     assert "secret (exit 1 at line 2)" in out and "1 pass, 2 couldn't-verify" in out
     assert "prompt (exit 1 at line 10)" in out
     (repo / "README.md").write_text("```sh\npython3 -c 'import demo_api_key'\n```\n")
-    assert main(["run", str(repo)]) == EXIT_FAIL
+    assert main(["run", "--strict", str(repo)]) == EXIT_FAIL
 
 
 def _pytest(*tests: tuple[str, str, str], summary: str) -> str:

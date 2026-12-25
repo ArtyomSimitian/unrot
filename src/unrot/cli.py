@@ -113,6 +113,9 @@ def _parser() -> argparse.ArgumentParser:
                      help="CPUs it may use (default: all)")
     run.add_argument("--runtime", type=_runtime, default=None, metavar="NAME",
                      help="Docker runtime, e.g. runsc for gVisor (default: Docker's own)")
+    run.add_argument("--strict", action="store_true",
+                     help="for your own README: every step that goes wrong is a failure, also when its error "
+                          "doesn't show whether the README or unrot is at fault")
     run.add_argument("--json", action="store_true",
                      help="print the plan and results as one JSON object on stdout, instead of the table")
     run.add_argument(
@@ -290,7 +293,7 @@ def _run(args: argparse.Namespace) -> int:
         def finish(results: dict[int, BlockResult], out_of_time: int | None = None,
                    mismatches: dict[int, Mismatch] | None = None, shell: ShellSession | None = None) -> int:
             r = report.build(rel, steps, results, out_of_time, args.total_timeout, mismatches, markdown,
-                             own, python)
+                             own, python, args.strict)
             if shell is not None and r.only_installs:
                 print("unrot: importing what the README installs ...", file=sys.stderr)
                 tried = shell.try_import(own)
@@ -361,7 +364,7 @@ def _run(args: argparse.Namespace) -> int:
                 if result.ok and step.block.index not in mismatches:
                     continue
                 so_far = report.build(rel, steps, results, mismatches=mismatches, markdown=markdown, own=own,
-                                      python=python)
+                                      python=python, strict=args.strict)
                 b = next(b for b in so_far.blocks if b.index == step.block.index)
                 if b.status != COULDNT_VERIFY or result.shell_exited or result.timed_out:
                     break  # a new user stops at the first failure (design doc, section 4)
@@ -389,7 +392,7 @@ ANNOTATION_TAIL_LINES = 5
 def _annotations(file: str, steps: list[Step], results: dict[int, BlockResult],
                  out_of_time: int | None, total_timeout: float,
                  mismatches: dict[int, Mismatch] | None = None) -> list[str]:
-    r = report.build(file, steps, results, out_of_time, total_timeout, mismatches)
+    r = report.build(file, steps, results, out_of_time, total_timeout, mismatches, strict=True)
     return _github_annotations(file, r)
 
 
@@ -527,7 +530,7 @@ def _print_table(rel: Path, steps: list[Step], results: dict[int, BlockResult],
                  out_of_time: int | None, total_timeout: float = 0,
                  mismatches: dict[int, Mismatch] | None = None) -> bool:
     """Print the table; return True if any block failed."""
-    r = report.build(rel, steps, results, out_of_time, total_timeout, mismatches)
+    r = report.build(rel, steps, results, out_of_time, total_timeout, mismatches, strict=True)
     report.print_table(r)
     return r.failed
 

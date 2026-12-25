@@ -101,7 +101,7 @@ jobs:
       - name: The annotation is on the broken line
         run: |
           code=0
-          uv run --no-dev --locked unrot run --annotations tests/action/fail > "$RUNNER_TEMP/out.txt" || code=$?
+          uv run --no-dev --locked unrot run --annotations --strict tests/action/fail > "$RUNNER_TEMP/out.txt" || code=$?
           want='::error file=tests/action/fail/README.md,line=8,title=unrot::This step fails for a new user: exit 2 at line 8'
           if [[ $code != 1 || $(grep -c '^::' "$RUNNER_TEMP/out.txt") != 1 ]] ||
             ! grep -qF "$want" "$RUNNER_TEMP/out.txt"; then

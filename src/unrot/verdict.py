@@ -26,6 +26,7 @@ from unrot.runner import BLOCK_DIR
 COULDNT_VERIFY = "couldn't-verify"
 SSH_KEY = "SSH key"
 MAY_DEPEND = "may depend on an earlier step"
+UNCLEAR_ERROR = "unclear error"  # it can be the README's mistake or unrot's (evidence.py)
 ASSUMES_TOOL = "assumes a tool the README doesn't install"
 DOWNLOAD = "install by download"
 SHOWN_FIRST = "installed further down"

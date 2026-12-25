@@ -2,6 +2,7 @@
 can't run here, goes on with later blocks, and doesn't blame the README for
 what fails after it (docs/design.md, section 4)."""
 
+from functools import partial
 from dataclasses import replace
 
 import pytest
@@ -13,6 +14,9 @@ from unrot.cli import EXIT_FAIL, EXIT_PASS, main
 from unrot.parser import parse
 from unrot.planner import Step, prepare_all
 from unrot.runner import BlockResult
+
+# These are about the other rules: every failure counts here.
+_strict = partial(report.build, strict=True)
 
 OK = BlockResult(0, "fine\n", None, 0.1)
 BAD = BlockResult(1, "boom\n", 1, 0.1)
@@ -35,11 +39,11 @@ def _steps(*blocks: str) -> list[Step]:
 
 
 def _rows(steps: list[Step], results: dict[int, BlockResult], **kw) -> list[tuple[str, str]]:
-    return [(b.status, b.detail) for b in report.build("README.md", steps, results, **kw).blocks]
+    return [(b.status, b.detail) for b in _strict("README.md", steps, results, **kw).blocks]
 
 
 def test_cut_block_that_passes_is_unverified_at_its_stop_line() -> None:
-    r = report.build("README.md", _steps("pip install x\nSTOP\n", "echo b\n"), {0: OK, 1: OK})
+    r = _strict("README.md", _steps("pip install x\nSTOP\n", "echo b\n"), {0: OK, 1: OK})
     first, second = r.blocks
     assert (first.status, first.reason, first.line, first.detail) == (
         "couldn't-verify", "placeholder", 3, "placeholder at line 3")
@@ -48,7 +52,7 @@ def test_cut_block_that_passes_is_unverified_at_its_stop_line() -> None:
 
 
 def test_cut_block_that_fails_before_the_stop_is_a_failure() -> None:
-    r = report.build("README.md", _steps("pip install x\nSTOP\n", "echo b\n"), {0: BAD})
+    r = _strict("README.md", _steps("pip install x\nSTOP\n", "echo b\n"), {0: BAD})
     assert [b.status for b in r.blocks] == ["fail", "not reached"]
     assert (r.blocks[0].detail, r.exit_code) == ("exit 1 at line 2", 1)
 
@@ -61,7 +65,7 @@ def test_cut_block_that_fails_before_the_stop_is_a_failure() -> None:
 ])
 def test_what_ends_the_run_later_may_depend_on_it(result, kw, detail) -> None:
     results = {} if result is None else {1: result}
-    r = report.build("README.md", _steps("STOP\n", "echo b\n", "echo c\n", "STOP\n"), results, **kw)
+    r = _strict("README.md", _steps("STOP\n", "echo b\n", "echo c\n", "STOP\n"), results, **kw)
     assert [b.status for b in r.blocks] == ["couldn't-verify"] * 2 + ["not reached"] * 2
     assert r.blocks[1].detail == f"may depend on line 2 ({detail})"
     assert r.blocks[1].reason == "may depend on an earlier step"
@@ -75,7 +79,7 @@ def test_what_ends_the_run_later_may_depend_on_it(result, kw, detail) -> None:
 ])
 def test_run_goes_on_after_what_may_depend_on_it(result, kw, detail) -> None:
     steps = _steps("STOP\n", "echo b\n", "echo c\n", "echo d\n", "STOP\n")
-    r = report.build("README.md", steps, {1: result, 2: OK, 3: BAD}, **kw)
+    r = _strict("README.md", steps, {1: result, 2: OK, 3: BAD}, **kw)
     assert [b.status for b in r.blocks] == ["couldn't-verify"] * 2 + ["pass"] + ["couldn't-verify"] * 2
     assert r.blocks[1].detail == f"may depend on line 2 ({detail})"
     assert r.blocks[3].detail == "may depend on line 6 (exit 1 at line 14)"
@@ -87,7 +91,7 @@ NO_PACKAGE = BlockResult(1, "ERROR: No matching distribution found for no-such-p
 
 def test_a_clear_error_that_nothing_undone_explains_is_a_failure() -> None:
     steps = _steps("docker run STOP\n", "pip install no-such-package\n", "echo c\n")
-    r = report.build("README.md", steps, {1: NO_PACKAGE})
+    r = _strict("README.md", steps, {1: NO_PACKAGE})
     assert [b.status for b in r.blocks] == ["couldn't-verify", "fail", "not reached"]
     assert (r.blocks[1].evidence, r.blocks[1].evidence_reason) == ("clear", "package not found")
 
@@ -95,13 +99,13 @@ def test_a_clear_error_that_nothing_undone_explains_is_a_failure() -> None:
 @pytest.mark.parametrize("undone", [
     "conda create -n x python=3.10 STOP\n", "sudo add-apt-repository STOP\n", "./setup.sh STOP\n"])
 def test_a_clear_error_that_the_undone_step_may_explain_is_not(undone) -> None:
-    r = report.build("README.md", _steps(undone, "pip install no-such-package\n"), {1: NO_PACKAGE})
+    r = _strict("README.md", _steps(undone, "pip install no-such-package\n"), {1: NO_PACKAGE})
     assert r.blocks[1].reason == "may depend on an earlier step" and r.blocks[1].evidence is None
 
 
 def test_what_failed_and_may_depend_counts_as_undone_too() -> None:
     steps = _steps("docker run STOP\n", "conda create -n x python=3.10\n", "pip install no-such-package\n")
-    r = report.build("README.md", steps, {1: BAD, 2: NO_PACKAGE})
+    r = _strict("README.md", steps, {1: BAD, 2: NO_PACKAGE})
     assert r.blocks[2].detail.startswith("may depend on line 6 ")
 
 
@@ -123,10 +127,10 @@ def test_failure_before_the_unverified_block_is_a_failure() -> None:
 
 def test_table_shows_the_output_of_the_block_that_went_wrong(capsys) -> None:
     steps = _steps("echo a\nSTOP\n", "echo b\n")
-    report.print_table(report.build("README.md", steps, {0: OK, 1: BAD}))
+    report.print_table(_strict("README.md", steps, {0: OK, 1: BAD}))
     out = capsys.readouterr().out
     assert "Output from README.md:7" in out and "  | boom" in out and "fine" not in out
-    report.print_table(report.build("README.md", steps, {0: OK, 1: OK}))
+    report.print_table(_strict("README.md", steps, {0: OK, 1: OK}))
     assert "Output from" not in capsys.readouterr().out
 
 
@@ -143,7 +147,7 @@ def test_no_container_if_nothing_can_run(tmp_path, monkeypatch, capsys, cut_plan
     monkeypatch.setattr(cli, "ensure_image", lambda image: pytest.fail("used Docker"))
     repo = _make_repo(tmp_path)
     (repo / "README.md").write_text("```sh\nSTOP\n```\n")
-    assert main(["run", str(repo)]) == EXIT_PASS
+    assert main(["run", "--strict", str(repo)]) == EXIT_PASS
     out = capsys.readouterr().out
     assert "README.md:2  sh    couldn't-verify  placeholder at line 2" in out
     assert "README: couldn't-verify" in out
@@ -157,7 +161,7 @@ def test_run_goes_on_and_keeps_the_good_lines(tmp_path, base_image, capsys, cut_
         "```sh\ntest \"$X\" = kept\n```\n\n"        # 9
         "```sh\nls no-such-file\n```\n\n"           # 13
         "```sh\necho never\n```\n")                  # 17
-    assert main(["run", str(repo), "--image", base_image]) == EXIT_PASS
+    assert main(["run", "--strict", str(repo), "--image", base_image]) == EXIT_PASS
     out = capsys.readouterr().out
     assert "README.md:2   console  couldn't-verify  placeholder at line 4" in out
     assert "README.md:9   sh       pass" in out
@@ -169,5 +173,5 @@ def test_run_goes_on_and_keeps_the_good_lines(tmp_path, base_image, capsys, cut_
 def test_wrong_output_before_the_stop_is_a_failure(tmp_path, base_image, capsys, cut_planner) -> None:
     repo = _make_repo(tmp_path)
     (repo / "README.md").write_text("```console\n$ echo one\ntwo\n$ STOP\nthree\n```\n")
-    assert main(["run", str(repo), "--image", base_image]) == EXIT_FAIL
+    assert main(["run", "--strict", str(repo), "--image", base_image]) == EXIT_FAIL
     assert "output differs at line 3" in capsys.readouterr().out

@@ -150,7 +150,7 @@ def test_cli_prints_annotations_after_the_table(tmp_path, base_image, capsys, mo
     monkeypatch.setenv("GITHUB_WORKSPACE", str(tmp_path))
     repo = _make_repo(tmp_path)
     (repo / "README.md").write_text("# Demo\n\n```bash\necho '::error::from the readme'\nfalse\n```\n")
-    assert main(["run", str(repo), "--image", base_image, "--annotations"]) == EXIT_FAIL
+    assert main(["run", "--strict", str(repo), "--image", base_image, "--annotations"]) == EXIT_FAIL
     out = capsys.readouterr().out.splitlines()
     commands = [line for line in out if line.startswith("::")]
     assert commands == [
@@ -173,7 +173,7 @@ def test_json_sends_annotations_to_stderr(tmp_path, base_image, capsys, monkeypa
     monkeypatch.delenv("GITHUB_WORKSPACE", raising=False)
     repo = _make_repo(tmp_path)
     (repo / "README.md").write_text("```bash\nfalse\n```\n")
-    assert main(["run", str(repo), "--image", base_image, "--json", "--annotations"]) == EXIT_FAIL
+    assert main(["run", "--strict", str(repo), "--image", base_image, "--json", "--annotations"]) == EXIT_FAIL
     captured = capsys.readouterr()
     assert json.loads(captured.out)["verdict"] == "fail"
     assert [line for line in captured.err.splitlines() if line.startswith("::")] == [

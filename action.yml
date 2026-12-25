@@ -50,7 +50,7 @@ runs:
         # that is the repo being tested.
         PYTHONDONTWRITEBYTECODE: "1"
       run: |
-        args=(run --annotations)
+        args=(run --annotations --strict)
         # `=`, so a value that starts with a dash isn't read as an option.
         [[ -z $UNROT_FILE ]] || args+=(--file="$UNROT_FILE")
         [[ -z $UNROT_BLOCK_TIMEOUT ]] || args+=(--block-timeout="$UNROT_BLOCK_TIMEOUT")
