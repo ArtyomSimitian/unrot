@@ -1,8 +1,9 @@
-"""The unrot-base image: built locally from the Dockerfile in this package
-the first time it's needed. Publishing it to ghcr comes later.
+"""The unrot-base image: downloaded from ghcr the first time it's needed, or
+built locally from the Dockerfile in this package if it isn't published there.
 
-The default tag carries a hash of the Dockerfile, so upgrading unrot (or
-editing the Dockerfile) builds a fresh image instead of reusing a stale one.
+Both tags carry a hash of the Dockerfile, so upgrading unrot (or editing the
+Dockerfile) gets a fresh image instead of reusing a stale one, and an edited
+Dockerfile is always built, never swapped for the published image.
 An image passed with --image is the caller's: it is pulled if missing, but
 never built from this Dockerfile.
 """
@@ -16,6 +17,7 @@ import sys
 from importlib.resources import as_file, files
 
 REPO = "unrot-base"
+PUBLISHED = "ghcr.io/artyomsimitian/unrot-base"  # pushed by .github/workflows/image.yml
 
 # Workspace and CI escape hatch: build FROM another base (for example one with
 # an extra CA certificate for a TLS proxy). The tag changes with it.
@@ -37,6 +39,11 @@ def default_tag() -> str:
     return f"{REPO}:{h.hexdigest()[:12]}"
 
 
+def published_tag() -> str:
+    """Where the image for this Dockerfile is published, if it is."""
+    return f"{PUBLISHED}:{default_tag().split(':')[1]}"
+
+
 def is_default(tag: str) -> bool:
     return tag == default_tag()
 
@@ -44,6 +51,7 @@ def is_default(tag: str) -> bool:
 # Timeouts for docker itself: a hung daemon or registry must not hang unrot.
 INSPECT_TIMEOUT = 60
 PULL_TIMEOUT = 30 * 60
+PUBLISHED_TIMEOUT = 10 * 60  # building takes a few minutes, so don't wait longer than that
 BUILD_TIMEOUT = 30 * 60
 
 
@@ -75,7 +83,9 @@ def ensure_image(tag: str | None = None, docker: str = "docker") -> str:
         if r.returncode != 0:
             raise ImageError(f"image {tag!r} not found locally and could not be pulled: {r.stderr.strip()}")
         return tag
-    print(f"unrot: building {tag} (first run only, about a minute)...", file=sys.stderr)
+    if not os.environ.get(BASE_ENV) and _pull_published(tag, docker):
+        return tag
+    print(f"unrot: building {tag} (first run only, a few minutes)...", file=sys.stderr)
     # --progress=plain rather than -q: the output is captured either way,
     # and on failure it holds the failing step's own error messages.
     args = ["build", "--progress=plain", "-t", tag]
@@ -89,9 +99,30 @@ def ensure_image(tag: str | None = None, docker: str = "docker") -> str:
     return tag
 
 
+def _pull_published(tag: str, docker: str) -> bool:
+    """Download the published image and give it the local name `tag`, the one
+    a build would have. False if that didn't work, whatever the reason: a
+    Dockerfile that was edited or not published yet, or no way to ghcr."""
+    from unrot.report import clean  # here, as report imports runner, which imports this module
+
+    published = published_tag()
+    print(f"unrot: downloading {published} (first run only)...", file=sys.stderr)
+    try:
+        r = _docker(docker, ["pull", "-q", published], PUBLISHED_TIMEOUT)
+        if r.returncode == 0:
+            r = _docker(docker, ["tag", published, tag], INSPECT_TIMEOUT)
+        if r.returncode == 0:
+            return True
+        reason = (r.stderr.strip().splitlines() or ["docker pull failed"])[-1]
+    except ImageError as e:  # it took too long
+        reason = str(e)
+    print(f"unrot: couldn't download it: {clean(reason)}", file=sys.stderr)
+    return False
+
+
 def _docker(docker: str, args: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
     try:
-        return subprocess.run([docker, *args], capture_output=True, text=True, check=False,
+        return subprocess.run([docker, *args], capture_output=True, text=True, errors="replace", check=False,
                               stdin=subprocess.DEVNULL, timeout=timeout)
     except FileNotFoundError:
         raise ImageError(f"{docker}: not found (is Docker installed?)") from None

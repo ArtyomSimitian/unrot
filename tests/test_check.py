@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from tests.timing import cpu_limit
 from unrot.check import NEAR_LINES, compare, is_installer, normalize
 from unrot.parser import parse
 from unrot.planner import prepare_all
@@ -354,7 +355,5 @@ def test_progress_lines_with_an_eta() -> None:
 
 
 def test_a_long_shown_line_is_quick() -> None:
-    import time
-    start = time.process_time()
-    compare(((1, "eta" + " " * 30_000 + "x"),), "x\n")
-    assert time.process_time() - start < 2
+    with cpu_limit(2):
+        compare(((1, "eta" + " " * 30_000 + "x"),), "x\n")

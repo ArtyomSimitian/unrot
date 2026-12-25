@@ -51,3 +51,26 @@ def test_every_sampled_block_has_a_known_label(score) -> None:
     blocks = [b["id"] for e in json.loads((score.LABELS / "sample.json").read_text()) for b in e["blocks"]]
     assert len(blocks) == len(set(blocks)) and labels.keys() <= set(blocks)
     assert set(labels.values()) <= set(score.ACTIONS)
+
+
+def test_an_interrupted_download_is_not_kept(score, tmp_path, monkeypatch) -> None:
+    """Half a README in its cache would fail every later run."""
+    import hashlib
+    import io
+
+    monkeypatch.setattr(score, "CACHE", tmp_path / "cache")
+    monkeypatch.setattr(score.urllib.request, "urlopen", lambda *a, **k: io.StringIO(
+        json.dumps({"info": {"description": "# Demo"}})))
+    entry = {"pypi": "demo", "version": "1", "sha256": hashlib.sha256(b"# Demo").hexdigest()}
+
+    def cut_short(self: Path, data: bytes) -> None:
+        with open(self, "wb") as f:
+            f.write(data[:3])
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "write_bytes", cut_short)
+        with pytest.raises(KeyboardInterrupt):
+            score.readme(entry)
+    assert score.readme(entry) == "# Demo"
+    assert [p.name for p in (tmp_path / "cache").iterdir() if "." not in p.name] == [entry["sha256"]]

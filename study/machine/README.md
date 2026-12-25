@@ -15,7 +15,7 @@ gcloud config set compute/zone us-central1-a
 
 | File | What it does |
 |---|---|
-| `setup.sh` | The machine's startup script: installs Docker, gVisor, uv and unrot, builds the image |
+| `setup.sh` | The machine's startup script: installs Docker, gVisor, uv and unrot, gets the image |
 | `daemon.json` | Docker's settings: gVisor with a 35 GB disk per container, containers can't talk to each other |
 | `network.sh` | Blocks private networks, the metadata server and the machine itself for containers; caps uploads |
 | `check.sh` | Tries all of that from inside containers. The study doesn't start if it fails |

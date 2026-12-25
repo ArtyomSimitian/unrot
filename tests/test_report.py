@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from tests.timing import cpu_limit
 from unrot import report
 from unrot.check import Mismatch
 from unrot.cli import EXIT_ERROR, main
@@ -255,16 +256,13 @@ def test_without_the_markdown_the_blocks_are_used() -> None:
 
 
 def test_many_blocks_take_linear_time() -> None:
-    import time
-
     md = "text " * 20 + "\n\n" + "```sh\ntrue\n```\n\nsome prose\n\n" * 5000 + "```sh\nuv sync\n```\n"
     steps = [prepare(b) for b in parse(md)]
     results = {i: BlockResult(0, "", None, 0.1) for i in range(5000)}
     results[5000] = BlockResult(127, _not_found("uv", 1), 1, 0.1)
-    start = time.process_time()
-    r = report.build("README.md", steps, results, markdown=md)
-    assert r.blocks[-1].detail.startswith("assumes a tool")
-    assert time.process_time() - start < 3.0
+    with cpu_limit(3):
+        r = report.build("README.md", steps, results, markdown=md)
+        assert r.blocks[-1].detail.startswith("assumes a tool")
 
 
 # -- week 2 audit: structured reasons, and text that is safe to print -------------

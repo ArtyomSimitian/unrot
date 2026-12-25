@@ -1,0 +1,90 @@
+# Publishing a GitHub release (tag v<version>) puts unrot on PyPI. The steps
+# before and after it are in docs/releasing.md.
+name: Release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: ${{ !github.event.release.prerelease }}  # nothing is uploaded for those
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      # Pinned to commits, as in ci.yml: a moved tag can't change what runs.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7.6.0
+        with:
+          enable-cache: false
+      - name: The tag is the version in pyproject.toml
+        run: |
+          version=$(uv version --short)
+          if [[ $GITHUB_REF_NAME != "v$version" ]]; then
+            echo "::error::the tag is $GITHUB_REF_NAME, but pyproject.toml says $version"
+            exit 1
+          fi
+      - name: Build
+        run: uv build --out-dir dist
+      - name: Install the wheel and run it
+        run: |
+          uv venv /tmp/wheel-venv
+          uv pip install --python /tmp/wheel-venv dist/*.whl
+          cd /tmp && [[ $(/tmp/wheel-venv/bin/unrot --version) == "unrot ${GITHUB_REF_NAME#v}" ]]
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  image:
+    needs: build
+    uses: ./.github/workflows/image.yml
+    permissions:
+      contents: read
+      packages: write
+
+  # Without a login, as a user would. If the package is still private, make it
+  # public (docs/releasing.md) and re-run the failed jobs.
+  image-is-public:
+    needs: [build, image]
+    # With an image that is published already, image.yml skips its jobs, and
+    # without this GitHub would skip this one and the upload too.
+    if: ${{ !cancelled() && !failure() && needs.build.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7.6.0
+        with:
+          enable-cache: false
+      - run: |
+          image=$(uv run --no-dev --locked python -c 'from unrot.image import published_tag; print(published_tag())')
+          if ! docker buildx imagetools inspect "$image"; then
+            echo "::error::$image can't be downloaded without a login: is the package public?"
+            exit 1
+          fi
+
+  pypi:
+    needs: [build, image-is-public]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.image-is-public.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/unrot/
+    permissions:
+      id-token: write  # PyPI trusted publishing: no token is stored anywhere
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
