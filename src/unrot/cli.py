@@ -28,6 +28,7 @@ from unrot.runner import (DEFAULT_LIFETIME, DEFAULT_MEMORY, DEFAULT_PIDS, BlockR
                           ShellSession)
 from unrot import report
 from unrot.check import Mismatch, compare
+from unrot.needs import missing_need
 from unrot.planner import COULDNT_VERIFY, Step, apt_without_update, prepare_all
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
@@ -287,9 +288,15 @@ def _run(args: argparse.Namespace) -> int:
         python = IMAGE_PYTHON if args.image is None else None
 
         def finish(results: dict[int, BlockResult], out_of_time: int | None = None,
-                   mismatches: dict[int, Mismatch] | None = None) -> int:
+                   mismatches: dict[int, Mismatch] | None = None, shell: ShellSession | None = None) -> int:
             r = report.build(rel, steps, results, out_of_time, args.total_timeout, mismatches, markdown,
                              own, python)
+            if shell is not None and r.only_installs:
+                print("unrot: importing what the README installs ...", file=sys.stderr)
+                tried = shell.try_import(own)
+                # Without a GPU or a screen it can't work here.
+                if tried and (tried.error is None or missing_need([tried.error]) is None):
+                    r.imported = tried
             r.target, r.duration = target, time.monotonic() - started
             if args.json:
                 report.print_json(report.to_json(r))
@@ -360,7 +367,7 @@ def _run(args: argparse.Namespace) -> int:
                     break  # a new user stops at the first failure (design doc, section 4)
                 # No SSH key, API key, GPU, ..., or what may come from that: later blocks may still work.
 
-        return finish(results, out_of_time, mismatches)
+            return finish(results, out_of_time, mismatches, shell)
 
 
 def _annotation_path(checkout: Checkout, rel: Path) -> str:

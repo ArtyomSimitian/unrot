@@ -464,7 +464,7 @@ def test_an_install_in_prose_is_marked_and_noted(capsys: pytest.CaptureFixture[s
     md = "# demo\n\nInstall it with `pip install demo`.\n"
     r = report.build("README.md", prepare_all(parse(md), md), {0: BlockResult(0, "", None, 0.5)})
     obj = report.to_json(r)
-    assert obj["blocks"][0]["in_prose"] is True and obj["notes"] == r.notes != []
+    assert obj["blocks"][0]["in_prose"] is True and obj["notes"][0] == r.notes[0]
     report.print_table(r)
     out = capsys.readouterr().out
     assert "0.5s (install command in prose)" in out and f"Note: {r.notes[0]}" in out

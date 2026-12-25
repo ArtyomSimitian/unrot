@@ -630,7 +630,9 @@ what counts as shown output):
   line a failure, or a step that can't be verified, points at), `exit_code`,
   `evidence` (of a failure: `clear` or `unclear`, section 4) and
   `evidence_reason` (what shows it), `timed_out`, `shell_exited`, `duration`, `port` (a background dev server's port, else null), `output_diff` (for `output differs`: the missing shown line and nearby real lines) and `output_tail` (last 50
-  lines, at most 8000 characters, control characters stripped). When unrot
+  lines, at most 8000 characters, control characters stripped). Beside `notes`, `only_installs` says
+  that a `pass` only proves the install, and `import` (`module` and `error`, or null)
+  what importing the package came to (section 4). When unrot
   itself fails (exit 2), stdout is `{"schema", "unrot", "error",
   "exit_code"}`. Both the table and the JSON render from one `RunReport`
   (`report.py`).
@@ -835,6 +837,13 @@ fails for that.
 
 Separately from the verdict, a README whose install step only appears in
 prose gets a **"not copy-pasteable"** note (see 3.2).
+
+So does a `pass` that only installs things (`usage.py`): **"only the install was
+tested"**, as no command uses what was installed. In the study's second run that was 60 of
+98 passes. If the README installed the repo's own Python package, unrot then imports
+it, with the README's Python and from an empty folder, and the note says whether that
+works (imgaug installs, but crashes on import). It never changes the verdict. A package
+that can't be found, takes more than two minutes, or needs a GPU or a screen, isn't mentioned.
 
 Skipped blocks (`not shell`, `other OS`, `illustrative`) are listed in `plan`
 but don't get a verdict. A README's verdict is `fail` if any block fails,

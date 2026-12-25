@@ -16,6 +16,7 @@ from unrot.checkout import Checkout
 from unrot.cli import EXIT_ERROR, EXIT_FAIL, EXIT_PASS, main
 from unrot.parser import parse
 from unrot.planner import prepare_all
+from unrot.usage import Import
 from unrot.runner import BlockResult, SessionError, ShellSession
 
 
@@ -756,6 +757,7 @@ class FakeShell:
 
     results: list[BlockResult] = []
     calls: list[tuple[object, ...]] = []
+    imported: Import | None = None
 
     def __init__(self, *args, **kwargs) -> None:
         pass
@@ -781,6 +783,9 @@ class FakeShell:
     def run(self, text: str, timeout: float) -> BlockResult:
         self.calls.append(("run", text))
         return self.results.pop(0)
+
+    def try_import(self, names: set[str]) -> Import | None:
+        return self.imported
 
     def run_server(self, text: str, server_line: int, timeout: float, guessed: bool) -> BlockResult:
         self.calls.append(("run_server", text, server_line, guessed))
@@ -1046,6 +1051,26 @@ def test_the_shell_leaves_the_repo_before_a_second_clone(fake_run) -> None:
     md = "# D\n\n## Use\n\n```sh\nls\n```\n\n## Contributing\n\n```sh\ngit clone https://github.com/example/demo\n```\n"
     code, blocks, calls = fake_run(md, OK, OK)
     assert code == EXIT_PASS and [c[0] for c in calls] == ["run", "leave_repo", "run"]
+
+
+@pytest.mark.parametrize(("error", "said"), [
+    (None, "`import demo` works"),
+    ("ImportError: no y", "`import demo` fails: ImportError: no y"),
+    ("RuntimeError: No CUDA GPUs are available", ""),  # not here, but that isn't the package's fault
+])
+def test_a_readme_that_only_installs_gets_an_import(
+        tmp_path, monkeypatch, capsys, error: str | None, said: str) -> None:
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    monkeypatch.setattr(FakeShell, "imported", Import("demo", error))
+    repo = _make_repo(tmp_path)
+    for command, notes in ("pip install demo", 1), ("pip install demo && demo run", 0):
+        _write(repo, f"```sh\n{command}\n```\n")
+        FakeShell.results = [OK]
+        assert main(["run", str(repo), "--json"]) == 0
+        data = json.loads(capsys.readouterr().out)
+        assert (len(data["notes"]), data["import"] is not None) == (notes, bool(notes and said))
+        assert not notes or said in data["notes"][0]
 
 
 def test_uv_add_of_the_repos_own_package_runs_in_a_project(fake_run) -> None:

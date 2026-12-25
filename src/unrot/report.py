@@ -24,6 +24,7 @@ from unrot.needs import PYTHON_VERSION, assumed_product, missing_need
 from unrot.runner import BlockResult
 from unrot.planner import BACKGROUND, IN_PROSE, RUN, SKIP, Step, notes
 from unrot.script import language, split_lines
+from unrot.usage import Import, only_installs
 from unrot.verdict import (ASSUMES_TOOL, COMMON_TOOLS, COULDNT_VERIFY, DOWNLOAD, MAY_DEPEND, PORT_TAKEN,
                            SHOWN_FIRST, SSH_KEY, before_tool, command_at, downloads, installs, missing_tool,
                            readme_verdict, ssh_key_missing)
@@ -107,6 +108,10 @@ class RunReport:
     target: Target | None = None
     duration: float | None = None
     notes: list[str] = field(default_factory=list)
+    only_installs: bool = False
+    """It passed, but nothing it ran uses what it installed (usage.py)."""
+    imported: Import | None = None
+    """What importing the installed package came to, if that was tried."""
 
     @property
     def failed(self) -> bool:
@@ -342,7 +347,22 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
         if b.status == "pass" and b.port is not None:
             serving = s.readme_line((s.server_line or 0) + 1)
         blocks.append(b)
-    return RunReport(readme=str(readme), blocks=blocks, notes=notes(steps))
+    r = RunReport(readme=str(readme), blocks=blocks, notes=notes(steps))
+    ran = [s.script or "" for s, b in zip(steps, blocks, strict=True) if b.status == "pass"]
+    r.only_installs = r.verdict == "pass" and only_installs(ran)
+    return r
+
+
+def usage_note(report: RunReport) -> str | None:
+    """What a `pass` leaves open when the README only installs things."""
+    if not report.only_installs:
+        return None
+    note = "only the install was tested: no command here uses what it installs"
+    if (tried := report.imported) is None:
+        return note
+    if tried.error is None:
+        return f"{note} (`import {tried.module}` works)"
+    return f"{note}, and `import {tried.module}` fails: {tried.error}"
 
 
 def _failed_command(step: Step, b: BlockReport) -> str:
@@ -441,6 +461,11 @@ def print_plan(readme: Path | str, steps: list[Step], start_in_repo: bool) -> No
         print(f"Note: {clean(note)}")
 
 
+def _all_notes(report: RunReport) -> list[str]:
+    note = usage_note(report)
+    return [*report.notes, *([note] if note else [])]
+
+
 def _table_detail(b: BlockReport) -> str:
     left_out = "".join(f", line {line} left out ({why})" for line, why in b.left_out)
     sure = f" [clear: {b.evidence_reason}]" if b.evidence == CLEAR else " [unclear]" if b.evidence else ""
@@ -470,7 +495,7 @@ def print_table(report: RunReport) -> None:
         print(f"README: {report.verdict}")
         if any(b.evidence == UNCLEAR for b in report.blocks):
             print("The error doesn't show whose mistake it is: read the output before you blame the README.")
-    for note in report.notes:
+    for note in _all_notes(report):
         print(f"Note: {clean(note)}")
 
     # The block the run stopped at is the last that went wrong. One whose
@@ -531,7 +556,10 @@ def to_json(report: RunReport) -> dict[str, Any]:
         "verdict": report.verdict,
         "exit_code": report.exit_code,
         "duration": None if report.duration is None else round(report.duration, 3),
-        "notes": [_plain(n) for n in report.notes],
+        "notes": [_plain(n) for n in _all_notes(report)],
+        "only_installs": report.only_installs,
+        "import": None if report.imported is None else {
+            "module": _plain(report.imported.module), "error": text(report.imported.error)},
         "blocks": [{
             "index": b.index,
             "start_line": b.start_line,

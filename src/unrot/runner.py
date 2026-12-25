@@ -32,12 +32,14 @@ import tarfile
 import tempfile
 import threading
 import time
+from collections.abc import Collection
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import IO, Self
 
 from unrot.checkout import Checkout
 from unrot.image import check_name, default_tag
+from unrot.usage import IMPORT_TIMEOUT, Import, import_command, read_import
 
 BLOCK_DIR = "/tmp/unrot"
 TEMPLATE_DIR = "/opt/unrot/repo"  # clean copy of the repo under test; never modified
@@ -679,6 +681,16 @@ class ShellSession:
         """Back to the repo, for the parts of a README about working on it."""
         self._go(rf"if [[ $PWD == {shlex.quote(self._project_folder())}* ]]; then "
                  rf"\builtin cd -- {shlex.quote(self._repo_folder())}; fi 2>/dev/null")
+
+    def try_import(self, names: Collection[str]) -> Import | None:
+        """Import the first of these packages that the README installed for
+        its Python, in the shell as the README left it. None if there is
+        none, or no answer. The shell can't be used after this."""
+        if self._dead or not names:
+            return None
+        _, out, _, _ = self._control(import_command(names), timeout=IMPORT_TIMEOUT)
+        self._dead = True
+        return read_import(_decode(out))
 
     def _project_folder(self) -> str:
         return f"{self.home.rstrip('/')}/my-project"
