@@ -69,7 +69,7 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
             r"^E: You don't have enough free space in ",  # apt
         )),
         # A program that looks for one itself: "Error: 'claude' not found in PATH".
-        # The exceptions are Python's for a command, not a file (_reason).
+        # The exceptions are Python's for a command, not a file (error_lines).
         *((need, (rf"['\"`](?:{names})['\"`] (?:was )?(?i:not found (?:in|on) (?:your )?path\b)",
                   rf"^{_NO_COMMAND} '(?:{names})'$"))
           for need, names in ((PRODUCT, "|".join(sorted(_PRODUCTS))), (DOCKER, "|".join(sorted(_DOCKER))))),
@@ -91,6 +91,8 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
         # The README shows two ways to clone, or unrot started inside the repo.
         (ALREADY_THERE, (
             r"^fatal: destination path '[^\n]*' already exists and is not an empty directory\.$",)),
+        (PYTHON_VERSION, (  # `pipx install x --python=3.11`
+            r"^\W*No executable for the provided Python version '3[.\d]*' found in PATH\b",)),
         (SECRET, (
             rf"^KeyError: ['\"]{_KEY}['\"]$",
             rf"{_KEY}[^\n]{{0,80}}{_UNSET}",
@@ -186,8 +188,8 @@ def missing_need(lines: list[str]) -> str | None:
         # The same for unittest, if its count says that these are all of them.
         counts = [m[1] for line in lines if (m := _UNITTEST_SUMMARY.match(line))]
         whole = len(counts) == 1 and sum(map(int, _UNITTEST_COUNT.findall(counts[0]))) == len(tests)
-        return _same_need(["\n".join(_reason(t)) for t in tests]) if whole else None
-    return _named("\n".join(_reason(lines)))
+        return _same_need(["\n".join(error_lines(t)) for t in tests]) if whole else None
+    return _named("\n".join(error_lines(lines)))
 
 
 def _sections(lines: list[str], starts: list[int]) -> list[list[str]]:
@@ -208,7 +210,7 @@ def _test_error(section: list[str]) -> str:
     return dedent("\n".join(line[1:] for line in section[start:end]))
 
 
-def _reason(lines: list[str]) -> list[str]:
+def error_lines(lines: list[str]) -> list[str]:
     """The lines that say why the command failed."""
     start = next((i for i in reversed(range(len(lines))) if _TRACEBACK.match(lines[i])), None)
     if start is None:

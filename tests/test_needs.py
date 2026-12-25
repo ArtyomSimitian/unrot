@@ -95,6 +95,8 @@ def _need(output: str) -> str | None:
     ("root", "Reading package lists...\n"
              "E: List directory /var/lib/apt/lists/partial is missing. - Acquire (13: Permission denied)"),
     ("root", "[ERROR] This script must be run as root"),
+    ("another Python version", "⚠️ No executable for the provided Python version '3.11' found in PATH. Check\n"
+     "    that the provided version is on your PATH or the file path is valid."),
     ("folder already there", "Cloning into 'ccxt'...\n"
                              "fatal: destination path 'ccxt' already exists and is not an empty directory."),
     ("GPU", "Error: No supported GPU found"),

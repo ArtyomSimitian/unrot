@@ -543,6 +543,9 @@ class ShellSession:
 
         setup = [
             f"exec {OUT_FD}>&1",
+            # `docker exec` takes Docker's own, whatever the machine set it to;
+            # with 000, pipx refuses to work.
+            "umask 022",
             _ON_ERROR,
             f"__unrot_trap={shlex.quote(_TRAP)}",
             'declare -r __unrot_bash="$BASH"',
