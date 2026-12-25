@@ -313,7 +313,7 @@ READMEs:
   (`in_prose` in the JSON, with the first free `index`). The README gets
   the "not copy-pasteable" note even if it has no code blocks.
 - **Contributor sections still run.** The JSON has each block's headings, so
-  the study can count user and contributor steps apart.
+  the study's review can tell a contributor step from a user's (section 7).
 - **`.unrot.toml` waits until after the study** (section 6 has its design). HTML comments gain `run` and
   `background` next to `skip`.
 
@@ -990,10 +990,8 @@ How it runs:
 3. Run `unrot run --json` per repo with the default timeouts (10 min per
    block, 30 min per README), and keep the README, the plan with its scripts,
    the raw JSON and stderr.
-4. Decided (Dec 21): Claude reviews every `fail` that is left, with the
-   README and the output, before it counts as the README's mistake. Then
-   Artyom hand-checks a random sample of 50 before any percentage is
-   published, and the measured false-positive rate goes with the number.
+4. Claude reviews every `fail` that is left, with the README and the output,
+   before it counts as the README's mistake (**The review** below).
 5. Publish the leaderboard as static JSON plus a small page.
 
 **The batch run** (`study/batch.py`). Four READMEs at a time, with 7 GB of
@@ -1044,6 +1042,25 @@ reason. A line got a note if it failed unfairly, or surely would once the run ge
 far; none that the review thinks is the README's mistake, or isn't sure about.
 A README can pass without the lines left out, so the write-up says how many have
 notes (`notes` in `summary.json`); the notes are public with the code.
+
+**The review.** unrot's verdict is where it starts, not the result.
+
+- A first reviewer reads the README and the outputs, also of READMEs that didn't
+  fail, as a real failure can hide behind `couldn't-verify` or a pass. The write-up
+  says how many of the failures were found that way.
+- Decided (Dec 24): every failure that is to count is repeated without unrot on a
+  plain Ubuntu 24.04, not only a random sample of 50 as planned before. The write-up
+  names those that couldn't be, or only in part.
+- A second reviewer judges each of these steps without knowing the first verdict.
+- Decided (Dec 24): no person repeats the failures. The reviewers are Claude agents,
+  and for the first run's failures also another company's AI. The write-up says so,
+  and that a second Claude agent can share the first one's mistakes.
+- Decided (Dec 24): a failure in a step for contributors ("run the tests", "build the
+  docs") gives the README no verdict, in any README. The write-up says how many.
+- Only shell commands count. A README's Python example that crashes isn't in the
+  numbers, as unrot doesn't run it and only some were tried by chance.
+- A pass often means that the install worked, not that the program does. The
+  write-up says how many passes ran nothing else.
 
 **Where the study runs.** Decided (Dec 22): on a rented machine with no secrets
 on it, with extra isolation around Docker. Running strangers' commands needs
@@ -1115,7 +1132,8 @@ None. The study's machine was settled on Dec 23, 2026 (section 7).
 
 Settled on Dec 20, 2026: Python without the PEP 668 lock and `python` ->
 `python3`; normal user with passwordless `sudo`; stop at the first failure;
-minimal port-based background servers in week 2; 50 hand-checked failures,
+minimal port-based background servers in week 2; 50 hand-checked failures (changed
+on Dec 24: every one is repeated, section 7),
 10 min per block and 30 min per README; exit 0 with mismatched shown output
 is `fail: output differs`; the Action emits annotations only; the config file
 is `.unrot.toml`.
