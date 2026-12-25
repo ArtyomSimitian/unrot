@@ -80,6 +80,7 @@ class UnrotError(Exception):
 
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="unrot", description=__doc__)
+    p.add_argument("--version", action="version", version=f"unrot {report.unrot_version()}")
     sub = p.add_subparsers(dest="command", required=True)
     run = sub.add_parser("run", help="run a README in a fresh container")
     plan = sub.add_parser("plan", help="show what would run and what wouldn't, and why; needs no Docker")

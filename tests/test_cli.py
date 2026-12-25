@@ -4,11 +4,13 @@ import dataclasses
 import json
 import os
 import time
+from importlib.metadata import version
 from pathlib import Path
 
 import pytest
 
 from tests.test_checkout import _make_repo
+from tests.timing import cpu_limit
 from unrot import cli, runner
 from unrot.checkout import Checkout
 from unrot.cli import EXIT_ERROR, EXIT_FAIL, EXIT_PASS, main
@@ -303,9 +305,8 @@ def test_handled_errors(script: str, line: int, ok: bool) -> None:
 def test_a_long_line_of_quotes_is_fast() -> None:
     from unrot.runner import _handled
     for line in ("x " + '"\\' * 100_000, "x '" * 100_000, "x " + '\\"' * 100_000, "# " * 100_000):
-        start = time.process_time()
-        _handled([line], 1)
-        assert time.process_time() - start < 3, line[:9]
+        with cpu_limit(3, line[:9]):
+            _handled([line], 1)
 
 
 def test_tail_cuts_on_character_boundaries() -> None:
@@ -1072,3 +1073,10 @@ def test_the_package_may_have_another_name_than_the_repo(tmp_path) -> None:
     (tmp_path / "pyproject.toml").unlink()
     (tmp_path / "pyproject.toml").symlink_to("/dev/zero")
     assert names(None) == {"my-repo"}
+
+
+def test_version(capsys) -> None:
+    with pytest.raises(SystemExit) as e:
+        main(["--version"])
+    assert e.value.code == 0
+    assert capsys.readouterr().out == f"unrot {version('unrot')}\n"

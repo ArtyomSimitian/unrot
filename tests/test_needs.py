@@ -1,10 +1,9 @@
 """What a failed command's error says it needs (docs/design.md, section 4)."""
 
-import time
-
 import pytest
 
 from tests.test_checkout import _make_repo
+from tests.timing import cpu_limit
 from unrot import report
 from unrot.cli import EXIT_FAIL, EXIT_PASS, main
 from unrot.needs import missing_need
@@ -233,9 +232,8 @@ def test_other_failures_are_not_excused(result: BlockResult) -> None:
     ("=" * 70 + "\nERROR: a (b)\n") * 50_000 + "FAILED (errors=1)",
     "Traceback (most recent call last):\n" * 20_000])
 def test_long_output_is_quick(output: str) -> None:
-    start = time.process_time()
-    missing_need(output.split("\n"))
-    assert time.process_time() - start < 2
+    with cpu_limit(2):
+        missing_need(output.split("\n"))
 
 
 @pytest.mark.docker

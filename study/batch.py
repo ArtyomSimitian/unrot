@@ -540,7 +540,7 @@ class Study:
 
     def passed_before(self, repo: Json, series: str, last: str) -> bool:
         """Whether a block passed in one run and failed in another, except
-        for a lack of time or memory: docling's command, in the pilot."""
+        for a lack of time or memory."""
         runs = [self.blocks(repo, f"{series}-{n}") for n in dict.fromkeys(("1", "2", last))]
         passed = {b["start_line"] for run in runs for b in run if b["status"] == "pass"}
         return any(b["status"] == "fail" and b["reason"] not in OUT_OF and b["start_line"] in passed

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.timing import cpu_limit
 from unrot.parser import first_heading, inline_code, parse
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -115,13 +116,10 @@ def test_br_with_attributes_in_heading() -> None:
     ],
 )
 def test_hostile_html_is_fast(md: str) -> None:
-    import time
-
-    start = time.process_time()
-    parse(md)
-    # Linear scanning takes milliseconds; the old patterns took seconds.
-    # The bound is loose so a slow CI machine doesn't fail it.
-    assert time.process_time() - start < 3.0
+    with cpu_limit(3):
+        parse(md)
+        # Linear scanning takes milliseconds; the old patterns took seconds.
+        # The bound is loose so a slow CI machine doesn't fail it.
 
 
 @pytest.mark.parametrize("html", ["<hr>", "<img src='x.png'>", "<br/>", "<p>Some text</p>"])

@@ -1,9 +1,8 @@
 """Verdict reasons: SSH remotes, missing tools, the README's verdict."""
 
-import time
-
 import pytest
 
+from tests.timing import cpu_limit
 from unrot.check import is_installer
 from unrot.verdict import (COULDNT_VERIFY, before_tool, command_at, installs, is_ssh_git, missing_tool,
                            readme_verdict, ssh_key_missing)
@@ -187,12 +186,9 @@ def test_does_not_install(tool: str, text: str) -> None:
 ])
 def test_installs_takes_linear_time(text: str) -> None:
     # A README can be 5 MiB, and this runs on the host, outside any timeout.
-    import time
-
-    start = time.process_time()
-    for tool in ("foo", "uv", "uvx", "cargo", "pre-commit"):
-        installs(tool, text)
-    assert time.process_time() - start < 3.0  # loose, for slow CI; the old regexes took far longer
+    with cpu_limit(3):  # loose, for slow CI; the old regexes took far longer
+        for tool in ("foo", "uv", "uvx", "cargo", "pre-commit"):
+            installs(tool, text)
 
 
 def test_before_tool() -> None:
@@ -231,11 +227,10 @@ def test_make_failing_on_something_else(output: str) -> None:
 
 
 def test_make_output_is_read_in_linear_time() -> None:
-    start = time.process_time()
-    error = "make: *** [Makefile:2: a] Error 127\n"
-    for rest in ("make: " * 9000 + "end", "make: x\r\n" * 6000 + "end", " \n" * 20000 + "x"):
-        assert missing_tool(error + rest, 1, 2) is None
-    assert time.process_time() - start < 2
+    with cpu_limit(2):
+        error = "make: *** [Makefile:2: a] Error 127\n"
+        for rest in ("make: " * 9000 + "end", "make: x\r\n" * 6000 + "end", " \n" * 20000 + "x"):
+            assert missing_tool(error + rest, 1, 2) is None
 
 
 @pytest.mark.parametrize(("text", "tool", "found"), [
