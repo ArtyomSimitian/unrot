@@ -1,5 +1,6 @@
 """report.py without Docker: the JSON shape, from fake results."""
 
+from functools import partial
 import io
 import json
 import os
@@ -18,6 +19,9 @@ from unrot.parser import parse
 from unrot.runner import BlockResult
 from unrot.planner import prepare, prepare_all
 
+# These are about the other rules: every failure counts here.
+_strict = partial(report.build, strict=True)
+
 MD = (
     "```sh\necho hi\n```\n\n"                 # 2: pass
     "```console\n$ false\nshown\n```\n\n"     # 6: fail, end of block
@@ -30,7 +34,7 @@ def _report() -> report.RunReport:
     steps = [prepare(b) for b in parse(MD)]
     results = {0: BlockResult(0, "hi\n", None, 0.5),
                1: BlockResult(1, "boom\x1b[31m\n::error::x\n", None, 0.25)}
-    r = report.build(Path("README.md"), steps, results)
+    r = _strict(Path("README.md"), steps, results)
     r.target = report.Target("local", None, "/src/demo", None, "a" * 40)
     r.duration = 1.23456
     return r
@@ -71,16 +75,16 @@ def test_json_text_has_no_line_starting_with_a_workflow_command() -> None:
 
 def test_verdicts() -> None:
     steps = [prepare(b) for b in parse("```python\nx\n```\n")]
-    assert report.build("README.md", steps, {}).verdict == "none"
+    assert _strict("README.md", steps, {}).verdict == "none"
     steps = [prepare(b) for b in parse("```sh\ntrue\n```\n")]
-    r = report.build("README.md", steps, {0: BlockResult(0, "", None, 0.1)})
+    r = _strict("README.md", steps, {0: BlockResult(0, "", None, 0.1)})
     assert (r.verdict, r.exit_code) == ("pass", 0)
 
 
 def test_output_tail_is_bounded() -> None:
     steps = [prepare(b) for b in parse("```sh\nyes\n```\n")]
     out = "".join(f"line {i} " + "x" * 300 + "\n" for i in range(1000))
-    r = report.build("README.md", steps, {0: BlockResult(1, out, 1, 0.1)})
+    r = _strict("README.md", steps, {0: BlockResult(1, out, 1, 0.1)})
     tail = report.to_json(r)["blocks"][0]["output_tail"]
     assert len(tail) <= report.JSON_TAIL_CHARS and tail.endswith("x")
     assert "line 999 " in tail and "line 900 " not in tail
@@ -114,7 +118,7 @@ def _failed(md: str, output: str, line: int | None, code: int = 127, block: int 
     steps = [prepare(b) for b in parse(md)]
     results = {i: BlockResult(0, "", None, 0.1) for i in range(block)}
     results[block] = BlockResult(code, output, line, 0.1)
-    return report.build("README.md", steps, results, markdown=md if markdown else "").blocks[block]
+    return _strict("README.md", steps, results, markdown=md if markdown else "").blocks[block]
 
 
 def _not_found(tool: str, line: int) -> str:
@@ -172,7 +176,7 @@ def test_json_keeps_the_text_as_it_is(capsys: pytest.CaptureFixture[str]) -> Non
     text = "echo\n::error::x\necho '##[error]y'\x07"
     want = "echo\n::error::x\necho '##[error]y'"
     [step] = [prepare(b) for b in parse(f"```sh\n{text}\n```\n")]
-    built = report.build("README.md", [step], {0: BlockResult(0, text, None, 0.1)})
+    built = _strict("README.md", [step], {0: BlockResult(0, text, None, 0.1)})
     assert report.to_json(built)["blocks"][0]["output_tail"] == want
     planned = report.plan_json("README.md", [step], report.Target("local", None, "/x", None, None), True)
     assert planned["blocks"][0]["script"] == want + "\n"
@@ -239,7 +243,7 @@ def test_a_project_shown_before_it_is_installed(tool: str, install: str, own: se
     md = f"```sh\n{tool} x\n```\n\n## Installation\n\n```sh\n{install}\n```\n"
     steps = prepare_all(parse(md), md)
     result = BlockResult(127, _not_found(tool, 1), 1, 0.1)
-    b = report.build("README.md", steps, {0: result}, markdown=md, own=own).blocks[0]
+    b = _strict("README.md", steps, {0: result}, markdown=md, own=own).blocks[0]
     assert (b.status, b.reason) == (
         status, "installed further down" if status != "fail" else "assumes a tool")
 
@@ -263,7 +267,7 @@ def test_many_blocks_take_linear_time() -> None:
     results = {i: BlockResult(0, "", None, 0.1) for i in range(5000)}
     results[5000] = BlockResult(127, _not_found("uv", 1), 1, 0.1)
     with cpu_limit(3):
-        r = report.build("README.md", steps, results, markdown=md)
+        r = _strict("README.md", steps, results, markdown=md)
         assert r.blocks[-1].detail.startswith("assumes a tool")
 
 
@@ -272,7 +276,7 @@ def test_many_blocks_take_linear_time() -> None:
 
 def _one(md: str, result: BlockResult | None, **kwargs: Any) -> dict[str, Any]:
     steps = prepare_all(parse(md), md)
-    r = report.build("README.md", steps, {} if result is None else {0: result}, **kwargs)
+    r = _strict("README.md", steps, {} if result is None else {0: result}, **kwargs)
     block: dict[str, Any] = report.to_json(r)["blocks"][0]
     return block
 
@@ -353,7 +357,7 @@ def test_non_utf8_names_do_not_crash_the_table() -> None:
     name = os.fsdecode(b"READ\xffME.md")
     for md in (MD, "no blocks"):
         steps = [prepare(b) for b in parse(md)]
-        r = report.build(name, steps, {0: BlockResult(1, "boom\n", 1, 0.1)})
+        r = _strict(name, steps, {0: BlockResult(1, "boom\n", 1, 0.1)})
         out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")  # strict, like a real stdout
         with redirect_stdout(out):
             report.print_table(r)
@@ -365,11 +369,11 @@ def test_no_table_line_is_a_workflow_command(capsys: pytest.CaptureFixture[str])
     evil = "::error::pwned"
     md = f"```sh\necho hi\n```\n\n```\n{evil}\n```\n\n```{evil}\nx\n```\n"
     steps = prepare_all(parse(md), md)
-    r = report.build(f"{evil}.md", steps, {0: BlockResult(0, f"{evil}\n  {evil}\n", None, 0.1)},
+    r = _strict(f"{evil}.md", steps, {0: BlockResult(0, f"{evil}\n  {evil}\n", None, 0.1)},
                      mismatches={0: Mismatch(6, evil, (evil,))})
     report.print_table(r)
-    report.print_table(report.build(f" {evil}.md", steps, {}))
-    report.print_table(report.build(f"{evil}.md", [], {}))
+    report.print_table(_strict(f" {evil}.md", steps, {}))
+    report.print_table(_strict(f"{evil}.md", [], {}))
     lines = capsys.readouterr().out.splitlines()
     assert any(evil in line for line in lines)
     assert [line for line in lines if line.lstrip().startswith("::")] == []
@@ -392,7 +396,7 @@ def test_missing_server_command_is_a_missing_tool() -> None:
     md = "```sh\nmkdir site\nuvicorn app:app\n```\n"
     result = BlockResult(127, "--- server log (x) ---\nb.sh: line 2: uvicorn: command not found\n", None, 0.1,
                          server_error="exited with 127 before listening")
-    [b] = report.build("README.md", [prepare(b) for b in parse(md)], {0: result}).blocks
+    [b] = _strict("README.md", [prepare(b) for b in parse(md)], {0: result}).blocks
     assert (b.status, b.line, b.exit_code) == ("fail", 3, 127)
     assert b.detail == ("assumes a tool the README doesn't install: uvicorn "
                         "(server exited with 127 before listening (line 3))")
@@ -400,7 +404,7 @@ def test_missing_server_command_is_a_missing_tool() -> None:
         "assumes a tool", "uvicorn", "exited with 127 before listening")
     # installed on an earlier line of the block, or a crash for another reason
     md = "```sh\npip install uvicorn\nuvicorn app:app\n```\n"
-    [b] = report.build("README.md", [prepare(b) for b in parse(md)], {0: result}).blocks
+    [b] = _strict("README.md", [prepare(b) for b in parse(md)], {0: result}).blocks
     assert b.detail == "server exited with 127 before listening (line 3)"
 
 
@@ -415,7 +419,7 @@ def _after_an_error(command: str, output: str, code: int) -> report.BlockReport:
     md = f"```sh\ncd samples && ls\n{command}\n```\n"
     result = BlockResult(code, "b.sh: line 1: cd: samples: No such file or directory\n" + output, 2, 0.1,
                          earlier_error=1)
-    return report.build("README.md", prepare_all(parse(md), md), {0: result}, markdown=md).blocks[0]
+    return _strict("README.md", prepare_all(parse(md), md), {0: result}, markdown=md).blocks[0]
 
 
 @pytest.mark.parametrize(("command", "output", "code"), [
@@ -434,21 +438,21 @@ def test_a_missing_tool_is_named_despite_an_earlier_error() -> None:
     # The earlier error may itself be one.
     md = "```sh\nuv sync && ls\npython3 ask.py\n```\n"
     result = BlockResult(1, _not_found("uv", 1) + KEY_ERROR, 2, 0.1, earlier_error=1)
-    b = report.build("README.md", prepare_all(parse(md), md), {0: result}, markdown=md).blocks[0]
+    b = _strict("README.md", prepare_all(parse(md), md), {0: result}, markdown=md).blocks[0]
     assert (b.status, b.missing_tool, b.line) == ("fail", "uv", 2)
 
 
 def test_a_server_that_exits_0_shows_its_log(capsys: pytest.CaptureFixture[str]) -> None:
     md = "```sh\nuvicorn app:app\n```\n"
     result = BlockResult(0, "config broken\n", None, 0.1, server_error="exited with 0 before listening")
-    report.print_table(report.build("README.md", prepare_all(parse(md), md), {0: result}))
+    report.print_table(_strict("README.md", prepare_all(parse(md), md), {0: result}))
     assert "  | config broken" in capsys.readouterr().out
 
 
 def test_lines_left_out_are_in_the_table_and_the_json(capsys: pytest.CaptureFixture[str]) -> None:
     md = "## Install\n\n```sh\npip install six\n# or\nconda install six\n```\n"
     steps = prepare_all(parse(md), md)
-    r = report.build("README.md", steps, {0: BlockResult(0, "", None, 0.5)})
+    r = _strict("README.md", steps, {0: BlockResult(0, "", None, 0.5)})
     [block] = report.to_json(r)["blocks"]
     assert block["left_out"] == [{"line": 6, "reason": "alternative to line 4"}]
     assert block["left_out"] == report.plan_json("README.md", steps, _TARGET, True)["blocks"][0]["left_out"]
@@ -462,7 +466,7 @@ _TARGET = report.Target("local", None, "/src/demo", None, None)
 
 def test_an_install_in_prose_is_marked_and_noted(capsys: pytest.CaptureFixture[str]) -> None:
     md = "# demo\n\nInstall it with `pip install demo`.\n"
-    r = report.build("README.md", prepare_all(parse(md), md), {0: BlockResult(0, "", None, 0.5)})
+    r = _strict("README.md", prepare_all(parse(md), md), {0: BlockResult(0, "", None, 0.5)})
     obj = report.to_json(r)
     assert obj["blocks"][0]["in_prose"] is True and obj["notes"][0] == r.notes[0]
     report.print_table(r)
@@ -512,7 +516,7 @@ def test_json_keeps_a_bash_pattern_as_it_is(capsys: pytest.CaptureFixture[str]) 
 
 def _build(md: str, *results: BlockResult, own: Collection[str] = ()) -> list[report.BlockReport]:
     steps = prepare_all(parse(md), md)
-    return report.build("README.md", steps, dict(enumerate(results)), markdown=md, own=own).blocks
+    return _strict("README.md", steps, dict(enumerate(results)), markdown=md, own=own).blocks
 
 
 @pytest.mark.parametrize("output", [

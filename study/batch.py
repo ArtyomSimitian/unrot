@@ -44,10 +44,11 @@ from unrot.image import default_tag, ensure_image
 from unrot.parser import parse
 from unrot.report import MEMORY, clean
 from unrot.runner import LABEL
-from unrot.verdict import MAY_DEPEND, installs
+from unrot.verdict import MAY_DEPEND, UNCLEAR_ERROR, installs
 
 HERE = Path(__file__).resolve().parent
 SEARCH = "https://api.github.com/search/repositories"
+UNSURE = (MAY_DEPEND, UNCLEAR_ERROR)  # a command went wrong, but perhaps not by the README's fault
 PAGE, SEARCH_LIMIT = 100, 1000  # GitHub gives no more than 1,000 results per search
 SEARCH_PAUSE = 7.0  # seconds: 10 searches a minute without a token
 POOL = 3  # candidates per repo wanted: most lists and books have nothing to run
@@ -512,7 +513,7 @@ class Study:
         doesn't hold against the README (`another product`, `install by
         download`): the run goes on after it."""
         return next((b for b in self.blocks(repo, name)
-                     if b["missing_tool"] and (b["status"] == "fail" or b["reason"] == MAY_DEPEND)), None)
+                     if b["missing_tool"] and (b["status"] == "fail" or b["reason"] in UNSURE)), None)
 
     def series(self, repo: Json) -> str:
         """Which runs count: those with the usual tools, if it needs one."""
@@ -659,7 +660,7 @@ class Study:
             # For the review: a real failure can hide in one of these.
             if unsure := {b["line"] or b["start_line"]: b["reason"] for b in self.last(repo)
                           if b["status"] == "couldn't-verify"
-                          and (b["exit_code"] or b["timed_out"] or b["reason"] == MAY_DEPEND)}:
+                          and (b["exit_code"] or b["timed_out"] or b["reason"] in UNSURE)}:
                 row["not_verified"] = unsure
             if noted := self.pinned.get(repo["repo"], {}).get("notes"):
                 row["notes"] = len(noted)

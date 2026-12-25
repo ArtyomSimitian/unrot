@@ -11,7 +11,7 @@ pytestmark = pytest.mark.docker
 def _run(tmp_path, base_image, readme: str) -> int:
     repo = _make_repo(tmp_path)
     (repo / "README.md").write_text(readme)
-    return main(["run", str(repo), "--image", base_image])
+    return main(["run", "--strict", str(repo), "--image", base_image])
 
 
 def test_shown_output_matches_despite_version_and_path(tmp_path, base_image, capsys) -> None:

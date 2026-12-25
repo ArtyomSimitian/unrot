@@ -26,8 +26,8 @@ from unrot.planner import BACKGROUND, IN_PROSE, RUN, SKIP, Step, notes
 from unrot.script import language, split_lines
 from unrot.usage import Import, only_installs
 from unrot.verdict import (ASSUMES_TOOL, COMMON_TOOLS, COULDNT_VERIFY, DOWNLOAD, MAY_DEPEND, PORT_TAKEN,
-                           SHOWN_FIRST, SSH_KEY, before_tool, command_at, downloads, installs, missing_tool,
-                           readme_verdict, ssh_key_missing)
+                           SHOWN_FIRST, SSH_KEY, UNCLEAR_ERROR, before_tool, command_at, downloads, installs,
+                           missing_tool, readme_verdict, ssh_key_missing)
 
 SCHEMA = 1  # bump only for a change that breaks existing JSON consumers
 TAIL_LINES = 20  # failure tail in the table
@@ -292,12 +292,13 @@ def _block_report(step: Step, result: BlockResult | None, out_of_time: bool, tot
 def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult],
           out_of_time: int | None = None, total_timeout: float = 0,
           mismatches: dict[int, Mismatch] | None = None, markdown: str = "",
-          own: Collection[str] = (), python: int | None = None) -> RunReport:
+          own: Collection[str] = (), python: int | None = None, strict: bool = False) -> RunReport:
     """`markdown` is the README itself: a failed block's reason depends on
     all the text before it, not only on the blocks and what is right above
     them. Without it, that is all there is to go on. `own` is what the
     repo's package is called (package_name), `python` the machine's Python 3
-    minor version, if known.
+    minor version, if known. A failure whose error doesn't show whose mistake
+    it is counts only if `strict`; otherwise it couldn't be verified.
 
     The run goes on after a block that couldn't be verified, but what fails
     after it isn't blamed on the README if the step that didn't happen could
@@ -336,6 +337,11 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
             if unverified_line is not None and (kind is None or may_come_from(kind, undone)):
                 b = replace(b, status=COULDNT_VERIFY, reason=MAY_DEPEND,
                             detail=f"may depend on line {unverified_line} ({b.detail})")
+                unverified_line = b.line or b.start_line
+                undone.append(_undone(s, b))
+            elif kind is None and not strict:
+                b = replace(b, status=COULDNT_VERIFY, reason=UNCLEAR_ERROR, evidence=UNCLEAR,
+                            detail=f"{UNCLEAR_ERROR} ({b.detail})")
                 unverified_line = b.line or b.start_line
                 undone.append(_undone(s, b))
             else:
@@ -468,7 +474,8 @@ def _all_notes(report: RunReport) -> list[str]:
 
 def _table_detail(b: BlockReport) -> str:
     left_out = "".join(f", line {line} left out ({why})" for line, why in b.left_out)
-    sure = f" [clear: {b.evidence_reason}]" if b.evidence == CLEAR else " [unclear]" if b.evidence else ""
+    sure = (f" [clear: {b.evidence_reason}]" if b.evidence == CLEAR
+            else " [unclear]" if b.evidence and b.status == "fail" else "")
     return f"{b.detail}{f' ({IN_PROSE})' if b.in_prose else ''}{sure}{left_out}"
 
 
@@ -494,7 +501,7 @@ def print_table(report: RunReport) -> None:
     else:
         print(f"README: {report.verdict}")
         if any(b.evidence == UNCLEAR for b in report.blocks):
-            print("The error doesn't show whose mistake it is: read the output before you blame the README.")
+            print("An unclear error can be the README's mistake or unrot's: read the output to tell.")
     for note in _all_notes(report):
         print(f"Note: {clean(note)}")
 

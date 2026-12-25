@@ -25,8 +25,13 @@ folder:
 
 <!-- unrot: skip "needs Docker" -->
 ```sh
-unrot run .
+unrot run --strict .
 ```
+
+With `--strict`, every step that goes wrong counts as a failure. Leave it out for
+someone else's README: a step then counts only if its error shows that the README
+is wrong, such as a package that doesn't exist. Anything less clear, which can just as
+well be unrot's mistake, is `couldn't-verify`.
 
 The first run gets the image it runs in, which takes a few minutes: Ubuntu
 24.04 with git, Python, Node, Go and Rust, about 2.8 GB on disk.
@@ -36,11 +41,12 @@ For a README whose second command is broken, it prints:
 ```text
 BLOCK         LANG  STATUS       DETAIL
 README.md:6   bash  pass         1.6s
-README.md:11  bash  fail         exit 1 at line 11
+README.md:11  bash  fail         exit 1 at line 11 [unclear]
 README.md:17  bash  not reached  an earlier block failed
 
 1 pass, 1 fail, 1 not reached
 README: fail
+An unclear error can be the README's mistake or unrot's: read the output to tell.
 
 Output from README.md:11 (last 20 lines):
   | cp: cannot stat '.env.example': No such file or directory
@@ -48,10 +54,10 @@ Output from README.md:11 (last 20 lines):
 
 A block can pass, fail, be skipped (not a command, or for another system), or
 be `couldn't-verify`: it needs something the container doesn't have, such as an
-API key or a GPU. When the README shows a command's output, that has to appear
-too, though versions, dates, paths and extra lines may differ. unrot stops at the
-first failure, as a new user would, but usually carries on after a
-`couldn't-verify`.
+API key or a GPU, or its error doesn't show whose mistake it is. When the
+README shows a command's output, that has to appear too, though versions,
+dates, paths and extra lines may differ. unrot stops at the first failure, as a
+new user would, but usually carries on after a `couldn't-verify`.
 
 The exit code is 0 if nothing failed (even if some of it couldn't be verified),
 1 if the README is broken, and 2 if unrot itself couldn't do the job. `--json` prints everything for a script to read, and
@@ -91,7 +97,7 @@ jobs:
         #   total-timeout: 1800 # seconds per README
 ```
 
-The job fails when a README step fails, or when unrot can't run. The action's
+The action uses `--strict`. The job fails when a README step fails, or when unrot can't run. The action's
 `exit-code` output (1 or 2) says which.
 
 ## When unrot guesses wrong

@@ -29,7 +29,7 @@ def _write(repo, text):
 def test_all_pass(tmp_path, base_image, capsys) -> None:
     repo = _make_repo(tmp_path)
     _write(repo, "# Demo\n\n```console\n$ cat hello.txt\nhello\n```\n\n```python\nprint(1)\n```\n")
-    assert main(["run", str(repo), "--image", base_image]) == EXIT_PASS
+    assert main(["run", "--strict", str(repo), "--image", base_image]) == EXIT_PASS
     out = capsys.readouterr().out
     assert "README.md:4  console  pass" in out
     assert "README.md:9  python   skipped  not shell (python)" in out
@@ -55,7 +55,7 @@ def test_stops_at_first_failure_and_points_at_line(tmp_path, base_image, capsys)
         "echo never\n"
         "```\n"
     ))
-    assert main(["run", str(repo), "--image", base_image]) == EXIT_FAIL
+    assert main(["run", "--strict", str(repo), "--image", base_image]) == EXIT_FAIL
     out = capsys.readouterr().out
     assert "README.md:2   bash  pass" in out
     assert "README.md:8   bash  fail         exit 2 at line 9" in out
@@ -85,7 +85,7 @@ def test_unreadable_target_is_a_user_error(tmp_path, capsys, monkeypatch) -> Non
         raise PermissionError(13, "Permission denied", str(path))
 
     monkeypatch.setattr(cli, "from_local", denied)
-    assert main(["run", str(tmp_path)]) == EXIT_ERROR
+    assert main(["run", "--strict", str(tmp_path)]) == EXIT_ERROR
     err = capsys.readouterr().err
     assert "can't read" in err and "Permission denied" in err
     assert "internal error" not in err
@@ -97,7 +97,7 @@ def test_chmod_000_parent_is_a_user_error(tmp_path, capsys) -> None:
     (locked / "repo").mkdir(parents=True)
     locked.chmod(0)
     try:
-        assert main(["run", str(locked / "repo")]) == EXIT_ERROR
+        assert main(["run", "--strict", str(locked / "repo")]) == EXIT_ERROR
     finally:
         locked.chmod(0o755)
     err = capsys.readouterr().err
@@ -131,7 +131,7 @@ def test_where_is_cleaned_before_printing(tmp_path, capsys) -> None:
     repo = tmp_path / "x\n::error::pwned\x1b[31m"
     repo.mkdir()
     _write(repo, "# nothing to run\n")
-    assert main(["run", str(repo)]) == EXIT_PASS
+    assert main(["run", "--strict", str(repo)]) == EXIT_PASS
     err = capsys.readouterr().err
     assert "\x1b" not in err
     assert not any(line.startswith("::") for line in err.splitlines())
@@ -140,7 +140,7 @@ def test_where_is_cleaned_before_printing(tmp_path, capsys) -> None:
 def test_file_target(tmp_path, capsys) -> None:
     repo = _make_repo(tmp_path)
     _write(repo, "# x\n")
-    assert main(["run", str(repo / "README.md")]) == EXIT_ERROR
+    assert main(["run", "--strict", str(repo / "README.md")]) == EXIT_ERROR
     assert "is a file" in capsys.readouterr().err
 
 
@@ -148,21 +148,21 @@ def test_file_target(tmp_path, capsys) -> None:
 def test_file_outside_repo(tmp_path, capsys, name) -> None:
     repo = _make_repo(tmp_path)
     (tmp_path / "outside.md").write_text("# x\n")
-    assert main(["run", str(repo), "--file", name]) == EXIT_ERROR
+    assert main(["run", "--strict", str(repo), "--file", name]) == EXIT_ERROR
     assert "inside the repo" in capsys.readouterr().err
 
 
 def test_non_utf8_readme(tmp_path, capsys) -> None:
     repo = _make_repo(tmp_path)
     (repo / "README.md").write_bytes(b"# caf\xe9\n")
-    assert main(["run", str(repo)]) == EXIT_ERROR
+    assert main(["run", "--strict", str(repo)]) == EXIT_ERROR
     assert "not valid UTF-8" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("value", ["0", "-5", "nan", "inf", "soon"])
 def test_bad_timeouts(tmp_path, value, capsys) -> None:
     with pytest.raises(SystemExit) as e:
-        main(["run", str(tmp_path), "--block-timeout", value])
+        main(["run", "--strict", str(tmp_path), "--block-timeout", value])
     assert e.value.code == 2  # argparse's usage error
 
 
@@ -172,7 +172,7 @@ def test_docker_missing_is_exit_2(tmp_path, capsys, monkeypatch) -> None:
     def no_docker(*a, **k):
         raise FileNotFoundError(2, "No such file or directory", "docker")
     monkeypatch.setattr(cli, "ensure_image", no_docker)
-    assert main(["run", str(repo)]) == EXIT_ERROR
+    assert main(["run", "--strict", str(repo)]) == EXIT_ERROR
     assert "docker: not found" in capsys.readouterr().err
 
 
@@ -182,24 +182,24 @@ def test_unexpected_error_is_exit_2(tmp_path, capsys, monkeypatch) -> None:
     def boom(*a, **k):
         raise RuntimeError("boom")
     monkeypatch.setattr(cli, "ensure_image", boom)
-    assert main(["run", str(repo)]) == EXIT_ERROR
+    assert main(["run", "--strict", str(repo)]) == EXIT_ERROR
     assert "internal error: RuntimeError: boom" in capsys.readouterr().err
 
 
 def test_bom_readme_still_parses(tmp_path, capsys) -> None:
     repo = _make_repo(tmp_path)
     (repo / "README.md").write_bytes("\ufeff```python\nx\n```\n".encode())
-    assert main(["run", str(repo)]) == EXIT_PASS
+    assert main(["run", "--strict", str(repo)]) == EXIT_PASS
     assert "not shell (python)" in capsys.readouterr().out
 
 
 def test_empty_and_all_skipped_readmes(tmp_path, capsys) -> None:
     repo = _make_repo(tmp_path)
     _write(repo, "# Nothing here\n")
-    assert main(["run", str(repo)]) == EXIT_PASS
+    assert main(["run", "--strict", str(repo)]) == EXIT_PASS
     assert "No code blocks in README.md." in capsys.readouterr().out
     _write(repo, "```python\nx\n```\n")
-    assert main(["run", str(repo)]) == EXIT_PASS
+    assert main(["run", "--strict", str(repo)]) == EXIT_PASS
     assert "Nothing was verified" in capsys.readouterr().out
 
 
@@ -349,7 +349,7 @@ def test_readme_link_outside_repo_is_refused(tmp_path, capsys) -> None:
     secret = tmp_path / "secret.txt"
     secret.write_text("```bash\ntoken\n```\n")
     (repo / "README.md").symlink_to(secret)
-    assert main(["run", str(repo)]) == EXIT_ERROR
+    assert main(["run", "--strict", str(repo)]) == EXIT_ERROR
     err = capsys.readouterr().err
     assert "inside the repo" in err and "token" not in err
 
@@ -359,7 +359,7 @@ def test_readme_link_inside_repo_is_fine(tmp_path, capsys) -> None:
     (repo / "docs").mkdir()
     (repo / "docs" / "intro.md").write_text("```python\nx\n```\n")
     (repo / "README.md").symlink_to("docs/intro.md")
-    assert main(["run", str(repo)]) == EXIT_PASS
+    assert main(["run", "--strict", str(repo)]) == EXIT_PASS
     assert "not shell (python)" in capsys.readouterr().out
 
 
@@ -367,14 +367,14 @@ def test_readme_md_wins_over_readme_markdown(tmp_path, capsys) -> None:
     repo = _make_repo(tmp_path)
     (repo / "README.markdown").write_text("```python\nfrom markdown\n```\n")
     (repo / "readme.md").write_text("```ruby\nfrom md\n```\n")
-    assert main(["run", str(repo)]) == EXIT_PASS
+    assert main(["run", "--strict", str(repo)]) == EXIT_PASS
     assert "not shell (ruby)" in capsys.readouterr().out
 
 
 def test_readme_symlink_loop(tmp_path, capsys) -> None:
     repo = _make_repo(tmp_path)
     (repo / "README.md").symlink_to("README.md")
-    assert main(["run", str(repo)]) == EXIT_ERROR
+    assert main(["run", "--strict", str(repo)]) == EXIT_ERROR
     err = capsys.readouterr().err
     assert "internal error" not in err
 
@@ -382,7 +382,7 @@ def test_readme_symlink_loop(tmp_path, capsys) -> None:
 def test_huge_readme_is_refused(tmp_path, capsys) -> None:
     repo = _make_repo(tmp_path)
     (repo / "README.md").write_bytes(b"x" * (cli.MAX_README_BYTES + 1))
-    assert main(["run", str(repo)]) == EXIT_ERROR
+    assert main(["run", "--strict", str(repo)]) == EXIT_ERROR
     assert "larger than 5 MiB" in capsys.readouterr().err
 
 
@@ -393,7 +393,7 @@ def test_unreadable_readme(tmp_path, capsys) -> None:
     repo = _make_repo(tmp_path)
     _write(repo, "# x\n")
     (repo / "README.md").chmod(0)
-    assert main(["run", str(repo)]) == EXIT_ERROR
+    assert main(["run", "--strict", str(repo)]) == EXIT_ERROR
     assert "can't read README.md" in capsys.readouterr().err
 
 
@@ -405,16 +405,16 @@ def test_unreadable_readme(tmp_path, capsys) -> None:
 def test_bad_file_option(tmp_path, capsys, name, message) -> None:
     repo = _make_repo(tmp_path)
     (repo / "docs").mkdir()
-    assert main(["run", str(repo), "--file", name]) == EXIT_ERROR
+    assert main(["run", "--strict", str(repo), "--file", name]) == EXIT_ERROR
     assert message in capsys.readouterr().err
 
 
 def test_missing_readme_names_the_repo_not_a_temp_path(tmp_path, capsys) -> None:
     repo = _make_repo(tmp_path)
-    assert main(["run", str(repo)]) == EXIT_ERROR
+    assert main(["run", "--strict", str(repo)]) == EXIT_ERROR
     assert "no README.md in example/demo" in capsys.readouterr().err
     (repo / "Readme.rst").write_text("x")
-    assert main(["run", str(repo)]) == EXIT_ERROR
+    assert main(["run", "--strict", str(repo)]) == EXIT_ERROR
     assert "no README.md in example/demo (only Readme.rst, which isn't Markdown)" in capsys.readouterr().err
 
 
@@ -427,13 +427,13 @@ def test_empty_target(capsys) -> None:
 
 def test_broken_link_target(tmp_path, capsys) -> None:
     (tmp_path / "gone").symlink_to(tmp_path / "nowhere")
-    assert main(["run", str(tmp_path / "gone")]) == EXIT_ERROR
+    assert main(["run", "--strict", str(tmp_path / "gone")]) == EXIT_ERROR
     assert "broken link" in capsys.readouterr().err
 
 
 def test_empty_ref_on_local_target(tmp_path, capsys) -> None:
     repo = _make_repo(tmp_path)
-    assert main(["run", str(repo), "--ref", ""]) == EXIT_ERROR
+    assert main(["run", "--strict", str(repo), "--ref", ""]) == EXIT_ERROR
     assert "--ref only works with remote targets" in capsys.readouterr().err
 
 
@@ -467,7 +467,7 @@ def test_worktree_target_is_a_clean_error(tmp_path, capsys) -> None:
     repo = _make_repo(tmp_path)
     subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", str(tmp_path / "wt")],
                    check=True, capture_output=True)
-    assert main(["run", str(tmp_path / "wt")]) == EXIT_ERROR
+    assert main(["run", "--strict", str(tmp_path / "wt")]) == EXIT_ERROR
     err = capsys.readouterr().err
     assert "worktree" in err and "internal error" not in err
 
@@ -556,9 +556,9 @@ def test_json_matches_the_table(tmp_path, base_image, capsys) -> None:
     repo = _make_repo(tmp_path)
     _write(repo, "```bash\necho hi\n```\n\n```bash\nls missing-file\n```\n\n```python\nx\n```\n\n"
                  "```bash\necho never\n```\n")
-    assert main(["run", str(repo), "--image", base_image]) == EXIT_FAIL
+    assert main(["run", "--strict", str(repo), "--image", base_image]) == EXIT_FAIL
     table = capsys.readouterr().out
-    assert main(["run", str(repo), "--image", base_image, "--json"]) == EXIT_FAIL
+    assert main(["run", "--strict", str(repo), "--image", base_image, "--json"]) == EXIT_FAIL
     captured = capsys.readouterr()
     obj = json.loads(captured.out)  # stdout is the JSON object and nothing else
     assert "unrot: running" in captured.err  # progress stays on stderr
@@ -582,7 +582,7 @@ def test_dev_server_runs_in_the_background(tmp_path, base_image, capsys) -> None
         "Then, in another terminal:\n\n"
         "```bash\ncurl -s localhost:8130/hello.txt\n```\n"  # 10
     ))
-    assert main(["run", str(repo), "--image", base_image]) == EXIT_PASS
+    assert main(["run", "--strict", str(repo), "--image", base_image]) == EXIT_PASS
     out = capsys.readouterr().out
     assert "README.md:4   console  pass    server listening on port 8130" in out
     assert "README.md:11  bash     pass" in out
@@ -592,7 +592,7 @@ def test_dev_server_runs_in_the_background(tmp_path, base_image, capsys) -> None
 def test_missing_dev_server_is_a_missing_tool(tmp_path, base_image, capsys) -> None:
     repo = _make_repo(tmp_path)
     _write(repo, "```bash\necho setup\nuvicorn app:app \\\n  --port 8132  # http://localhost:8132/?a=1&b=2\n```\n")
-    assert main(["run", str(repo), "--image", base_image]) == EXIT_FAIL
+    assert main(["run", "--strict", str(repo), "--image", base_image]) == EXIT_FAIL
     out = capsys.readouterr().out
     assert ("assumes a tool the README doesn't install: uvicorn "
             "(server exited with 127 before listening (line 3))") in out, out
@@ -602,7 +602,7 @@ def test_missing_dev_server_is_a_missing_tool(tmp_path, base_image, capsys) -> N
 def test_dev_server_that_crashes_fails(tmp_path, base_image, capsys) -> None:
     repo = _make_repo(tmp_path)
     _write(repo, "```bash\necho setup\npython3 -m http.server not-a-port\n```\n\n```bash\necho never\n```\n")
-    assert main(["run", str(repo), "--image", base_image]) == EXIT_FAIL
+    assert main(["run", "--strict", str(repo), "--image", base_image]) == EXIT_FAIL
     out = capsys.readouterr().out
     assert "server exited with 2 before listening (line 3)" in out  # argparse usage error
     assert "not reached" in out
@@ -633,7 +633,7 @@ def test_ssh_clone_is_couldnt_verify(tmp_path, base_image, capsys) -> None:
         "echo goes on\n"
         "```\n"
     ))
-    assert main(["run", str(repo), "--image", base_image]) == EXIT_PASS
+    assert main(["run", "--strict", str(repo), "--image", base_image]) == EXIT_PASS
     out = capsys.readouterr().out
     assert "README.md:2   bash  couldn't-verify  SSH key (exit 128 at line 3)" in out
     assert "README.md:7   bash  pass" in out
@@ -648,7 +648,7 @@ def test_ssh_clone_is_couldnt_verify(tmp_path, base_image, capsys) -> None:
 def test_missing_tool_is_named(tmp_path, base_image, capsys) -> None:
     repo = _make_repo(tmp_path)
     _write(repo, "# Demo\n\n```bash\necho hi\nuv sync\n```\n")
-    assert main(["run", str(repo), "--image", base_image]) == EXIT_FAIL
+    assert main(["run", "--strict", str(repo), "--image", base_image]) == EXIT_FAIL
     out = capsys.readouterr().out
     assert ("README.md:4  bash  fail    assumes a tool the README doesn't install: uv "
             "(exit 127 at line 5)") in out
@@ -660,7 +660,7 @@ def test_the_run_goes_on_after_a_tool_that_is_a_download(tmp_path, base_image, c
     repo = _make_repo(tmp_path)
     _write(repo, "[Get it](https://github.com/o/nope-t/releases/latest/download/nope-t)\n\n"
                  "```bash\nnope-t -U\n```\n\n```bash\necho hi\n```\n")
-    assert main(["run", str(repo), "--image", base_image]) == EXIT_PASS
+    assert main(["run", "--strict", str(repo), "--image", base_image]) == EXIT_PASS
     out = capsys.readouterr().out
     assert "install by download: nope-t (exit 127 at line 4)" in out
     assert "1 pass" in out and "README: couldn't-verify" in out
@@ -675,7 +675,7 @@ def test_the_commands_of_an_ordinary_ubuntu_are_there(tmp_path, base_image, caps
                  "[ $(command -v python3) = /usr/local/bin/python3 ] || "
                  "[ $(command -v python3) = /opt/python/current/bin/python3 ]\n"
                  "sudo python3 -m pip --version\n```\n")
-    assert main(["run", str(repo), "--image", base_image]) == EXIT_PASS, capsys.readouterr().out
+    assert main(["run", "--strict", str(repo), "--image", base_image]) == EXIT_PASS, capsys.readouterr().out
 
 
 @pytest.mark.docker
@@ -683,7 +683,7 @@ def test_the_commands_of_an_ordinary_ubuntu_are_there(tmp_path, base_image, caps
 def test_opencv_finds_the_libraries_of_a_desktop(tmp_path, base_image, capsys) -> None:
     repo = _make_repo(tmp_path)
     _write(repo, "```bash\npip install opencv-python==4.12.0.88\npython -c 'import cv2'\n```\n")
-    assert main(["run", str(repo), "--image", base_image]) == EXIT_PASS, capsys.readouterr().out
+    assert main(["run", "--strict", str(repo), "--image", base_image]) == EXIT_PASS, capsys.readouterr().out
 
 
 @pytest.mark.docker
@@ -692,7 +692,7 @@ def test_installed_but_missing_tool_is_a_plain_failure(tmp_path, base_image, cap
     # the failure is then the README's install step, not an assumption.
     repo = _make_repo(tmp_path)
     _write(repo, "Install uv with `pip install uv`.\n\n## Run\n\n```bash\nuv sync\n```\n")
-    assert main(["run", str(repo), "--image", base_image]) == EXIT_FAIL
+    assert main(["run", "--strict", str(repo), "--image", base_image]) == EXIT_FAIL
     out = capsys.readouterr().out
     assert "README.md:6  bash  fail    exit 127 at line 6" in out
     assert "assumes a tool" not in out
@@ -702,7 +702,7 @@ def test_installed_but_missing_tool_is_a_plain_failure(tmp_path, base_image, cap
 def test_ssh_clone_that_fails_before_ssh_is_a_failure(tmp_path, base_image, capsys) -> None:
     repo = _make_repo(tmp_path)
     _write(repo, "```bash\ncd missing && git clone git@github.com:example/x.git\n```\n")
-    assert main(["run", str(repo), "--image", base_image]) == EXIT_FAIL
+    assert main(["run", "--strict", str(repo), "--image", base_image]) == EXIT_FAIL
     assert "couldn't-verify" not in capsys.readouterr().out
 
 
@@ -713,7 +713,7 @@ def test_missing_tool_under_sudo_and_in_a_script(tmp_path, base_image, capsys) -
         (tmp_path / tool).mkdir()
         repo = _make_repo(tmp_path / tool)
         _write(repo, f"```bash\n{script}\n```\n")
-        assert main(["run", str(repo), "--image", base_image]) == EXIT_FAIL
+        assert main(["run", "--strict", str(repo), "--image", base_image]) == EXIT_FAIL
         assert f"assumes a tool the README doesn't install: {tool} (exit" in capsys.readouterr().out
 
 
@@ -721,7 +721,7 @@ def test_missing_tool_under_sudo_and_in_a_script(tmp_path, base_image, capsys) -
 def test_apt_install_without_an_update_works(tmp_path, base_image, capsys) -> None:
     repo = _make_repo(tmp_path)
     (repo / "README.md").write_text("```sh\nsudo apt install hello\n```\n\n```sh\nhello\n```\n")
-    assert main(["run", str(repo), "--image", base_image]) == EXIT_PASS
+    assert main(["run", "--strict", str(repo), "--image", base_image]) == EXIT_PASS
     captured = capsys.readouterr()
     assert "2 pass" in captured.out
     assert "Note: no `apt update` before the `apt install` on line 2" in captured.out
@@ -746,7 +746,7 @@ def test_a_failed_apt_update_is_not_the_readmes_fault(tmp_path, monkeypatch, cap
     monkeypatch.setattr(cli, "ShellSession", Shell)
     repo = _make_repo(tmp_path)
     (repo / "README.md").write_text("```sh\nsudo apt install hello\n```\n")
-    assert main(["run", str(repo)]) == EXIT_ERROR
+    assert main(["run", "--strict", str(repo)]) == EXIT_ERROR
 
 
 # -- week 3 audit ---------------------------------------------------------------
@@ -804,7 +804,7 @@ def fake_run(tmp_path, monkeypatch, capsys):
         if not repo.exists():
             repo = _make_repo(tmp_path)
         _write(repo, readme)
-        code = main(["run", str(repo), "--json"])
+        code = main(["run", "--strict", str(repo), "--json"])
         return code, json.loads(capsys.readouterr().out)["blocks"], FakeShell.calls
     return run
 
@@ -829,6 +829,18 @@ def test_output_shown_past_the_stop_is_not_compared(fake_run) -> None:
         s, expected=((3, "fine"), (5, "never printed"))))
     assert calls == [("run", "demo a\n")]
     assert (code, block["status"], block["line"]) == (EXIT_PASS, "couldn't-verify", 4)
+
+
+@pytest.mark.parametrize(("flags", "code", "statuses"), [
+    ([], EXIT_PASS, ["couldn't-verify", "pass"]), (["--strict"], EXIT_FAIL, ["fail", "not reached"])])
+def test_strict(tmp_path, monkeypatch, capsys, flags: list[str], code: int, statuses: list[str]) -> None:
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    FakeShell.results = [BlockResult(1, "boom\n", 1, 0.1), OK]
+    repo = _make_repo(tmp_path)
+    _write(repo, "```sh\ndemo ask\n```\n\n```sh\ndemo version\n```\n")
+    assert main(["run", str(repo), "--json", *flags]) == code
+    assert [b["status"] for b in json.loads(capsys.readouterr().out)["blocks"]] == statuses
 
 
 def test_a_server_found_when_time_is_up_ends_the_run_without_a_failure(fake_run) -> None:
@@ -991,7 +1003,7 @@ def test_nothing_runs_once_the_container_is_out_of_memory(tmp_path, monkeypatch,
     monkeypatch.setattr(cli, "ensure_image", lambda image: "img")
     repo = _make_repo(tmp_path)
     (repo / "README.md").write_text("```sh\nmake\n```\n\n```sh\nmake test\n```\n")
-    assert main(["run", str(repo)]) == EXIT_PASS
+    assert main(["run", "--strict", str(repo)]) == EXIT_PASS
     out = capsys.readouterr().out
     assert ran == ["make\n"]
     assert "couldn't-verify  out of memory (shell exited with 128)" in out
@@ -1025,7 +1037,7 @@ def test_the_limits_reach_the_container(tmp_path, monkeypatch, capsys) -> None:
 
     def run(*flags: str) -> list[str]:
         FakeShell.results = [OK]
-        assert main(["run", str(repo), *flags]) == EXIT_PASS, capsys.readouterr().err
+        assert main(["run", "--strict", str(repo), *flags]) == EXIT_PASS, capsys.readouterr().err
         limits = seen[-1][0]
         assert isinstance(limits, runner.Limits)
         return limits.options()
@@ -1067,7 +1079,7 @@ def test_a_readme_that_only_installs_gets_an_import(
     for command, notes in ("pip install demo", 1), ("pip install demo && demo run", 0):
         _write(repo, f"```sh\n{command}\n```\n")
         FakeShell.results = [OK]
-        assert main(["run", str(repo), "--json"]) == 0
+        assert main(["run", "--strict", str(repo), "--json"]) == 0
         data = json.loads(capsys.readouterr().out)
         assert (len(data["notes"]), data["import"] is not None) == (notes, bool(notes and said))
         assert not notes or said in data["notes"][0]

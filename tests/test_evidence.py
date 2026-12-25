@@ -121,9 +121,9 @@ def test_the_table_says_how_sure_it_is(capsys) -> None:
     steps = prepare_all(parse(md), md)
     for output, shown in (("ERROR: No matching distribution found for old", "[clear: package not found]"),
                           ("boom", "[unclear]")):
-        report.print_table(report.build("README.md", steps, {0: BlockResult(1, output, 1, 0.1)}))
+        report.print_table(report.build("README.md", steps, {0: BlockResult(1, output, 1, 0.1)}, strict=True))
         out = capsys.readouterr().out
-        assert shown in out and ("before you blame the README" in out) is (shown == "[unclear]")
+        assert shown in out and ("read the output to tell" in out) is (shown == "[unclear]")
 
 
 def test_contributor_steps_and_time_limits_are_never_clear() -> None:
@@ -140,3 +140,22 @@ def test_a_tool_that_the_readme_leaves_to_the_reader() -> None:
     assert left_to_reader("conda", "```sh\npip install x\n```\n### conda\n```sh\nconda install x-all\n```\n")
     assert not left_to_reader("conda", "```sh\nconda env create -f x.yml\n```\n")
     assert not left_to_reader("poetry", "Run `poetry install`. [Docs](https://x.org/poetry)\n")
+
+
+def test_an_unclear_failure_counts_only_if_strict() -> None:
+    md = "```sh\ndemo\n```\n\n```sh\ndemo docs\n```\n\n```sh\nls\n```\n\n```sh\npip install gone\n```\n"
+    steps = prepare_all(parse(md), md)
+    results = {0: BlockResult(2, "boom", 1, 0.1), 1: BlockResult(2, "boom", 1, 0.1),
+               2: BlockResult(0, "", None, 0.1),
+               3: BlockResult(1, "ERROR: No matching distribution found for gone", 1, 0.1)}
+    r = report.build("README.md", steps[:3], results, markdown=md)
+    first, second, third = r.blocks
+    assert (first.status, first.reason, first.evidence) == ("couldn't-verify", "unclear error", "unclear")
+    assert first.detail == "unclear error (exit 2 at line 2)"
+    assert (second.reason, third.status) == ("may depend on an earlier step", "pass")
+    assert (r.verdict, r.exit_code) == ("couldn't-verify", 0)
+    # The run goes on, so a clear failure after it still counts.
+    r = report.build("README.md", steps, results, markdown=md)
+    assert (r.verdict, r.blocks[3].evidence_reason) == ("fail", "package not found")
+    r = report.build("README.md", steps, {0: results[0]}, markdown=md, strict=True)
+    assert [b.status for b in r.blocks] == ["fail", *["not reached"] * 3]

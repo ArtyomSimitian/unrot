@@ -643,7 +643,7 @@ what counts as shown output):
   name is in `missing_tool`, which is also set with `exit code` when the
   README does say how to install the tool), `install by download`,
   `installed further down`, `another product` and `another Python version` (the
-  same), `SSH key`, `may depend on an earlier step`
+  same), `SSH key`, `unclear error` and `may depend on an earlier step`
   (what went wrong is in `detail` and the other fields), or for a step unrot
   doesn't run `placeholder`, `secret`, `GPU`, `needs Docker`, `needs your
   file` or `other OS`. `still serving` is a server that was running when the
@@ -703,7 +703,7 @@ Decided: three verdicts, always with a reason.
 |---|---|
 | `pass` | exit 0, shown output matched |
 | `fail` | exit 1 at README line 42; output differs; timed out; shell exited; assumes a tool the README doesn't install |
-| `couldn't-verify` | placeholder, secret, GPU, needs Docker, needs your file, other OS, SSH key, display, prompt, rate limit, root, systemd, folder already there, another product, another Python version, out of memory, out of disk space, install by download, installed further down, port taken, noted by hand, may depend on an earlier step |
+| `couldn't-verify` | placeholder, secret, GPU, needs Docker, needs your file, other OS, SSH key, display, prompt, rate limit, root, systemd, folder already there, another product, another Python version, out of memory, out of disk space, install by download, installed further down, port taken, noted by hand, unclear error, may depend on an earlier step |
 
 `SSH key`: a `git clone git@github.com:...` is never intercepted, so real git
 runs and fails, as it would for a new user. The block is `couldn't-verify:
@@ -822,8 +822,14 @@ each `fail` says whether its error shows what's wrong with the README:
   old for this Python, a missing system library, a dead link, an option the
   tool doesn't have, a well-known tool the README doesn't install.
 - `unclear`: everything else, such as a timeout, an exit code without a known
-  error, or a missing file. The table says to read the output before blaming
-  the README.
+  error, shown output that doesn't come, or a missing file.
+
+Decided (Dec 25): an unclear failure is `couldn't-verify: unclear error`, with what
+happened in parentheses, and the run goes on after it as after any other
+`couldn't-verify`. Most of them are unrot's mistake, and blaming a README wrongly is
+worse than missing a failure. With `--strict`, for a maintainer's own README and in the
+GitHub Action, it stays a `fail`. Wherever this section says `fail`, that is
+with `--strict`, or if the error is clear.
 
 Each kind names what an earlier step could have done about it (made a
 folder, installed something, set a variable). Only a step like that makes
