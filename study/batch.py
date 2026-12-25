@@ -2,6 +2,10 @@
 
     uv run --locked python study/batch.py --out DIR --runtime runsc --pilot   # 20 repos
     uv run --locked python study/batch.py --out DIR --runtime runsc
+    uv run --locked python study/batch.py --out OTHER --runtime runsc --count 100 --not-in DIR/full
+
+The last one takes candidates that an earlier run never looked at, in a random
+order: a check of unrot on READMEs that its rules weren't written for.
 
 Every step is written to DIR once it is complete, and what is there isn't done
 again: stop it and start it at any time. Its summary counts what unrot said.
@@ -237,6 +241,9 @@ class Study:
     of an earlier search and a pinned.json; the results' folder is one more.
     pinned.json has the commit to run a repo at, as an earlier run did, and
     what its review noted about lines of that README."""
+    not_in: Path | None = None
+    """An earlier run's results: only candidates that it didn't look at, in
+    a random order, without those a person should look at first."""
     stop: threading.Event = field(default_factory=threading.Event)
     check: Callable[[], list[str]] | None = None
 
@@ -317,6 +324,8 @@ class Study:
         """The candidates by stars, frozen. Archived repos and forks aren't in it."""
         file = self.root / "candidates.json"
         wanted = POOL * self.count
+        if self.not_in is not None and not file.exists():
+            write(file, self.others(self.not_in, wanted))
         if (done := read(file)) is None:
             for folder in self.lists:
                 listed = read(folder / "candidates.json")
@@ -348,6 +357,16 @@ class Study:
             write(file, done)
         self.repos = done["repos"]
         print(f"{len(self.repos)} candidates, selected {done['selected']}", flush=True)
+
+    def others(self, earlier: Path, wanted: int) -> Json:
+        listed = read(earlier / "candidates.json")
+        if listed is None:
+            raise SystemExit(f"{earlier} has no candidates.json")
+        seen = {folder.name.lower() for folder in (earlier / "repos").iterdir()}
+        repos = [r for r in listed["repos"] if self.folder(r).name.lower() not in seen
+                 and r["repo"].lower() not in self.left_out and not self.to_check(r)]
+        random.Random(SEED).shuffle(repos)
+        return {**listed, "repos": repos[:wanted]}
 
     # 2. plan
 
@@ -771,6 +790,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--count", type=int, default=500, help="READMEs with commands (default: %(default)s)")
     p.add_argument("--pilot", action="store_true",
                    help=f"only {PILOT} from the top and {PILOT} at random, in a folder of their own")
+    p.add_argument("--not-in", type=Path, metavar="DIR",
+                   help="only repos that an earlier run (its folder with candidates.json) didn't look at")
     p.add_argument("--jobs", type=int, default=4, help="READMEs at once (default: %(default)s)")
     p.add_argument("--runtime", help="Docker runtime, e.g. runsc")
     args = p.parse_args(argv)
@@ -779,7 +800,7 @@ def main(argv: list[str] | None = None) -> int:
     out = args.out.resolve()
     with only_one(out):
         root = out / ("pilot" if args.pilot else "full")
-        study = Study(root, args.count, args.pilot, args.jobs, args.runtime)
+        study = Study(root, args.count, args.pilot, args.jobs, args.runtime, not_in=args.not_in)
         for s in (signal.SIGTERM, signal.SIGINT):
             signal.signal(s, lambda *_: threading.Thread(target=study.terminate).start())
         try:

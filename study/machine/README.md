@@ -19,6 +19,7 @@ gcloud config set compute/zone us-central1-a
 | `daemon.json` | Docker's settings: gVisor with a 35 GB disk per container, containers can't talk to each other |
 | `network.sh` | Blocks private networks, the metadata server and the machine itself for containers; caps uploads |
 | `check.sh` | Tries all of that from inside containers. The study doesn't start if it fails |
+| `fresh.sh` | Tries unrot on READMEs that the study never looked at, apart from the study's files |
 | `unrot-*.service` | The network rules, the pilot and the study, as systemd services |
 
 ## 1. Create it
