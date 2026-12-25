@@ -1013,7 +1013,7 @@ def test_a_later_clone_next_to_a_folder_of_the_same_name(tmp_path, capsys, secti
                     "https://github.com/example/demo"], check=True)
     (repo / "README.md").write_text("# Demo\n\n## Usage\n\n```sh\ncat demo/x.txt\n```\n\n## Contributing\n\n"
                                     + section)
-    assert main(["run", str(repo)]) == code, capsys.readouterr().out
+    assert main(["run", "--strict", str(repo)]) == code, capsys.readouterr().out
 
 
 def test_a_dead_link_piped_into_a_shell_fails(shell: ShellSession) -> None:
