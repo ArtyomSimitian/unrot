@@ -1,9 +1,8 @@
 """What a `pass` proves when the README only installs things: that the install
-works, not that what it installed does (docs/design.md, section 4). In the
-study 60 of 98 passes were of this kind, and one of those packages (imgaug)
-crashes on import. So such a pass gets a note, and if the README installed the
-repo's own Python package, unrot also tries to import it. Never a verdict: the
-README didn't promise anything about it.
+works, not that what it installed does (docs/design.md, section 4). That is
+common, and some packages install but crash on import. So such a pass gets a
+note, and if the README installed the repo's own Python package, unrot also
+tries to import it. Never a verdict: the README didn't promise anything about it.
 """
 
 from __future__ import annotations

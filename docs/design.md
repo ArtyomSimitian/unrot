@@ -811,9 +811,8 @@ If the README above the command does install the tool, and it still isn't there,
 it stays a `fail`. A README that wrongly says it works without Docker is
 excused too: the study's review looks at these.
 
-**Clear and unclear failures** (`evidence.py`). In the first full run of the study
-(500 READMEs, before any of them had notes), about 140 of 208 failures were unrot's
-mistake, not the README's. What tells them apart best is the error itself. So
+**Clear and unclear failures** (`evidence.py`). Many failures are unrot's
+mistake, not the README's, and what tells them apart best is the error itself. So
 each `fail` says whether its error shows what's wrong with the README:
 
 - `clear`: a package or version that doesn't exist or doesn't fit, an extra
@@ -839,10 +838,9 @@ Separately from the verdict, a README whose install step only appears in
 prose gets a **"not copy-pasteable"** note (see 3.2).
 
 So does a `pass` that only installs things (`usage.py`): **"only the install was
-tested"**, as no command uses what was installed. In the study's second run that was 60 of
-98 passes. If the README installed the repo's own Python package, unrot then imports
-it, with the README's Python and from an empty folder, and the note says whether that
-works (imgaug installs, but crashes on import). It never changes the verdict. A package
+tested"**, as no command uses what was installed. If the README
+installed the repo's own Python package, unrot then imports it, with the README's Python and from an empty folder, and the note says whether that
+works: some packages install, but crash on import. It never changes the verdict. A package
 that can't be found, takes more than two minutes, or needs a GPU or a screen, isn't mentioned.
 
 Skipped blocks (`not shell`, `other OS`, `illustrative`) are listed in `plan`
