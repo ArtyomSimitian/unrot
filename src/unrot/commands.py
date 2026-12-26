@@ -85,11 +85,12 @@ def looks_like_commands(lines: Iterable[str], names: Collection[str] = ()) -> bo
 # /etc/hosts ("127.0.0.1 localhost"). JSON on one line, and a URL on its own.
 # A line of a requirements.txt ("x==1.0"), and Python's imports and calls
 # ("f(x)"): not `import shot.png`, which takes a screenshot. An API's "GET /users".
+# A log's "(/home/me/x.py, line 3)", and a section of an RPM spec ("%prep").
 _NOT_A_COMMAND = re.compile(r"""
     [A-Za-z][\w()/-]*(?:[ ][\w()/]+){0,4}:(?:\s|$) | \w[\w.-]*/$ | @\w+\{ | \w+\{\w+=
     | \w[\w.-]*(?:/[\w.-]+)+:[\w.-]+$
     | [\w.-]+(?:\[[\w,.-]+\])?==\d[\w.]*$
-    | (?:GET|POST|PUT|PATCH|DELETE)[ ]+/
+    | (?:GET|POST|PUT|PATCH|DELETE)[ ]+/ | \(/\S+(?:,|\)[ ]?[\[:]) | %[a-z]+(?:\(|$)
     | import[ ]\w+$ | import[ ][\w.]+[ ]as[ ]\w+$ | from[ ][\w.]+[ ]import[ ] | \w+(?:\.\w+)*\([^\s)]
     | \"{3} | '{3} | \[{1,2}[^\s\[] | \d{1,3}(?:\.\d{1,3}){3}\s
     | \{\s*\"[^\"]*\"\s*: | https?://\S+$""", re.VERBOSE)
@@ -175,6 +176,7 @@ def is_shown_output(lines: Iterable[str], lead_in: str) -> bool:
 _USAGE = re.compile(r"""
     (?<=[^\s])[ \t]+\[(?![A-Za-z]-[A-Za-z][^\s\]]*\] | (?:INFO|WARN|ERROR|DEBUG|OK)\])
         (?:\.\.\.[ ]?)?[A-Za-z][^\]\[\n,=]*\](?=[\s:]|$)
+    | [ \t]\[[a-z][\w ]*[ ]?\.\.\.\](?=\s|$)
     | <(?![\w./-]*\.\w+[ ]*\|)\w[^<>\n&;()|]*\|[^<>\n&;()]*\w>(?=\s|$) | ^[ \t]*<\w[\w -]*>(?=\s)
 """, re.VERBOSE | re.MULTILINE)
 # `--target greatest|newest|minor`, unless a part is a command to pipe into.
@@ -184,6 +186,10 @@ _BLANK = re.compile(r"[\[<][\w.|-]")
 _QUOTED = re.compile(r"\"[^\"]*\"|'[^']*'")
 _SAYS = re.compile(r"(?:^|(?<=[;&|]))([ \t]*(?:echo|printf))[ \t][^\n;&|]*", re.MULTILINE)
 _COMMENT = re.compile(r"(?:^|(?<=\s))#.*", re.MULTILINE)
+# `demo format <path> [<path> ...]`
+_REPEATS = re.compile(r"[ \t]\[<[\w .-]{1,40}>[ ]?(?:\.\.\.)?\](?=\s|$)")
+# `demo your_script.py [script arguments...]`
+_MORE = re.compile(r"\s\[[^\[\]\n]*\.\.\.\]\s*$")
 # "path/to/your/config.yml [options]": a command to fill in and run.
 _FILL_IN = re.compile(r"path/to/|(?<![a-z])your(?![a-z])", re.IGNORECASE)
 
@@ -198,7 +204,10 @@ def usage_syntax(script: str) -> bool:
     first = text.split("\n", 1)[0]
     if any(_FILTERS.isdisjoint(m[1].split("|")) for m in _CHOICE.finditer(first)):
         return True
-    return bool(_BLANK.search(first) and _USAGE.search(text) and not _FILL_IN.search(text))
+    if _REPEATS.search(first):
+        return True
+    return bool(_BLANK.search(first) and _USAGE.search(text)
+                and (not _FILL_IN.search(text) or _MORE.search(first)))
 
 
 _SUDO_VALUES = {"-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-U", "-T"}

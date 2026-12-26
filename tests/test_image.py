@@ -1,5 +1,6 @@
 """ensure_image without Docker: a fake `docker` records what it was asked."""
 
+import os
 import stat
 from pathlib import Path
 
@@ -66,7 +67,7 @@ def test_unpublished_image_is_built(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert ensure_image(docker=docker) == default_tag()
     assert [c.split()[0] for c in log.read_text().splitlines()] == ["image", "pull", "build"]
     out, err = capsys.readouterr()
-    assert out == "" and "couldn't download it: denied" in err
+    assert out == "" and "there is no ready-made image for this version" in err
 
 
 @pytest.mark.parametrize(("pull", "tag", "calls"), [
@@ -184,3 +185,19 @@ def test_custom_image_without_ubuntu_user(tmp_path: Path, base_image: str, user:
         subprocess.run(["docker", "rmi", "-f", tag], capture_output=True, check=False)
     assert r.ok, r.output
     assert r.output == f"{home}/demo\n{user}\nhello\nwritable\n"
+
+
+def test_docker_desktops_folder_is_found(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("bin", "own"):
+        (tmp_path / name).mkdir()
+    docker = tmp_path / "bin" / "docker"
+    docker.write_text("#!/bin/sh\n")
+    monkeypatch.setattr(image, "_DESKTOP", (str(tmp_path / "nope"), str(tmp_path / "bin")))
+    monkeypatch.setenv("PATH", str(tmp_path / "own"))
+    image.find_docker()
+    assert os.environ["PATH"] == str(tmp_path / "own")  # it can't be run
+    docker.chmod(0o755)
+    image.find_docker()
+    assert os.environ["PATH"] == f"{tmp_path / 'own'}{os.pathsep}{tmp_path / 'bin'}"
+    image.find_docker()
+    assert os.environ["PATH"].count(str(tmp_path / "bin")) == 1

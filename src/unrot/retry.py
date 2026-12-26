@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 
 from unrot import report
+from unrot.evidence import wants_login
 from unrot.needs import PROMPT, missing_need
 from unrot.planner import Step
 from unrot.runner import BlockResult, ShellSession, after_and
@@ -94,6 +95,10 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
         again = _run(shell, step, script, budget)
         since = step.readme_line(at + 1)
         result = replace(again, duration=result.duration + again.duration)
+    if (not result.ok and not result.timed_out and not result.shell_exited
+            and (url := wants_login(result.output, step.script or ""))):
+        with budget.paused():
+            result = replace(result, asks_login=shell.hides(url))
     return Ran(result, lacked, since)
 
 

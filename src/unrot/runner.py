@@ -107,6 +107,15 @@ _ASK_HTTP = (
     "for a in 127.0.0.1 ::1; do ("
     "  exec 3<>/dev/tcp/$a/$1 && printf 'GET / HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 &&"
     "  timeout 5 head -c 5 <&3) 2>/dev/null; done; :")
+# The shell $1 and the programs it runs, except for these: what earlier blocks left running.
+_PAUSE = r"""
+old=$1; shift
+kill -STOP "$old" || exit
+for c in $(cat "/proc/$old/task/$old/children" 2>/dev/null); do
+  case " $* " in *" $c "*) ;; *) kill -STOP "$c" 2>/dev/null ;; esac
+done
+:
+"""
 # The environment is what _note_the_last wrote down. Without that, the running
 # command's, as the shell's own file has only what it started with. The
 # shell's variables that aren't exported are lost.
@@ -123,8 +132,13 @@ for s in /proc/[0-9]*/stat; do
   pid=${s//[!0-9]/}
   (( pid < newest )) || child=/proc/$pid newest=$pid
 done
-mapfile -d '' -t vars <"$child/environ" && exec env -i "${vars[@]}" bash --noprofile --norc
+mapfile -d '' -t vars <"$child/environ"
+(( ${#vars[@]} )) || mapfile -d '' -t vars <"/proc/$1/environ"  # that one has just ended
+exec env -i "${vars[@]}" bash --noprofile --norc
 """
+# Only a 401 makes git say this, not GitHub's rate limit (403, 429) or a bad day (5xx).
+_WANTS_LOGIN = re.compile(r"^fatal: could not read Username for 'https://github\.com'", re.MULTILINE)
+_PUBLIC = "https://github.com/git/git"
 LABEL = "dev.unrot.session"  # `docker ps --filter label=dev.unrot.session` finds strays
 # The control shell keeps its own copy of the output pipe here, so a block's
 # `exec >/dev/null` can't swallow the sentinel. Far from the fds READMEs use
@@ -414,6 +428,14 @@ class BlockResult:
     """The block runs a web server that the plan didn't see coming: it stays
     up in its terminal, and the next blocks get a new one."""
 
+    went_on: bool = False
+    """With `timed_out`: the block was stopped, and the next ones get a new
+    shell in the same place, with what was exported."""
+
+    asks_login: bool = False
+    """GitHub asked who we are, for a repository that the block gets, and did
+    so again while it served a public one (ShellSession.hides)."""
+
     lines_left: bool = False
     """With `kept_terminal`: it isn't the last command, so the block's other
     ones didn't run."""
@@ -479,9 +501,9 @@ def _check_seconds(name: str, value: float) -> float:
 class ShellSession:
     """A container with one long-lived bash. Use as a context manager.
 
-    After a block times out or exits the shell, the session is dead and
-    further run() calls raise. That's fine: the run stops at the first
-    failure anyway (design doc, section 4).
+    After a block exits the shell, or runs out of time and can't be stopped
+    (BlockResult.went_on), the session is dead and further run() calls raise.
+    That's fine: the run stops there (design doc, section 4).
     """
 
     def __init__(
@@ -1014,9 +1036,11 @@ class ShellSession:
                                    port=self._serves, kept_terminal=True, lines_left=not last)
             # Not "still serving" either after an error: it didn't do what it should.
             port = None if real else min(self._new_ports(before), default=None)
-            self.close()
+            went_on = port is None and self._interrupt(before, at_last)
+            if not went_on:
+                self.close()
             return BlockResult(None, output, real[0] if real else None, duration, timed_out=True,
-                               truncated=truncated, port=port)
+                               truncated=truncated, port=port, went_on=went_on)
         rc, _, pipe = rc.partition("/")
         if downloader and pipe in _STOPPED_READING[downloader]:
             rc = "0 "  # the script had what it needed before its end
@@ -1117,6 +1141,43 @@ class ShellSession:
         except (SessionError, _ShellGone):
             return None
         return last
+
+    def _interrupt(self, before: _Before, at_last: str) -> bool:
+        """Stop a block that goes on for ever, an animation say, and go on in
+        a new shell where it stood; whether that worked. What earlier blocks
+        left running stays, and so does the old shell, but paused: they may
+        print to it."""
+        old = self._shell_pid
+        self._serves = None
+        kill = ("exec", "-u", "root", self.container_id or "", "sh", "-c")
+        try:
+            # Or it runs what comes after the command, if that ends now. That one
+            # waits too: the new shell reads from it where it stood.
+            self._docker(*kill, _PAUSE, "sh", old, *map(str, before.pids), timeout=30)
+            if self._new_terminal(at_last) is None:
+                return False
+            pids = _below(int(old), self._processes()[0], before.pids)[1:]
+            self._docker(*kill, 'kill -KILL "$@" 2>/dev/null; :', "sh", *map(str, pids), timeout=30)
+        except SessionError:
+            return False
+        return True
+
+    def hides(self, url: str) -> bool:
+        """Whether GitHub wants a login for this repository while it serves a
+        public one: it's private, or not there. When GitHub is down, slows us
+        down or can't be reached, the public one doesn't come either."""
+        if self._dead or self.container_id is None:
+            raise RuntimeError("session is not running")
+        look = 'GIT_TERMINAL_PROMPT=0 git -c credential.helper= ls-remote "$1" HEAD 2>&1'
+        try:
+            told = self._docker("exec", self.container_id, "sh", "-c", f"{look}; :", "sh", url, timeout=60)
+            if not _WANTS_LOGIN.search(told):
+                return False
+            public = self._docker("exec", self.container_id, "sh", "-c", f"{look}; :", "sh", _PUBLIC,
+                                  timeout=60)
+        except SessionError:
+            return False
+        return re.search(r"^[0-9a-f]{40}\s+HEAD$", public, re.MULTILINE) is not None
 
     def answer(self, text: str, failed_line: int, timeout: float = ANSWER_TIME) -> BlockResult | None:
         """Run the command on this 1-based script line again, which wanted an
@@ -1258,8 +1319,9 @@ class ShellSession:
         output, truncated = _tail(out, result.truncated), result.truncated or len(out) > MAX_OUTPUT
         duration = time.monotonic() - start
         if timed_out:
-            self.close()
-            return BlockResult(None, output, None, duration, timed_out=True, truncated=truncated)
+            self._stop_server()
+            return BlockResult(None, output, None, duration, timed_out=True, truncated=truncated,
+                               went_on=True)
         # Exit 0, but bash may have printed an error about the command.
         errors = _bash_errors(self._path, raw)
         return replace(_result("0", text, errors, output, duration), truncated=truncated)

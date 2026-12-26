@@ -62,6 +62,7 @@ WRONG_FOLDER = _kind("wrong folder after its own `git clone`")
 OLD_PYTHON = _kind("needs another Python version, which the README doesn't say", _PYTHON)
 LIBRARY = _kind("a system library is missing", _PYTHON, _PACKAGES, _SETUP)
 LINK = _kind("dead link")
+NO_REPO = _kind("the repository it gets isn't there, or isn't public")
 MOVED = _kind("its download address has moved, and the command doesn't follow it")
 MISNAMED = _kind("what it installs isn't there under that name")
 LOCKFILE = _kind("its lockfile is out of date", _FOLDER, _PACKAGES, _SETUP)
@@ -102,6 +103,8 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".j
     )),
     (LIBRARY, (r"^(?:ImportError|OSError): lib[^\s:]+\.so[.\d]*: cannot open shared object file"
                r"|^OSError: \w+ library not found$",)),
+    # GitHub asks who you are for a repository that you can't see, whether it's gone or private.
+    (NO_REPO, (r"^[ \t]*(?:\S+ )?fatal: could not read Username for 'https://github\.com'",)),
     (LINK, (
         r"^curl: \(22\) [^\n]* 404$|^\S* ?[\d: -]*ERROR 404: Not Found\.$",
         r"^ERROR: HTTP error 404 while getting ",
@@ -195,6 +198,10 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
         # A folder or a file of the repo: unrot may be the one that stands in the wrong place.
         local = re.search(rf"(?<![\w-]){m[1]}(?:/|\.py\b)", readme)
         return None if elsewhere or local or _provided(m[1], readme, own) else IMPORT
+    if kind is NO_REPO and (_SAMPLE_OWNER.match(wants_login(near, command) or "") or _LOGS_IN.search(readme)):
+        return None
+    if kind is BUILD and _named_as_needed("\n".join(output), readme):
+        return None
     if kind is SCRIPT and elsewhere:
         return None
     if kind is BUILD and "--no-build-isolation" in command:
@@ -212,6 +219,68 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
             if _provided(m[1], readme, own, command):
                 return None
     return kind
+
+
+_SAMPLE_OWNER = re.compile(
+    r"https://github\.com/(?:(?:your|my|some|the|git|github)?[-_]?"
+    r"(?:user(?:[-_]?(?:name|id))?|name|org|organi[sz]ation|account|company|team|owner)|you|me|foo|acme|x+"
+    r"|(?:[\w.]+[-_])*(?:example|user[-_]?name|someone|owner|user[-_]or[-_]org)(?:[-_][\w.]+)*)/",
+    re.IGNORECASE)
+# The README has its reader log in, so it says that not everyone can see everything.
+_LOGS_IN = re.compile(
+    r"\bgh auth (?:login|setup-git)\b|\bcredential\.helper\b|\bprivate (?:beta|repo\w*)\b", re.IGNORECASE)
+# What a build looked for and didn't find: a program, or one's settings ("gdal-config").
+_BUILD_LACKS = re.compile(
+    r"No such file or directory: '(?P<run>[A-Za-z][\w+-]*?)(?:-config)?'"
+    r"|^[ \t]*(?:/bin/)?sh: (?:line )?\d+: (?P<sh>[A-Za-z][\w.+-]*?)(?:-config)?: not found", re.MULTILINE)
+
+
+_NEEDS_WORD = re.compile(
+    r"\b(?:requires?|requirements?|prerequisites?|dependenc(?:y|ies)|needs?|uses)\b", re.IGNORECASE)
+
+
+_LOGIN = r"^[ \t]*(?:\S+ )?fatal: could not read Username for 'https://github\.com'"
+_GITHUB = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+")
+
+
+def wants_login(output: str, script: str) -> str | None:
+    """The repository that GitHub asked a login for, if it did: the last one
+    that git or pip said they get, or the only one in the script."""
+    asked = re.search(_LOGIN, output, re.MULTILINE)
+    if asked is None:
+        return None
+    named = _GITHUB.findall(output[:asked.start()])
+    found = named[-1:] or list(dict.fromkeys(_GITHUB.findall(script)))
+    return found[0] if len(found) == 1 else None
+
+
+def _line(text: str, at: int) -> str:
+    return text[text.rfind("\n", 0, at) + 1:].split("\n", 1)[0]
+
+
+def _named_as_needed(output: str, readme: str) -> bool:
+    """Whether a build stops for want of a program that the README's own text,
+    not its code, says is needed: "Requires: Python 3.9+, R 4.0+"."""
+    # Python says the same of a file that setup.py reads, unless it was starting a program.
+    starts = "_execute_child" in output
+    lacks = {m["run"] or m["sh"] for m in _BUILD_LACKS.finditer(output)
+             if m["sh"] or starts or not _line(output, m.start()).lstrip().startswith("FileNotFoundError")}
+    if not lacks:
+        return False
+    # R is a program, "r" is not; GDAL is gdal.
+    forms = {form for name in lacks for form in (name, name.upper(), name.title())}
+    names = [re.compile(rf"(?<![\w.+-]){re.escape(form)}(?![\w+-])")
+             for form in (forms | {"CMake"} if "cmake" in lacks else forms)]
+    listed = False  # below "Requirements", or "It uses:"
+    for line in _FENCED.sub("", readme).split("\n"):
+        needs = _NEEDS_WORD.search(line) is not None
+        if line.startswith("#"):
+            listed = needs
+        elif needs or listed:
+            listed = listed or line.rstrip().endswith(":")
+            if any(name.search(line) for name in names):
+                return True
+    return False
 
 
 # A tool may offer other commands inside a project that it has set up.
@@ -289,12 +358,44 @@ def pip_does_it_too(line: str, lead_in: str) -> bool:
             and _NOT_PIP.search(sentence) is None)
 
 
+def _pip_install_of(name: str) -> re.Pattern[str]:
+    package = re.sub(r"[-_.]+", "[-_.]", name)
+    return re.compile(
+        rf"(?<!uv )\bpip3? install(?:[ ]+[^\s`]+){{0,20}}?[ ]+[\"']?{package}(?![\w-]|\.\w)", re.IGNORECASE)
+
+
 def pip_installs(name: str, readme: str) -> bool:
     """Whether the README shows a `pip install` of this package, anywhere."""
-    package = re.sub(r"[-_.]+", "[-_.]", name)
-    return re.search(
-        rf"(?<!uv )\bpip3? install(?:[ ]+[^\s`]+){{0,20}}?[ ]+[\"']?{package}(?![\w-]|\.\w)",
-        readme, re.IGNORECASE) is not None
+    return _pip_install_of(name).search(readme) is not None
+
+
+_UNPUBLISHED = re.compile(
+    r"\bnot (?:yet )?(?:published|(?:available )?on PyPI)\b|\bcoming soon\b"
+    r"|\bonce (?:it's |it is |the package is )?(?:published|released)\b", re.IGNORECASE)
+
+
+def pip_works(readme: str, own: Collection[str]) -> bool:
+    """Whether the README shows how to install its own package with plain pip,
+    and doesn't say in the line or right above the block that it isn't there yet."""
+    return any(_UNPUBLISHED.search("\n".join([_line(readme, m.start()), *_above(readme, m.start())])) is None
+               for name in own for m in _pip_install_of(name).finditer(readme))
+
+
+def _above(text: str, at: int) -> list[str]:
+    """The last line of text before this place, past the start of its block."""
+    lines = text[max(0, at - 400):at].split("\n")[:-1]
+    return [ln for ln in lines if ln.strip() and not ln.startswith("```")][-1:]
+
+
+_TO_JQ = re.compile(r"(?<!\|)\|\s*jq\b[^|<>&;)`]*$")
+
+
+def only_formats(tool: str, command: str) -> bool:
+    """Whether the tool comes last in a pipe and only makes the output nicer
+    to read: `demo list --json | jq .`"""
+    if tool != "jq" or "$(" in command or "`" in command:
+        return False
+    return _TO_JQ.search(re.sub(r"'[^']*'|\"[^\"]*\"", "''", command)) is not None
 
 
 def left_to_reader(tool: str, readme: str) -> bool:

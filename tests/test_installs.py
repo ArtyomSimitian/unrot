@@ -1190,10 +1190,50 @@ def test_sections_for_contributors(headings: tuple[str, ...], expected: bool) ->
     ("## Test", "virtualenv env\npip install -e .[dev]", True),
     ("## Testing", "demo test site.yml", False),  # what the project does
     ("## Usage", "pytest --demo", False),
+    ("## Usage\n\nRun the tests:", "pip install -r requirements-test.txt\npytest -q", True),
+    ("## Usage", "# Run tests\n$ python -m pytest tests/", True),
+    ("## Usage\n\nRun tests against your site:", "pytest --demo", False),
+    ("## Usage\n\nRun your tests:", "pytest --demo", False),
+    ("## Usage\n\nRun the tests:", "demo serve &\npytest", False),
+    ("## Release", "git tag v0.1.1\ngit push origin v0.1.1", True),
+    ("## Stable release", "git checkout stable", False),
+    ("## Publish your post", "git add .\ngit commit -m x\ngit push", False),
+    ("## Publish a package with Demo", "uv build\nuv publish", False),
+    ("## Package Upload", "pip install build twine\npython -m build\ntwine upload dist/*", True),
+    ("## Releasing to PyPI", "rm -rf dist/ build/", True),
+    ("## Latest release", "pip install demo", False),
+    ("## Publishing a page", "demo publish", False),
+    ("## Usage", "twine upload dist/*", False),
+    ("## Usage\n\nRun the test suite against your server:", "pytest --url x", False),
+    ("## Usage\n\nRun the tests in parallel:", "pytest -n 4", False),
+    ("## Usage\n\nInstall it and run the tests:", "cd demo && ./install.sh && demo init\npytest", False),
+    ("## Usage\n\nRun the tests:", "pip install demo pytest\npytest --pyargs demo", False),
+    ("## Usage\n\nRun the tests:", "pip install -e '.[dev]' && pytest", True),
+    ("## Create a release", "git tag v1.0.0\npython -m demo_notes", False),
+    ("## Latest release", "pip install demo-build", False),
+    ("## Install from a release", "pip install --no-build-isolation demo", False),
 ])
 def test_blocks_for_contributors(above: str, code: str, expected: bool) -> None:
     [block] = parse(f"# Demo\n\n{above}\n\n{_sh(code)}")
     assert block_for_contributors(block) is expected
+
+
+def test_a_plugin_for_a_test_tool_runs_tests_for_its_users() -> None:
+    code = _sh("pytest --par 4")
+    for title, expected in (("pytest-par", False), ("Demo", True)):
+        *_, block = parse(f"# {title}\n\n## Usage\n\nRun the tests:\n\n{code}")
+        assert block_for_contributors(block) is expected
+    [block] = parse(f"# Run tests with Demo\n\nLike this:\n\n{code}")
+    assert not block_for_contributors(block)
+
+
+def test_what_releases_a_project_is_read_fast() -> None:
+    with cpu_limit(10):
+        for text in ("rm -rf build && " * 6000 + "x\nfoo", "python -m build" + " " * 90_000 + "\nx",
+                     "pip install " + "build " * 16_000 + "\nx", "git push " * 11_000,
+                     "pip install " + "dev" * 30_000, "pip install " + "test-" * 20_000):
+            for above in ("## Release", "## Usage\n\nRun the tests:"):
+                block_for_contributors(parse(f"# Demo\n\n{above}\n\n{_sh(text)}")[0])
 
 
 def test_a_title_about_development_is_no_section() -> None:

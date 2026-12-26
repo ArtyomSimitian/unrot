@@ -646,3 +646,21 @@ def test_a_block_left_out_by_hand_gives_way_to_the_other_way_to_install() -> Non
     md = "```sh\npip install demo\n```\n\nor\n\n```sh\nuv tool install demo\n```\n"
     assert [s.action for s in prepare_all(parse(md), md)] == ["run", "skip"]
     assert [s.action for s in prepare_all(parse(md), md, None, [2])] == ["skip", "run"]
+
+
+@pytest.mark.parametrize(("remove", "later", "skipped"), [
+    ("pip uninstall my-demo -y", "my-demo run", True),
+    ("pip uninstall my_demo", "python -m my_demo", True),
+    ("pipx uninstall my-demo  # gone", "uv run my-demo", True),
+    ("pip uninstall my-demo", "other run my-demo-x", False),
+    ("pip uninstall old-demo", "my-demo run", False),
+    ("pip uninstall my-demo\npip install my-demo", "my-demo run", False),
+    ("pip uninstall my-demo", "pip install 'my-demo>=2'\nmy-demo run", False),
+    ("pip uninstall old-demo  # then use my-demo", "my-demo run", False),
+    ("pip uninstall my-demo", "npm run my-demo", False),
+    ("pip uninstall -y my-demo && pip install 'my-demo[full]'", "my-demo run", False),
+    ("pip uninstall my-demo", "pip uninstall other \\\n  my-demo", False),
+])
+def test_an_uninstall_above_the_steps_that_use_it(remove: str, later: str, skipped: bool) -> None:
+    step, use = _plan(f"```sh\n{remove}\n```\n\n```sh\n{later}\n```\n")
+    assert (step.skip_reason == "uninstalls what later steps use") is skipped and use.script is not None

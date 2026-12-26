@@ -12,7 +12,7 @@ you trust it.
 ## Try it
 
 You need Linux, Python 3.11 or newer, and git. `unrot run` also needs Docker.
-(It hasn't been tested on macOS or Windows.)
+(It was tried on one Mac with Docker Desktop, and never on Windows.)
 
 ```sh
 python3 -m venv ~/.unrot

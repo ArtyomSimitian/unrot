@@ -887,7 +887,7 @@ class FakeShell:
 @pytest.fixture
 def fake_run(tmp_path, monkeypatch, capsys):
     """Run a README on a FakeShell: (exit code, the JSON's blocks, the calls)."""
-    def run(readme: str, *results: BlockResult, change=lambda step: step):
+    def run(readme: str, *results: BlockResult, change=lambda step: step, strict=True):
         monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
         monkeypatch.setattr(cli, "ShellSession", FakeShell)
         monkeypatch.setattr(cli, "prepare_all", lambda *args: [change(s) for s in prepare_all(*args)])
@@ -896,7 +896,7 @@ def fake_run(tmp_path, monkeypatch, capsys):
         if not repo.exists():
             repo = _make_repo(tmp_path)
         _write(repo, readme)
-        code = main(["run", "--strict", str(repo), "--json"])
+        code = main(["run", *(["--strict"] if strict else []), str(repo), "--json"])
         return code, json.loads(capsys.readouterr().out)["blocks"], FakeShell.calls
     return run
 
@@ -964,6 +964,23 @@ def test_a_server_found_when_time_is_up_ends_the_run_without_a_failure(fake_run)
         EXIT_PASS, "couldn't-verify", "still serving", 7860)
     assert block["detail"] == "still serving on port 7860 after 600s" and block["timed_out"]
     assert after["status"] == "not reached" and len(calls) == 1
+
+
+def test_a_block_that_never_ends_does_not_end_the_run(fake_run) -> None:
+    md = "```sh\n# all of them\npython3 -m demo.spinner\n```\n\nThen:\n\n```sh\npython3 -m demo.tree\n```\n"
+    forever = BlockResult(None, "", None, 600.0, timed_out=True, went_on=True)
+    code, [spinner, tree], _ = fake_run(md, forever, OK, strict=False)
+    assert (code, spinner["status"], tree["status"]) == (EXIT_PASS, "couldn't-verify", "pass")
+    assert spinner["detail"] == "timed out after 600s"
+    _, [_, tree], _ = fake_run(md, dataclasses.replace(forever, went_on=False), OK, strict=False)
+    assert tree["status"] == "not reached"
+
+
+def test_the_command_that_runs_is_shown() -> None:
+    md = f"```sh\n\n# Try\ndemo run\nls\n```\n\nThen:\n\n```sh\necho {'a' * 99}\n```\n"
+    [short, long] = prepare_all(parse(md), md)
+    assert cli._first_command(short) == "demo run"
+    assert cli._first_command(long) == f"echo {'a' * 62}..."
 
 
 def test_a_server_in_its_own_terminal_does_not_end_the_run(fake_run) -> None:

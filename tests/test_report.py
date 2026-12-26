@@ -1,11 +1,12 @@
 """report.py without Docker: the JSON shape, from fake results."""
 
-from functools import partial
+import dataclasses
 import io
 import json
 import os
 from collections.abc import Collection
 from contextlib import redirect_stdout
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -609,13 +610,74 @@ def test_steps_for_contributors_do_not_keep_a_readme_from_passing() -> None:
 def _judged(md: str, *results: BlockResult, **more: Any) -> report.RunReport:
     """The report when the blocks that run end like this."""
     steps = prepare_all(parse(md), md)
-    runs = [s.block.index for s in steps if s.action == "run"]
+    runs = [s.block.index for s in steps if (s.script or "").strip()]
     done = dict(zip(runs, results, strict=False))
     return report.build("README.md", steps, done, markdown=md, own={"demo"}, **more)
 
 
 GOOD, BAD = BlockResult(0, "", None, 0.1), BlockResult(1, "odd\n", 1, 0.1)
 FIRST = "# Demo\n\n## Install\n\n```sh\npip install demo\n```\n\n"
+
+
+@pytest.mark.parametrize(("code", "verdict"), [
+    ("export DEMO_KEY=your-key", "pass"),
+    ("export DEMO_KEY=your-key\nexport DEMO_URL=http://localhost", "pass"),
+    ("echo 'export DEMO_KEY=\"your-key\"' >> ~/.zshrc && source ~/.zshrc", "pass"),
+    ("export DEMO_KEY=your-key\ndemo run", "couldn't-verify"),
+    ("DEMO_KEY=your-key demo run", "couldn't-verify"),
+    ("demo login --key your-key", "couldn't-verify"),
+    ("echo Hello your-name", "couldn't-verify"),
+    (". /path/to/venv/bin/activate", "couldn't-verify"),
+])
+def test_a_step_that_only_sets_a_key(code: str, verdict: str) -> None:
+    r = _judged(f"{FIRST}## Key\n\n```sh\n{code}\n```\n", GOOD)
+    assert r.verdict == verdict and r.blocks[1].status == "couldn't-verify"
+    noted = "not verified, but only sets a value of the reader's own: line 12" in report.to_json(r)["notes"]
+    assert noted is (verdict == "pass")
+
+
+def test_a_key_does_not_hide_that_the_install_went_wrong() -> None:
+    md = "# Demo\n\n```sh\npip install 'demo[foo]'\nexport DEMO_KEY=your-key\n```\n"
+    warns = dataclasses.replace(GOOD, output="WARNING: demo 1.0 does not provide the extra 'foo'\n")
+    assert (_judged(md, GOOD).verdict, _judged(md, warns).verdict) == ("pass", "couldn't-verify")
+    # Nor that a command which did run wants one.
+    asks = BlockResult(1, "KeyError: 'DEMO_API_KEY'\n", 1, 0.1)
+    assert _judged(f"{FIRST}```sh\nsource ~/.bashrc\n```\n", GOOD, asks).verdict == "couldn't-verify"
+
+
+def test_a_tool_that_the_readme_should_name() -> None:
+    lacks = BlockResult(127, "bash: line 3: uv: command not found\n", 3, 0.1)
+    code = "```sh\nls\nls\nuv sync\n```\n"
+    said = "the README doesn't say how to get uv, which line 14 needs"
+    for md, expected in ((f"{FIRST}Then:\n\n{code}", [said]),
+                         (f"{FIRST}Then `pip install uv`:\n\n{code}", []),
+                         (f"{FIRST}Then:\n\n{code.replace('sync', 'add x  # or: pip install x')}", [])):
+        r = _judged(md, GOOD, GOOD, lacking={1: [lacks]})
+        assert [n for n in r.notes if "how to get" in n] == expected, md
+
+
+def test_strict_blames_a_missing_tool_whatever_came_before() -> None:
+    md = f"{FIRST}```sh\nexport DEMO_KEY=your-key\n```\n\nThen:\n\n```sh\ngh release download\n```\n"
+    lacks = BlockResult(127, "bash: line 1: gh: command not found\n", 1, 0.1)
+    assert _judged(md, GOOD, lacks, strict=True).verdict == "fail"
+    assert _judged(md, GOOD, lacks).verdict == "couldn't-verify"
+
+
+def test_what_fails_after_a_lost_shell_is_never_clear() -> None:
+    md = f"{FIRST}```sh\ndemo spin\n```\n\nThen:\n\n```sh\npip install demo-extras\n```\n"
+    dead = BlockResult(1, "ERROR: No matching distribution found for demo-extras\n", 1, 0.1)
+    forever = BlockResult(None, "", None, 600.0, timed_out=True, went_on=True)
+    assert _judged(md, GOOD, GOOD, dead).blocks[2].status == "fail"
+    assert _judged(md, GOOD, forever, dead).blocks[2].reason == "may depend on an earlier step"
+
+
+def test_an_install_and_a_key_in_one_block() -> None:
+    md = "# Demo\n\n```sh\npip install demo\nexport DEMO_KEY=your-key\n```\n"
+    r = _judged(md, GOOD)
+    assert r.verdict == "pass" and r.only_installs
+    # What needs the key is still a step that couldn't be verified.
+    assert _judged(f"{md}\n```sh\ndemo run\n```\n", GOOD, BAD).verdict == "couldn't-verify"
+    assert _judged("# Demo\n\n```sh\nexport DEMO_KEY=your-key\n```\n").verdict == "couldn't-verify"
 
 
 def test_a_step_for_users_that_was_not_reached_keeps_a_readme_from_passing() -> None:
@@ -640,7 +702,7 @@ def test_a_step_for_contributors_does_not_excuse_a_tool_that_users_need() -> Non
     dev = "## Development\n\n```sh\n./setup.sh\n```\n\n"
     use = "## Usage\n\n```sh\nuv run demo\n```\n"
     lacks = BlockResult(127, "bash: line 1: uv: command not found\n", 1, 0.1)
-    r = _judged(FIRST + dev + use, GOOD, BAD, GOOD, lacking={2: [lacks]})
+    r = _judged(FIRST.replace("pip", "npm") + dev + use, GOOD, BAD, GOOD, lacking={2: [lacks]})
     assert r.verdict == "fail" and r.blocks[2].reason == "assumes a tool"
 
 

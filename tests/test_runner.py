@@ -1549,3 +1549,48 @@ def test_stopping_a_server_leaves_what_runs_beside_it(shell: ShellSession, quick
     assert shell.stop_server_on("Address already in use: ('', 8172)")
     r = shell.run("curl -s -o /dev/null localhost:8171 && echo up\ncurl -s localhost:8172 || echo down\n")
     assert r.output == "up\ndown\n"
+
+
+def test_a_loop_that_never_ends_leaves_a_shell_for_the_next(shell: ShellSession) -> None:
+    for loop in ("sleep 0.3", "date; sleep 1", ":") * 2:
+        r = shell.run(f"export A=1\nwhile true; do {loop}; done\n", timeout=2.6)
+        assert (r.timed_out, r.went_on) == (True, True), (loop, r)
+        assert shell.run("echo here\n").output == "here\n"
+
+
+def test_a_block_that_never_ends_leaves_a_shell_for_the_next(shell: ShellSession) -> None:
+    assert shell.run("export A=1; cd /tmp; sleep 987 &\n").ok
+    r = shell.run("export B=2\npython3 -c 'while True: pass'\ntouch /tmp/after\n", timeout=3)
+    assert (r.timed_out, r.went_on, r.exit_code) == (True, True, None), r
+    r = shell.run("echo $A $B $PWD\npgrep -xf 'sleep 987' >/dev/null && echo there\n"
+                  "ps -eo stat,args | grep 'while [T]rue' | grep -v '^Z'\nls /tmp/after 2>&1; :\n")
+    lines = r.output.splitlines()
+    assert lines[:2] == ["1 2 /tmp", "there"] and "while" not in r.output, r
+    # What an earlier block's job prints still has somewhere to go.
+    assert shell.run("while sleep 0.2; do echo tick; date +%s > /tmp/tick; done &\n").ok
+    assert shell.run("sleep 985\n", timeout=2).went_on
+    assert shell.run("sleep 12; (( $(date +%s) - $(cat /tmp/tick) < 5 ))\n").ok
+    # The same for a command that was taken for a server.
+    r = shell.run_server("export C=3\nsleep 986\n", 1, timeout=3, guessed=True)
+    assert (r.timed_out, r.went_on) == (True, True), r
+    assert shell.run("echo $A $C; ! pgrep -xf 'sleep 986'\n").output == "1 3\n"
+
+
+@pytest.mark.parametrize(("theirs", "public", "hidden"), [
+    ("fatal: could not read Username for 'https://github.com': terminal prompts disabled\n",
+     f"{'a' * 40}\tHEAD\n", True),
+    # Nothing comes from GitHub at all, or it answers for the repository now.
+    ("fatal: could not read Username for 'https://github.com': terminal prompts disabled\n",
+     "fatal: could not read Username for 'https://github.com': terminal prompts disabled\n", False),
+    ("fatal: unable to access 'https://github.com/x/y/': The requested URL returned error: 429\n",
+     f"{'a' * 40}\tHEAD\n", False),
+    ("fatal: unable to access 'https://github.com/x/y/': Could not resolve host: github.com\n",
+     "fatal: unable to access 'https://github.com/git/git/': Could not resolve host: github.com\n", False),
+    (f"{'b' * 40}\tHEAD\n", f"{'a' * 40}\tHEAD\n", False),
+])
+def test_a_repository_that_github_hides(monkeypatch, theirs: str, public: str, hidden: bool) -> None:
+    session = ShellSession("none")
+    session.container_id = "none"
+    monkeypatch.setattr(session, "_docker",
+                        lambda *args, **_: public if args[-1].endswith("/git/git") else theirs)
+    assert session.hides("https://github.com/x/y") is hidden

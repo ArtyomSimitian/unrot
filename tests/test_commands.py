@@ -181,6 +181,7 @@ def test_directives_cannot_run_another_language_or_nothing() -> None:
     "demo==0.3.4", "demo[cli]==1.0\nother==2", "import demo as d", "from demo import run\n\nrun(3)",
     "GET    /api/items/   # List them\nPOST   /api/items/", "demo.build(a, 'b')", "[['005', '1C', 0.1], ...]",
     "Does this and that\n\nUsage: demo <COMMAND>\n\nCommands:\n  init  Set it up",
+    "%prep\n...\ndemo -a change", "(/home/me/x.py, line 15) :: elapsed 0.01 s", "%expert(Python)",
 ])
 def test_shell_tagged_but_not_commands(text: str) -> None:
     assert cannot_be_commands(text.split("\n"))
@@ -195,7 +196,8 @@ def test_shell_tagged_but_not_commands(text: str) -> None:
     "f() { ls; }",
     "./run.sh: x", "~/bin/x", "% pip install x", "❯ pip install x", "docker image: x", "bin/tool",
     "Install it:\npip install x", "tests/\n$ ls", '"$HOME/x" y', "`which x` y", "", "# only a comment",
-    "import shot.png", "import -window root x.png", "f () { ls; }", "demo x==1", "[[ -f x ]] && ls",
+    "import shot.png", "import -window root x.png",
+    "(/opt/demo/bin/demo --x)", "(/opt/demo/bin/demo)", "%1", "f () { ls; }", "demo x==1", "[[ -f x ]] && ls",
     "demo --help\nUsage: demo.py [-h]\n\nOptions:\n  -h", "from demo import x\npip install demo",
 ])
 def test_shell_tagged_and_maybe_commands(text: str) -> None:
@@ -227,6 +229,10 @@ def test_shell_tagged_and_maybe_commands(text: str) -> None:
     ("printf [done] x && tool [options] FILE", True),
     ("echo '[a]' [b]\ntool --x", False),
     ("log [WARN] low", False),
+    ("tool format <path> [<path> ...]", True),
+    ("tool your_script.py [script arguments...]", True),
+    ("tool your_script.py [1, 2]", False),
+    ("pip install tool[cli]\ntool format <path> [<path> ...]", False),
 ])
 def test_usage_syntax(text: str, usage: bool) -> None:
     assert usage_syntax(text) is usage
