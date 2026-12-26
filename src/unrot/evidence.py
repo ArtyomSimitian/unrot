@@ -64,7 +64,7 @@ LIBRARY = _kind("a system library is missing", _PYTHON, _PACKAGES, _SETUP)
 LINK = _kind("dead link")
 MOVED = _kind("its download address has moved, and the command doesn't follow it")
 MISNAMED = _kind("what it installs isn't there under that name")
-LOCKFILE = _kind("its lockfile is out of date")
+LOCKFILE = _kind("its lockfile is out of date", _FOLDER, _PACKAGES, _SETUP)
 OPTION = _kind("no such option or command", _PYTHON, _VENV, _PACKAGES, _SETUP)
 SCRIPT = _kind("the project has no such script", _FOLDER, _SETUP)
 TOOL = _kind("the README doesn't install it", _SETUP, _LISTED)
@@ -209,7 +209,7 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
         if m := _MODULE.search(text):
             if m[1].split(".")[0] == "torch" and _PYTORCH.search(readme):
                 return None
-            if _provided(m[1], readme, own):
+            if _provided(m[1], readme, own, command):
                 return None
     return kind
 
@@ -225,26 +225,29 @@ _IN_WORKSPACE = re.compile(
 _ASKS_FOR = re.compile(
     r"^(?:ImportError|ModuleNotFoundError|RuntimeError): [^\n]*"
     r"\binstall (?:it|them|this) (?:with|via|using|by running):? [`'\"]*"
-    r"pip3? install [`'\"]*(?P<name>[\w.-]+)(?:\[(?P<extra>[\w-]+)\])?", re.MULTILINE | re.IGNORECASE)
+    r"pip3? install (?:-\S+ )*[`'\"]*(?P<name>\w[\w.-]*(?<![.-]))(?:\[(?P<extra>[\w-]+)\])?",
+    re.MULTILINE | re.IGNORECASE)
 
 
 def _asks_for_unnamed(text: str, readme: str) -> bool:
     """Whether a program says which package or extra it lacks, and the README
     never names that."""
     m = _ASKS_FOR.search(text)
-    return m is not None and re.search(
-        rf"(?<![\w-]){re.escape(m['extra'] or m['name'])}(?![\w-])", readme, re.IGNORECASE) is None
+    if m is None:
+        return False
+    name = re.sub(r"[-_.]+", "[-_.]", m["extra"] or m["name"])
+    return re.search(rf"(?<![\w-]){name}(?![\w-])", readme, re.IGNORECASE) is None
 
 
-def _provided(module: str, readme: str, own: Collection[str]) -> bool:
+def _provided(module: str, readme: str, own: Collection[str], command: str = "") -> bool:
     """Whether the README or the repo itself brings a missing module, so that
     it's unclear why it isn't there."""
     top, _, below = module.partition(".")
     if top.replace("_", "-").lower() in own:
         return True
-    if re.search(r"_pb2(?:_grpc)?$", top) and "protoc" in readme:
+    if re.search(r"_pb2(?:_grpc)?$", top) and re.search(r"\bprotoc\b|\bgrpc_tools\b", readme):
         return True  # what another step makes from a .proto file
-    if re.search(rf"(?<![\w-]){re.escape(top)}\.py\b", readme):
+    if re.search(rf"(?<![\w/-])(?<!─ ){re.escape(top)}\.py\b", readme) or f"/{top}.py" in command:
         return True  # a file, which may be the reader's or only in the repo
     names = {top, top.replace("_", "-"), _PACKAGE_OF.get(top, top)}
     if below and top not in _NAMESPACES and not _COMPILED.match(below.split(".")[0]):
@@ -264,42 +267,57 @@ _LINKED_AS = {
 
 
 _FENCED = re.compile(r"^[ \t]*(```|~~~).*?(?:^[ \t]*\1[^\n]*$|\Z)", re.MULTILINE | re.DOTALL)
-_YOU_NEED = (r"\b(?:you(?:'ll| will)?(?: also)? need(?: to have|(?! to\b))|you must have|make sure you have"
+_YOU_NEED = (r"\b(?:you(?:'ll| will)?(?: also)? need(?: to have|(?! to\b))|you must have"
+             r"|(?:make sure|assuming)(?: that)? you have"
              r"|(?:this|the|it|building|\w+ project)[ *`]+(?:also )?requires|if you (?:used?|installed))")
 
 
 _PIP_TOO = re.compile(r"(?<![\w-])(?<!uv )pip3?(?![\w-])", re.IGNORECASE)
+# "Don't use pip or conda", "much faster than pip or poetry"
+_NOT_PIP = re.compile(r"\b(?:not|never|than|instead of|unlike|without|no)\b[^.\n]{0,60}?\bpip\b"
+                      r"|n['\u2019]t\b[^.\n]{0,60}?\bpip\b", re.IGNORECASE)
 
 
 def pip_does_it_too(line: str, lead_in: str) -> bool:
     """Whether the README says right at a command that pip does the same:
     "Install this via pip or pipx", `uv add x  # or: pip install x`."""
     beside = re.search(r"\s#+\s*(.+)", line)
+    if beside and re.match(r"or\b", beside[1], re.IGNORECASE) and _PIP_TOO.search(beside[1]):
+        return True
     sentence = re.split(r"[.!?]\s+|\n", lead_in.strip())[-1]
-    return (beside is not None and re.match(r"or\b", beside[1], re.IGNORECASE) is not None
-            and _PIP_TOO.search(beside[1]) is not None
-            or _PIP_TOO.search(sentence) is not None and re.search(r"\bor\b", sentence) is not None)
+    return (re.search(r"\bor\b", sentence) is not None and _PIP_TOO.search(sentence) is not None
+            and _NOT_PIP.search(sentence) is None)
 
 
 def pip_installs(name: str, readme: str) -> bool:
     """Whether the README shows a `pip install` of this package, anywhere."""
     package = re.sub(r"[-_.]+", "[-_.]", name)
-    return re.search(rf"(?<!uv )\bpip3? install(?:[ ]+[^\s`]+)*?[ ]+[\"']?{package}(?![\w-]|\.\w)", readme,
-                     re.IGNORECASE) is not None
+    return re.search(
+        rf"(?<!uv )\bpip3? install(?:[ ]+[^\s`]+){{0,20}}?[ ]+[\"']?{package}(?![\w-]|\.\w)",
+        readme, re.IGNORECASE) is not None
 
 
 def left_to_reader(tool: str, readme: str) -> bool:
     """Whether the README lets a new user know that they need a tool, or that
     they don't: it links to it ("Prerequisites: [Poetry](...)"), says it ("You
-    need CMake 3.22 or newer", "If you used pipx to install Poetry"), or conda
-    is one way to install and pip another."""
+    need CMake 3.22 or newer", "If you used pipx to install Poetry"), what to
+    do without it ("No uv? Use pip"), or conda is one way to install and pip
+    another."""
     name = _LINKED_AS.get(tool) or re.escape(tool)
     if tool in _CONDA and re.search(r"\bpip3? install\b", readme):
         return True
-    link = rf"\[[^\]\n]*(?<![\w-]){name}(?![\w-])[^\]\n]*\]\(http"
-    said = rf"{_YOU_NEED}[ *`]+(?:(?!uv pip|pip3?\b)[\w-]+[ *`]+){{0,2}}{name}(?![\w-])"
+    link = rf"\[[^\]\n]{{0,200}}(?<![\w-]){name}(?![\w-])[^\]\n]{{0,200}}\]\(http"
+    plain = r"(?<=[*`])" if tool == "just" else ""  # "You need just one command"
+    said = (rf"{_YOU_NEED}[ *`]+(?:(?!uv pip|(?:pip3?|not?|neither|without)\b)[\w-]+[ *`]+){{0,2}}"
+            rf"{plain}{name}(?![\w-])"
+            rf"|\binstalling [*`]*{name}[*`]*[^\w\n]{{1,3}}\w*\]\(http")
     built = rf"\b(?:built|compiled) with[ *`]+{name}[*`]* \(?[>=]*\s?\d"
-    return (re.search(f"{link}|{built}", readme, re.IGNORECASE) is not None
+    # "No `uv`? Use pip", "omit `uv run` from the commands below", "`uv: command not found`"
+    lacks = (rf"\b(?:no[ *`]+{name}[*`]*\?"
+             rf"|(?:do not|don['\u2019]t) have[ *`]+{name}[*`]*(?: installed| yet)?[?,:]"
+             rf"|(?:omit|drop|skip|leave out|remove)(?: the)? `{name}(?: run)?`)"
+             rf"|`{name}x?: command not found")
+    return (re.search(f"{link}|{built}|{lacks}", readme, re.IGNORECASE) is not None
             or re.search(said, _FENCED.sub("", readme), re.IGNORECASE) is not None)
 
 
@@ -307,7 +325,7 @@ def left_to_reader(tool: str, readme: str) -> bool:
 
 _INSTALLERS = {"pip", "pip3", "pipx", "uv", "conda", "mamba", "micromamba", "apt", "apt-get", "npm", "yarn",
                "pnpm", "bun", "cargo", "go", "gem", "poetry", "pdm", "pipenv", "brew", "dpkg"}
-_INSTALLS = {"install", "add", "sync", "i", "ci", "update", "upgrade", "create", "get", "-i"}
+_INSTALLS = {"install", "add", "sync", "lock", "i", "ci", "update", "upgrade", "create", "get", "-i"}
 _CONDA = {"conda", "mamba", "micromamba"}
 # What these install is for one app or assistant; later commands don't see it.
 _APART = {"snap", "flatpak", "gh", "claude", "codex", "gemini"}

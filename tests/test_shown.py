@@ -92,3 +92,48 @@ def test_a_file_that_the_repo_has() -> None:
 def test_the_plan_says_so() -> None:
     md = _md("Create `main.py`:")
     assert prepare_all(parse(md), md)[-1].reason == "shell block (sh), writes main.py from line 6"
+
+
+@pytest.mark.parametrize("code", [
+    "from myapp.agents import agent\n\nprint(agent)\n",  # the reader's own
+    "import os\nfrom utils import load\n\nload()\n",
+    "import os\n\nr.on_error(print)\n",  # the rest of an earlier part
+])
+def test_a_part_of_a_file_is_not_written(code: str) -> None:
+    assert _files(_md("Create `main.py`:", code=code)) == []
+
+
+@pytest.mark.parametrize("code", [
+    "import a.b as c\nfrom x import *\nprint(whatever)\n",
+    "def f(a, *b, **c):\n    global d\n    d = [e for e in b]\n    return a, c, d\n\n\n"
+    "class G:\n    pass\n\n\nf(G)\n",
+    "try:\n    print(__file__, __name__)\nexcept OSError as e:\n    print(e)\n",
+    "match [1]:\n    case [a, *rest]:\n        print(a, rest)\n"
+    "    case {'k': v, **more}:\n        print(v, more)\n",
+])
+def test_every_way_to_set_a_name(code: str) -> None:
+    assert _files(_md("Create `main.py`:", code=code)) == [("main.py", 6, False)]
+
+
+def test_what_a_command_makes_is_not_written() -> None:
+    md = _md("This creates a `config.yaml`:", "yaml", "a: 1\n", "Check it:", "demo check config.yaml")
+    assert _files(md) == []
+
+
+def test_what_fails_with_a_config_may_need_more_than_the_readme_shows() -> None:
+    config = prepare_all(parse(md := _md("Create `c.yaml`:", "yaml", "a: 1\n", "", "demo c.yaml")), md)[-1]
+    program = prepare_all(parse(md := _md("Create `main.py`:")), md)[-1]
+    assert [f.certain for f in (*config.files, *program.files)] == [False, True]
+
+
+def test_an_excerpt_of_a_script_that_the_repo_has() -> None:
+    install = "```sh\npip install demo\n```\n\n"
+    for lead_in, files in (("See `main.py`:", []), ("Create a `main.py`:", [("main.py", 10, False)])):
+        md = _md(install + lead_in)
+        assert _files(md, lambda path: path == "main.py") == files
+
+
+def test_a_huge_file_takes_no_time() -> None:
+    blank = "x = 1\n" + "\n" * 60_000
+    assert _files(_md("Create `main.py`:", code=blank))
+    assert _files(_md("An app:", code="#" + " " * 60_000 + "x\n" + APP)) == [("main.py", 6, True)]

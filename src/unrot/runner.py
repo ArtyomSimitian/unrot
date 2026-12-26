@@ -32,7 +32,7 @@ import tarfile
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import IO, NamedTuple, Self
@@ -41,6 +41,7 @@ from unrot.answer import called_off, press_enter
 from unrot.checkout import Checkout
 from unrot.image import check_name, default_tag
 from unrot.script import Scanner, statements
+from unrot.shown import ShownFile
 from unrot.supply import install_command
 from unrot.usage import IMPORT_TIMEOUT, Import, import_command, installs, read_import
 
@@ -85,16 +86,12 @@ _IN_A_TERMINAL = (  # its size, as `script` has none to pass on
     # -e: as in a block, a command that fails ends it.
     """exec script -qefc "stty cols 120 rows 40; echo \\$\\$ >'$1.pid'; bash -e '$1.cmd'" /dev/null""")
 _STOP_SESSION = r"""
-[ ! -f "$1" ] || read -r sid <"$1"
-[ "${sid:=$1}" -gt 1 ] 2>/dev/null || exit 0
-shift
-keep=" $* "  # process groups that go on
+read -r sid <"$1" && [ "$sid" -gt 1 ] || exit 0
 for s in /proc/[0-9]*/stat; do
   { read -r line <"$s"; } 2>/dev/null || continue
   pid=${line%% *}; line=${line##*) }
   set -- $line  # state, parent, group, session
-  [ "$4" = "$sid" ] || continue
-  case $keep in *" $3 "*) ;; *) kill -KILL "$pid" 2>/dev/null ;; esac
+  [ "$4" != "$sid" ] || kill -KILL "$pid" 2>/dev/null
 done
 :
 """
@@ -534,7 +531,7 @@ class ShellSession:
         self._dropped_errors: list[tuple[int, bytes]] = []
         self._count = 0
         self._servers: dict[int, str] = {}  # process group of each server that a block started, by port
-        self._terminals: dict[int, str] = {}  # the shell of each that got a terminal of its own
+        self._terminals: dict[int, int] = {}  # the shell of each that got a terminal of its own
         self._written = 0  # files the README shows
         self._path = ""  # the last block's file
         self._dead = False
@@ -775,33 +772,54 @@ class ShellSession:
                 pass  # the container still removes itself when `sleep` ends
             self.container_id = None
 
-    def write_files(self, files: Mapping[str, str], outside: bool = False) -> None:
-        """Write the files that the README shows where the shell is, but not
-        over one that somebody else made. With `outside`, not in the repo: a
-        reader who only installs the package has a folder of their own."""
+    def write_files(self, files: Collection[ShownFile], outside: bool = False,
+                    needs: Collection[str] = ()) -> None:
+        """Write the files that the README shows where the shell is, each
+        version once. Never over one of the repo, and over another that
+        something else made only if the README says that this is the file. With
+        `outside`, not in the repo, unless that has one of the other paths the
+        block `needs`: a reader who only installs the package has a folder of
+        their own."""
         assert self.container_id is not None
         if self._dead or not files:
             return
+        repo = self._repo_folder()
         if outside:
             mine = shlex.quote(self._files_folder())
-            self._go(rf"if [[ $PWD == {shlex.quote(self._repo_folder())} ]]; then "
+            others = {p for p in needs if p.removeprefix("./") not in {f.name for f in files}}
+            alone = "".join(f" && ! -e {shlex.quote(p)}" for p in sorted(others)[:_MAX_NEEDS])
+            self._go(rf"if [[ $PWD == {shlex.quote(repo)}{alone} ]]; then "
                      rf"\builtin command mkdir -p {mine} && \builtin cd -- {mine}; fi 2>/dev/null")
-        for name, text in files.items():
+        for f in files:
             self._written += 1
-            new, last = (shlex.quote(f"{BG_DIR}/shown_{n}") for n in (self._written, name))
-            self._docker("exec", "-i", self.container_id, "sh", "-c",
-                         f"umask 022 && cat > {new}", input=text.encode(), timeout=60)
-            here = shlex.quote(f"./{name}")
-            copy = r"\builtin command cp -f"
-            self._go(rf"if [[ ! -e {here} ]] || \builtin command cmp -s {here} {last}; then "
-                     f"{copy} {new} {here} && {copy} {new} {last}; fi 2>/dev/null")
+            new, last = (shlex.quote(f"{BG_DIR}/shown_{n}") for n in (self._written, f.name))
+            try:  # the README may have emptied /tmp
+                self._docker("exec", "-i", self.container_id, "sh", "-c",
+                             f"umask 022 && mkdir -p {BG_DIR} && cat > {new}",
+                             input=f.text.encode(), timeout=60)
+            except SessionError:
+                if not self._died_of_memory():
+                    raise
+                return  # the block itself finds that out
+            here = shlex.quote(f"./{f.name}")
+            same, copy = r"\builtin command cmp -s", r"\builtin command cp -f"
+            theirs = (rf"\builtin command git ls-files --error-unmatch -- {here} >/dev/null || "
+                      f"[[ $PWD/ == {shlex.quote(repo)}/* && "
+                      f"-e {TEMPLATE_DIR}/${{PWD:{len(repo)}}}/{shlex.quote(f.name)} ]]")
+            replaces = f" || ! {{ {same} {new} {last} || {theirs}; }}" if not f.guessed else ""
+            self._go(f"{{ if [[ ! -e {here} ]] || {same} {here} {last}{replaces}; then "
+                     f"{copy} {new} {here} && {copy} {new} {last}; fi; }} 2>/dev/null")
 
-    def leave_files(self, needs: Collection[str]) -> None:
-        """Back to the repo from the reader's own folder, unless that has
-        one of the paths that the next block `needs`: `cat out.txt`."""
-        there = "".join(f" && ! -e {shlex.quote(p)}" for p in list(needs)[:_MAX_NEEDS])
-        self._go(rf"if [[ $PWD == {shlex.quote(self._files_folder())}{there} ]]; then "
-                 rf"\builtin cd -- {shlex.quote(self._repo_folder())}; fi 2>/dev/null")
+    def leave_files(self, needs: Collection[str], anyway: bool) -> None:
+        """Back to the repo from the reader's own folder, if only the repo has
+        one of the paths that the next block `needs`, or `anyway`."""
+        repo = shlex.quote(self._repo_folder())
+        tests = "1 -eq 1" if anyway else " || ".join(
+            f"( ! -e {shlex.quote(p)} && -e {shlex.quote(f'{self._repo_folder()}/{p}')} )"
+            for p in list(needs)[:_MAX_NEEDS])
+        if tests:
+            self._go(rf"if [[ $PWD == {shlex.quote(self._files_folder())} && ( {tests} ) ]]; then "
+                     rf"\builtin cd -- {repo}; fi 2>/dev/null")
 
     def _files_folder(self) -> str:
         return f"{self.home.rstrip('/')}/my-files"
@@ -1033,12 +1051,9 @@ class ShellSession:
         if not new:
             return set()
         try:
-            # Not even root may look into another user's processes here.
-            told = "".join(self._docker("exec", *user, self.container_id or "", "sh", "-c", _HOLDERS,
-                                        timeout=30) for user in ((), ("-u", "root")))
+            parents, holders = self._processes()
         except SessionError:
             return set(new)
-        parents, holders = _holders(told)
 
         def earlier(pid: int) -> bool:
             was_there = False
@@ -1097,7 +1112,7 @@ class ShellSession:
             self._kept.append(kept)
             self._kept_pids.add(int(self._shell_pid))
             if self._serves is not None:
-                self._terminals[self._serves] = self._shell_pid
+                self._terminals[self._serves] = int(self._shell_pid)
             self._setup_shell()
         except (SessionError, _ShellGone):
             return None
@@ -1308,23 +1323,64 @@ class ShellSession:
         output `told` names, as a reader does with Ctrl+C before starting
         another one there; the only one, if it names no port. False if there
         is none."""
-        ours = [*self._servers, *self._terminals]
+        if self._dead:
+            return False
+        tree, shells = self._in_terminals()
+        ours = [*self._servers, *shells]
         port = next((p for p in ours if re.search(rf"(?<!\d){p}(?!\d)", told)), None)
-        if port is None and len(ours) == 1 and not _NAMES_PORT.search(told):
-            [port] = ours
-        if port in self._terminals and not self._dead:
+        if port is None and len(set(ours)) == 1 and not _NAMES_PORT.search(told):
+            port = ours[0]
+        if port in shells:
+            shell, server = shells[port]
+            self._terminals = {p: pid for p, pid in self._terminals.items() if pid != shell}
+            # Paused, or the shell would go on with its block. What it runs in
+            # the background stays, as with Ctrl+C, and needs the shell's output.
+            keep = {int(pid) for pid in self._servers.values() if pid.isdecimal()}
+            pids = _below(server, tree, keep) if server else _below(shell, tree, keep)[1:]
             try:
-                self._docker("exec", "-u", "root", self.container_id or "", "sh", "-c", _STOP_SESSION, "sh",
-                             self._terminals.pop(port), *self._servers.values(), timeout=30)
+                self._docker("exec", "-u", "root", self.container_id or "", "sh", "-c",
+                             'kill -STOP "$1"; shift; kill -KILL "$@"; :', "sh", str(shell), *map(str, pids),
+                             timeout=30)
             except SessionError:
                 return False
             return True
         pid = self._servers.pop(port, "") if port is not None else ""
-        if self._dead or not pid.isdecimal() or int(pid) <= 1:
+        if not pid.isdecimal() or int(pid) <= 1:
             return False
         self._go(rf"{{ \builtin kill -TERM -- -{pid}; \builtin command sleep 1; "
                  rf"\builtin kill -KILL -- -{pid}; \builtin wait {pid}; }} 2>/dev/null")
         return True
+
+    def _in_terminals(self) -> tuple[dict[int, int], dict[int, tuple[int, int | None]]]:
+        """Each process's parent, and by port the servers in terminals of
+        their own: the shell and its child that has the port, if anything
+        tells (gVisor may not)."""
+        found: dict[int, tuple[int, int | None]] = {p: (shell, None) for p, shell in self._terminals.items()}
+        if not found:
+            return {}, {}
+        try:
+            parents, holders = self._processes()
+            listening = _listeners(self._docker("exec", "-u", "root", self.container_id or "", "sh", "-c",
+                                                _READ_PORTS, timeout=30).encode())
+        except SessionError:
+            return {}, found
+        shells = set(self._terminals.values())
+        for port, inodes in listening.items():
+            for pid in {pid for inode in inodes for pid in holders.get(inode, ())}:
+                for _ in range(len(parents)):
+                    parent = parents.get(pid)
+                    if parent in shells:
+                        found[port] = parent, pid
+                    if parent is None or parent in shells:
+                        break
+                    pid = parent
+        return parents, found
+
+    def _processes(self) -> tuple[dict[int, int], dict[str, set[int]]]:
+        """Each process's parent, and who has each socket."""
+        # Not even root may look into another user's processes here.
+        return _holders("".join(self._docker("exec", *user, self.container_id or "", "sh", "-c", _HOLDERS,
+                                             timeout=30) for user in ((), ("-u", "root"))))
 
     def _stop_server(self) -> None:
         """Kill what is left of a failed server: its whole process group,
@@ -1571,6 +1627,19 @@ def _last_command(statement: str) -> int | None:
             break
     last = statement[at:]
     return None if _LOOP.match(last) or _LAST_STATUS.search(last) else at
+
+
+def after_and(statement: str, tool: str | None = None) -> str:
+    """What is left of `cd app && uv sync` once its last command failed, or
+    the first one that names `tool`: what comes before an `&&` has worked."""
+    at = 0
+    for m in list(_SEPARATOR.finditer(statement))[-50:]:
+        if tool is not None and re.search(rf"(?<![\w./-]){re.escape(tool)}(?![\w./-])",
+                                          statement[at:m.start()]):
+            break
+        if m[0] in ("&&", "||") and _is_top_level(statement[:m.end()]):
+            at = m.end() if m[0] == "&&" else 0  # `a && b || c`: it isn't known whether `b` ran
+    return "\n" * statement[:at].count("\n") + statement[at:]
 
 
 def _is_top_level(start: str) -> bool:
@@ -1846,6 +1915,15 @@ def _holders(told: str) -> tuple[dict[int, int], dict[str, set[int]]]:
         else:
             holders.setdefault(m[2], set()).add(pid)
     return parents, holders
+
+
+def _below(top: int, parents: dict[int, int], keep: Collection[int]) -> list[int]:
+    """A process and all that it started, but for those in `keep`."""
+    found = [top]
+    for pid in found:
+        found += [child for child, parent in parents.items()
+                  if parent == pid and child not in keep and child not in found]
+    return found
 
 
 def _matches(pattern: re.Pattern[bytes], raw: bytes) -> list[tuple[int, bytes]]:

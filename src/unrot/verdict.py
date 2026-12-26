@@ -265,7 +265,7 @@ def installs_repo(text: str) -> bool:
 
 _SETS_UP_REPO = re.compile(
     r"\b(?:uv sync|(?:poetry|pdm|pipenv) install)(?![\w-])"
-    r"|\b(?:pip3?|uv pip) install\b[^\n;&|]*\s(?:-r|--requirement)[ =]")
+    r"|\b(?:pip3?|uv pip) install\b[^\n;&|]{0,300}\s(?:-r|--requirement)[ =]")
 
 
 def sets_up_repo(text: str) -> bool:

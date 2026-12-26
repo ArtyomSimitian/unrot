@@ -3,13 +3,15 @@ ones the study's READMEs ended with."""
 
 import pytest
 
+from tests.timing import cpu_limit
 from unrot import report
 from unrot.check import Mismatch
 from unrot.evidence import (bad_line, clear_error, effects, left_to_reader, needs_python, pip_does_it_too,
-                            wants_other_python)
+                            pip_installs, wants_other_python)
 from unrot.parser import parse
 from unrot.planner import prepare_all
 from unrot.runner import BlockResult
+from unrot.verdict import sets_up_repo
 
 NOTICE = "\n[notice] A new release of pip is available: 26.1.2 -> 26.3.1\n"
 
@@ -500,3 +502,66 @@ def test_the_readers_own_project_and_files_are_no_mistake() -> None:
     assert clear_error(error, "demo show examples/train.py", readme="demo show examples/train.py") is None
     assert left_to_reader("cmake", "The library is built with CMake (3.20 or later).")
     assert not left_to_reader("uv", "Built with uv and love.")
+
+
+@pytest.mark.parametrize(("asked", "readme", "clear"), [
+    ("pip install pyaudio.", "pip install pyaudio", False),
+    ("pip install -U pyaudio", "pip install pyaudio", False),
+    ("pip install python_dotenv", "pip install python-dotenv", False),
+    ("pip install -U pyaudio", "pip install demo", True),
+])
+def test_the_package_that_a_program_asks_for(asked: str, readme: str, clear: bool) -> None:
+    error = [f"ImportError: it is required for this. Please install it with {asked}"]
+    assert (clear_error(error, "demo", readme=readme) is not None) is clear
+
+
+@pytest.mark.parametrize(("module", "command", "readme", "clear"), [
+    ("openai", "demo", "├── openai.py\n└── providers/openai.py", True),
+    ("openai", "demo", "Create `openai.py`", False),
+    ("x_pb2", "demo", "It speaks the protocol.", True),
+    ("x_pb2", "demo", "python -m grpc_tools.protoc x.proto", False),
+    ("train", "python demo.py examples/train.py", "", False),
+])
+def test_a_module_that_the_readme_may_bring(module: str, command: str, readme: str, clear: bool) -> None:
+    error = [f"ModuleNotFoundError: No module named '{module}'"]
+    assert (clear_error(error, command, readme=readme) is not None) is clear
+
+
+@pytest.mark.parametrize(("tool", "readme", "told"), [
+    ("just", "You need just one command.", False),
+    ("just", "You need `just`.", True),
+    ("uv", "This requires no uv.", False),
+    ("virtualenv", "Assuming that you have Python and `virtualenv` installed:", True),
+    ("poetry", "Follow the instructions for installing `poetry` [here](https://x.org).", True),
+    ("uvx", "No `uv`? Install it with pip:", True),
+    ("uv", "Prefer pip? Omit `uv run` from the commands below.", True),
+    ("uv", "If you don't have uv installed, get it first.", True),
+    ("uv", "## Troubleshooting\n\n`uvx: command not found`", True),
+    ("uv", "There is no uv plugin.", False),
+])
+def test_what_tells_a_reader_about_a_tool(tool: str, readme: str, told: bool) -> None:
+    assert left_to_reader(tool, readme) is told
+
+
+@pytest.mark.parametrize("lead_in", ["Do not use pip or conda, use uv:", "Much faster than pip or poetry:"])
+def test_a_readme_that_warns_of_pip(lead_in: str) -> None:
+    assert not pip_does_it_too("uv add demo", lead_in)
+
+
+def test_a_lockfile_that_an_earlier_step_would_have_updated() -> None:
+    md = "```sh\nnpm install <package>\n```\n\n```sh\nnpm ci\n```\n"
+    old = ("npm error `npm ci` can only install packages when your package.json and package-lock.json "
+           "are in sync.")
+    for text, status in ((md, "couldn't-verify"), (md.replace("npm install <package>", "echo"), "fail")):
+        steps = prepare_all(parse(text), text)
+        results = {0: BlockResult(0, "", None, 0.1), 1: BlockResult(1, f"{old}\n", 1, 0.1)}
+        results = {i: r for i, r in results.items() if steps[i].action == "run"}
+        assert report.build("README.md", steps, results, markdown=text).blocks[1].status == status
+
+
+def test_patterns_are_fast_on_a_long_line() -> None:
+    with cpu_limit(10):
+        for text in ("pip install ", "pip install a ", "[a ", "you need a ", "no `uv "):
+            left_to_reader("uv", text * 8000)
+            pip_installs("demo", text * 8000)
+            sets_up_repo(text * 8000)

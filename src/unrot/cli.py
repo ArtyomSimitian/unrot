@@ -18,7 +18,6 @@ import time
 import tomllib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import replace
 from pathlib import Path
 from typing import NamedTuple
 
@@ -32,17 +31,15 @@ from unrot.runner import (DEFAULT_LIFETIME, DEFAULT_MEMORY, DEFAULT_PIDS, BlockR
                           ShellSession)
 from unrot import report
 from unrot.check import Mismatch, compare
-from unrot.needs import PROMPT, missing_need
+from unrot.needs import missing_need
 from unrot.planner import COULDNT_VERIFY, Step, apt_without_update, prepare_all
 from unrot.rules import paths_here
-from unrot.script import statements
-from unrot.supply import install_command
-from unrot.verdict import installs, uses_repo
+from unrot.retry import BLOCK_TIMEOUT, Budget, run_step
+from unrot.verdict import uses_repo
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
 _README_NAMES = ("readme.md", "readme.markdown")  # in order of preference
 MAX_README_BYTES = 5 * 1024 * 1024
-BLOCK_TIMEOUT = 600  # seconds
 PLAN_TIMEOUT = 60  # seconds; a real README takes well under one
 # owner/repo as typed; github_path then normalizes it and rejects "." and
 # ".." repo names (those are missing local paths, e.g. "foo/..").
@@ -327,7 +324,7 @@ def _run(args: argparse.Namespace) -> int:
             clones_another(s.script or "", checkout.slug) for s in runnable)
 
         results: dict[int, BlockResult] = {}
-        lacking: dict[int, BlockResult] = {}  # how blocks failed before unrot installed a tool
+        lacking: dict[int, list[BlockResult]] = {}  # how blocks failed before unrot installed a tool
 
         def finish(results: dict[int, BlockResult], out_of_time: int | None = None,
                    mismatches: dict[int, Mismatch] | None = None, shell: ShellSession | None = None) -> int:
@@ -365,17 +362,12 @@ def _run(args: argparse.Namespace) -> int:
                 shell.update_apt()
             # The README's budget starts once the container is up: building
             # or pulling the image and copying the repo aren't its fault.
-            deadline = time.monotonic() + args.total_timeout
-            block_timeout = args.block_timeout or BLOCK_TIMEOUT
+            budget = Budget(args.total_timeout, args.block_timeout)
             in_project = in_files = False
             in_repo = not start_in_repo or uses_repo(markdown)
             cloned_to: str | None = None
             for step in runnable:
-                left = deadline - time.monotonic()
-                budget = min(block_timeout, left)
-                # Big installs take longer than that, but whoever sets a limit means it.
-                install_timeout = left if args.block_timeout is None else None
-                if budget <= 0:
+                if budget.left() <= 0:
                     out_of_time = step.block.index
                     break
                 print(f"unrot: running {rel}:{step.block.start_line} ...", file=sys.stderr)
@@ -397,51 +389,21 @@ def _run(args: argparse.Namespace) -> int:
                     in_project = False
                 if step.files:
                     in_files = not in_repo
-                    shell.write_files({f.name: f.text for f in step.files}, outside=not in_repo)
+                    shell.write_files(step.files, outside=not in_repo, needs=_needs(step))
                 elif in_files:
-                    shell.leave_files(paths_here(step.script or ""))
-                result = _run_step(shell, step, step.script or "", budget, install_timeout)
-                if (not result.ok and not result.shell_exited and not result.timed_out
-                        and report.port_taken(result.output) and (rest := _from_failure(step, result))
-                        and shell.stop_server_on(result.output)):
-                    print("unrot: an earlier server has its port; again, without it ...", file=sys.stderr)
-                    left = max(1.0, deadline - time.monotonic())
-                    again = _run_step(shell, step, rest, min(block_timeout, left),
-                                      None if install_timeout is None else left)
-                    result = replace(again, duration=result.duration + again.duration)
-                while step.server_line is None and result.failed_line is not None and (
-                        missing_need(report.screen_lines(result.output)) == PROMPT):
-                    print("unrot: it asks something; again, with Enter for the defaults ...", file=sys.stderr)
-                    answered = shell.answer(step.script or "", result.failed_line,
-                                            max(1.0, min(block_timeout, deadline - time.monotonic())))
-                    if answered is None or answered.failed_line == result.failed_line:
-                        break
-                    result = answered
-                tried: set[str] = set()
-                while (lack := _lacks(step, steps, result, markdown, own)) and lack[0] not in tried:
-                    # The README fails for this, but the rest of it may work.
-                    tool, line = lack
-                    tried.add(tool)
-                    rest = _from_failure(step, replace(result, failed_line=line))
-                    if rest is None:
-                        break
-                    print(f"unrot: {_clean(tool)} is missing; again, with it installed ...", file=sys.stderr)
-                    since = time.monotonic()
-                    if not shell.supply(tool):
-                        break
-                    deadline += time.monotonic() - since  # not the README's time
-                    left = max(1.0, deadline - time.monotonic())
-                    lacking.setdefault(step.block.index, result)
-                    again = _run_step(shell, step, rest, min(block_timeout, left),
-                                      None if install_timeout is None else left)
-                    result = replace(again, duration=result.duration + again.duration)
+                    shell.leave_files(_needs(step), block_for_contributors(step.block))
+                ran = run_step(shell, step, steps, budget, markdown, own)
+                result = ran.result
+                if ran.lacked:
+                    lacking[step.block.index] = ran.lacked
                 results[step.block.index] = result
                 # Exit 0, but not what the README says you'll see: a failure too.
                 # A server's own output goes to its log, not here; what was only
                 # taken for one and finished is a command like any other.
-                # Nor can output of commands that didn't run be there.
-                expected = step.expected if step.stop_line is None else tuple(
-                    shown for shown in step.expected if shown[0] < step.stop_line)
+                # Nor can output of commands that didn't run be there, or of
+                # those before the one that had to run again.
+                expected = tuple(shown for shown in step.expected if shown[0] >= ran.since
+                                 and (step.stop_line is None or shown[0] < step.stop_line))
                 is_server = step.background and not (step.server_guessed and result.port is None)
                 is_server = is_server or result.kept_terminal or result.answered
                 if result.ok and expected and not is_server and (
@@ -460,40 +422,11 @@ def _run(args: argparse.Namespace) -> int:
             return finish(results, out_of_time, mismatches, shell)
 
 
-def _run_step(shell: ShellSession, step: Step, script: str, timeout: float,
-              install_timeout: float | None) -> BlockResult:
-    if step.server_line is None:
-        return shell.run(script, timeout=timeout, install_timeout=install_timeout)
-    return shell.run_server(script, step.server_line, timeout=timeout, guessed=step.server_guessed,
-                            install_timeout=install_timeout)
-
-
-def _lacks(step: Step, steps: list[Step], result: BlockResult, markdown: str,
-           own: set[str]) -> tuple[str, int | None] | None:
-    """The tool a block failed without and the script line that needs it, if
-    unrot can install it and none of the README's commands does. One that did,
-    and still left the tool missing, may be the README's mistake."""
-    if result.ok or result.shell_exited or result.timed_out:
-        return None
-    b = report.lacking_report(step, steps, result, markdown, own)
-    if b.missing_tool is None or install_command(b.missing_tool) is None:
-        return None
-    if b.reason != "assumes a tool" and installs(b.missing_tool, "\n".join(s.script or "" for s in steps)):
-        return None
-    earlier = result.earlier_error
-    return b.missing_tool, earlier if earlier and b.line == step.readme_line(earlier) else result.failed_line
-
-
-def _from_failure(step: Step, result: BlockResult) -> str | None:
-    """The step's script with empty lines in place of the commands that ran
-    before the one that failed; None if it isn't known which one did."""
-    at = step.server_line if result.server_error is not None else None
-    if at is None and result.failed_line is not None:
-        at = next((a for a, b in statements(step.script or "") if a < result.failed_line <= b), None)
-    if at is None:
-        return None
-    lines = (step.script or "").split("\n")
-    return "\n".join([""] * at + lines[at:])
+def _needs(step: Step) -> list[str]:
+    """What the step may need to find in its folder."""
+    script = step.script or ""
+    modules = re.findall(r"\bpython3? -m ([A-Za-z_]\w*)", script)
+    return [*paths_here(script), *(f"{m}{end}" for m in modules for end in (".py", "/__main__.py"))]
 
 
 def _annotation_path(checkout: Checkout, rel: Path) -> str:

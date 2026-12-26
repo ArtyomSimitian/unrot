@@ -17,9 +17,10 @@ def install_command(tool: str) -> str | None:
         home = f"$HOME/.local/share/unrot-tools/{package}"
         # uv comes with uvx, and pipx looks for nothing else.
         names = ("uv", "uvx") if package == "uv" else (tool,)
-        links = "".join(f' && ln -sf "{home}/bin/{name}" "$HOME/.local/bin/{name}"' for name in names)
-        return (f'python3 -m venv "{home}" && "{home}/bin/pip" install -q --no-cache-dir {package}'
-                f' && mkdir -p "$HOME/.local/bin"{links}')
+        # Behind ~/.local/bin on the PATH, where the README may install its
+        # own (`uv tool install tox`), and where sudo looks too.
+        links = "".join(f' && sudo ln -sf "{home}/bin/{name}" "/usr/local/bin/{name}"' for name in names)
+        return f'python3 -m venv "{home}" && "{home}/bin/pip" install -q --no-cache-dir {package}{links}'
     if package := _NPM.get(tool):
         return f"npm install -g --no-fund --no-audit {package}"
     if package := _APT.get(tool):

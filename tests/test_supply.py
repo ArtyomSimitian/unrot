@@ -9,9 +9,10 @@ from pathlib import Path
 import pytest
 
 from unrot import report
-from unrot.cli import _lacks, main
+from unrot.cli import main
 from unrot.parser import parse
 from unrot.planner import prepare_all
+from unrot.retry import _lacks
 from unrot.runner import BlockResult
 from unrot.supply import install_command
 
@@ -23,7 +24,7 @@ def _result(code: int, output: str = "") -> BlockResult:
 
 
 def _build(blocks: list[str], results: list[BlockResult],
-           lacking: dict[int, BlockResult], intro: str = "") -> report.RunReport:
+           lacking: dict[int, list[BlockResult]], intro: str = "") -> report.RunReport:
     md = "# T\n\n" + intro + "\n\n".join(f"```sh\n{b}\n```" for b in blocks) + "\n"
     steps = prepare_all(parse(md), md)
     done = {s.block.index: r for s, r in zip(steps, results, strict=False)}
@@ -37,7 +38,7 @@ def test_a_package_of_its_own_for_every_tool() -> None:
 
 
 def test_the_readme_still_fails_and_later_blocks_are_judged() -> None:
-    lacking = {0: _result(127, NO_UV)}
+    lacking = {0: [_result(127, NO_UV)]}
     r = _build(["uv venv", "uv run x"], [_result(0), _result(0)], lacking)
     assert r.verdict == "fail" and [b.status for b in r.blocks] == ["fail", "pass"]
     first = r.blocks[0]
@@ -46,7 +47,7 @@ def test_the_readme_still_fails_and_later_blocks_are_judged() -> None:
 
 
 def test_what_the_rest_of_the_block_came_to_decides_about_later_blocks() -> None:
-    lacking = {0: _result(127, NO_UV)}
+    lacking = {0: [_result(127, NO_UV)]}
     results = [_result(1, "odd"), _result(1, "cat: made-by-uv: No such file")]
     r = _build(["uv venv", "cat made-by-uv"], results, lacking)
     assert [b.status for b in r.blocks] == ["fail", "couldn't-verify"]
@@ -54,7 +55,7 @@ def test_what_the_rest_of_the_block_came_to_decides_about_later_blocks() -> None
 
 
 def test_a_readme_that_links_to_the_tool_is_judged_on_the_rest() -> None:
-    lacking = {0: _result(127, NO_UV)}
+    lacking = {0: [_result(127, NO_UV)]}
     r = _build(["uv venv"], [_result(0)], lacking, "You need [uv](https://docs.astral.sh/uv/).\n\n")
     assert r.verdict == "pass" and r.blocks[0].supplied is None and r.blocks[0].missing_tool == "uv"
     assert "with uv installed by unrot" in r.blocks[0].detail
@@ -63,7 +64,7 @@ def test_a_readme_that_links_to_the_tool_is_judged_on_the_rest() -> None:
 
 
 def test_an_earlier_step_that_did_not_happen_may_bring_the_tool() -> None:
-    lacking = {1: _result(127, NO_UV)}
+    lacking = {1: [_result(127, NO_UV)]}
     r = _build(["./setup.sh", "uv venv"], [_result(1, "odd"), _result(0)], lacking)
     assert [b.status for b in r.blocks] == ["couldn't-verify", "pass"]
 

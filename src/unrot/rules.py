@@ -482,7 +482,7 @@ def for_other_os(block: Block) -> bool:
     prose = (block.prose_before or "").strip()
     if names_ours(prose):
         return False
-    if _REQUIRES_OS.search(prose):
+    if _REQUIRES_OS.search(re.split(r"[.!]\s+(?=\S)", prose)[-1]):
         return True
     # Only text that introduces the block: a label ("**macOS**"), or a
     # paragraph that ends in a colon and starts, or whose last sentence
@@ -896,7 +896,8 @@ class Rules:
             # "Create a `main.py`", in a README that only installs the
             # package: not the one that the repo happens to have.
             shown = self._shown.file(name, line)
-            return shown is not None and not shown.guessed and "/" not in path.removeprefix("./")
+            return (shown is not None and shown.made and not shown.guessed
+                    and "/" not in path.removeprefix("./"))
         asked = self._asked.get(name, line + 1) <= line
         # Without the README saying so, only a bare name: a missing
         # `tools/demo.py` is more likely a file the repo has moved. In a

@@ -55,7 +55,7 @@ def test_json_shape() -> None:
                   "reason": None, "missing_tool": None, "server_error": None, "line": None,
                   "exit_code": 0, "timed_out": False, "shell_exited": False, "duration": 0.5,
                   "port": None, "answered": False, "evidence": None, "evidence_reason": None,
-                  "bad_line": None, "supplied": None, "output_diff": None,
+                  "bad_line": None, "for_contributors": False, "supplied": None, "output_diff": None,
                   "output_tail": "hi"}
     assert bad["line"] == 6 and bad["exit_code"] == 1
     assert (bad["evidence"], bad["evidence_reason"]) == ("unclear", None)
@@ -604,3 +604,70 @@ def test_steps_for_contributors_do_not_keep_a_readme_from_passing() -> None:
     asks = md.replace("```sh\ndemo\n", "```sh\npip install demo\n```\n\n```sh\ndemo <file>\n")
     r = report.build("README.md", prepare_all(parse(asks), asks), {0: ok, 2: missing}, markdown=asks)
     assert r.verdict == "couldn't-verify" and not any("contributors" in n for n in report.to_json(r)["notes"])
+
+
+def _judged(md: str, *results: BlockResult, **more: Any) -> report.RunReport:
+    """The report when the blocks that run end like this."""
+    steps = prepare_all(parse(md), md)
+    runs = [s.block.index for s in steps if s.action == "run"]
+    done = dict(zip(runs, results, strict=False))
+    return report.build("README.md", steps, done, markdown=md, own={"demo"}, **more)
+
+
+GOOD, BAD = BlockResult(0, "", None, 0.1), BlockResult(1, "odd\n", 1, 0.1)
+FIRST = "# Demo\n\n## Install\n\n```sh\npip install demo\n```\n\n"
+
+
+def test_a_step_for_users_that_was_not_reached_keeps_a_readme_from_passing() -> None:
+    md = f"{FIRST}### Development install\n\n```sh\nmake dev\n```\n"
+    slow = BlockResult(None, "", None, 600.0, timed_out=True)
+    assert _judged(md, GOOD, slow).verdict == "pass"
+    assert _judged(f"{md}\n## Usage\n\n```sh\ndemo run\n```\n", GOOD, slow).verdict == "couldn't-verify"
+
+
+@pytest.mark.parametrize("lead_in", ["## Running tests", "For developers using the REST API:"])
+def test_the_projects_own_command_is_never_only_for_contributors(lead_in: str) -> None:
+    md = f"{FIRST}{lead_in}\n\n```sh\ndemo test --all\n```\n"
+    assert _judged(md, GOOD, BAD).verdict == "couldn't-verify"
+
+
+def test_getting_the_code_proves_nothing_for_users() -> None:
+    md = "# Demo\n\n```sh\ncd /tmp\n```\n\n## Development\n\n```sh\nnpm install\n```\n"
+    assert _judged(md, GOOD, BAD).verdict == "couldn't-verify"
+
+
+def test_a_step_for_contributors_does_not_excuse_a_tool_that_users_need() -> None:
+    dev = "## Development\n\n```sh\n./setup.sh\n```\n\n"
+    use = "## Usage\n\n```sh\nuv run demo\n```\n"
+    lacks = BlockResult(127, "bash: line 1: uv: command not found\n", 1, 0.1)
+    r = _judged(FIRST + dev + use, GOOD, BAD, GOOD, lacking={2: [lacks]})
+    assert r.verdict == "fail" and r.blocks[2].reason == "assumes a tool"
+
+
+def test_a_tool_that_unrot_installed_for_an_earlier_step() -> None:
+    lacks = {0: [BlockResult(127, "bash: line 1: uv: command not found\n", 1, 0.1)]}
+    md = ("# Demo\n\nInstall it with uv or pip:\n\n```sh\nuv add demo\n```\n\n"
+          "Run it:\n\n```sh\nuv run demo\n```\n")
+    r = _judged(md, GOOD, GOOD, lacking=lacks)
+    assert [(b.status, b.reason) for b in r.blocks] == [("pass", None), ("fail", "assumes a tool")]
+    # The first step fails for it, so the next one needn't.
+    r = _judged(md.replace("uv or pip", "uv"), GOOD, GOOD, lacking=lacks)
+    assert [b.status for b in r.blocks] == ["fail", "pass"]
+    r = _judged(f"{md}\nWithout uv, omit `uv run`.\n", GOOD, GOOD, lacking=lacks)
+    assert r.verdict == "pass"
+
+
+@pytest.mark.parametrize(("above", "reason"), [
+    ("cd .", "installed further down"), ("pip install numpy", "exit code")])
+def test_a_package_missing_after_an_install(above: str, reason: str) -> None:
+    md = (f"# D\n\n```sh\n{above}\n```\n\n```sh\npython t.py\n```\n\n"
+          "```sh\npip install -r r.txt\n```\n")
+    missing = BlockResult(1, "ModuleNotFoundError: No module named 'tqdm'\n", 1, 0.1)
+    assert _judged(md, GOOD, missing).blocks[1].reason == reason
+
+
+@pytest.mark.parametrize(("comment", "status"), [
+    ("# or, from a development checkout", "couldn't-verify"), ("# or, from another folder", "fail")])
+def test_a_line_for_contributors(comment: str, status: str) -> None:
+    lacks = BlockResult(127, "bash: line 3: uv: command not found\n", 3, 0.1)
+    assert _judged(f"# D\n\n```sh\npwd\n{comment}\nuv run demo\n```\n", lacks).blocks[0].status == status

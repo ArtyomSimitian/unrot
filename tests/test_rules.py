@@ -850,3 +850,9 @@ def test_a_lead_in_that_says_the_program_is_for_another_os(prose: str, other: bo
     md = f"# T\n\n## Quick start\n\n{prose}\n\n```sh\npip install foo\n```\n"
     [step] = prepare_all(parse(md), md)
     assert (step.skip_reason == "other OS") is other
+
+
+def test_one_feature_for_another_os() -> None:
+    md = "# T\n\nMLX needs macOS and requires macOS. The rest runs anywhere:\n\n```sh\npip install foo\n```\n"
+    [step] = prepare_all(parse(md), md)
+    assert step.skip_reason is None

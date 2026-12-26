@@ -1,0 +1,156 @@
+"""Running a step of a README, and running it again from the command that
+failed once unrot has taken away what stopped it: an earlier server on the same
+port, a question that Enter answers, or a tool the README takes for granted
+(docs/design.md, sections 3.3 and 4)."""
+
+from __future__ import annotations
+
+import re
+import sys
+import time
+from collections.abc import Collection, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
+
+from unrot import report
+from unrot.needs import PROMPT, missing_need
+from unrot.planner import Step
+from unrot.runner import BlockResult, ShellSession, after_and
+from unrot.script import statements
+from unrot.supply import install_command
+from unrot.verdict import installs
+
+BLOCK_TIMEOUT = 600  # seconds
+_MAX_TRIES = 10  # of one step
+
+
+class Budget:
+    """The time that a README has, and each of its steps."""
+
+    def __init__(self, total: float, block: float | None) -> None:
+        self._deadline = time.monotonic() + total
+        self._block = block
+
+    def left(self) -> float:
+        return self._deadline - time.monotonic()
+
+    def step(self) -> tuple[float, float | None]:
+        """What a step has now, and what it has while it still installs
+        something. Big installs take longer, but whoever sets a limit means it."""
+        left = max(1.0, self.left())
+        return min(self._block or BLOCK_TIMEOUT, left), left if self._block is None else None
+
+    @contextmanager
+    def paused(self) -> Iterator[None]:
+        since = time.monotonic()
+        yield
+        self._deadline += time.monotonic() - since
+
+
+@dataclass(frozen=True)
+class Ran:
+    result: BlockResult
+    lacked: list[BlockResult]
+    """How the step failed before unrot installed a tool, for each of them."""
+    since: int = 0
+    """The README line where it was run again last: the result only has the
+    output from there on."""
+
+
+def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget, markdown: str,
+             own: Collection[str]) -> Ran:
+    result = _run(shell, step, step.script or "", budget)
+    lacked: list[BlockResult] = []
+    tried: set[str] = set()
+    since = 0
+    for _ in range(_MAX_TRIES):
+        if result.ok or result.shell_exited or result.timed_out or budget.left() <= 0:
+            break
+        lack = None
+        if report.port_taken(result.output) and (rest := _from_failure(step, result)) and (
+                shell.stop_server_on(result.output)):
+            print("unrot: an earlier server has its port; again, without it ...", file=sys.stderr)
+        elif step.server_line is None and result.failed_line is not None and (
+                missing_need(report.screen_lines(result.output)) == PROMPT):
+            print("unrot: it asks something; again, with Enter for the defaults ...", file=sys.stderr)
+            answered = shell.answer(step.script or "", result.failed_line, budget.step()[0])
+            if answered is None or answered.failed_line == result.failed_line:
+                break
+            result = answered
+            continue
+        elif (lack := _lacks(step, steps, result, markdown, own)) and lack[0] not in tried and (
+                rest := _from_failure(step, replace(result, failed_line=lack[1]), lack[0])):
+            # The README fails for this, but the rest of it may work.
+            tried.add(lack[0])
+            print(f"unrot: {report.clean(lack[0])} is missing; again, with it installed ...", file=sys.stderr)
+            with budget.paused():  # not the README's time
+                supplied = shell.supply(lack[0])
+            if not supplied:
+                break
+            lacked.append(result)
+        else:
+            break
+        script, at = rest
+        again = _run(shell, step, script, budget)
+        since = step.readme_line(at + 1)
+        result = replace(again, duration=result.duration + again.duration)
+    return Ran(result, lacked, since)
+
+
+def _run(shell: ShellSession, step: Step, script: str, budget: Budget) -> BlockResult:
+    timeout, install_timeout = budget.step()
+    if step.server_line is None:
+        return shell.run(script, timeout=timeout, install_timeout=install_timeout)
+    return shell.run_server(script, step.server_line, timeout=timeout, guessed=step.server_guessed,
+                            install_timeout=install_timeout)
+
+
+def _lacks(step: Step, steps: list[Step], result: BlockResult, markdown: str,
+           own: Collection[str]) -> tuple[str, int | None] | None:
+    """The tool a block failed without and the script line that needs it, if
+    unrot can install it and none of the README's commands does. One that did,
+    and still left the tool missing, may be the README's mistake."""
+    if result.ok or result.shell_exited or result.timed_out:
+        return None
+    b = report.lacking_report(step, steps, result, markdown, own)
+    if b.missing_tool is None or install_command(b.missing_tool) is None:
+        return None
+    if b.reason != "assumes a tool" and installs(b.missing_tool, "\n".join(s.script or "" for s in steps)):
+        return None
+    earlier = result.earlier_error
+    if not earlier or b.line != step.readme_line(earlier):
+        return b.missing_tool, result.failed_line
+    # bash went on after `uv venv && ...`. What it ran since would run twice.
+    ran = [a for a, end in statements(step.script or "") if a >= earlier and end < (result.failed_line or 0)
+           and _runs(step, a, end)]
+    return None if ran else (b.missing_tool, earlier)
+
+
+def _runs(step: Step, first: int, end: int) -> bool:
+    return any(line.strip() and not line.lstrip().startswith("#")
+               for line in (step.script or "").split("\n")[first:end])
+
+
+_SETS_OPTION = re.compile(r"\s*set [-+]\w")
+
+
+def _from_failure(step: Step, result: BlockResult, tool: str | None = None) -> tuple[str, int] | None:
+    """The step's script with empty lines in place of the commands that ran
+    before the one that failed (for want of `tool`); None if it isn't known
+    which one did. `cd app &&` in front of it ran too: the shell is there.
+    And its first script line, from 0."""
+    lines = (step.script or "").split("\n")
+    if result.server_error is not None:  # it ran in the background, with a `cd` of its own
+        at = end = step.server_line or 0
+        command: list[str] = []
+    elif result.failed_line is not None:
+        found = next(((a, b) for a, b in statements(step.script or "") if a < result.failed_line <= b), None)
+        if found is None:
+            return None
+        at, end = found
+        command = [after_and("\n".join(lines[at:end]), tool)]
+    else:
+        return None
+    # Options end with a block, so they are set again.
+    before = [line if _SETS_OPTION.match(line) else "" for line in lines[:at]]
+    return "\n".join([*before, *command, *lines[end:]]), at
