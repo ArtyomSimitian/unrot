@@ -24,7 +24,7 @@ from unrot.evidence import (BUILD, CLEAR, COMMAND, CONFLICT, CUT, IMPORT, INSTAL
                             may_come_from, misnames, needs_python, not_pythons, only_formats, pip_does_it_too,
                             pip_works, wants_other_python)
 from unrot.installs import block_for_contributors
-from unrot.needs import (ONLY_THE_READER, PYTHON_VERSION, assumed_product, made_above, missing_need,
+from unrot.needs import (ONLY_THE_READER, PRODUCT, PYTHON_VERSION, assumed_product, made_above, missing_need,
                          readers_file)
 from unrot.runner import BlockResult, unhandled
 from unrot.planner import BACKGROUND, IN_PROSE, RUN, SKIP, Step, notes
@@ -456,6 +456,10 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                 b = replace(b, status=COULDNT_VERIFY, reason=YOUR_FILE, detail=f"{YOUR_FILE} ({b.detail})")
             if partial and wants_branch(_failed_command(s, b), result.output):
                 b = replace(b, status=COULDNT_VERIFY, reason=PARTIAL, detail=f"{PARTIAL} ({b.detail})")
+        if b.status in ("fail", COULDNT_VERIFY) and b.line is not None and b.line in s.line_map and (
+                _under_dev_comment("\n".join((s.script or "").split("\n")[:s.line_map.index(b.line)]))) and (
+                not _more_commands(s, s.line_map.index(b.line))):
+            b = replace(b, for_contributors=True)
         if b.status == COULDNT_VERIFY:
             if b.reason != SHOWN_FIRST or not _did_nothing(s, b):
                 unverified_line = b.line or b.start_line
@@ -482,6 +486,8 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                 says = b.reason in ("assumes a tool", "timed out")
                 b = replace(b, status=COULDNT_VERIFY, reason=UNCLEAR_ERROR, evidence=UNCLEAR,
                             detail=b.detail if says else f"{UNCLEAR_ERROR} ({b.detail})")
+                if b.missing_tool in _BRINGS_ITS_OWN and left_to_reader(b.missing_tool, markdown):
+                    b = replace(b, reason=PRODUCT, detail=b.detail.replace(ASSUMES_TOOL, PRODUCT, 1))
                 unverified_line = b.line or b.start_line
                 undone.append((_undone(s, b), b.for_contributors))
             else:
@@ -592,11 +598,19 @@ def _installs(step: Step, b: BlockReport) -> bool:
 # "# For contributors", "# or, from a development checkout": a label inside a block.
 _DEV_COMMENT = re.compile(
     r"\s*#+\s*(?:or,? )?(?:for |(?:from|in) an? )?(?:dev(?:elopment|elopers?)?|contribut\w+)\b"
-    r"(?! (?:versions?|servers?|mode|builds?|on)\b)", re.IGNORECASE)
+    r"(?! (?:versions?|servers?|mode|builds?|on|previews?)\b)(?![^\n]*\brequired\b)", re.IGNORECASE)
 
 
 _RUNS_PACKAGE = re.compile(r"\s*(?:uvx|pipx run)\s")
 _REMOVES = re.compile(r"\s*(?:sudo )?(?:uv (?:tool|pip)|[\w.-]+) (?:uninstall|remove|rm)\b")
+
+
+def _more_commands(step: Step, at: int) -> bool:
+    """Whether a block goes on after the paragraph that this script line is
+    in: with something for users, for all we know."""
+    rest = (step.script or "").split("\n")[at:]
+    end = next((i for i, line in enumerate(rest) if not line.strip()), len(rest))
+    return any(line.strip() and not line.lstrip().startswith("#") for line in rest[end:])
 
 
 def _under_dev_comment(above: str) -> bool:
@@ -632,6 +646,8 @@ def _clear_kind(step: Step, b: BlockReport, result: BlockResult, markdown: str,
         return None
     lead_in = "\n".join([*b.headings[-1:], step.block.prose_before or ""])
     kind = clear_error(screen_lines(result.output), command, above, markdown, own, lead_in)
+    if kind is BUILD and _BUILD_NEEDS.search("\n".join(split_lines(markdown)[step.block.end_line:])):
+        return None  # said too late, but said
     if kind is NO_REPO and not result.asks_login:
         return None  # only seen once
     if kind is CUT and not _starts_with_option(step, b):
@@ -640,6 +656,14 @@ def _clear_kind(step: Step, b: BlockReport, result: BlockResult, markdown: str,
             pip_works(markdown, own)):
         return None  # `python -m pipx install x`: as for `pipx` itself
     return kind if result.earlier_error is None or kind is WRONG_FOLDER else None
+
+
+# `sudo apt install cmake libdemo-dev`
+_BUILD_NEEDS = re.compile(
+    r"^[ \t$>]*(?:(?:sudo )?apt(?:-get)?(?: -\S+)* update *(?:&&|;) *)?"
+    r"(?:sudo )?apt(?:-get)?(?: -\S+)* install\b"
+    r"[^\n#]{0,500}[ \t](?:build-essential|cmake|pkg-config|lib[\w.+-]*-dev)(?=\s|$)",
+    re.MULTILINE)
 
 
 def _starts_with_option(step: Step, b: BlockReport) -> bool:
@@ -658,6 +682,10 @@ _TOOL_AS_MODULE = re.compile(r"^(?:\S*/)?python[\d.]*: No module named ([\w-]+)\
 _SYSTEM_TOOLS = {"cmake", "ninja", "ffmpeg", "git-lfs", "docker", "make"}
 
 
+# Whole systems for Python versions and packages, which the reader has or not.
+_BRINGS_ITS_OWN = {"conda", "mamba", "micromamba", "nix", "nix-shell", "pyenv", "brew"}
+
+
 def _reader_can_do_without(step: Step, b: BlockReport, command: str, markdown: str,
                            own: Collection[str]) -> bool:
     """Whether the README tells the reader about the tool that a command
@@ -665,6 +693,9 @@ def _reader_can_do_without(step: Step, b: BlockReport, command: str, markdown: s
     tool = b.missing_tool or ""
     if left_to_reader(tool, markdown) or only_formats(tool, command):
         return True
+    if re.search(r"\bfor example,? (?:with|by running):?\s*$", step.block.prose_before or "") and (
+            not _installs(step, b)):
+        return True  # one way to do it, with what the reader has
     if _REMOVES.match(command):
         return True  # `pipx uninstall x`: for who already has x, and pipx
     if tool not in _SYSTEM_TOOLS and pip_works(markdown, own):

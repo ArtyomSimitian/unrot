@@ -1,6 +1,7 @@
 """Running a step again from the command that failed."""
 
 from collections.abc import Collection
+from dataclasses import replace
 
 import pytest
 
@@ -94,6 +95,37 @@ def test_a_step_that_keeps_failing_ends() -> None:
     taken = BlockResult(1, "OSError: [Errno 98] Address already in use\n", 1, 0.1)
     shell, ran = _run("foo", *[taken] * 50)
     assert len(shell.ran) <= 11 and not ran.result.ok
+
+
+_SERVES = BlockResult(None, "Running\n", None, 30.0, port=8000, kept_terminal=True, lines_left=True)
+
+
+def test_every_way_to_start_a_server_is_tried() -> None:
+    script = "pip install demo\ndemo\npython -m demo\n\n# Another port\ndemo --port 9000\ndemo --help"
+    shell, ran = _run(script, _SERVES, _SERVES, _SERVES, OK)
+    assert [text.strip().split("\n")[0] for text in shell.ran[1:]] == [
+        "python -m demo", "demo --port 9000", "demo --help"]
+    assert ran.result.ok and ran.since == 10
+
+
+@pytest.mark.parametrize("script", [
+    "demo\ncurl localhost:8000", "python app.py\npython client.py", "demo && demo2\ndemo", "demo",
+    "demo go\ndemo ask", "npm run server\nnpm run client", "PORT=1 demo\ndemo -d", "H=x\ndemo\ndemo -h $H",
+    "source start.sh\ndemo\ndemo -d", "demo() { x; }\ndemo\ndemo -d"])
+def test_what_talks_to_a_server_is_not_another_way_to_start_it(script: str) -> None:
+    shell, ran = _run(script, _SERVES)
+    assert len(shell.ran) == 1 and not ran.result.ok
+
+
+def test_a_server_that_is_needed_or_in_trouble_stays() -> None:
+    md = "```sh\ndemo\ndemo -d\n```\n\n```sh\n{}\n```\n"
+    trouble = replace(_SERVES, output="Traceback (most recent call last):\n  x\nKeyError: 1\n")
+    for later, first, runs in (("ls", _SERVES, 2), ("curl localhost:80", _SERVES, 1),
+                               ("x --port 8000", _SERVES, 1), ("ls", trouble, 1)):
+        steps = prepare_all(parse(md.format(later)), md.format(later))
+        shell = FakeShell(first, OK)
+        run_step(shell, steps[0], steps, Budget(100, None), md, set())  # type: ignore[arg-type]
+        assert len(shell.ran) == runs, later
 
 
 def test_time_that_does_not_count() -> None:

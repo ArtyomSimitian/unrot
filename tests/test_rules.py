@@ -608,7 +608,12 @@ def test_a_label_may_go_on_after_the_system(block: str) -> None:
 @pytest.mark.parametrize(("prose", "skipped"), [
     ("Windows is not supported.", False), ("Mac users may skip this step.", False),
     ("Windows support is planned.", False), ("Homebrew is not needed.", False),
-    ("Windows isn't supported, so run:", False), ("On macOS you can use:", True), ("For Mac users", True),
+    ("Windows isn't supported, so run:", False),
+    ("It is quick. To install Demo from PyPI on Windows:", True), ("To install it on Linux or macOS:", False),
+    ("It is quick. To install it, also on Windows:", False), ("To run the tests against Windows:", False),
+    ("It is quick. Install it unless you are on Windows:", False),
+    ("It is quick. Run it if you aren't on Windows:", False), ("On macOS you can use:", True),
+    ("For Mac users", True),
 ])
 def test_prose_about_a_system_is_no_label(prose: str, skipped: bool) -> None:
     [s] = _steps(f"# X\n\n{prose}\n\n```bash\nmake\n```\n")
@@ -856,3 +861,14 @@ def test_one_feature_for_another_os() -> None:
     md = "# T\n\nMLX needs macOS and requires macOS. The rest runs anywhere:\n\n```sh\npip install foo\n```\n"
     [step] = prepare_all(parse(md), md)
     assert step.skip_reason is None
+
+
+@pytest.mark.parametrize(("command", "why"), [
+    ("demo top --pid 12345", "placeholder"), ("demo top --pid $$", None), ("demo --pid-file 12345", None)])
+def test_the_number_of_a_process_is_the_readers(command: str, why: str | None) -> None:
+    assert _why(command) == why
+
+
+def test_django_makes_manage_py_for_each_project() -> None:
+    assert _why("./manage.py doctor", set()) == "needs your file"
+    assert _why("./manage.py doctor", {"./manage.py", "manage.py"}) is None

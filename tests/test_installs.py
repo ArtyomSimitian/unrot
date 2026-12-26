@@ -1192,6 +1192,16 @@ def test_sections_for_contributors(headings: tuple[str, ...], expected: bool) ->
     ("## Usage", "pytest --demo", False),
     ("## Usage\n\nRun the tests:", "pip install -r requirements-test.txt\npytest -q", True),
     ("## Usage", "# Run tests\n$ python -m pytest tests/", True),
+    ("## Usage", "python -m pytest tests/\nruff check .", True),
+    ("## Usage", "uv run --extra test --frozen pytest -q --cov=demo", True),
+    ("## Testing & Coverage", "pytest", True),
+    ("## Checks", ".venv/bin/python -m unittest discover -s tests -q", True),
+    ("## Usage\n\nTo work on the SDK itself, install it from the repo:", "pip install -e sdk", True),
+    ("## Usage\n\nTo work on your site:", "demo serve", False),
+    ("## Build Debian Package", "python setup.py bdist_deb", True),
+    ("## Usage\n\nTo work on your code:", "demo serve", False),
+    ("## Usage\n\nTo work on an existing codebase, run:", "demo init", False),
+    ("## Build package maps", "demo build", False),
     ("## Usage\n\nRun tests against your site:", "pytest --demo", False),
     ("## Usage\n\nRun your tests:", "pytest --demo", False),
     ("## Usage\n\nRun the tests:", "demo serve &\npytest", False),
@@ -1289,3 +1299,9 @@ def test_a_checkout_that_a_later_step_runs_in_is_kept() -> None:
     md = f"# X\n\n## Install\n\n{_sh('pip install my-demo')}\nFrom source:\n\n{_sh('poetry install')}"
     assert _runs(md) == [True, False]
     assert _runs(f"{md}\nThen:\n\n{_sh('poetry run python examples/a.py')}") == [True, True, True]
+
+
+def test_a_pytest_plugin_has_its_readers_run_pytest() -> None:
+    for title, expected in (("pytest plugin for Demo", False), ("Demo", True)):
+        [block] = parse(f"# {title}\n\n## Usage\n\n```sh\npytest tests/integration --keep\n```\n")
+        assert block_for_contributors(block) is expected

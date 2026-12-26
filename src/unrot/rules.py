@@ -475,6 +475,13 @@ _REQUIRES_OS = re.compile(
     rf" (?:a )?{_ONLY_OS}(?=[\s,.:]|$)(?! or\b)")
 
 
+# "To install it from PyPI on Windows:"
+_DO_IT_ON = re.compile(
+    r"\W*(?:to |for )?(?:install|set|build|run|activate)\w*\b"
+    r"(?![^\n]*(?:\b(?:also|and|or|as|not|unless|except)\b|n['’]t\b))"
+    rf"[^\n]{{0,80}}\b(?:on|for|under) (?:an? )?{_OS}\W*$", re.I)
+
+
 def for_other_os(block: Block) -> bool:
     """Whether the text around a block says so: the paragraph before it, or
     the innermost heading that names any OS ("Windows" > "Option 2: WSL" is
@@ -490,6 +497,8 @@ def for_other_os(block: Block) -> bool:
     if len(prose) <= 60 or prose.endswith((":", "：")):
         last = re.split(r"[.!?]\s+", prose)[-1]
         if any((m := _LABEL.match(p)) and not _ABOUT.match(p, m.end()) for p in (prose, last)):
+            return True
+        if _DO_IT_ON.match(last):
             return True
     for h in reversed(block.headings[1:] or block.headings):
         if names_ours(h):
@@ -626,6 +635,8 @@ def _is_placeholder(w: Word, command: Simple, makes: bool, flag: str) -> bool:
         return True
     if w.quoted:
         return False
+    if flag == "--pid" and text.isdecimal():
+        return True  # whichever process the reader means
     if flag in ("-e", "--env") or command.name in ("export", "unset", "read", "for", "make"):
         return False
     if _SOMEWHERE.match(text) and not _OUTPUT_FLAG.match(flag):
@@ -1206,6 +1217,8 @@ def _files(c: Simple) -> Iterator[str]:
             if m := _APP.match(a):
                 yield m.group(1).replace(".", "/") + ".py"
         return
+    if name == "./manage.py":
+        yield name  # Django makes it for each project
     if name in ("source", ".") and args[:1] and posixpath.basename(args[0]) == ".env":
         yield args[0]
     runs = name in _RUNS_A_FILE and not any(a in ("-m", "-c", "-e") for a in args[:2])
