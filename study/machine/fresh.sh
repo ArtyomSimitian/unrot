@@ -48,7 +48,7 @@ start() {
     # The file may be one that came through a pipe.
     curl -fsSL --retry 5 -o "$SELF" \
         "${REPO/github.com/raw.githubusercontent.com}/$commit/study/machine/fresh.sh"
-    systemd-run --quiet --unit=unrot-fresh -p KillMode=mixed -p TimeoutStopSec=150 \
+    systemd-run --quiet --unit=unrot-fresh --setenv=COUNT="$COUNT" --setenv=JOBS="$JOBS" -p KillMode=mixed -p TimeoutStopSec=150 \
         -p StandardOutput=append:"$FRESH/log" -p StandardError=append:"$FRESH/log" \
         bash "$SELF" work "$@"
     echo "started: it waits for the other services, then tries $COUNT READMEs, until $until at the latest"
