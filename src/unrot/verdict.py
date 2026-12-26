@@ -118,6 +118,10 @@ _NOT_FOUND = re.compile(
     r"|(?P<sudo>sudo): (?P<c>[^\s:/]+): command not found"
     r"|(?:\S*/)?env: ['\u2018](?P<d>[^\s:/'\u2019]+)['\u2019]: No such file or directory)\r*$",
     re.MULTILINE)
+# git's own word for an extension that isn't there, maybe with a guess at what was meant.
+_NO_GIT_LFS = re.compile(
+    r"^git: 'lfs' is not a git command\.[^\n]*"
+    r"(?:\s*The most similar commands? (?:is|are)(?:\n\t\S+)+)?\s*\Z", re.MULTILINE)
 # make runs a plain command itself ("make: uv: No such file or directory"),
 # any other through sh, whose message _NOT_FOUND knows. Its own exit code is
 # 2; the command's is in its last line.
@@ -144,6 +148,8 @@ def missing_tool(output: str, failed_line: int | None, exit_code: int | None) ->
         if by_make := _MAKE_NOT_FOUND.fullmatch(above):
             return by_make[1]
         output, exit_code = above, 127
+    if exit_code and _NO_GIT_LFS.search(output[-1000:]):
+        return "git-lfs"
     end = len(output.rstrip())
     last = None  # what comes later is nearer the failure
     for m in _NOT_FOUND.finditer(output):
@@ -161,6 +167,8 @@ def missing_tool(output: str, failed_line: int | None, exit_code: int | None) ->
 # Other names a tool is installed under.
 _INSTALLED_AS = {
     "uvx": ("uv",),
+    "bunx": ("bun",),
+    "conda": ("miniconda", "miniconda3", "anaconda", "miniforge", "miniforge3"),
     "cargo": ("rust", "rustup"),
     "rustc": ("rust", "rustup"),
 }
@@ -169,6 +177,7 @@ _INSTALLED_AS = {
 # The README is up to 5 MiB, so none of these may backtrack over a line
 # (`install.*uv` is quadratic on "install install install ...").
 _RUSTUP = (r"\brustup\.rs\b", r"\brustup-init\b", r"\brustup (?:toolchain install|default)\b")
+_CONDA = (r"\b(?:miniconda|anaconda|miniforge)3?-(?:latest|linux|py\d|\d|\$)",)  # Miniconda3-latest-Linux
 _NODE = (r"\bnvm install\b", r"nodesource|nodejs\.org", r"\bfnm install\b")
 _INSTALL_HINTS: dict[str, tuple[str, ...]] = {
     "uv": (r"astral\.sh/uv",),
@@ -186,6 +195,9 @@ _INSTALL_HINTS: dict[str, tuple[str, ...]] = {
     "pnpm": (r"get\.pnpm\.io", r"\bcorepack enable\b"),
     "yarn": (r"\bcorepack enable\b", r"yarnpkg\.com/install"),
     "bun": (r"bun\.sh/install",),
+    "bunx": (r"bun\.sh/install",),
+    "conda": _CONDA,
+    "mamba": _CONDA,
     "deno": (r"deno\.land/install|deno\.land/x/install",),
     "go": (r"go\.dev/dl|golang\.org/dl|storage\.googleapis\.com/golang",),
     "just": (r"just\.systems/install",),
@@ -195,7 +207,7 @@ _INSTALL_HINTS: dict[str, tuple[str, ...]] = {
 # installs one of these is missing a step. Any other name may be the
 # project's own command, or something in a sample.
 COMMON_TOOLS = frozenset(_INSTALL_HINTS) | {
-    "conda", "mamba", "pipx", "pipenv", "virtualenv", "hatch", "tox", "nox", "bunx", "gh", "jq",
+    "pipx", "pipenv", "virtualenv", "hatch", "tox", "nox", "gh", "jq",
     "cmake", "ninja", "ffmpeg", "git-lfs"}
 # A package manager installing it by name: `pip install uv`, `pipx install
 # poetry`, `npm i -g pnpm`, `cargo install just`, `apt-get install -y jq`.
@@ -232,6 +244,20 @@ def installs(tool: str, text: str) -> bool:
             # `curl -fsSL https://.../install.sh | sh` with the tool in the URL.
             pipes = [p.start() for p in _PIPED_TO_SH.finditer(part)]
             if pipes and any(in_url.search(u.group()) for u in _URL.finditer(part, 0, pipes[-1])):
+                return True
+    return False
+
+
+# `pip install -e .`, `pipx install ".[cli]"`, `npm install -g .`
+_THIS_FOLDER = re.compile(r"""\s["']?\./?(?:\[[^\]\n]*\])?["']?(?=\s|$)""")
+
+
+def installs_repo(text: str) -> bool:
+    """Whether `text` installs what is in the current folder: the repo's own
+    package, whatever its name."""
+    for line in text.replace("\\\n", " ").split("\n"):
+        for part in _COMMAND_END.split(_without_comment(line)):
+            if (m := _INSTALLER.search(part)) and _THIS_FOLDER.search(part, m.end()):
                 return True
     return False
 

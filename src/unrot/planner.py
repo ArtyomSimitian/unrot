@@ -13,8 +13,8 @@ from collections.abc import Collection, Iterator
 from dataclasses import dataclass, replace
 
 from unrot.check import is_installer
-from unrot.commands import (cannot_be_commands, is_folder_tree, looks_like_commands, readme_commands,
-                            usage_syntax)
+from unrot.commands import (cannot_be_commands, is_folder_tree, is_shown_output, looks_like_commands,
+                            readme_commands, usage_syntax)
 from unrot.installs import (Candidate, LeftOut, alternatives, install_in_blocks, install_in_prose,
                             prose_block, without)
 from unrot.parser import Block, inline_code
@@ -537,7 +537,8 @@ def prepare(block: Block, names: frozenset[str] = frozenset()) -> Step:
         return Step(block, None, (), "only comments")
     if not forced and is_folder_tree(lines):
         return Step(block, None, (), FOLDER_TREE)
-    if not forced and not prompts and cannot_be_commands(lines):
+    if not forced and not prompts and (
+            cannot_be_commands(lines) or is_shown_output(lines, block.prose_before or "")):
         return Step(block, None, (), f"tagged {lang}, not commands")
     # Prompt style only for console blocks, or when the block's first command
     # line (comments aside) is a prompt with a command. A `$ ` line further

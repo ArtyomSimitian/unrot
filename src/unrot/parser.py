@@ -40,7 +40,8 @@ class Block:
     right before it (HTML comments and opening tags aside) is a paragraph.
     The text of a <summary> right before it counts too, so
     <details><summary>On macOS</summary> gives "On macOS". None otherwise,
-    so a block that directly follows another block has None here."""
+    so a block that directly follows another block has None here. The last
+    paragraph of a list above the block counts if it ends in a colon."""
 
     headings: tuple[str, ...]
     """Heading path above the block, e.g. ("Installation", "macOS"). Only
@@ -370,6 +371,9 @@ def inline_code(text: str) -> list[InlineCode]:
     return out
 
 
+_INTRODUCES = re.compile(r"[:：][*_]{0,3}\s*$")
+
+
 def parse(text: str) -> list[Block]:
     """Return every code block in a markdown document, in order.
 
@@ -465,6 +469,13 @@ def parse(text: str) -> list[Block]:
             start = tok.map[0] + (2 if fenced else 1)
             add(tok.content, info, start, fenced, prev_para, directive)
             prev_para = directive = None
+
+        elif tok.type in ("list_item_close", "bullet_list_close", "ordered_list_close"):
+            # "- Windows:" introduces the block below it, indented or not.
+            # Without a colon it is the last of a list of features or systems.
+            if prev_para is not None and not _INTRODUCES.search(prev_para):
+                prev_para = None
+            directive = None
 
         else:
             # Anything else (list or quote boundaries, tables, rules)

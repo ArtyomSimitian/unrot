@@ -4,6 +4,8 @@ what would run and why (`unrot plan`)."""
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import math
 import os
 import re
@@ -20,8 +22,8 @@ from pathlib import Path
 from typing import NamedTuple
 
 from unrot.annotate import command
-from unrot.checkout import (Checkout, CheckoutError, clone, clone_folder, clones_into, clones_itself,
-                            from_local, github_path)
+from unrot.checkout import (Checkout, CheckoutError, clone, clone_folder, clones_another, clones_into,
+                            clones_itself, enters, from_local, github_path)
 from unrot.image import IMAGE_PYTHON, ImageError, ensure_image
 from unrot.installs import adds_to_project, for_contributors
 from unrot.parser import parse
@@ -47,13 +49,24 @@ def main(argv: list[str] | None = None) -> int:
     study key on it. Every other problem, expected or not, exits 2."""
     args = _parser().parse_args(argv)
     error: str | None = None
-    previous = None
+    previous = {}
     if threading.current_thread() is threading.main_thread():
-        # SIGTERM (CI cancel, `kill`) unwinds like Ctrl-C, so the container
-        # is removed by ShellSession.__exit__ instead of being left behind.
-        previous = signal.signal(signal.SIGTERM, _interrupt)
+        # SIGTERM (CI cancel, `kill`) and SIGHUP (the terminal was closed)
+        # unwind like Ctrl-C, so the container is removed by
+        # ShellSession.__exit__ instead of being left behind.
+        for s in _STOP_SIGNALS:
+            if signal.getsignal(s) != signal.SIG_IGN:  # as under nohup
+                previous[s] = signal.signal(s, _interrupt)
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(errors="backslashreplace")  # a locale without é, say
     try:
-        return _plan(args) if args.command == "plan" else _run(args)
+        code = _plan(args) if args.command == "plan" else _run(args)
+        sys.stdout.flush()
+        return code
+    except BrokenPipeError:  # `unrot plan . | head`: nobody reads the rest
+        with contextlib.suppress(OSError, ValueError):  # or Python complains when it exits
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return EXIT_ERROR
     except (UnrotError, CheckoutError, SessionError, ImageError) as e:
         error = str(e)
     except FileNotFoundError as e:
@@ -64,8 +77,8 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as e:  # a bug in unrot, not in the README
         error = f"internal error: {type(e).__name__}: {e}"
     finally:
-        if previous is not None:
-            signal.signal(signal.SIGTERM, previous)
+        for s, handler in previous.items():
+            signal.signal(s, handler or signal.SIG_DFL)
     print(f"unrot: {_clean(error, one_line=False)}", file=sys.stderr)
     if args.json:
         report.print_json(report.error_json(error, EXIT_ERROR))
@@ -128,10 +141,15 @@ def _parser() -> argparse.ArgumentParser:
     return p
 
 
+# Windows has no SIGHUP.
+_STOP_SIGNALS = [getattr(signal, s) for s in ("SIGINT", "SIGTERM", "SIGHUP") if hasattr(signal, s)]
+
+
 def _interrupt(signum: int, frame: object) -> None:
-    # One SIGTERM is enough: a second one (CI often sends a few) must not
-    # cut the cleanup short and leave the container running.
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    # Once is enough: a second one (CI often sends a few) must not cut the
+    # cleanup short and leave the container running.
+    for s in _STOP_SIGNALS:
+        signal.signal(s, signal.SIG_IGN)
     raise KeyboardInterrupt
 
 
@@ -264,6 +282,11 @@ def _load(args: argparse.Namespace, tmp: str) -> _Loaded:
     to_run = sum(s.script is not None for s in steps)
     print(f"unrot: {_clean(where)}{sha}, {_clean(str(rel))}: {to_run} of {len(steps)} blocks to run",
           file=sys.stderr)
+    if checkout.inside and any(clones_itself(s.script or "", checkout.inside) for s in steps):
+        print(f"unrot: note: this is a folder of {checkout.inside}, so the README's `git clone` "
+              "gets that repo from GitHub, not your copy; to test your copy, run unrot on the repo's "
+              "top folder with --file",
+              file=sys.stderr)
     cloned = checkout.path.is_relative_to(tmp)  # else a local folder, which may have a slug too
     target = report.Target(kind="github" if cloned else "local", slug=checkout.slug,
                            path=None if cloned else str(checkout.path), ref=args.ref,
@@ -291,11 +314,14 @@ def _run(args: argparse.Namespace) -> int:
         rel = Path(_clean(str(rel)))  # from here on only printed
         own = _package_names(checkout)
         python = IMAGE_PYTHON if args.image is None else None
+        # In another repo's clone, a missing branch is the README's mistake.
+        partial = checkout.partial and not any(
+            clones_another(s.script or "", checkout.slug) for s in runnable)
 
         def finish(results: dict[int, BlockResult], out_of_time: int | None = None,
                    mismatches: dict[int, Mismatch] | None = None, shell: ShellSession | None = None) -> int:
             r = report.build(rel, steps, results, out_of_time, args.total_timeout, mismatches, markdown,
-                             own, python, args.strict)
+                             own, python, args.strict, partial)
             if shell is not None and r.only_installs:
                 print("unrot: importing what the README installs ...", file=sys.stderr)
                 tried = shell.try_import(own)
@@ -345,6 +371,8 @@ def _run(args: argparse.Namespace) -> int:
                     shell.enter_clone(cloned_to, paths_here(step.script or ""))
                 if checkout.slug:
                     cloned_to = clone_folder(step.script or "", checkout.slug) or cloned_to
+                if start_in_repo and enters(step.script or "", checkout.name):
+                    shell.leave_for(checkout.name)
                 if adds_to_project(step.script or "", own):
                     # `uv add x` is for the reader's project, and uv refuses it in x's own repo.
                     shell.enter_project()
@@ -380,7 +408,7 @@ def _run(args: argparse.Namespace) -> int:
                 if result.ok and step.block.index not in mismatches:
                     continue
                 so_far = report.build(rel, steps, results, mismatches=mismatches, markdown=markdown, own=own,
-                                      python=python, strict=args.strict)
+                                      python=python, strict=args.strict, partial=partial)
                 b = next(b for b in so_far.blocks if b.index == step.block.index)
                 if b.status != COULDNT_VERIFY or result.shell_exited or result.timed_out:
                     break  # a new user stops at the first failure (design doc, section 4)
@@ -444,7 +472,11 @@ def _read_markdown(root: Path, rel: Path) -> str:
     try:
         return data.decode("utf-8-sig")
     except UnicodeDecodeError as e:
-        raise UnrotError(f"{rel} is not valid UTF-8 ({e.reason} at byte {e.start})") from None
+        if b"\0" in data:  # UTF-16, or no text at all
+            raise UnrotError(f"{rel} is not valid UTF-8 ({e.reason} at byte {e.start})") from None
+        print(f"unrot: note: {_clean(str(rel))} is not valid UTF-8 ({e.reason} at byte {e.start}); "
+              "the bad bytes are replaced", file=sys.stderr)
+        return data.decode("utf-8-sig", errors="replace")
 
 
 def _resolve(target: str, ref: str | None, tmp: Path) -> Checkout:
@@ -509,7 +541,16 @@ def _find_readme(root: Path, name: str | None, where: str) -> Path:
                 if p.is_file():
                     return p.relative_to(root)
     other = next((e.name for e in entries if e.name.lower().split(".")[0] == "readme"), None)
-    raise UnrotError(f"no README.md in {where}" + (f" (only {other}, which isn't Markdown)" if other else ""))
+    if other:
+        raise UnrotError(f"no README.md in {where} (only {other}, which isn't Markdown)")
+    # GitHub shows these two on the repo's page as well.
+    for folder in (".github", "docs"):
+        with contextlib.suppress(OSError):
+            for name in sorted(os.listdir(root / folder)):
+                if name.lower() in _README_NAMES:
+                    raise UnrotError(f"no README.md in {where}; for the one in {folder}, "
+                                     f"add --file {folder}/{name}")
+    raise UnrotError(f"no README.md in {where}")
 
 
 _MAX_PATH = 4096  # Linux's; resolving a path takes quadratic time

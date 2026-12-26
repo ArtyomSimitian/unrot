@@ -78,11 +78,16 @@ work() {
     while [ "$(seconds_left "$until")" -gt 0 ]; do
         say "running until $until at the latest"
         code=0
-        # SIGTERM first, on which every container is removed.
+        # SIGTERM first, on which every container is removed. In the
+        # background, as `systemctl stop` only tells this script.
         timeout --kill-after=150 "$(seconds_left "$until")" setpriv --reuid="$OWNER" --regid="$OWNER" --init-groups \
             env HOME="$FRESH" UV_PYTHON_DOWNLOADS="${UV_PYTHON_DOWNLOADS:-never}" \
             uv run --locked python study/batch.py --out "$FRESH/results" --not-in "$STUDY/results/full" \
-            --count "$COUNT" --jobs "$JOBS" --runtime runsc || code=$?
+            --count "$COUNT" --jobs "$JOBS" --runtime runsc &
+        batch=$!
+        trap 'kill -TERM "$batch" || :; wait "$batch" || :; say "stopped"; exit 0' TERM
+        wait "$batch" || code=$?
+        trap - TERM
         case $code in
             0) say "done"; exit 0 ;;
             124 | 137) break ;;

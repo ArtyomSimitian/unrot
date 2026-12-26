@@ -46,6 +46,8 @@ def _need(output: str) -> str | None:
     ("prompt", "Name: Aborted!"),
     ("prompt", "After this operation, 1140 kB of additional disk space will be used.\n"
                "Do you want to continue? [Y/n] Abort."),
+    ("prompt", "If you enter '.', the field will be left blank.\n-----\n"
+               "Country Name (2 letter code) [AU]:Error making certificate request"),
     # Known messages of other tools.
     ("secret", "Error: ANTHROPIC_API_KEY environment variable is not set"),
     ("secret", "ERROR: please export HF_TOKEN first"),

@@ -6,8 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from unrot.runner import (_BUFFER_LIMIT, _KEPT_ERRORS, _KEPT_MESSAGE, ShellSession, _error_pattern, _matches,
-                          _pipes_download)
+from unrot.runner import (_BUFFER_LIMIT, _KEPT_ERRORS, _KEPT_MESSAGE, ShellSession, _error_pattern, _holders,
+                          _last_command, _matches, _pipes_download)
 
 PATH = "/tmp/unrot/block_1_ab.sh"
 
@@ -74,6 +74,8 @@ def test_listen_ports_from_proc_net_tcp() -> None:
     ("# get it\ncurl -fsSL https://x.dev/i.sh \\\n  | sudo -E bash -s -- -y\n", "curl"),
     ("wget -qO- https://x.dev/i.sh | bash", "wget"),
     ("curl https://x.dev/i.sh | FOO=1 sh", "curl"),
+    ("curl -sSL https://x.dev/i.py | python3 -", "curl"),
+    ("curl https://x.dev/a.json | python3 -m json.tool\n", None),
     ("curl https://x.dev/i.sh | sh\n. ~/.x/env\n", None),  # x's own functions may count on no pipefail
     ("curl https://x.dev/i.sh | sh || true\n", None),
     ("curl https://x.dev/a.json | jq .\n", None),
@@ -110,3 +112,29 @@ def test_a_sentinel_in_pieces_is_found(monkeypatch: pytest.MonkeyPatch, size: in
     found, out, _, ended = s._control("true", timeout=20)
     assert (found, ended) == (status, False)
     assert out.startswith(b"out\n")
+
+
+@pytest.mark.parametrize(("command", "last"), [
+    ("cd app && python main.py", " python main.py"),
+    ("python app.py; echo after", " echo after"),
+    ("python app.py; # done; really", "python app.py; # done; really"),
+    ("a && b || c", "a && b || c"),
+    ("a || b && c", " c"),
+    ("echo 'a; b' \"$(c; d)\"", "echo 'a; b' \"$(c; d)\""),
+    ("(cd app; python main.py)", "(cd app; python main.py)"),
+    ("python app.py >log 2>&1", "python app.py >log 2>&1"),
+    ("while true; do python app.py; done", None),
+    ("mkdir x && cd $_", None),
+    ("[[ -f a && -f b ]]", "[[ -f a && -f b ]]"),
+    ("[[ -f a && -f b ]] && ls", " ls"),
+])
+def test_where_the_last_command_starts(command: str, last: str | None) -> None:
+    at = _last_command(command)
+    assert (None if at is None else command[at:]) == last
+
+
+def test_who_has_which_socket() -> None:
+    told = ("7 (a) b) S 1 7 7 0\n9 (sh) S 7 7 7 0\n"
+            "/proc/7/fd:\ntotal 0\nlrwx------ 1 u u 64 Dec  1 00:00 3 -> socket:[55]\n\n"
+            "/proc/9/fd:\ntotal 0\nlrwx------ 1 u u 64 Dec  1 00:00 3 -> socket:[55]\n")
+    assert _holders(told) == ({7: 1, 9: 7}, {"55": {7, 9}})

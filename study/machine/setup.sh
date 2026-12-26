@@ -42,7 +42,7 @@ if [ "$(cat "$STATE/setup-done" 2>/dev/null)" = "$done" ]; then
     status "ready: $commit"
     exit 0
 fi
-if systemctl -q is-active unrot-study.service unrot-study-pilot.service; then
+if systemctl -q is-active unrot-study.service unrot-study-pilot.service unrot-fresh.service; then
     echo "setup.sh: a study is running, stop it first" >&2
     exit 1
 fi

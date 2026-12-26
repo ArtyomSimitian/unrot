@@ -100,7 +100,7 @@ gcloud compute ssh unrot-study --command='sudo journalctl -fu unrot-study'
 
 `summary.json` in `results/full` counts what unrot said so far, and `to_check` in it
 lists the repos that wait for a person: add each to `left_out.txt` or `checked.txt` in
-`/var/lib/unrot-study/results/full` and start the study again.
+`/var/lib/unrot-study/results/full` and start the study again (not while `unrot-fresh` tries READMEs: only one batch runs at a time).
 
 If a service shows `failed`, the log says which check failed. Five failed starts
 in a day are the limit; `sudo systemctl reset-failed unrot-study` lifts it.

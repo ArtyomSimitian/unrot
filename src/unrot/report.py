@@ -16,9 +16,12 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
 
+from unrot.annotate import shorten
 from unrot.check import Mismatch, is_installer
-from unrot.evidence import (BUILD, CLEAR, PACKAGE, TOOL, UNCLEAR, WRONG_FOLDER, Kind, clear_error,
-                            left_to_reader, may_come_from, needs_python, wants_other_python)
+from unrot.checkout import wants_branch
+from unrot.evidence import (BUILD, CLEAR, CONFLICT, PACKAGE, TOOL, UNCLEAR, WRONG_FOLDER, Kind, bad_line,
+                            clear_error, left_to_reader, may_come_from, needs_python, not_pythons,
+                            wants_other_python)
 from unrot.installs import for_contributors
 from unrot.needs import PYTHON_VERSION, assumed_product, missing_need
 from unrot.runner import BlockResult
@@ -27,7 +30,7 @@ from unrot.script import language, split_lines, statements
 from unrot.usage import Import, only_installs
 from unrot.verdict import (ASSUMES_TOOL, COMMON_TOOLS, COULDNT_VERIFY, DOWNLOAD, MAY_DEPEND, PORT_TAKEN,
                            SHOWN_FIRST, SSH_KEY, UNCLEAR_ERROR, before_tool, command_at, downloads, installs,
-                           missing_tool, readme_verdict, ssh_key_missing)
+                           installs_repo, missing_tool, readme_verdict, ssh_key_missing)
 
 SCHEMA = 1  # bump only for a change that breaks existing JSON consumers
 TAIL_LINES = 20  # failure tail in the table
@@ -36,6 +39,7 @@ JSON_TAIL_CHARS = 8000
 MEMORY = "out of memory"  # the container's limit, not the README's fault
 # A server the plan didn't see coming, with more of its block to run or only a port to tell by.
 STILL_SERVING = "still serving"
+PARTIAL = "checkout without branches"  # git's error comes from how CI checked the repo out
 
 
 @dataclass(frozen=True)
@@ -91,6 +95,9 @@ class BlockReport:
     work for a new user, else `unclear` (evidence.py)."""
     evidence_reason: str | None = None
     """For `clear`: what the error shows, e.g. `package not found`."""
+    bad_line: str | None = None
+    """For a pass: a line it printed that shows that a command failed all the
+    same (evidence.bad_line)."""
 
 
 @dataclass(frozen=True)
@@ -138,12 +145,14 @@ class RunReport:
 def block_report(step: Step, result: BlockResult | None, out_of_time: bool = False,
                  total_timeout: float = 0, mismatch: Mismatch | None = None,
                  before: str = "", stopped: str | None = None,
-                 shown_first: Collection[str] = (), serving: int | None = None) -> BlockReport:
+                 shown_first: Collection[str] = (), serving: int | None = None,
+                 own: Collection[str] = ()) -> BlockReport:
     """One block's row. `before` is the README text before it, to tell
     whether a missing tool was ever installed (only a failed block needs
     it); `stopped` is the status of the block the run stopped at, if it
     stopped before this one; `shown_first` is from own_installed_later, and
-    `serving` the README line of the last server that is still running."""
+    `serving` the README line of the last server that is still running, `own`
+    the names of the repo's package."""
     r = _block_report(step, result, out_of_time, total_timeout, mismatch, stopped)
     if result is None or r.status != "fail" or r.diff is not None:
         return r
@@ -163,21 +172,21 @@ def block_report(step: Step, result: BlockResult | None, out_of_time: bool = Fal
         # A server's own exit code: 127 if bash didn't find its command.
         server = (step.server_line or 0) + 1
         tool = missing_tool(output, server, result.exit_code)
-        if tool is not None and not installs(tool, "\n".join([before, *lines[:server - 1]])):
+        if tool is not None and not _installed(tool, "\n".join([before, *lines[:server - 1]]), own):
             return _assumes_tool(r, tool, before, shown_first)
         return replace(r, missing_tool=tool) if tool is not None else _unless_needs(r, result)
     earlier = result.earlier_error
     if earlier is None and ssh_key_missing(command_at(lines, result.failed_line)[1], output):
         return replace(r, status=COULDNT_VERIFY, detail=f"{SSH_KEY} ({r.detail})", reason=SSH_KEY)
     tool = missing_tool(output, result.failed_line, result.exit_code)
-    if tool is not None and _assumed(tool, lines, result.failed_line, before):
+    if tool is not None and _assumed(tool, lines, result.failed_line, before, own):
         return _assumes_tool(r, tool, before, shown_first)
     if earlier is not None:
         # Whatever the last error asks for, this line went wrong before it.
         at = step.readme_line(earlier)
         r = replace(r, line=at, detail=f"exit {result.exit_code} at line {at}")
         tool = missing_tool(output, earlier, None)
-        if tool is not None and _assumed(tool, lines, earlier, before):
+        if tool is not None and _assumed(tool, lines, earlier, before, own):
             return _assumes_tool(r, tool, before, shown_first)
         return replace(r, missing_tool=tool)
     return replace(r, missing_tool=tool) if tool is not None else _unless_needs(r, result)
@@ -198,10 +207,14 @@ def _port_taken(output: str) -> bool:
     return any(_PORT_TAKEN.search(ln) and not _OTHER_PORT.search(ln) for ln in output.split("\n"))
 
 
-def _assumed(tool: str, lines: list[str], line: int | None, before: str) -> bool:
+def _installed(tool: str, text: str, own: Collection[str]) -> bool:
+    return installs(tool, text) or package_name(tool) in own and installs_repo(text)
+
+
+def _assumed(tool: str, lines: list[str], line: int | None, before: str, own: Collection[str]) -> bool:
     """Whether nothing before the tool on this script line installs it."""
     first, command = command_at(lines, line)
-    return not installs(tool, "\n".join([before, *lines[:first], before_tool(command, tool)]))
+    return not _installed(tool, "\n".join([before, *lines[:first], before_tool(command, tool)]), own)
 
 
 def _assumes_tool(r: BlockReport, tool: str, before: str, shown_first: Collection[str]) -> BlockReport:
@@ -253,9 +266,12 @@ def _block_report(step: Step, result: BlockResult | None, out_of_time: bool, tot
                                output=result.output, answered=result.answered)
     if result.server_error is not None:
         at = step.readme_line((step.server_line or 0) + 1)
+        # A guessed one that never listened may be no server at all.
+        no_server = step.server_guessed and result.server_error.endswith("before listening")
         return BlockReport(**base, **ran, status="fail", line=at, reason="server error",
                            server_error=result.server_error,
-                           detail=f"server {result.server_error} (line {at})")
+                           detail=f"exit {result.exit_code} at line {at}" if no_server
+                           else f"server {result.server_error} (line {at})")
     if result.ok and mismatch is not None:
         # Exit 0 but not the output the README shows (design doc 3.4).
         return BlockReport(**base, **ran, status="fail", line=mismatch.readme_line,
@@ -300,13 +316,15 @@ def _block_report(step: Step, result: BlockResult | None, out_of_time: bool, tot
 def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult],
           out_of_time: int | None = None, total_timeout: float = 0,
           mismatches: dict[int, Mismatch] | None = None, markdown: str = "",
-          own: Collection[str] = (), python: int | None = None, strict: bool = False) -> RunReport:
+          own: Collection[str] = (), python: int | None = None, strict: bool = False,
+          partial: bool = False) -> RunReport:
     """`markdown` is the README itself: a failed block's reason depends on
     all the text before it, not only on the blocks and what is right above
     them. Without it, that is all there is to go on. `own` is what the
     repo's package is called (package_name), `python` the machine's Python 3
     minor version, if known. A failure whose error doesn't show whose mistake
     it is counts only if `strict`; otherwise it couldn't be verified.
+    `partial`: the repo's copy lacks branches that a reader's clone has.
 
     The run goes on after a block that couldn't be verified, but what fails
     after it isn't blamed on the README if the step that didn't happen could
@@ -325,13 +343,17 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
         before = text_before(s, steps, markdown) if failed else ""
         b = block_report(s, result, s.block.index == out_of_time, total_timeout,
                          mismatches.get(s.block.index), before, stopped,
-                         own_installed_later(s, markdown, own) if failed else (), serving)
+                         own_installed_later(s, markdown, own) if failed else (), serving, own)
+        if b.status == "pass" and result is not None:
+            b = replace(b, bad_line=bad_line(screen_lines(result.output), s.script or ""))
         kind = None
         if b.status == "fail" and result is not None:
             kind = _clear_kind(s, b, result, markdown, own)
             if python is not None and _other_python(kind, result) and wants_other_python(markdown, python):
                 b = replace(b, status=COULDNT_VERIFY, reason=PYTHON_VERSION,
                             detail=f"{PYTHON_VERSION} ({b.detail})")
+            if partial and wants_branch(_failed_command(s, b), result.output):
+                b = replace(b, status=COULDNT_VERIFY, reason=PARTIAL, detail=f"{PARTIAL} ({b.detail})")
         if b.status == COULDNT_VERIFY:
             if b.reason != SHOWN_FIRST or not _did_nothing(s, b):
                 unverified_line = b.line or b.start_line
@@ -340,7 +362,8 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                 shown_line = b.line
         elif b.status == "fail":
             # An install doesn't need what the command would have made; `cd demo` may.
-            if unverified_line is None and not _installs(s, b):
+            if (unverified_line is None and result is not None and not _installs(s, b)
+                    and _NOT_THERE.search("\n".join(screen_lines(result.output)[-TAIL_LINES:]))):
                 unverified_line = shown_line
             if unverified_line is not None and (kind is None or may_come_from(kind, undone)):
                 b = replace(b, status=COULDNT_VERIFY, reason=MAY_DEPEND,
@@ -362,6 +385,8 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
             serving = s.readme_line(statements(s.script or "")[-1][0] + 1)
         elif b.status == "pass" and b.port is not None:
             serving = s.readme_line((s.server_line or 0) + 1)
+        elif b.status == "pass" and _STOPS_ONE.search(s.script or ""):
+            serving = None  # `pkill uvicorn`
         blocks.append(b)
     r = RunReport(readme=str(readme), blocks=blocks, notes=notes(steps))
     ran = [s.script or "" for s, b in zip(steps, blocks, strict=True) if b.status == "pass"]
@@ -369,11 +394,21 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
     return r
 
 
+def _bad_line_notes(report: RunReport) -> list[str]:
+    """One note per message that a passing block shouldn't print."""
+    lines: dict[str, list[str]] = {}
+    for b in report.blocks:
+        if b.bad_line is not None:
+            lines.setdefault(b.bad_line, []).append(str(b.start_line))
+    return [f"the block{'s' if len(at) > 1 else ''} at line{'s' if len(at) > 1 else ''} {', '.join(at)} "
+            f"passed, but printed: {shorten(text, 300)}" for text, at in lines.items()]
+
+
 def usage_note(report: RunReport) -> str | None:
     """What a `pass` leaves open when the README only installs things."""
     if not report.only_installs:
         return None
-    note = "only the install was tested: no command here uses what it installs"
+    note = "only the install was tested: no command here does more with it than `--version` or `--help`"
     if (tried := report.imported) is None:
         return note
     if tried.error is None:
@@ -408,19 +443,27 @@ def _clear_kind(step: Step, b: BlockReport, result: BlockResult, markdown: str,
         return None
     at = step.line_map.index(b.line) if b.line in step.line_map else None
     above = "\n".join((step.script or "").split("\n")[:at])
-    kind = clear_error(screen_lines(result.output), command, above, markdown, own)
+    lead_in = "\n".join([*b.headings[-1:], step.block.prose_before or ""])
+    kind = clear_error(screen_lines(result.output), command, above, markdown, own, lead_in)
     return kind if result.earlier_error is None or kind is WRONG_FOLDER else None
 
 
 def _other_python(kind: Kind | None, result: BlockResult) -> bool:
     """Whether another Python version could be all that a failure needs."""
-    return kind in (PACKAGE, BUILD) or needs_python(screen_lines(result.output))
+    if kind in (PACKAGE, BUILD, CONFLICT):
+        return not not_pythons(screen_lines(result.output))
+    return needs_python(screen_lines(result.output))
 
 
 def _undone(step: Step, b: BlockReport) -> str:
-    """The commands of a block from the one that couldn't be verified on."""
-    at = b.line or b.start_line
-    return "\n".join(split_lines(step.block.text)[max(at - step.block.start_line, 0):])
+    """The commands of a block from the one that couldn't be verified on: none
+    if they all ran, and only printed something else. In `a && \\` over
+    several lines bash names the last one, whichever part failed."""
+    if b.diff is not None:
+        return ""
+    lines = split_lines(step.block.text)
+    at = max((b.line or b.start_line) - step.block.start_line, 0)
+    return "\n".join(lines[command_at(lines, at + 1)[0]:])
 
 
 def _did_nothing(step: Step, b: BlockReport) -> bool:
@@ -449,7 +492,13 @@ def own_installed_later(step: Step, markdown: str, own: Collection[str]) -> Coll
     for the README's own tool: another one that is installed too late is a
     step in the wrong place."""
     after = "\n".join(re.split(r"\r\n?|\n", markdown)[step.block.end_line:])
-    return own if any(installs(name, after) for name in own) else ()
+    return own if any(installs(name, after) for name in own) or installs_repo(after) else ()
+
+
+# What a command that ran too early would have made isn't there.
+_NOT_THERE = re.compile(
+    r"no such file|not found|cannot find|can(?:'|no)t open|does(?:n't| not) exist|\bENOENT\b", re.IGNORECASE)
+_STOPS_ONE = re.compile(r"(?:^|[;&|]|\bsudo )\s*(?:pkill|killall|kill|fuser -k)\s", re.MULTILINE)
 
 
 # -- the terminal tables ------------------------------------------------------
@@ -482,7 +531,7 @@ def print_plan(readme: Path | str, steps: list[Step], start_in_repo: bool) -> No
 
 def _all_notes(report: RunReport) -> list[str]:
     note = usage_note(report)
-    return [*report.notes, *([note] if note else [])]
+    return [*report.notes, *_bad_line_notes(report), *([note] if note else [])]
 
 
 def _table_detail(b: BlockReport) -> str:
@@ -604,6 +653,7 @@ def to_json(report: RunReport) -> dict[str, Any]:
             "answered": b.answered,
             "evidence": b.evidence,
             "evidence_reason": b.evidence_reason,
+            "bad_line": text(b.bad_line),
             "output_diff": None if b.diff is None else [_plain(d) for d in b.diff],
             "output_tail": _tail(b.output),
         } for b in report.blocks],

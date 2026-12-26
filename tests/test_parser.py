@@ -287,3 +287,16 @@ def test_many_pre_tags_are_fast() -> None:
     for html in ("<pre " * 20_000, "<!-- x --><pre lang=sh>a</pre>" * 5_000, "<pre lang=sh>" * 20_000):
         parse(f"<div>{html}\n")
     assert time.perf_counter() - start < 5
+
+
+@pytest.mark.parametrize(("before", "prose"), [
+    ("- Linux\n- Windows:\n", "Windows:"), ("1. a\n2. **Windows:**\n\n", "**Windows:**"),
+    ("- a:\n  - Windows:\n\n", "Windows:"), ("- Windows:\n<!-- unrot: skip -->\n", "Windows:"),
+    ("- Linux\n- Windows\n\n", None), ("- Windows:\n\n> x\n\n", None), ("- Windows:\n\n---\n\n", None),
+])
+def test_the_last_item_of_a_list_may_introduce_a_block(before: str, prose: str | None) -> None:
+    assert _one(f"{before}```bash\na\n```\n").prose_before == prose
+
+
+def test_a_directive_in_a_list_ends_with_it() -> None:
+    assert _one("- a:\n  <!-- unrot: skip -->\n\n```bash\na\n```\n").directive is None

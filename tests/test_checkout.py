@@ -1,9 +1,10 @@
+import os
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from unrot.checkout import clone, clone_folder, clones_into, clones_itself, from_local, github_slug
+from unrot.checkout import clone, clone_folder, clones_into, clones_itself, enters, from_local, github_slug
 
 
 @pytest.mark.parametrize("url", [
@@ -143,7 +144,32 @@ def test_from_local_subfolder_does_not_borrow_parent_repo(tmp_path: Path) -> Non
     repo = _make_repo(tmp_path)
     (repo / "docs").mkdir()
     co = from_local(repo / "docs")  # audit M18
-    assert (co.name, co.slug, co.sha) == ("docs", None, None)
+    assert (co.name, co.slug, co.sha, co.inside) == ("docs", None, None, "example/demo")
+
+
+def test_a_shallow_or_detached_checkout_is_partial(tmp_path: Path) -> None:
+    repo = _make_repo(tmp_path)
+    assert not from_local(repo).partial
+    subprocess.run(["git", "clone", "-q", "--depth=1", f"file://{repo}", str(tmp_path / "shallow")],
+                   check=True)
+    assert from_local(tmp_path / "shallow").partial
+    subprocess.run(["git", "-C", str(repo), "checkout", "-q", "--detach"], check=True)
+    assert from_local(repo).partial
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="only root can give a folder away")
+def test_from_local_of_another_users_folder(tmp_path: Path) -> None:
+    repo = _make_repo(tmp_path)
+    subprocess.run(["chown", "-R", "1234", str(repo)], check=True)
+    assert from_local(repo).slug == "example/demo"
+
+
+@pytest.mark.parametrize(("block", "yes"), [
+    ("cd demo", True), ("# first\ncd ./demo/api && ls", True), ("cd demo-2", False),
+    ("ls\ncd demo", False), ("cd", False), ("", False),
+])
+def test_enters(block: str, yes: bool) -> None:
+    assert enters(block, "demo") == yes
 
 
 def test_from_local_without_git(tmp_path: Path) -> None:

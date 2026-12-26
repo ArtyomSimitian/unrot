@@ -4,7 +4,8 @@ ones the study's READMEs ended with."""
 import pytest
 
 from unrot import report
-from unrot.evidence import clear_error, effects, left_to_reader, needs_python, wants_other_python
+from unrot.check import Mismatch
+from unrot.evidence import bad_line, clear_error, effects, left_to_reader, needs_python, wants_other_python
 from unrot.parser import parse
 from unrot.planner import prepare_all
 from unrot.runner import BlockResult
@@ -56,6 +57,21 @@ def _what(output: str, command: str = "x", **kw) -> str | None:
     ("Error: File not found in model 'o/m'.\nURL: https://huggingface.co/o/m/resolve/main/a", "dead link"),
     ("sh: 1: Redirecting...: not found",
      "its download address has moved, and the command doesn't follow it"),
+    # uv as of late 2026, npm, cargo and pip on versions.
+    ("error: No solution found when resolving dependencies\n  cause: Because x was not found in the package "
+     "registry and you require x, we can conclude that your requirements are unsatisfiable.",
+     "package not found"),
+    ("  cause: Because there is no version of x==99.1 and you require x==99.1, we can conclude that your "
+     "requirements are unsatisfiable.", "package not found"),
+    ("  cause: Because x==1.15.0 has no wheels with a matching Python ABI tag (e.g., `cp312`) and you "
+     "require x==1.15, we can conclude that your requirements are unsatisfiable.",
+     "needs another Python version, which the README doesn't say"),
+    ("npm error code ETARGET\nnpm error notarget No matching version found for x@99.9.", "package not found"),
+    ("error: could not find `x` in registry `crates-io` with version `*`", "package not found"),
+    ("ERROR: ResolutionImpossible: for help visit https://pip.pypa.io/", "the versions it asks for conflict"),
+    ('ERROR: unknown command "instal" - maybe you meant "install"', "no such option or command"),
+    ('npm error Missing script: "compile"\nnpm error\nnpm error To see a list of scripts, run:',
+     "the project has no such script"),
     # A script around pip: what pip printed above the traceback is the error.
     ("ERROR: Package 'x' requires a different Python: 3.10.2 not in '>=3.11'\n"
      "Traceback (most recent call last):\n  File \"build.py\", line 9, in <module>\n    subprocess.run(\n"
@@ -93,8 +109,51 @@ def test_missing_module() -> None:
     assert _what(error, "pytest -q") is None and _what(error, "python tests/a.py") is None
     assert _what(error, readme="Requirements:\n- PyTorch 1.12+") is None
     assert _what("ModuleNotFoundError: No module named 'cv2'", readme="`pip install opencv-python`") is None
+    # What an installed package no longer has, but for namespaces that packages share.
+    gone = "ModuleNotFoundError: No module named 'x.old'"
+    assert _what(gone, readme="`pip install x`") == "an import fails"
+    assert _what(gone.replace("x.old", "google.old"), readme="`pip install google`") is None
+    assert _what("ModuleNotFoundError: No module named 'x.y'", readme="`pip install x.y`") is None
+    # A compiled part that wasn't built, maybe for want of a GPU.
+    assert _what(gone.replace("x.old", "x._ext"), readme="`pip install x`") is None
     # An unbuilt package can't be imported from inside its own source.
     assert _what("ModuleNotFoundError: No module named 'my_pkg.core'", own={"my-pkg"}) is None
+
+
+def test_python_m_without_the_module() -> None:
+    error = "/usr/bin/python3: No module named wordcount"
+    assert _what(error, "python -m wordcount") == "an import fails"
+    assert _what(error, "python -m wordcount", own={"wordcount"}) is None
+    assert _what(error, "python -m wordcount", readme="`pip install wordcount`") is None
+    # unrot may stand in the wrong folder.
+    assert _what(error, "python -m wordcount", readme="See `src/wordcount/`") is None
+
+
+@pytest.mark.parametrize(("lead_in", "script", "status"), [
+    ("In the `web` folder, run:", "{}", "couldn't-verify"), ("Run it:", "{}", "fail"),
+    ("In the `web` folder, run:", "cd web\n{}", "fail")])
+@pytest.mark.parametrize(("command", "error"), [
+    ("npm run dev", 'npm error Missing script: "dev"'),
+    ("python -m wordcount", "/usr/bin/python3: No module named wordcount")])
+def test_a_folder_that_only_the_text_names(lead_in, script, status, command, error) -> None:
+    script = script.format(command)
+    failed = BlockResult(1, error, len(script.split("\n")), 0.1)
+    assert _build(f"{lead_in}\n\n{_sh(script)}", failed).blocks[0].status == status
+
+
+def test_a_subcommand_that_isnt_there() -> None:
+    error = "usage: x [-h] cmd\nx: error: argument cmd: invalid choice: 'cuont' (choose from 'count')"
+    assert _what(error, "x cuont a.txt") == "no such option or command"
+    assert _what(error, "x $CMD a.txt") is None
+    # What an option takes can depend on the machine.
+    assert _what("x: error: argument --device: invalid choice: 'cuda'", "x --device cuda") is None
+
+
+def test_an_install_that_names_a_test_tool_is_not_a_test() -> None:
+    error = "ERROR: No matching distribution found for nope"
+    for command in ("pip install nope pytest", "pip install -r tests/requirements.txt"):
+        assert _what(error, command) == "package not found"
+    assert _what(error, "pip install x && pytest") is None
 
 
 def test_wrong_folder_after_its_own_clone() -> None:
@@ -128,6 +187,17 @@ def test_effects(script, found) -> None:
     ("Python version `3.8+ <=3.11`", True), ("Python 3.8-3.11 环境", True), ("Python 3.13 to 3.14", True),
     ("Python 3.11 or lower", True), ("Python 3.8+", False), ("Python 3.10, 3.11 or 3.12", False),
     ("Python `>=3.10,<3.13`", False), ("Python 3.10", False), ("conda create -n x python=3.10", False),
+    ("| Python | 3.12 - 3.14 | 3.10 - 3.11 |", False), ("Python 3.13+ is not supported yet.", False),
+    ("Not compatible with Python 3.13 or later", False),
+    ("Python 3.8 and 3.9 are no longer supported.", False),
+    ("We dropped support for Python 3.7 and below.", False),
+    ("Python 3.11 is the minimum (x dropped 3.10)", False),
+    ("tox  # runs pytest on Python 3.10 and 3.11", False),
+    ("Python 3.8 - 3.11 (not compatible with 3.12)", True), ("Python 3.8-3.11, 3.12 isn't supported", True),
+    ("Windows is not supported and Python 3.8 to 3.11 is needed", True),
+    ("Python 3.8 to 3.11 is needed and Windows is not supported", True),
+    ("It doesn't work without Python 3.9 to 3.11", True), ("Python 3.7 and 3.8 are not supported", False),
+    ("Run pytest first. Needs Python 3.9 - 3.11", True),
     ("Python 3.8+ works. Best with Python 3.8 - 3.11", False), ("", False),
 ])
 def test_wants_other_python(text, other) -> None:
@@ -179,6 +249,8 @@ def test_contributor_steps_and_time_limits_are_never_clear() -> None:
 
 def test_a_tool_that_the_readme_leaves_to_the_reader() -> None:
     assert left_to_reader("poetry", "Prerequisites:\n* [Poetry 1.2.1+](https://python-poetry.org)\n")
+    assert left_to_reader("conda", "Install [Miniconda](https://x.org).")
+    assert left_to_reader("cargo", "Install [Rust](https://x.org).")
     assert left_to_reader("conda", "```sh\npip install x\n```\n### conda\n```sh\nconda install x-all\n```\n")
     assert not left_to_reader("conda", "```sh\nconda env create -f x.yml\n```\n")
     assert not left_to_reader("poetry", "Run `poetry install`. [Docs](https://x.org/poetry)\n")
@@ -201,3 +273,92 @@ def test_an_unclear_failure_counts_only_if_strict() -> None:
     assert (r.verdict, r.blocks[3].evidence_reason) == ("fail", "package not found")
     r = report.build("README.md", steps, {0: results[0]}, markdown=md, strict=True)
     assert [b.status for b in r.blocks] == ["fail", *["not reached"] * 3]
+
+
+def _build(md: str, *results: BlockResult, **kw) -> report.RunReport:
+    steps = prepare_all(parse(md), md)
+    return report.build("README.md", steps, dict(enumerate(results)), markdown=md, **kw)
+
+
+def _sh(*scripts: str) -> str:
+    return "".join(f"```sh\n{script}\n```\n\n" for script in scripts)
+
+
+OK = BlockResult(0, "", None, 0.1)
+NOT_FOUND = BlockResult(1, "ERROR: No matching distribution found for old", 1, 0.1)
+
+
+@pytest.mark.parametrize("install", ["pip install -r requirements.txt", 'pip install -e ".[dev]"', "uv sync"])
+def test_a_tool_that_a_failed_install_may_bring(install) -> None:
+    missing = BlockResult(127, "/tmp/unrot/block_1_x.sh: line 1: pre-commit: command not found", 1, 0.1)
+    b = _build(_sh(install, "pre-commit install"), BlockResult(1, "boom", 1, 0.1), missing).blocks[1]
+    assert (b.status, b.reason) == ("couldn't-verify", "may depend on an earlier step")
+    named = _build(_sh("npm install x", "pre-commit install"), BlockResult(1, "boom", 1, 0.1), missing)
+    assert named.blocks[1].status == "fail"
+
+
+@pytest.mark.parametrize("chain", ["cd backend && echo ok", "cd backend && \\\n  echo ok"])
+def test_all_of_a_failed_chain_is_undone(chain) -> None:
+    extra = BlockResult(2, "error: Extra `dev` is not defined in the project's `x` table", 1, 0.1)
+    r = _build(_sh(chain, "uv sync --extra dev"), BlockResult(1, "odd", None, 0.1), extra)
+    assert r.blocks[1].reason == "may depend on an earlier step"
+
+
+def test_a_block_that_only_printed_something_else_left_nothing_undone() -> None:
+    md = _sh("conda create -n x python=3.9", "pip install old")
+    steps = prepare_all(parse(md), md)
+    r = report.build("README.md", steps, {0: OK, 1: NOT_FOUND}, markdown=md,
+                     mismatches={0: Mismatch(2, "two", ("one",))})
+    assert [b.status for b in r.blocks] == ["couldn't-verify", "fail"]
+
+
+def test_another_python_doesnt_excuse_npm_or_apt() -> None:
+    md = "Needs Python 3.8 - 3.11.\n\n" + _sh("npm install x")
+    assert _build(md, BlockResult(1, "npm error code E404", 1, 0.1), python=12).blocks[0].status == "fail"
+
+
+CRASH = "Traceback (most recent call last):\n  File \"x.py\", line 1, in <module>\n    import y\n"
+
+
+@pytest.mark.parametrize(("script", "output", "line"), [
+    ("pip install 'x[gui]'", "WARNING: x 4.5.0 does not provide the extra 'gui'\nDone",
+     "WARNING: x 4.5.0 does not provide the extra 'gui'"),
+    ("uv pip install 'x[gui]'", "warning: The package `x==1` does not have an extra named `gui`",
+     "warning: The package `x==1` does not have an extra named `gui`"),
+    # A dependency's mistake, not the README's.
+    ("uv pip install x", "warning: The package `y==1` does not have an extra named `gui`", None),
+    ("eval $(x --alias)", CRASH + "KeyError: 'NAME'", "KeyError: 'NAME'"),
+    ("x", CRASH + "KeyError: 'NAME'\nTrying another way ... done", None),
+    ("x", "KeyError: 'NAME'", None),
+    ("cat in.txt | wc", "cat: in.txt: No such file or directory\n0",
+     "cat: in.txt: No such file or directory"),
+    ("./go.sh", "cat: /etc/x: No such file or directory\nok", None),
+    ("find lib -type f | wc", "find: \u2018lib\u2019: No such file or directory",
+     "find: \u2018lib\u2019: No such file or directory"),
+    ("git clone https://x.org/r && ls r\nls", "Cloning into 'r'...\nfatal: could not read Username",
+     "fatal: could not read Username"),
+    ("git describe || true", "fatal: No names found", None),
+    ("nox -s docs", "nox > Session docs skipped: Python interpreter 3.11 not found.",
+     "nox > Session docs skipped: Python interpreter 3.11 not found."),
+    ("curl x.org/a", "<html>\n<title>500 Internal Server Error</title>",
+     "<title>500 Internal Server Error</title>"),
+    ("curl https://x.org/a", "404: Not Found", "404: Not Found"),
+    ("x docs", "<title>404 page</title>", None),
+    ("x", "ERROR: pip's dependency resolver does not currently take into account ...", None),
+])
+def test_a_pass_that_shows_an_error(script, output, line) -> None:
+    assert bad_line(output.split("\n"), script) == line
+
+
+def test_the_note_on_a_pass_that_shows_an_error(capsys) -> None:
+    bad = BlockResult(0, "cat: a: No such file or directory\n", None, 0.1)
+    r = _build(_sh("cat a | wc", "true", "cat a | sort"), bad, OK, bad)
+    note = "the blocks at lines 2, 10 passed, but printed: cat: a: No such file or directory"
+    assert r.verdict == "pass" and r.blocks[1].bad_line is None
+    data = report.to_json(r)
+    assert note in data["notes"]
+    assert data["blocks"][0]["bad_line"] == "cat: a: No such file or directory"
+    report.print_table(r)
+    assert f"Note: {note}" in capsys.readouterr().out
+    failed = _build(_sh("cat a | wc"), BlockResult(1, bad.output, 1, 0.1))
+    assert failed.blocks[0].bad_line is None

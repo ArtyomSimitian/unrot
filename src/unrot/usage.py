@@ -24,12 +24,21 @@ _SETUP = {"cd", "pushd", "popd", "git", "source", ".", "export", "set", "mkdir",
 _LOOKS = re.compile(r"(?:-V|--version|--help)$")
 
 
+# Installers for this note only: check.is_installer also decides which output is compared.
+_INSTALLS = re.compile(r"(?:sudo )?(?:(?:pipenv|pdm|rye|pixi) (?:install|sync|add)|make install"
+                       r"|python[\d.]* setup\.py (?:install|develop))\b")
+
+
+def _installs(line: str) -> bool:
+    return is_installer(line) or _INSTALLS.match(line) is not None
+
+
 def _uses(c: Simple) -> bool:
     if not c.words:
         return False
     name, args = c.name.rsplit("/", 1)[-1], c.args()
     line = " ".join([name, *args])
-    return not (name in _SETUP or is_installer(line) or args[:2] in (["-m", "venv"], ["-m", "virtualenv"])
+    return not (name in _SETUP or _installs(line) or args[:2] in (["-m", "venv"], ["-m", "virtualenv"])
                 or (name, *args[:1]) in (("uv", "venv"), ("uv", "init"), ("poetry", "shell"), ("npm", "init"))
                 or len(args) == 1 and _LOOKS.match(args[0]))
 
@@ -37,7 +46,7 @@ def _uses(c: Simple) -> bool:
 def only_installs(scripts: Iterable[str]) -> bool:
     """Whether these commands install something and never use it."""
     commands = [c for script in scripts for _, line in commands_by_line(split_lines(script)) for c in line]
-    return (any(is_installer(" ".join([c.name, *c.args()])) for c in commands if c.words)
+    return (any(_installs(" ".join([c.name, *c.args()])) for c in commands if c.words)
             and not any(map(_uses, commands)))
 
 

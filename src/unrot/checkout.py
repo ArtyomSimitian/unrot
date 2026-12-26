@@ -38,6 +38,13 @@ class Checkout:
     sha: str | None
     """Commit that was checked out, if the folder is a git repo."""
 
+    partial: bool = False
+    """Shallow, or on no branch, as actions/checkout leaves it: `git pull` or
+    `git checkout main` fails in it, but not in a reader's clone."""
+
+    inside: str | None = None
+    """For a subfolder of a repo from GitHub: that repo's slug. Its own is None."""
+
 
 # Every way a README or a CLI argument might name a GitHub repo. Only the
 # https/http forms are ever intercepted (see _GIT_WRAPPER in runner.py):
@@ -90,15 +97,18 @@ def from_local(path: str | Path) -> Checkout:
     # plain folder inside some other checkout would get that repo's slug
     # and commit, and its README's clone of that repo would be intercepted.
     top = _git(p, "rev-parse", "--show-toplevel")
-    if top is None or Path(top).resolve() != p:
+    if top is None:
         return Checkout(path=p, name=p.name, slug=None, sha=None)
     origin = _git(p, "remote", "get-url", "origin")
-    return Checkout(
-        path=p,
-        name=p.name,
-        slug=github_slug(origin) if origin else None,
-        sha=_git(p, "rev-parse", "HEAD"),
-    )
+    slug = github_slug(origin) if origin else None
+    if Path(top).resolve() != p:
+        return Checkout(path=p, name=p.name, slug=None, sha=None, inside=slug)
+    return Checkout(path=p, name=p.name, slug=slug, sha=_git(p, "rev-parse", "HEAD"), partial=_partial(p))
+
+
+def _partial(path: Path) -> bool:
+    return (_git(path, "rev-parse", "--is-shallow-repository") == "true"
+            or _git(path, "symbolic-ref", "HEAD") is None)
 
 
 # git run on the host for unrot's own clone: none of the user's config,
@@ -173,7 +183,8 @@ def clone(url: str, dest: str | Path, ref: str | None = None) -> Checkout:
     slug = github_slug(url)
     # The folder name `git clone URL` would pick, in the URL's case.
     name = Path(url.rstrip("/")).name.removesuffix(".git")
-    return Checkout(path=dest.resolve(), name=name, slug=slug, sha=_git(dest, "rev-parse", "HEAD"))
+    return Checkout(path=dest.resolve(), name=name, slug=slug, sha=_git(dest, "rev-parse", "HEAD"),
+                    partial=_partial(dest))
 
 
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
@@ -361,6 +372,30 @@ def clones_itself(block_text: str, slug: str | None) -> bool:
     return False
 
 
+def clones_another(block_text: str, slug: str | None) -> bool:
+    """True if the block clones a repo that isn't this one."""
+    return any(args is not None and not any(slug and _is_clone_of(a, slug) for a in args)
+               for args in map(_clone_args, _commands(block_text)))
+
+
+# What git says when the branch, or the history, that a command wants isn't there.
+_NO_BRANCH = re.compile(
+    r"You are not currently on a branch|did not match any file\(s\) known to git|invalid reference: "
+    r"|refusing to merge unrelated histories|specify how to reconcile divergent branches")
+_WANTS_BRANCH = re.compile(r"\s*git\s+(?:pull|checkout|switch)\b")
+
+
+def wants_branch(command: str, output: str) -> bool:
+    """Whether this git command failed for what a partial checkout lacks."""
+    return bool(_WANTS_BRANCH.match(command) and _NO_BRANCH.search(output))
+
+
+def enters(block_text: str, name: str) -> bool:
+    """Whether the block begins with `cd NAME`, or a folder in it."""
+    first = next(iter(_commands(block_text)), [])
+    return len(first) == 2 and first[0] == "cd" and first[1].removeprefix("./").split("/")[0] == name
+
+
 _WITH_VALUE = {"-b", "--branch", "--depth", "-o", "--origin", "-c", "--config", "-j", "--jobs", "--filter",
                "--reference", "--separate-git-dir", "--shallow-since", "-u", "--upload-pack", "--template"}
 
@@ -424,10 +459,12 @@ def clones_into(block_text: str, slug: str) -> str | None:
 
 
 def _git(path: Path, *args: str) -> str | None:
+    """Only for commands that read: the folder may be another user's (a mounted
+    one, or root's in a container), which git refuses unless told it's fine."""
     try:
         r = subprocess.run(
-            [*_ISOLATED_GIT, "-C", str(path), *args], capture_output=True, text=True,
-            check=False, stdin=subprocess.DEVNULL, env=_git_env(), timeout=60,
+            [*_ISOLATED_GIT, "-c", "safe.directory=*", "-C", str(path), *args],
+            capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL, env=_git_env(), timeout=60,
         )
     except subprocess.TimeoutExpired:
         raise CheckoutError(f"git {args[0]} in {path} took longer than 60s") from None

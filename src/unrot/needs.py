@@ -131,6 +131,7 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
             # The prompt has no line end: `Name: Aborted!` (click), `Do you
             # want to continue? [Y/n] Abort.` (apt, if told to ask). A lone `Aborted!` can be anything.
             r"\S.*[\])?:]\s*Abort(?:ed)?[.!]$",
+            r"\S.*\]:\s*Error making certificate request$",  # openssl req
             r"(?i:\b(?:requires|needs) (?:an interactive|a) terminal\b"
             r"|\bstdin is not a (?:tty|terminal)\b|\bunable to run interactively\b)",
             # Only a remark, if another error comes after it.

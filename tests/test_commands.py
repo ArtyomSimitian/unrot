@@ -270,3 +270,39 @@ def test_a_folder_tree_tagged_as_shell_does_not_run() -> None:
     md = "```bash\nuser\n├── db\n│   ├── a.jpg\n```\n"
     [step] = prepare_all(parse(md), md)
     assert (step.action, step.skip_reason) == ("skip", "a drawing of folders, not commands")
+
+
+@pytest.mark.parametrize(("text", "is_output"), [
+    ('{\n  "response": "hi",\n  "status": 200\n}', True), ('[\n  {\n    "a": 1\n  }\n]', True),
+    ('{"response": "hi"}', True), ("http://localhost:7860/", True), ("demo v0.102.0\n- demo", True),
+    ("{\n  make\n}", False), ('{ "$cmd"; }', False), ('{\n  "$cmd" a\n}', False), ("bump v1.2.3", False),
+    ("[\n-f x ]", False),
+])
+def test_output_that_the_first_lines_tell(text: str, is_output: bool) -> None:
+    assert cannot_be_commands(text.split("\n")) is is_output
+
+
+@pytest.mark.parametrize(("lead_in", "text", "skipped"), [
+    ("This is what should be output if successful:", "Starting up demo, serving ./", True),
+    ("This is what should be output if successful:", "demo ./ --fast", False),
+    ("Start it:", "Starting up demo, serving ./", False), ("Write the output:", "Rscript out.R", False),
+    ("Write the output:", "Rscript run.R --out out.txt", False),
+])
+def test_shown_output_tagged_as_shell(lead_in: str, text: str, skipped: bool) -> None:
+    [step] = _steps(f"{lead_in}\n\n```sh\n{text}\n```\n")
+    assert (step.reason == "tagged sh, not commands") is skipped
+
+
+@pytest.mark.parametrize(("text", "usage"), [
+    ("demo --target greatest|newest|minor", True), ("demo --target=a|b|c x", True),
+    ("demo --target 'a|b|c'", False), ("demo --all|sort|uniq", False), ("demo --name x|sort|uniq", False),
+    ("demo --name x|y", False), ("demo --name x | y | z", False),
+])
+def test_a_choice_without_brackets(text: str, usage: bool) -> None:
+    assert usage_syntax(text) is usage
+
+
+def test_a_powershell_line_does_not_hide_the_linux_one() -> None:
+    [step] = _steps('```\n# On Windows:\npowershell -c "irm https://x.dev/i.ps1 | iex"\n\n'
+                    "# On Linux:\ncurl -LsSf https://x.dev/i.sh | sh\n```\n")
+    assert step.action == "run" and "i.sh" in (step.script or "") and "ps1" not in (step.script or "")

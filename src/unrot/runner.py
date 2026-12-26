@@ -35,12 +35,12 @@ import time
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import IO, Self
+from typing import IO, NamedTuple, Self
 
 from unrot.answer import called_off, press_enter
 from unrot.checkout import Checkout
 from unrot.image import check_name, default_tag
-from unrot.script import statements
+from unrot.script import Scanner, statements
 from unrot.usage import IMPORT_TIMEOUT, Import, import_command, read_import
 
 BLOCK_DIR = "/tmp/unrot"
@@ -58,37 +58,59 @@ DEFAULT_MEMORY = "8g"
 DEFAULT_PIDS = 4096
 SERVER_WAIT = 300.0  # seconds a server gets to start listening; `npm run dev` may install first (3.3)
 SETTLE = 10.0  # seconds a guessed one must stay up: `./start.sh` may start a second one that fails
-# A command that keeps the terminal, says nothing for HOLDS seconds and answers
-# HTTP on the same new port all that time is a server the plan didn't see.
+# A command that keeps the terminal, says nothing for HOLDS seconds and has the
+# same new port open all that time, which answers HTTP, is a server the plan didn't see.
 HOLDS = 30.0
 _POLL = 10.0
 _MAX_NEEDS = 50  # paths of one block that enter_clone() looks for
 _SERVER_LOG_LINES = 20
 _RUN_GRACE = 10.0  # seconds an interrupted `docker run -d` gets to name its container
 # Put in front of a server's command, on the same line: note the ports
-# already listening, and turn job control on, so that the server gets a
+# already listening and the processes already there, and turn job control on, so that the server gets a
 # process group of its own and can be stopped with all its children (unlike
 # `setsid`, this keeps the shell's functions and variables). _RUN_BLOCK
 # turns it off again with the block's other options.
 _BEFORE_SERVER = (
-    r"{ __unrot_before=$(\builtin command cat /proc/net/tcp /proc/net/tcp6) || \builtin :; "
+    r"{ __unrot_before=$(\builtin command cat /proc/net/tcp /proc/net/tcp6; \builtin echo /proc/[0-9]*) || "
+    rf"\builtin :; \builtin command mkdir -p {BG_DIR}; "
     r"\builtin export -n __unrot_before; \builtin set -m; } 2>/dev/null; "
 )
 ANSWER_TIME = 300.0  # seconds a command gets that is answered with Enter
 _IN_A_TERMINAL = (  # its size, as `script` has none to pass on
     '. "$1" || exit; export TERM="${TERM:-xterm-256color}"; '
-    """exec script -qefc "stty cols 120 rows 40; bash '$1.cmd'" /dev/null""")
+    # `script` makes this shell the leader of a session, by which _STOP_SESSION finds the rest.
+    # -e: as in a block, a command that fails ends it.
+    """exec script -qefc "stty cols 120 rows 40; echo \\$\\$ >'$1.pid'; bash -e '$1.cmd'" /dev/null""")
+_STOP_SESSION = r"""
+read -r sid <"$1" && [ "$sid" -gt 1 ] || exit 0
+for s in /proc/[0-9]*/stat; do
+  { read -r line <"$s"; } 2>/dev/null || continue
+  pid=${line%% *}; line=${line##*) }
+  set -- $line  # state, parent, group, session
+  [ "$4" != "$sid" ] || kill -KILL "$pid" 2>/dev/null
+done
+:
+"""
 _CHANGES_SHELL = re.compile(
-    r"(?m)(?:^|[;&|(])\s*(?:builtin\s+)?(?:cd|pushd|popd|source|\.|export|alias|unset|eval)\s")
+    r"(?m)(?:^|[;&|(])\s*(?:builtin\s+)?(?:cd|pushd|popd|source|\.|export|alias|unset|eval)\s"
+    r"|\A\s*\w+=[\"']?(?:\$\(|`)")  # x=$(ask)
+# Variables that every bash has.
+_OF_BASH = re.compile(r"BASH\w*|E?UID|HOSTNAME|HOSTTYPE|MACHTYPE|OSTYPE|PPID|RANDOM|SECONDS|SHELL|TERM")
+# Functions that only pass on to the program of the same name, except for `activate`.
+_CONDA = {"conda", "mamba", "micromamba"}
 # Both addresses: some servers listen on only one of them.
 _ASK_HTTP = (
     "for a in 127.0.0.1 ::1; do ("
     "  exec 3<>/dev/tcp/$a/$1 && printf 'GET / HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 &&"
     "  timeout 5 head -c 5 <&3) 2>/dev/null; done; :")
-# The environment is the running command's, as the shell's own file has only
-# what it started with. The shell's variables that aren't exported are lost.
+# The environment is what _note_the_last wrote down. Without that, the running
+# command's, as the shell's own file has only what it started with. The
+# shell's variables that aren't exported are lost.
 _SAME_PLACE = r"""
 cd "/proc/$1/cwd" && cd -- "$(pwd -P)" || exit 1
+if [[ -s $2 ]]; then
+  exec env -i "$BASH" --noprofile --norc -c '. "$1"; exec "$BASH" --noprofile --norc' bash "$2"
+fi
 child=/proc/$1 newest=0  # itself, if the README said `exec`
 for s in /proc/[0-9]*/stat; do
   { read -r line <"$s"; } 2>/dev/null || continue
@@ -490,8 +512,9 @@ class ShellSession:
         # Terminals that a server keeps, and what reads their output.
         self._kept: list[tuple[subprocess.Popen[bytes], threading.Thread]] = []
         self._last_output = 0.0
-        self._serves = False  # the running block turned out to be a web server
-        self._port_since: tuple[int, float] | None = None
+        self._kept_pids: set[int] = set()  # their shells, in the container
+        self._serves: int | None = None  # the port, if the running block turned out to be a web server
+        self._port_since: dict[int, float] = {}  # when each new port was seen first, or asked last
         # Filled by the reader thread, bounded to _BUFFER_LIMIT; _cond guards
         # all four. _base counts bytes ever removed from the front, so a scan
         # position survives the reader trimming the buffer.
@@ -611,6 +634,8 @@ class ShellSession:
             # `docker exec` takes Docker's own, whatever the machine set it to;
             # with 000, pipx refuses to work.
             "umask 022",
+            # As a login sets them; `docker exec` doesn't.
+            'export USER="${USER:-$(id -un 2>/dev/null)}"; export LOGNAME="${LOGNAME:-$USER}"',
             _ON_ERROR,
             f"__unrot_trap={shlex.quote(_TRAP)}",
             'declare -r __unrot_bash="$BASH"',
@@ -624,9 +649,10 @@ class ShellSession:
         # Wait for the setup to finish and check it printed nothing else, so a
         # broken wrapper can't leak errors into the first block's output.
         rc, out, _, ended = self._control("\n".join(setup), timeout=60)
-        self._shell_pid = _decode(out).strip()
-        if ended or rc != "0" or not self._shell_pid.isdecimal():
+        pid = _decode(out).strip()
+        if ended or rc != "0" or not pid.isdecimal():
             raise SessionError(f"shell setup failed (exit {rc}): {_decode(out)[-500:]}")
+        self._shell_pid = pid
 
     def update_apt(self) -> None:
         """Fetch apt's package lists, for a README that runs `apt install`
@@ -744,6 +770,12 @@ class ShellSession:
             self._go(rf"if [[ -e {shlex.quote(f'{name}/.git')} && ( {tests} ) ]]; then "
                      rf"\builtin cd -- {shlex.quote(name)}; fi 2>/dev/null")
 
+    def leave_for(self, name: str) -> None:
+        """Go to the folder above if the shell is in the repo and that has no
+        `name`: the next block begins with `cd <repo>`, as if from there."""
+        self._go(rf"if [[ $PWD == {shlex.quote(self._repo_folder())} && ! -e {shlex.quote(name)} "
+                 rf"&& ! -L {shlex.quote(name)} ]]; then \builtin cd ..; fi 2>/dev/null")
+
     def enter_project(self) -> None:
         """Go to a new, empty Python project if the shell is in the repo, or
         in a folder that is no project: where a reader runs `uv add x`."""
@@ -838,16 +870,17 @@ class ShellSession:
         path = self._path = f"{BLOCK_DIR}/block_{self._count}_{secrets.token_hex(4)}.sh"
         at_last = f"{BG_DIR}/{self._count}.last"
         start = time.monotonic()
-        self._serves, self._port_since = False, None
+        self._serves, self._port_since = None, {}
         text = text.replace("\r\n", "\n")
         downloader = _pipes_download(text)
+        marker = _marker(at_last)
         # Writing the file is plumbing with its own time limit: a block with
         # a tiny budget left must time out as a block, not fail to start.
         try:
-            listening = _listen_ports(self._docker(
+            before = _before(self._docker(
                 "exec", "-i", "-u", "root", self.container_id, "sh", "-c",
-                f'umask 022 && cat > "$1" && chmod 444 "$1" && {_READ_PORTS}', "sh", path,
-                input=_note_the_last(text, at_last).encode(), timeout=60,
+                f'umask 022 && cat > "$1" && chmod 444 "$1" && {_READ_PORTS}; echo /proc/[0-9]*', "sh", path,
+                input=_note_the_last(text, marker).encode(), timeout=60,
             ).encode())
         except SessionError:
             if not self._died_of_memory():
@@ -865,13 +898,16 @@ class ShellSession:
                 _RUN_BLOCK.format(path=path, options="-o pipefail" if downloader else ""),
                 timeout=max(0.1, timeout - (time.monotonic() - start)),
                 status='"$__unrot_rc $__unrot_line/$__unrot_pipe"',
-                serving=lambda: self._web_server(listening),
+                serving=lambda: self._web_server(before),
             )
         except _ShellGone:
             with self._cond:
                 truncated = self._dropped
                 rc, out, ended = None, self._take_all_locked(), True
         duration = time.monotonic() - start
+        # bash quotes the line of a syntax error, with what unrot put there.
+        for added in (_and(marker), marker, _BEFORE_SERVER):
+            out = out.replace(added.encode(), b"")
         output = _tail(out, truncated)
         truncated = truncated or len(out) > MAX_OUTPUT
         with self._cond:
@@ -884,51 +920,95 @@ class ShellSession:
             # bash names the line when it dies on an error (`set -u`). The
             # last mention is the fatal one; earlier ones were survived. A
             # handled line (`nope || true`) isn't one to blame for an `exit 1`.
-            lines = text.split("\n")
-            fatal = [n for n, msg in errors if not _is_notice(text, msg) and not _handled(lines, n)]
+            fatal = _real_errors(text, errors)
             return BlockResult(code, output, fatal[-1] if fatal else None, duration,
                                shell_exited=True, truncated=truncated)
         if rc is None:
-            port = self._new_port(listening)
-            if self._serves and port is not None and (last := self._new_terminal(at_last)) is not None:
+            real = _real_errors(text, errors)
+            if self._serves is not None and (last := self._new_terminal(at_last)) is not None:
+                if real:  # a failure, as if the server had ended well
+                    return replace(_result("0", text, errors, output, duration), truncated=truncated,
+                                   port=self._serves, kept_terminal=True)
                 return BlockResult(0 if last else None, output, None, duration, truncated=truncated,
-                                   port=port, kept_terminal=True, lines_left=not last)
+                                   port=self._serves, kept_terminal=True, lines_left=not last)
+            # Not "still serving" either after an error: it didn't do what it should.
+            port = None if real else min(self._new_ports(before), default=None)
             self.close()
-            return BlockResult(None, output, None, duration, timed_out=True, truncated=truncated, port=port)
+            return BlockResult(None, output, real[0] if real else None, duration, timed_out=True,
+                               truncated=truncated, port=port)
         rc, _, pipe = rc.partition("/")
         if downloader and pipe in _STOPPED_READING[downloader]:
             rc = "0 "  # the script had what it needed before its end
+        if rc == "0 " and (dead := _dead_download(text, out)) is not None:
+            rc = f"1 {dead}"
         return replace(_result(rc, text, errors, output, duration), truncated=truncated)
 
-    def _new_port(self, before: set[int]) -> int | None:
-        """A port that is open now and wasn't before the block, which is
+    def _new_ports(self, before: _Before) -> set[int]:
+        """The ports that are open now and weren't before the block, which is
         still running."""
         try:
             now = self._docker("exec", "-u", "root", self.container_id or "", "sh", "-c", _READ_PORTS,
                                timeout=30)
         except SessionError:
-            return None
-        return min(_listen_ports(now.encode()) - before, default=None)
+            return set()
+        return self._own_ports(_listeners(now.encode()), before)
 
-    def _web_server(self, before: set[int]) -> bool:
+    def _own_ports(self, listening: dict[int, set[str]], before: _Before) -> set[int]:
+        """The new ports, without those that a job of an earlier block or line
+        opened only now. A port stays in if nothing tells whose it is (gVisor
+        may not), or if it is a daemon's: Gradle's runs the server for us."""
+        new = {port: inodes for port, inodes in listening.items() if port not in before.ports}
+        if not new:
+            return set()
+        try:
+            # Not even root may look into another user's processes here.
+            told = "".join(self._docker("exec", *user, self.container_id or "", "sh", "-c", _HOLDERS,
+                                        timeout=30) for user in ((), ("-u", "root")))
+        except SessionError:
+            return set(new)
+        parents, holders = _holders(told)
+
+        def earlier(pid: int) -> bool:
+            was_there = False
+            for _ in range(len(parents)):
+                if pid == int(self._shell_pid):
+                    return was_there
+                if pid in self._kept_pids:
+                    return True
+                if pid not in parents:
+                    break
+                was_there = was_there or pid in before.pids
+                pid = parents[pid]
+            return False
+
+        own = set()
+        for port, inodes in new.items():
+            pids = [pid for inode in inodes for pid in holders.get(inode, ())]
+            if not pids or not all(map(earlier, pids)):
+                own.add(port)
+        return own
+
+    def _web_server(self, before: _Before) -> bool:
         """Whether the running block has a new port that answers HTTP. Only a
         port isn't enough: a training run opens one for its workers."""
-        port = self._new_port(before)
-        if port is None:
-            self._port_since = None
+        now = time.monotonic()
+        self._port_since = {port: self._port_since.get(port, now) for port in self._new_ports(before)}
+        # A job with a dashboard has such a port too, but goes on talking.
+        due = [(since, port) for port, since in self._port_since.items()
+               if now - max(since, self._last_output) >= HOLDS]
+        if not due:
             return False
-        if self._port_since is None or self._port_since[0] != port:
-            self._port_since = port, time.monotonic()
-        if time.monotonic() - self._port_since[1] < HOLDS:
-            return False
+        port = min(due)[1]  # one at a time, as each may take a while
         try:
             answer = self._docker("exec", self.container_id or "", "bash", "-c", _ASK_HTTP, "bash", str(port),
                                   timeout=30)
         except SessionError:
             return False
-        self._serves = "HTTP/" in answer
-        self._port_since = None  # if not, ask again later
-        return self._serves
+        if "HTTP/" in answer:
+            self._serves = port
+            return True
+        self._port_since[port] = time.monotonic()  # ask again later
+        return False
 
     def _new_terminal(self, at_last: str) -> bool | None:
         """Leave the shell to the server that it runs, and go on in a new one,
@@ -940,9 +1020,10 @@ class ShellSession:
         try:
             last = self._docker("exec", self.container_id or "", "sh", "-c",
                                 '[ ! -e "$1" ] || echo yes', "sh", at_last).strip() == "yes"
-            self._open_shell(["bash", "--noprofile", "--norc", "-c", _SAME_PLACE, "bash", self._shell_pid],
-                             self.home)
+            self._open_shell(["bash", "--noprofile", "--norc", "-c", _SAME_PLACE, "bash", self._shell_pid,
+                              at_last], self.home)
             self._kept.append(kept)
+            self._kept_pids.add(int(self._shell_pid))
             self._setup_shell()
         except (SessionError, _ShellGone):
             return None
@@ -966,15 +1047,23 @@ class ShellSession:
             return None
         where = f"{BG_DIR}/{self._count}.env"
         try:
+            if self._uses_unexported(command):
+                return None  # it would be another command
             self._ask(rf'{{ \builtin export -p; \builtin printf "cd -- %q\n" "$PWD"; }} >|{where}')
             self._docker("exec", "-i", self.container_id, "sh", "-c", 'cat > "$1"', "sh", f"{where}.cmd",
                          input=command.encode() + b"\n")
             code, output = press_enter(
                 [self.docker, "exec", "-i", self.container_id, "bash", "-c", _IN_A_TERMINAL, "bash", where],
                 min(timeout, ANSWER_TIME))
+            if code is None:  # only the `docker exec` is gone
+                self._docker("exec", "-u", "root", self.container_id, "sh", "-c", _STOP_SESSION, "sh",
+                             f"{where}.pid", timeout=30)
         except (SessionError, _ShellGone):
             return None
-        if code != 0 or called_off(output):
+        errors = _bash_errors(f"{where}.cmd", output.replace("\r\n", "\n").encode())
+        if code != 0 or called_off(output) or _real_errors(command, errors):
+            # A process killed for its memory here isn't the next block's.
+            self._oom_kills = self._ran_out_of_memory()
             return None
         # Blank lines in front, so the line numbers stay the block's.
         rest = "\n" * end + "\n".join(lines[end:])
@@ -982,6 +1071,18 @@ class ShellSession:
         result = self.run(rest, left) if rest.strip() else BlockResult(0, "", None, 0.0)
         return replace(result, output=_tail((output + result.output).encode()), answered=True,
                        duration=time.monotonic() - start)
+
+    def _uses_unexported(self, command: str) -> bool:
+        """Whether the command needs something of this shell that isn't in its
+        environment: a variable, a function or an alias."""
+        listed = [_decode(self._ask(rf"\builtin compgen {kind}")[1]).split()
+                  for kind in ("-v", "-e", "-A function", "-a")]
+        variables, exported, functions, aliases = map(set, listed)
+        used = set(re.findall(r"\$\{?[#!]?(\w+)", command))
+        # A loop's or an assignment's own.
+        used -= {a or b for a, b in re.findall(r"\bfor\s+(\w+)\s|(?<![\w-])(\w+)=", command)}
+        return (any(name in variables - exported and not _OF_BASH.fullmatch(name) for name in used)
+                or bool(set(re.findall(r"[\w.:+-]+", command)) & (functions - _CONDA | aliases)))
 
     def run_server(self, text: str, server_line: int, timeout: float = 600,
                    wait: float = SERVER_WAIT, guessed: bool = False) -> BlockResult:
@@ -1035,7 +1136,8 @@ class ShellSession:
                 return replace(result, port=port, duration=time.monotonic() - start)
             if error is None or code is None:
                 return self._not_a_server(text, result, log, start, timed_out=code is None)
-            section = self._log_tail(log)
+            # A guessed one that never listened may be no server at all.
+            section = self._log_tail(log, titled=not (guessed and error.endswith("before listening")))
             self._stop_server()
         except _ShellGone:  # e.g. the server killed its parent
             assert self._proc is not None
@@ -1073,7 +1175,8 @@ class ShellSession:
         manager), which works in a terminal too. A `guessed` one may exit 0
         without a port, has no exit code if the time runs out, and must stay
         up for SETTLE seconds."""
-        before = _listen_ports(self._ask(r"""\builtin printf '%s\n' "$__unrot_before" """)[1])
+        before = _before(self._ask(r"""\builtin printf '%s\n' "$__unrot_before" """)[1])
+        own: dict[int, bool] = {}
         until = time.monotonic() + allowed
         seen: set[int] = set()
         since: float | None = None  # when the first port was seen
@@ -1085,7 +1188,12 @@ class ShellSession:
                 r'__unrot_s=$(\builtin command grep -s "^State:" "/proc/$__unrot_bg/status"); '
                 r"[[ -z $__unrot_s || $__unrot_s == *Z* ]] || \builtin echo __unrot_alive; "
                 r"\builtin unset __unrot_s")
-            new = _listen_ports(out) - before
+            listening = _listeners(out)
+            own = {port: its for port, its in own.items() if port in listening}
+            if listening.keys() - own.keys() - before.ports:
+                mine = self._own_ports(listening, before)
+                own = {port: port in mine for port in listening}
+            new = {port for port in listening if own.get(port)}
             if b"__unrot_alive" not in out:
                 rc, _ = self._ask(r'\builtin wait "$__unrot_bg" 2>/dev/null')
                 code = int(rc)
@@ -1126,13 +1234,15 @@ class ShellSession:
             raise SessionError("the shell stopped answering between blocks")
         return rc, out
 
-    def _log_tail(self, log: str) -> str:
+    def _log_tail(self, log: str, titled: bool) -> str:
         # Lines can be long (a minified bundle in a stack trace): leave room
         # for the block's own output.
         _, out = self._ask(
             rf"\builtin command tail -n {_SERVER_LOG_LINES} {log} 2>/dev/null | "
             rf"\builtin command tail -c {MAX_OUTPUT // 2}")
         tail = _decode(out)
+        if not titled:
+            return tail
         if not tail.strip():
             return f"--- server log ({log}) is empty ---\n"
         return f"--- server log ({log}) ---\n{tail}"
@@ -1289,15 +1399,71 @@ class ShellSession:
                 self._cond.notify_all()
 
 
-def _note_the_last(script: str, path: str) -> str:
-    """The script, which leaves a file at `path` before its last command. On
-    that command's own line, so line numbers stay the block's."""
+def _marker(path: str) -> str:
+    """Writes the exported variables and functions to `path`, for _new_terminal: that the
+    file is there says that the last command was reached. Its folder may be
+    gone, after `rm -rf /tmp/*`."""
+    note = rf"{{ \builtin export -p; \builtin export -pf; }} >|{path}"
+    return (rf"{{ {note} || {{ \builtin command mkdir -p {BG_DIR} && {note}; }} || \builtin :; }} "
+            "2>/dev/null; ")
+
+
+def _and(marker: str) -> str:
+    """The marker for after an `&&`."""
+    return f" {marker.removesuffix('; ')} && "
+
+
+def _note_the_last(script: str, marker: str) -> str:
+    """The script, with the marker before its last command. On that command's
+    own line, so line numbers stay the block's."""
     commands = statements(script)
     if not commands:
         return script
-    lines, at = script.split("\n"), commands[-1][0]
-    lines[at] = rf"{{ \builtin : >|{path}; }} 2>/dev/null; {lines[at]}"
-    return "\n".join(lines)
+    lines, (first, end) = script.split("\n"), commands[-1]
+    last = "\n".join(lines[first:end])
+    at = _last_command(last)
+    if at is None:
+        return script
+    if last[:at].endswith("&&"):
+        marker = _and(marker)
+    return "\n".join([*lines[:first], last[:at] + marker + last[at:], *lines[end:]])
+
+
+_SEPARATOR = re.compile(r"&&|\|\||(?<!\\);|(?<![<>&|\\])&(?![>&])")
+_TEST = re.compile(r"(?:^|\s)\[\[\s(?!.*\s\]\])", re.DOTALL)  # an open `[[`, where && isn't bash's own
+_LOOP = re.compile(r"\s*(?:for|while|until)\s")
+# What another command in front would change: `mkdir x && cd $_`.
+_LAST_STATUS = re.compile(r"\$\{?[?_](?!\w)|PIPESTATUS")
+
+
+def _last_command(statement: str) -> int | None:
+    """Where the last command of `cd app && python main.py` starts. None if a
+    command can't go in front of it, or if it is a loop, whose last round
+    can't be told."""
+    at, either = 0, False
+    for m in reversed(list(_SEPARATOR.finditer(statement))[-50:]):
+        rest = statement[m.end():].strip()
+        if not rest or rest.startswith("#") or not _is_top_level(statement[:m.end()]):
+            continue
+        if m[0] == "||":
+            either = True  # `a && b || c`: any of them may be the last
+        elif m[0] != "&&" or not either:
+            at = m.end()
+            break
+    last = statement[at:]
+    return None if _LOOP.match(last) or _LAST_STATUS.search(last) else at
+
+
+def _is_top_level(start: str) -> bool:
+    """Whether this start of a command ends outside quotes, comments and
+    anything else that is still open."""
+    scanner = Scanner()
+    for line in f"{start}'".split("\n"):
+        scanner.feed(line)
+    if _TEST.search(start):
+        return False
+    # The quote put at the end is all that is open, and wasn't in a comment.
+    return scanner.quote == "'" and not (scanner.heredocs or scanner.body or scanner.blocks or scanner.parens)
 
 
 def _as_root(entry: tarfile.TarInfo) -> tarfile.TarInfo:
@@ -1308,8 +1474,14 @@ def _as_root(entry: tarfile.TarInfo) -> tarfile.TarInfo:
 
 
 _PIPED = re.compile(
-    r"\s*(?:sudo\s+)?(curl|wget)\s[^|;&<>()`]*\|\s*(?:sudo\s+(?:-E\s+)?)?(?:\w+=[\w./-]*\s+)*(?:ba|z|da)?sh"
-    r"(?:\s[^|;&<>()`]*)?")
+    r"\s*(?:sudo\s+)?(curl|wget)\s[^|;&<>()`]*\|\s*(?:sudo\s+(?:-E\s+)?)?(?:\w+=[\w./-]*\s+)*(?:(?:ba|z|da)?sh"
+    r"(?:\s[^|;&<>()`]*)?|python[\d.]*(?:\s+-(?:\s[^|;&<>()`]*)?)?\s*)")
+# `bash -c "$(curl -fsSL https://example.com/install.sh)"` and `bash <(curl ...)`.
+_INSERTED = re.compile(
+    r"\s*(?:sudo\s+(?:-E\s+)?)?(?:\w+=[\w./-]*\s+)*(?:/[\w/]*/)?(?:ba|z|da)?sh\s+(?:-\w+\s+)*"
+    r"(?:\"\$\(|<\()\s*(?:curl|wget)\s[^|;&<>()`]*\)\"?(?:\s[^|;&<>()`]*)?")
+# Not curl's 23: the shell stopped reading.
+_NO_DOWNLOAD = re.compile(r"curl: \((?!23\))\d+\) |.*\bERROR \d{3}: |wget: unable to resolve host address ")
 # The exit codes of the download and of the shell when the shell was happy but
 # stopped reading before the end: curl's "failed writing", wget's "file I/O
 # error", or a SIGPIPE.
@@ -1323,6 +1495,28 @@ def _pipes_download(script: str) -> str | None:
     lines = [line for line in script.split("\n") if line.strip() and not line.lstrip().startswith("#")]
     m = _PIPED.fullmatch(re.sub(r"\\\n", " ", "\n".join(lines)))
     return m[1] if m and "\n" not in m[0].strip() else None
+
+
+def _dead_download(script: str, out: bytes) -> int | None:
+    """The 1-based line of the script's last command, if that only runs what
+    it downloads and the download failed. The shell had nothing to run and
+    exits 0, so the last word was curl's or wget's."""
+    commands = statements(script)
+    if not commands:
+        return None
+    first, end = commands[-1]
+    command = re.sub(r"\\\n", " ", "\n".join(script.split("\n")[first:end]))
+    said = _decode(out[-2000:]).split("\n")
+    last = next((line for line in reversed(said) if line.strip()), "")
+    if (_INSERTED.fullmatch(command) or _PIPED.fullmatch(command)) and _NO_DOWNLOAD.match(last):
+        return first + 1
+    return None
+
+
+def _real_errors(script: str, errors: list[tuple[int, bytes]]) -> list[int]:
+    """The lines of bash's errors that the script doesn't handle itself."""
+    lines = script.split("\n")
+    return [n for n, msg in errors if not _is_notice(script, msg) and not _handled(lines, n)]
 
 
 def _result(rc: str, script: str, errors: list[tuple[int, bytes]], output: str,
@@ -1344,7 +1538,7 @@ def _result(rc: str, script: str, errors: list[tuple[int, bytes]], output: str,
     except ValueError:  # a block overwrote unrot's variables
         code = 1
     lines = script.split("\n")
-    real = [n for n, msg in errors if not _is_notice(script, msg) and not _handled(lines, n)]
+    real = _real_errors(script, errors)
     if line == "syntax":
         found = [n for n, _ in errors]
         return BlockResult(2, output, found[0] if found else None, duration)
@@ -1417,17 +1611,52 @@ def _error_pattern(path: str) -> re.Pattern[bytes]:
 _READ_PORTS = "{ cat /proc/net/tcp /proc/net/tcp6 2>/dev/null || :; }"
 
 
-def _listen_ports(proc_net_tcp: bytes) -> set[int]:
-    """Local ports in LISTEN state (0A) in /proc/net/tcp{,6} text."""
-    ports: set[int] = set()
+# Each process with its parent, and the sockets it has open.
+_HOLDERS = "{ cat /proc/[0-9]*/stat; ls -l /proc/[0-9]*/fd; } 2>/dev/null; :"
+
+
+class _Before(NamedTuple):
+    """What was there before a command started."""
+    ports: set[int]
+    pids: set[int]
+
+
+def _before(told: str | bytes) -> _Before:
+    raw = told.encode() if isinstance(told, str) else told
+    return _Before(_listen_ports(raw), {int(pid) for pid in re.findall(rb"/proc/(\d+)", raw)})
+
+
+def _listeners(proc_net_tcp: bytes) -> dict[int, set[str]]:
+    """Local ports in LISTEN state (0A) in /proc/net/tcp{,6} text, with the
+    inodes of their sockets."""
+    ports: dict[int, set[str]] = {}
     for line in proc_net_tcp.decode("ascii", "replace").splitlines():
         fields = line.split()
         if len(fields) > 3 and fields[3] == "0A" and ":" in fields[1]:
             try:
-                ports.add(int(fields[1].rsplit(":", 1)[1], 16))
+                port = int(fields[1].rsplit(":", 1)[1], 16)
             except ValueError:
-                pass
+                continue
+            ports.setdefault(port, set()).update(fields[9:10])
     return ports
+
+
+def _listen_ports(proc_net_tcp: bytes) -> set[int]:
+    return set(_listeners(proc_net_tcp))
+
+
+def _holders(told: str) -> tuple[dict[int, int], dict[str, set[int]]]:
+    """From _HOLDERS: each process's parent, and who has each socket."""
+    parents = {int(pid): int(parent) for pid, parent in
+               re.findall(r"(?m)^(\d+) \(.*\) \S (\d+) ", told)}
+    holders: dict[str, set[int]] = {}
+    pid = 0
+    for m in re.finditer(r"(?m)^/proc/(\d+)/fd:$|-> socket:\[(\d+)\]$", told):
+        if m[1]:
+            pid = int(m[1])
+        else:
+            holders.setdefault(m[2], set()).add(pid)
+    return parents, holders
 
 
 def _matches(pattern: re.Pattern[bytes], raw: bytes) -> list[tuple[int, bytes]]:

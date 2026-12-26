@@ -77,8 +77,21 @@ jobs:
           persist-credentials: false
       - name: Action passes on a working README
         uses: ./
+        env:  # the tested repo's, not for unrot's own install
+          UV_FROZEN: "1"
+          UV_NO_BUILD: "1"
         with:
           path: tests/action/pass
+      - name: Action stops if the folder isn't there
+        id: missing
+        continue-on-error: true
+        uses: ./
+        with:
+          path: docs/docs  # also a repo on GitHub
+      - name: It stopped with exit code 2
+        env:
+          CODE: ${{ steps.missing.outputs.exit-code }}
+        run: '[[ $CODE == 2 ]]'
       - name: Action fails on a broken README
         id: broken
         continue-on-error: true
