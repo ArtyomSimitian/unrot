@@ -855,7 +855,9 @@ Three more kinds of missing tool are `couldn't-verify` (Dec 24):
   Makefile, ...; the list is in `needs.py`).
 - `another Python version`: `python3.10 -m venv x` says itself what it needs.
 - `installed further down`: the project's own command, in a README that shows what
-  it does before `## Installation`. For any other tool, too late is a `fail`. If it
+  it does before `## Installation`. So is `python main.py` that misses a module, if
+  the project is only set up below it (`uv sync`, `pip install -r ...`). For any
+  other tool, too late is a `fail`. If it
   was the block's first command, an install that fails later doesn't "depend" on it.
 
 `port taken` is a command that couldn't listen on a port, after an earlier block
@@ -875,8 +877,8 @@ each `fail` says whether its error shows what's wrong with the README:
   environment, an import that fails right after its install, versions that
   clash, a file that isn't in the repo's folder but in another one, code too
   old for this Python, a missing system library, a dead link, a download
-  address that has moved, an option the tool doesn't have, a well-known tool
-  the README doesn't install. Not under a heading for contributors, unless the
+  address that has moved, an option the tool doesn't have, a lockfile that is out
+  of date, a well-known tool the README doesn't install. Not under a heading for contributors, unless the
   command installs the published package itself. A missing npm script or `python -m`
   module isn't clear if the text above the block names a folder that no `cd` enters.
 - `unclear`: everything else, such as a timeout, an exit code without a known

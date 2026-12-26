@@ -64,6 +64,7 @@ LIBRARY = _kind("a system library is missing", _PYTHON, _PACKAGES, _SETUP)
 LINK = _kind("dead link")
 MOVED = _kind("its download address has moved, and the command doesn't follow it")
 MISNAMED = _kind("what it installs isn't there under that name")
+LOCKFILE = _kind("its lockfile is out of date")
 OPTION = _kind("no such option or command", _PYTHON, _VENV, _PACKAGES, _SETUP)
 SCRIPT = _kind("the project has no such script", _FOLDER, _SETUP)
 TOOL = _kind("the README doesn't install it", _SETUP, _LISTED)
@@ -87,11 +88,13 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".j
         r"^\W*(?:ERROR|error): (?:failed-wheel-build-for-install|metadata-generation-failed)$",
         r"^\W*Failed to build `[^`\n]+`$|^hint: Build failures usually indicate a problem with the package",
         r"^pip\._vendor\.[\w.]+\.BackendUnavailable: ",
+        r"^\W*pip subprocess to install build dependencies did not run successfully\.$",
     )),
     (IMPORT, (r"^ImportError: cannot import name ", r"^ModuleNotFoundError: No module named ")),
     (CLASH, (
         r"^AttributeError: module '[\w.]+' has no attribute ",
         r"^TypeError: [\w.<>]+\(\) got an unexpected keyword argument ",
+        r"^TypeError: Descriptors cannot be created directly\.$",  # protobuf's
     )),
     (OLD_PYTHON, (
         r"^ERROR: Package '[^'\n]+' requires a different Python: ",
@@ -107,10 +110,17 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".j
     )),
     (MOVED, (r"^(?:ba|da)?sh: (?:line )?1: Redirecting\b[^\n]*: (?:command )?not found$",)),
     (MISNAMED, (r"^package \S+ is not a main package$",)),
+    (LOCKFILE, (
+        r"^error: The lockfile at `[^`\n]+` needs to be updated, but `--(?:locked|frozen)` was provided",
+        r"^npm (?:ERR!|error) `npm ci` can only install packages when your package\.json and "
+        r"package-lock\.json[^\n]* are in sync",
+        r"^\W*ERR_PNPM_OUTDATED_LOCKFILE\b",
+    )),
     (OPTION, (
         r"^[\w. -]+: error: unrecognized arguments: ",
         r"^Error: No such (?:option|command)\b|^error: (?:unexpected argument|unrecognized subcommand) '",
         r"^no such option: -|^Error: Got unexpected extra argument",
+        r"^error: too many arguments\. Expected \d+ arguments? but got \d+",
         r"^ERROR: unknown command \"",  # pip's
     )),
     (SCRIPT, (r"^npm (?:ERR!|error) Missing script: ",)),
