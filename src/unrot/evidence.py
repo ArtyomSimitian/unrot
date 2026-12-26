@@ -29,7 +29,8 @@ from unrot.check import not_installs
 from unrot.needs import error_lines
 from unrot.rules import Simple, commands_by_line
 from unrot.script import split_lines
-from unrot.verdict import installs
+from unrot.runner import BLOCK_DIR
+from unrot.verdict import COMMON_TOOLS, installs
 
 CLEAR, UNCLEAR = "clear", "unclear"
 
@@ -57,6 +58,8 @@ EXTRA = _kind("the project has no such extra or group", _FOLDER)
 BUILD = _kind("a package doesn't build", _PYTHON, _PACKAGES, _SETUP)
 NO_VENV = _kind("no virtual environment", _VENV, _PYTHON, _SETUP)
 IMPORT = _kind("an import fails", _PYTHON, _VENV, _PACKAGES, _FOLDER, _SETUP)
+INSTALLED_IMPORT = _kind(IMPORT.what, *IMPORT.causes - {_FOLDER})  # by what is installed, wherever it's run
+CRASH = _kind("its own code has a mistake", _PYTHON, _VENV, _PACKAGES, _SETUP)
 CLASH = _kind("the installed versions don't fit together", *IMPORT.causes)
 WRONG_FOLDER = _kind("wrong folder after its own `git clone`")
 OLD_PYTHON = _kind("needs another Python version, which the README doesn't say", _PYTHON)
@@ -69,6 +72,8 @@ LOCKFILE = _kind("its lockfile is out of date", _FOLDER, _PACKAGES, _SETUP)
 OPTION = _kind("no such option or command", _PYTHON, _VENV, _PACKAGES, _SETUP)
 SCRIPT = _kind("the project has no such script", _FOLDER, _SETUP)
 TOOL = _kind("the README doesn't install it", _SETUP, _LISTED)
+COMMAND = _kind("the installed package has no command of that name", _VENV, _PACKAGES, _SETUP)
+CUT = _kind("a line break cuts the command in two")
 
 _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".join(patterns), re.MULTILINE))
                                                          for kind, patterns in (
@@ -123,17 +128,23 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".j
         r"^[\w. -]+: error: unrecognized arguments: ",
         r"^Error: No such (?:option|command)\b|^error: (?:unexpected argument|unrecognized subcommand) '",
         r"^no such option: -|^Error: Got unexpected extra argument",
+        r"^\u2502 (?:No such (?:option|command)\b|Got unexpected extra argument)",  # typer's, in a box
         r"^error: too many arguments\. Expected \d+ arguments? but got \d+",
         r"^ERROR: unknown command \"",  # pip's
     )),
     (SCRIPT, (r"^npm (?:ERR!|error) Missing script: ",)),
+    (CRASH, (
+        r"^(?:NameError: (?:global )?name|UnboundLocalError: (?:cannot access )?local variable) '",
+        r"^AttributeError: 'Namespace' object has no attribute '",  # argparse's: the program asks for its own
+    )),
+    (CUT, (rf"^{BLOCK_DIR}/[^\n:]*: line \d+: --?[A-Za-z][\w-]*(?:=[^\n:]*)?: command not found$",)),
 ))
 # A bad connection looks like a package that doesn't exist.
 _NETWORK = re.compile(
     r"Retrying \(Retry\(|Temporary failure in name resolution|Could not fetch URL|Read timed out"
     r"|\bConnectionResetError\b|\bETIMEDOUT\b|\bECONNRESET\b|\bEAI_AGAIN\b")
 # A build that wants NVIDIA's compiler, or a clone inside pip that went wrong.
-_NOT_THE_PACKAGE = re.compile(r"\bCUDA_HOME\b|\bnvcc\b|\bnvidia-smi\b"
+_NOT_THE_PACKAGE = re.compile(r"\bCUDA_HOME\b|\bnvcc\b|\bnvidia-smi\b|\bhipcc\b|\bROCM_(?:HOME|PATH)\b"
                               r"|\bgit (?:clone|fetch|submodule)\b[^\n]* did not run")
 # pip and npm mention their own new version, before or after the error.
 _NEWS = re.compile(r"^(?:\[notice\]|npm notice\b)")
@@ -218,7 +229,37 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
                 return None
             if _provided(m[1], readme, own, command):
                 return None
+    if kind in (OPTION, CUT) and re.search(r"\s\[-", _QUOTED.sub("", command)):
+        return None  # `demo tidy [--all]` only says what there is
+    if kind in (IMPORT, CRASH):
+        frames = _FRAME.findall(near)
+        if kind is IMPORT and frames and _INSTALLED.search(frames[-1]):
+            return INSTALLED_IMPORT
+        # Not in a file: code that the README has on its command line.
+        if kind is CRASH and (not frames or frames[-1].startswith("<") or _UNBUILT.search(text)):
+            return None
     return kind
+
+
+_FRAME = re.compile(r'^\s+File "([^"\n]+)", line \d+', re.MULTILINE)
+_INSTALLED = re.compile(r"/(?:site|dist)-packages/")
+_UNBUILT = re.compile(rf"^NameError: name '\w*{_COMPILED.pattern[:-1]}'", re.MULTILINE)
+_QUOTED = re.compile(r"\"[^\"\n]*\"|'[^'\n]*'")
+# `demo-mcp`, in a package for `demo`: the same program. `pytest-demo` isn't pytest.
+_SAME_PROGRAM = re.compile(r"-(?:mcp|cli|server|mcp-server|tool|tools|py|app)$")
+
+
+def misnames(command: str, has: Collection[str]) -> bool:
+    """Whether a command that isn't there is meant to be one that the
+    installed package has: `my_demo` for `my-demo`, `demo` for `demo-mcp`."""
+    if command in has or command in COMMON_TOOLS:
+        return False
+    name, names = _plain(command), {_plain(h) for h in has}
+    return name in names or _SAME_PROGRAM.sub("", name) in {_SAME_PROGRAM.sub("", h) for h in names}
+
+
+def _plain(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
 
 
 _SAMPLE_OWNER = re.compile(
@@ -426,6 +467,12 @@ def left_to_reader(tool: str, readme: str) -> bool:
 
 _INSTALLERS = {"pip", "pip3", "pipx", "uv", "conda", "mamba", "micromamba", "apt", "apt-get", "npm", "yarn",
                "pnpm", "bun", "cargo", "go", "gem", "poetry", "pdm", "pipenv", "brew", "dpkg"}
+# They run something else, or install it: what they did says nothing about their next command.
+_RUNS_OTHERS = re.compile(
+    rf"(?:python|pip|pypy)[\d.]*|{'|'.join(sorted(_INSTALLERS))}|bash|sh|zsh|sudo|env|source|\.|make|just|npx|uvx|node"
+    r"|cd|git|pixi|hatch|rye|tox|nox|mise|docker|podman|pytest")
+_ADDS = {"install", "add", "plugin", "plugins", "extension", "extensions", "pip", "setup", "update",
+         "upgrade"}
 _INSTALLS = {"install", "add", "sync", "lock", "i", "ci", "update", "upgrade", "create", "get", "-i"}
 _CONDA = {"conda", "mamba", "micromamba"}
 # What these install is for one app or assistant; later commands don't see it.
@@ -437,14 +484,16 @@ _SETTINGS = re.compile(r"(?:PATH|PYTHON\w*|PIP_\w+|UV_\w+|CONDA\w*|LD_\w+|\w*(?:
 _PROMPT = re.compile(r"^\s*(?:\([\w.-]+\) ?)?[$%] ", re.MULTILINE)
 
 
-def effects(script: str) -> frozenset[str]:
-    """What these commands, had they run, could have changed for later ones.
+def effects(script: str, but: Collection[str] = ()) -> frozenset[str]:
+    """What these commands, had they run, could have changed for later ones,
+    except for those of the programs in `but` that don't install anything.
     Running a program (`demo "ask it something"`) or a container, logging in
     or setting a key changes nothing that an error above is about."""
     found: set[str] = set()
     for _, commands in commands_by_line(split_lines(_PROMPT.sub("", script))):
         for c in commands:
-            found |= _effects(c)
+            if not c.words or c.name not in but or _ADDS.intersection(c.args()[:3]):
+                found |= _effects(c)
     return frozenset(found)
 
 
@@ -500,9 +549,15 @@ def _from_a_list(name: str, args: list[str]) -> bool:
             or all(a.startswith("-") for a in rest))
 
 
-def may_come_from(kind: Kind, undone: Iterable[str]) -> bool:
-    """Whether commands that weren't run (their scripts) could be the cause."""
-    return any(kind.causes & effects(script) for script in undone)
+def may_come_from(kind: Kind, undone: Iterable[str], command: str = "") -> bool:
+    """Whether commands that weren't run (their scripts) could be the cause
+    of what went wrong with this one. A program that doesn't even start, or
+    knows no such option, wouldn't after `demo build` or `demo init` either."""
+    programs: set[str] = set()
+    if kind in (INSTALLED_IMPORT, OPTION, CRASH, COMMAND):
+        programs = {c.name for _, line in commands_by_line([command]) for c in line if c.words}
+        programs = {name for name in programs if not _RUNS_OTHERS.fullmatch(name.rsplit("/", 1)[-1])}
+    return any(kind.causes & effects(script, programs) for script in undone)
 
 
 _NEEDS_PYTHON = re.compile(

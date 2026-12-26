@@ -9,7 +9,7 @@ from tests.timing import cpu_limit
 from unrot import report
 from unrot.check import Mismatch
 from unrot.evidence import (BUILD, NO_REPO, Kind, bad_line, clear_error, effects, left_to_reader,
-                            needs_python, only_formats, pip_does_it_too, pip_installs,
+                            misnames, needs_python, only_formats, pip_does_it_too, pip_installs,
                             pip_works, wants_login,
                             wants_other_python)
 from unrot.parser import parse
@@ -672,3 +672,49 @@ def test_blank_output_is_read_fast() -> None:
         assert wants_login("\n" * 60_000, "git clone x") is None
         clear_error(["\n" * 60_000, "ERROR: Failed to build 'demo' when getting requirements"],
                     "pip install x", readme="Requires R.")
+
+
+def _crash(error: str, path: str = "/opt/lib/python3.12/site-packages/demo/cli.py") -> list[str]:
+    return ["Traceback (most recent call last):", f'  File "{path}", line 3, in main', "    x", error]
+
+
+@pytest.mark.parametrize(("output", "what"), [
+    (_crash("NameError: name 'sys' is not defined. Did you forget to import 'sys'?"),
+     "its own code has a mistake"),
+    (_crash("AttributeError: 'Namespace' object has no attribute 'json'"), "its own code has a mistake"),
+    (_crash("NameError: name 'x' is not defined", "<string>"), None),
+    (_crash("NameError: name '_C' is not defined"), None),
+    (["./build.sh: line 2: --gpu: command not found"], None),
+    (_crash("AttributeError: 'Reader' object has no attribute 'json'"), None),
+    (["/tmp/unrot/block_1.sh: line 2: --name: command not found"], "a line break cuts the command in two"),
+    (["+- Error -+", "\u2502 Got unexpected extra argument(s) (80)   \u2502", "+---+"],
+     "no such option or command"),
+    (["\u2502 No such option: --all \u2502"], "no such option or command"),
+])
+def test_mistakes_in_the_project_itself(output: list[str], what: str | None) -> None:
+    kind = clear_error(output, "demo run")
+    assert (kind.what if kind else None) == what
+
+
+def test_a_build_for_a_gpu_that_is_not_here() -> None:
+    error = ["RuntimeError: hipcc was not found. Install ROCm/HIP to build demo.",
+             "ERROR: Failed to build 'demo' when getting requirements to build wheel"]
+    assert clear_error(error, "pip install demo") is None
+
+
+def test_an_import_by_installed_code_does_not_depend_on_the_folder() -> None:
+    error = "ModuleNotFoundError: No module named 'gone'"
+    installed, local = (clear_error(_crash(error, path), "demo") for path in (
+        "/opt/lib/python3.12/site-packages/demo/cli.py", "/home/ubuntu/demo/cli.py"))
+    assert installed and local and local.causes - installed.causes == {"folder"}
+
+
+@pytest.mark.parametrize(("command", "has", "wrong"), [
+    ("my_demo", ("my-demo",), True), ("demo", ("demo-mcp",), True), ("demo-cli", ("demo",), True),
+    ("datasette", ("datasette-apps",), False), ("poetry", ("poetry",), False),
+    ("demo-desktop", ("demo",), False),
+    ("demo", ("demo", "demo-mcp"), False), ("demo", ("other",), False), ("demo", (), False),
+    ("dem", ("demo",), False),
+])
+def test_misnamed_commands(command: str, has: tuple[str, ...], wrong: bool) -> None:
+    assert misnames(command, has) is wrong

@@ -1,5 +1,7 @@
 """Running a step again from the command that failed."""
 
+from collections.abc import Collection
+
 import pytest
 
 from unrot.parser import parse
@@ -26,6 +28,9 @@ class FakeShell:
 
     def stop_server_on(self, told: str) -> bool:
         return True
+
+    def commands_of(self, names: Collection[str]) -> tuple[str, ...]:
+        return ()
 
     def answer(self, text: str, failed_line: int, timeout: float) -> BlockResult:
         self.ran.append(f"answer from {failed_line}")

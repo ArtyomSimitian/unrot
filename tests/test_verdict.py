@@ -94,6 +94,7 @@ def test_missing_tool_is_the_failing_lines() -> None:
     assert missing_tool(out, 1, 1) == "foo"
     # Line 2 failed for its own reason: the others handled theirs.
     assert missing_tool(out, 2, 1) is None
+    assert missing_tool("/tmp/unrot/block_1.sh: line 2: --name: command not found\n", 2, 127) is None
     assert missing_tool(out, 2, 127) is None
     # No line known: 127 means the last command wasn't found.
     assert missing_tool(out, None, 127) == "uv"

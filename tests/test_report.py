@@ -604,7 +604,9 @@ def test_steps_for_contributors_do_not_keep_a_readme_from_passing() -> None:
                         markdown=only).verdict == "couldn't-verify"
     asks = md.replace("```sh\ndemo\n", "```sh\npip install demo\n```\n\n```sh\ndemo <file>\n")
     r = report.build("README.md", prepare_all(parse(asks), asks), {0: ok, 2: missing}, markdown=asks)
-    assert r.verdict == "couldn't-verify" and not any("contributors" in n for n in report.to_json(r)["notes"])
+    assert r.verdict == "works-so-far" and report.to_json(r)["notes"][:2] == [
+        "left for the reader to check: line 10 (placeholder)",
+        "not verified, but only for contributors: line 16"]
 
 
 def _judged(md: str, *results: BlockResult, **more: Any) -> report.RunReport:
@@ -623,11 +625,11 @@ FIRST = "# Demo\n\n## Install\n\n```sh\npip install demo\n```\n\n"
     ("export DEMO_KEY=your-key", "pass"),
     ("export DEMO_KEY=your-key\nexport DEMO_URL=http://localhost", "pass"),
     ("echo 'export DEMO_KEY=\"your-key\"' >> ~/.zshrc && source ~/.zshrc", "pass"),
-    ("export DEMO_KEY=your-key\ndemo run", "couldn't-verify"),
-    ("DEMO_KEY=your-key demo run", "couldn't-verify"),
-    ("demo login --key your-key", "couldn't-verify"),
-    ("echo Hello your-name", "couldn't-verify"),
-    (". /path/to/venv/bin/activate", "couldn't-verify"),
+    ("export DEMO_KEY=your-key\ndemo run", "works-so-far"),
+    ("DEMO_KEY=your-key demo run", "works-so-far"),
+    ("demo login --key your-key", "works-so-far"),
+    ("echo Hello your-name", "works-so-far"),
+    (". /path/to/venv/bin/activate", "works-so-far"),
 ])
 def test_a_step_that_only_sets_a_key(code: str, verdict: str) -> None:
     r = _judged(f"{FIRST}## Key\n\n```sh\n{code}\n```\n", GOOD)
@@ -642,7 +644,113 @@ def test_a_key_does_not_hide_that_the_install_went_wrong() -> None:
     assert (_judged(md, GOOD).verdict, _judged(md, warns).verdict) == ("pass", "couldn't-verify")
     # Nor that a command which did run wants one.
     asks = BlockResult(1, "KeyError: 'DEMO_API_KEY'\n", 1, 0.1)
-    assert _judged(f"{FIRST}```sh\nsource ~/.bashrc\n```\n", GOOD, asks).verdict == "couldn't-verify"
+    assert _judged(f"{FIRST}```sh\nsource ~/.bashrc\n```\n", GOOD, asks).verdict == "works-so-far"
+
+
+def test_works_as_far_as_unrot_can_check(capsys) -> None:
+    md = f"{FIRST}```sh\ndemo run <file>\n```\n\nThen:\n\n```sh\ndemo login\ndemo list\n```\n"
+    r = _judged(md, GOOD)
+    assert (r.verdict, r.exit_code) == ("works-so-far", 0)
+    report.print_table(r)
+    out = capsys.readouterr().out
+    assert "README: works as far as unrot can check\n" in out
+    assert "Note: left for the reader to check: line 10 (placeholder), lines 16-17 (secret)\n" in out
+    # Not if nothing worked, or something went wrong that may be the README's mistake.
+    more = f"{md}\n## More\n\n```sh\ndemo list\n```\n"
+    alone = "# Demo\n\n```sh\ndemo run <file>\n```\n"
+    for text, results in ((more, (GOOD, BAD)), (alone, ())):
+        r = _judged(text, *results)
+        assert r.verdict == "couldn't-verify" and not any("left for" in n for n in report.to_json(r)["notes"])
+
+
+def test_a_file_that_only_the_reader_has() -> None:
+    def ends(code: str, output: str, first: str = "") -> str | None:
+        r = _judged(f"{FIRST}{first}```sh\n{code}\n```\n", *([GOOD] * (1 + bool(first))),
+                    BlockResult(1, output, code.count("\n") + 1, 0.1))
+        return r.blocks[-1].reason
+    gone = "FileNotFoundError: [Errno 2] No such file or directory: 'scan.vcf'\n"
+    assert ends("demo run -i scan.vcf", gone) == "needs your file"
+    assert ends("demo run --input=./scan.vcf", gone) == "needs your file"
+    assert ends("cd ~/work/app", "bash: line 1: cd: /home/ubuntu/work/app: No such file or directory\n"
+                ) == "needs your file"
+    # The README's own commands should have made it, the project should have it, or it's something else.
+    for code, output in (("demo make scan.vcf\ndemo run scan.vcf", gone),
+                         ("demo make scan.vcf\ndemo run ./scan.vcf", gone),
+                         ("cp config.yaml.template config.yaml",
+                          "cp: cannot stat 'config.yaml.template': No such file or directory\n"),
+                         ("mkdir -p ~/demo\ncd ~/demo/server",
+                          "bash: line 1: cd: /home/ubuntu/demo/server: No such file or directory\n"),
+                         ("demo run examples/scan.vcf", gone.replace("scan", "examples/scan")),
+                         ("demo run scan.vcf", "ValueError: scan.vcf has no header\n")):
+        assert ends(code, output) == "unclear error", code
+    assert ends("demo run scan.vcf", gone, "Writes `scan.vcf`:\n\n```sh\ndemo x\n```\n\nThen:\n\n"
+                ) == "unclear error"
+    made = "```sh\ndemo make scan.vcf\n```\n\nThen:\n\n"
+    assert ends("demo run scan.vcf", gone, made) == "unclear error"
+
+
+def test_a_key_that_the_readme_never_mentions() -> None:
+    md = f"{FIRST}Set your Zork account up.\n\n```sh\ndemo run\n```\n"
+    for key, verdict in (("ZORK_API_KEY", "works-so-far"), ("OTHER_API_KEY", "couldn't-verify")):
+        r = _judged(md, GOOD, BlockResult(1, f"KeyError: '{key}'\n", 1, 0.1))
+        assert (r.blocks[1].reason, r.verdict) == ("secret", verdict)
+
+
+def test_usage_and_cut_lines() -> None:
+    def ends(code: str, line: int, output: str) -> str:
+        r = _judged(f"{FIRST}```sh\n{code}\n```\n", GOOD, BlockResult(127, output, line, 0.1))
+        return r.blocks[1].status
+    gone = "/tmp/unrot/block_1.sh: line 2: --port: command not found\n"
+    assert ends("demo serve\n  --port 80", 2, gone) == "fail"
+    assert ends("demo serve `\n  --port 80", 2, gone) == "couldn't-verify"
+    assert ends("PY=python\n$PX --port", 2, gone) == "couldn't-verify"
+    boxed = "\u2502 Got unexpected extra argument ([--all]) \u2502\n"
+    assert ends("demo tidy [--all]", 1, boxed) == "couldn't-verify"
+    assert ends("demo tidy 80", 1, boxed.replace("[--all]", "80")) == "fail"
+
+
+def test_a_command_that_the_package_calls_something_else() -> None:
+    def gone(name: str, *has: str) -> BlockResult:
+        return BlockResult(127, f"/tmp/unrot/block_9.sh: line 1: {name}: command not found\n", 1, 0.1,
+                           own_commands=has)
+    md = f"{FIRST}```sh\nclaude mcp add demo\n```\n\nThen:\n\n```sh\nmy_demo run\n```\n"
+    b = _judged(md, GOOD, gone("claude"), gone("my_demo", "my-demo")).blocks[2]
+    assert (b.status, b.evidence, b.detail) == (
+        "fail", "clear", "the package has no command my_demo, but my-demo (exit 127 at line 16)")
+    for has in ((), ("other",), ("my_demo",)):
+        assert _judged(md, GOOD, gone("claude"), gone("my_demo", *has)).blocks[2].status == "couldn't-verify"
+
+
+def test_a_program_that_does_not_start_does_not_depend_on_its_own_earlier_steps() -> None:
+    crash = ('Traceback (most recent call last):\n  File "/opt/lib/python3.12/site-packages/demo/a.py", '
+             "line 3, in <module>\n    import gone\nModuleNotFoundError: No module named 'gone'\n")
+    md = f"{FIRST}```sh\ncd <folder> && demo build\n```\n\nThen:\n\n```sh\ndemo serve-it\n```\n"
+    assert _judged(md, GOOD, BlockResult(1, crash, 1, 0.1)).blocks[2].status == "fail"
+    for code in ("pip install demo-extras", "demo install extras", "python3.11 -m pip install demo-extras"):
+        b = _judged(md.replace("demo build", code), GOOD, BlockResult(1, crash, 1, 0.1)).blocks[2]
+        assert b.reason == "may depend on an earlier step", code
+
+
+def test_the_environment_of_a_way_that_was_left_out() -> None:
+    md = ("# Demo\n\n## Install\n\nWith pip:\n\n```sh\npip install demo\n```\n\nWith Poetry:\n\n"
+          "```sh\npoetry add demo\n```\n\n## Usage\n\n```sh\npoetry run demo\n```\n")
+    crash = BlockResult(1, "ModuleNotFoundError: No module named 'demo_dep'\n", 1, 0.1)
+    assert _judged(md, GOOD, crash).blocks[2].reason == "unclear error"
+    assert _judged(md.replace("poetry run ", ""), GOOD, crash).blocks[2].status == "fail"
+
+
+def test_shown_above_its_own_install() -> None:
+    crash = BlockResult(1, "ModuleNotFoundError: No module named 'demo_dep'\n", 1, 0.1)
+    md = "# Demo\n\n```sh\npython -m demo\n```\n\n## Install\n\n```sh\npip install demo\n```\n"
+    assert _judged(md, crash, GOOD).blocks[0].reason == "installed further down"
+
+
+def test_a_tool_run_as_a_module() -> None:
+    no = BlockResult(1, "/usr/bin/python3: No module named pipx\n", 1, 0.1)
+    for first, status in ((FIRST, "couldn't-verify"), ("# Demo\n\n", "fail")):
+        code = "Or:\n\n```sh\npython3 -m pipx upgrade demo\n```\n"
+        r = _judged(first + code, *([GOOD] * (first == FIRST)), no)
+        assert r.blocks[-1].status == status
 
 
 def test_a_tool_that_the_readme_should_name() -> None:

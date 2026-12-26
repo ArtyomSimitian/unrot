@@ -190,6 +190,8 @@ _COMMENT = re.compile(r"(?:^|(?<=\s))#.*", re.MULTILINE)
 _REPEATS = re.compile(r"[ \t]\[<[\w .-]{1,40}>[ ]?(?:\.\.\.)?\](?=\s|$)")
 # `demo your_script.py [script arguments...]`
 _MORE = re.compile(r"\s\[[^\[\]\n]*\.\.\.\]\s*$")
+# `demo scan [--plain | --json]`
+_EITHER = re.compile(r"\s\[--?[\w-]+(?:[ =][^\[\]|\n]{1,40})?[ ]?\|[ ]?-[^\[\]\n]*\](?=\s|$)")
 # "path/to/your/config.yml [options]": a command to fill in and run.
 _FILL_IN = re.compile(r"path/to/|(?<![a-z])your(?![a-z])", re.IGNORECASE)
 
@@ -204,7 +206,7 @@ def usage_syntax(script: str) -> bool:
     first = text.split("\n", 1)[0]
     if any(_FILTERS.isdisjoint(m[1].split("|")) for m in _CHOICE.finditer(first)):
         return True
-    if _REPEATS.search(first):
+    if _REPEATS.search(first) or _EITHER.search(first):
         return True
     return bool(_BLANK.search(first) and _USAGE.search(text)
                 and (not _FILL_IN.search(text) or _MORE.search(first)))

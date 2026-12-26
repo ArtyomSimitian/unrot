@@ -17,7 +17,8 @@ from __future__ import annotations
 import re
 from textwrap import dedent
 
-from unrot.rules import DOCKER, GPU, SECRET
+from unrot.rules import DOCKER, GPU, PLACEHOLDER, SECRET, YOUR_FILE, commands_by_line
+from unrot.script import split_lines
 
 DISPLAY, PROMPT, RATE_LIMIT = "display", "prompt", "rate limit"
 DISK = "out of disk space"  # the container's limit, or the machine's
@@ -39,6 +40,49 @@ def assumed_product(tool: str) -> str | None:
     if _PYTHON.fullmatch(tool):
         return PYTHON_VERSION  # `python3.10 -m venv x`: it says which one you need
     return DOCKER if tool in _DOCKER else PRODUCT if tool in _PRODUCTS else None
+
+
+# What only the reader has, so no run of unrot can tell how such a step goes.
+ONLY_THE_READER = frozenset({PLACEHOLDER, SECRET, GPU, DOCKER, YOUR_FILE, PRODUCT, PROMPT, DISPLAY, SYSTEMD})
+
+_ISNT_THERE = re.compile(
+    r"no such file|not found|n't exist|not exist|not a file"
+    r"|cannot (?:find|stat|open|read)|can(?:'|\u2019)t (?:find|open|read)|FileNotFound"
+    r"|could not (?:find|open|read)", re.IGNORECASE)
+# Data by its name. A script, a template or a settings file is as likely part
+# of the project, moved or never added.
+_DATA = re.compile(
+    r"[\w+-][\w.+-]*\.(?:csv|tsv|xlsx?|parquet|jsonl|ndjson|npy|npz|h5|hdf5|mat|pkl|pdf|docx?|pptx?|epub"
+    r"|png|jpe?g|gif|webp|tiff?|bmp|svg|heic|mp[34]|wav|flac|ogg|m4a|mov|mkv|webm|avi|srt"
+    r"|vcf|bcf|bam|sam|cram|bed|gtf|gff3?|fa|fasta|fna|faa|fai|fastq|fq|gb|gbk|pdb|cif|sdf|mol2?|smi|xyz"
+    r"|nii|dcm|mrc|las|laz|ply|stl|obj|step|dxf|shp|geojson|kml|gpx|nc|grib|tle|pcap|dump|lime|evtx|bak)"
+    r"(?:\.(?:gz|bz2|xz|zst))?$", re.IGNORECASE)
+_MAKES_IT = r"\b(?:writes?|creates?|generates?|saves?|saved|produces?|outputs?|exports?)\b[^\n]{0,80}"
+
+
+def readers_file(command: str, output: list[str]) -> str | None:
+    """The file of the reader's own that a failed command didn't find: data
+    by its name (`demo run scan.vcf`), or something in their home folder
+    (`cd ~/projects/app`). The error has to name it."""
+    errors = [line[:_LINE_CHARS] for line in output[-_LAST_LINES:] if _ISNT_THERE.search(line[:_LINE_CHARS])]
+    if not errors:
+        return None
+    for _, commands in commands_by_line(split_lines(command)):
+        for c in commands:
+            for word in c.args():
+                path = (word.rpartition("=")[2] if word.startswith("-") else word).removeprefix("./")
+                home = re.match(r"~/[^\s.]", path) is not None
+                name = path[2:] if home else path
+                if (home or _DATA.match(name)) and any(name in line for line in errors):
+                    return path
+    return None
+
+
+def made_above(path: str, commands: str, prose: str) -> bool:
+    """Whether the README has the reader make this file, or its folder,
+    above: a command names it, or the text says that one writes it."""
+    home = "/".join(path.split("/")[:2]) if path.startswith("~/") else path
+    return home in commands or re.search(_MAKES_IT + re.escape(home), prose, re.IGNORECASE) is not None
 
 
 _LAST_LINES = 15  # how far up from the end an error can start

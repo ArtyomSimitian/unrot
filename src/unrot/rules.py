@@ -565,7 +565,7 @@ _YOURS = re.compile(
     r"|(?<![a-z0-9])x{3,}(?![a-z0-9])|(?<=[a-wyz0-9])x{4,}(?![a-z0-9])"
     r"|(?<![\w-])(?:user|username|me|root)@(?:host|hostname|server|remote|ip|your)\b"
     r"|(?<![\w-])(?:user|username|owner|org|organization)/(?:repo|repository|project|private-repo)\b"
-    r"|github\.com/(?:username|user|owner)/|你的|您的|替换|填入")
+    r"|github\.com/(?:username|user|owner)/|(?<![\w.])@(?:some|scope|username|my-?org)/|你的|您的|替换|填入")
 # git clone --branch vX.Y.Z
 _VERSION = re.compile(r"(?<![A-Za-z0-9])[vV]?X\.[XY]\.[XZ](?![A-Za-z0-9])")
 _CLOSING_TAG = re.compile(r"</([\w-]+)>")
