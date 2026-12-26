@@ -30,7 +30,7 @@ _BARE = re.compile(r"^\s*([\w+#-]+)(?=$|[\s,])")
 _NO_RUN = re.compile(r"(?:^|[\s,{])\.?(?:no[_-]?run|ignore)(?=$|[\s,}])", re.IGNORECASE)
 _QUOTED = re.compile(r"\"[^\"]*\"?|'[^']*'?")
 
-# A prompt, at the start of a line: "$ cmd" or "% cmd" (zsh), optionally
+# A prompt, at the start of a line: "$ cmd", "% cmd" (zsh) or "❯ cmd", optionally
 # after "(venv) " groups and who/where the shell is: "user@host:~/dir",
 # macOS's "user@host ~", "[user@host ~]" (Fedora), "bash-5.2". The space
 # (or tab) after the symbol is required, so "$HOME/bin" is not a prompt.
@@ -39,7 +39,7 @@ _PROMPT = re.compile(
     r"^(?P<indent>[ \t]*)(?:\([\w.-]+\)[ \t]*)*"
     r"(?:(?P<who>\[[\w.-]+@[\w.-]+(?:[ \t:][^\]]*)?\]|[\w.-]+@[\w.-]+(?:[: \t][^\s$%#]*)?|bash-\d+(?:\.\d+)*)"
     r"[ \t]?)?"
-    r"(?P<sym>[$%#])(?:[ \t](?P<cmd>.*))?$"
+    r"(?P<sym>[$%#❯])(?:[ \t](?P<cmd>.*))?$"
 )
 
 

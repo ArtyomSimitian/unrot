@@ -37,7 +37,7 @@ from unrot.planner import COULDNT_VERIFY, Step, apt_without_update, prepare_all
 from unrot.rules import paths_here
 from unrot.script import statements
 from unrot.supply import install_command
-from unrot.verdict import uses_repo
+from unrot.verdict import installs, uses_repo
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
 _README_NAMES = ("readme.md", "readme.markdown")  # in order of preference
@@ -471,11 +471,14 @@ def _run_step(shell: ShellSession, step: Step, script: str, timeout: float,
 def _lacks(step: Step, steps: list[Step], result: BlockResult, markdown: str,
            own: set[str]) -> tuple[str, int | None] | None:
     """The tool a block failed without and the script line that needs it, if
-    the README never installs it and unrot can."""
+    unrot can install it and none of the README's commands does. One that did,
+    and still left the tool missing, may be the README's mistake."""
     if result.ok or result.shell_exited or result.timed_out:
         return None
     b = report.lacking_report(step, steps, result, markdown, own)
-    if b.reason != "assumes a tool" or b.missing_tool is None or install_command(b.missing_tool) is None:
+    if b.missing_tool is None or install_command(b.missing_tool) is None:
+        return None
+    if b.reason != "assumes a tool" and installs(b.missing_tool, "\n".join(s.script or "" for s in steps)):
         return None
     earlier = result.earlier_error
     return b.missing_tool, earlier if earlier and b.line == step.readme_line(earlier) else result.failed_line
