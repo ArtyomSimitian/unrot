@@ -648,13 +648,13 @@ def test_a_key_does_not_hide_that_the_install_went_wrong() -> None:
 
 
 def test_works_as_far_as_unrot_can_check(capsys) -> None:
-    md = f"{FIRST}```sh\ndemo run <file>\n```\n\nThen:\n\n```sh\ndemo login\n```\n"
+    md = f"{FIRST}```sh\ndemo run <file>\n```\n\nThen:\n\n```sh\ndemo login\ndemo list\n```\n"
     r = _judged(md, GOOD)
     assert (r.verdict, r.exit_code) == ("works-so-far", 0)
     report.print_table(r)
     out = capsys.readouterr().out
     assert "README: works as far as unrot can check\n" in out
-    assert "Note: left for the reader to check: line 10 (placeholder), line 16 (secret)\n" in out
+    assert "Note: left for the reader to check: line 10 (placeholder), lines 16-17 (secret)\n" in out
     # Not if nothing worked, or something went wrong that may be the README's mistake.
     more = f"{md}\n## More\n\n```sh\ndemo list\n```\n"
     alone = "# Demo\n\n```sh\ndemo run <file>\n```\n"
@@ -675,11 +675,38 @@ def test_a_file_that_only_the_reader_has() -> None:
                 ) == "needs your file"
     # The README's own commands should have made it, the project should have it, or it's something else.
     for code, output in (("demo make scan.vcf\ndemo run scan.vcf", gone),
+                         ("demo make scan.vcf\ndemo run ./scan.vcf", gone),
+                         ("cp config.yaml.template config.yaml",
+                          "cp: cannot stat 'config.yaml.template': No such file or directory\n"),
+                         ("mkdir -p ~/demo\ncd ~/demo/server",
+                          "bash: line 1: cd: /home/ubuntu/demo/server: No such file or directory\n"),
                          ("demo run examples/scan.vcf", gone.replace("scan", "examples/scan")),
                          ("demo run scan.vcf", "ValueError: scan.vcf has no header\n")):
         assert ends(code, output) == "unclear error", code
+    assert ends("demo run scan.vcf", gone, "Writes `scan.vcf`:\n\n```sh\ndemo x\n```\n\nThen:\n\n"
+                ) == "unclear error"
     made = "```sh\ndemo make scan.vcf\n```\n\nThen:\n\n"
     assert ends("demo run scan.vcf", gone, made) == "unclear error"
+
+
+def test_a_key_that_the_readme_never_mentions() -> None:
+    md = f"{FIRST}Set your Zork account up.\n\n```sh\ndemo run\n```\n"
+    for key, verdict in (("ZORK_API_KEY", "works-so-far"), ("OTHER_API_KEY", "couldn't-verify")):
+        r = _judged(md, GOOD, BlockResult(1, f"KeyError: '{key}'\n", 1, 0.1))
+        assert (r.blocks[1].reason, r.verdict) == ("secret", verdict)
+
+
+def test_usage_and_cut_lines() -> None:
+    def ends(code: str, line: int, output: str) -> str:
+        r = _judged(f"{FIRST}```sh\n{code}\n```\n", GOOD, BlockResult(127, output, line, 0.1))
+        return r.blocks[1].status
+    gone = "/tmp/unrot/block_1.sh: line 2: --port: command not found\n"
+    assert ends("demo serve\n  --port 80", 2, gone) == "fail"
+    assert ends("demo serve `\n  --port 80", 2, gone) == "couldn't-verify"
+    assert ends("PY=python\n$PX --port", 2, gone) == "couldn't-verify"
+    boxed = "\u2502 Got unexpected extra argument ([--all]) \u2502\n"
+    assert ends("demo tidy [--all]", 1, boxed) == "couldn't-verify"
+    assert ends("demo tidy 80", 1, boxed.replace("[--all]", "80")) == "fail"
 
 
 def test_a_command_that_the_package_calls_something_else() -> None:
@@ -699,9 +726,9 @@ def test_a_program_that_does_not_start_does_not_depend_on_its_own_earlier_steps(
              "line 3, in <module>\n    import gone\nModuleNotFoundError: No module named 'gone'\n")
     md = f"{FIRST}```sh\ncd <folder> && demo build\n```\n\nThen:\n\n```sh\ndemo serve-it\n```\n"
     assert _judged(md, GOOD, BlockResult(1, crash, 1, 0.1)).blocks[2].status == "fail"
-    other = md.replace("demo build", "pip install demo-extras")
-    b = _judged(other, GOOD, BlockResult(1, crash, 1, 0.1)).blocks[2]
-    assert b.reason == "may depend on an earlier step"
+    for code in ("pip install demo-extras", "demo install extras", "python3.11 -m pip install demo-extras"):
+        b = _judged(md.replace("demo build", code), GOOD, BlockResult(1, crash, 1, 0.1)).blocks[2]
+        assert b.reason == "may depend on an earlier step", code
 
 
 def test_the_environment_of_a_way_that_was_left_out() -> None:

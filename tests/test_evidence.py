@@ -683,6 +683,8 @@ def _crash(error: str, path: str = "/opt/lib/python3.12/site-packages/demo/cli.p
      "its own code has a mistake"),
     (_crash("AttributeError: 'Namespace' object has no attribute 'json'"), "its own code has a mistake"),
     (_crash("NameError: name 'x' is not defined", "<string>"), None),
+    (_crash("NameError: name '_C' is not defined"), None),
+    (["./build.sh: line 2: --gpu: command not found"], None),
     (_crash("AttributeError: 'Reader' object has no attribute 'json'"), None),
     (["/tmp/unrot/block_1.sh: line 2: --name: command not found"], "a line break cuts the command in two"),
     (["+- Error -+", "\u2502 Got unexpected extra argument(s) (80)   \u2502", "+---+"],
@@ -709,6 +711,8 @@ def test_an_import_by_installed_code_does_not_depend_on_the_folder() -> None:
 
 @pytest.mark.parametrize(("command", "has", "wrong"), [
     ("my_demo", ("my-demo",), True), ("demo", ("demo-mcp",), True), ("demo-cli", ("demo",), True),
+    ("datasette", ("datasette-apps",), False), ("poetry", ("poetry",), False),
+    ("demo-desktop", ("demo",), False),
     ("demo", ("demo", "demo-mcp"), False), ("demo", ("other",), False), ("demo", (), False),
     ("dem", ("demo",), False),
 ])

@@ -29,7 +29,8 @@ from unrot.check import not_installs
 from unrot.needs import error_lines
 from unrot.rules import Simple, commands_by_line
 from unrot.script import split_lines
-from unrot.verdict import installs
+from unrot.runner import BLOCK_DIR
+from unrot.verdict import COMMON_TOOLS, installs
 
 CLEAR, UNCLEAR = "clear", "unclear"
 
@@ -136,7 +137,7 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".j
         r"^(?:NameError: (?:global )?name|UnboundLocalError: (?:cannot access )?local variable) '",
         r"^AttributeError: 'Namespace' object has no attribute '",  # argparse's: the program asks for its own
     )),
-    (CUT, (r"^[^\n]*: line \d+: --?[A-Za-z][\w-]*(?:=[^\n:]*)?: command not found$",)),
+    (CUT, (rf"^{BLOCK_DIR}/[^\n:]*: line \d+: --?[A-Za-z][\w-]*(?:=[^\n:]*)?: command not found$",)),
 ))
 # A bad connection looks like a package that doesn't exist.
 _NETWORK = re.compile(
@@ -228,25 +229,33 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
                 return None
             if _provided(m[1], readme, own, command):
                 return None
+    if kind in (OPTION, CUT) and re.search(r"\s\[-", _QUOTED.sub("", command)):
+        return None  # `demo tidy [--all]` only says what there is
     if kind in (IMPORT, CRASH):
         frames = _FRAME.findall(near)
         if kind is IMPORT and frames and _INSTALLED.search(frames[-1]):
             return INSTALLED_IMPORT
-        if kind is CRASH and (not frames or frames[-1].startswith("<")):
-            return None  # not in a file: code that the README has on its command line
+        # Not in a file: code that the README has on its command line.
+        if kind is CRASH and (not frames or frames[-1].startswith("<") or _UNBUILT.search(text)):
+            return None
     return kind
 
 
 _FRAME = re.compile(r'^\s+File "([^"\n]+)", line \d+', re.MULTILINE)
 _INSTALLED = re.compile(r"/(?:site|dist)-packages/")
+_UNBUILT = re.compile(rf"^NameError: name '\w*{_COMPILED.pattern[:-1]}'", re.MULTILINE)
+_QUOTED = re.compile(r"\"[^\"\n]*\"|'[^'\n]*'")
+# `demo-mcp`, in a package for `demo`: the same program. `pytest-demo` isn't pytest.
+_SAME_PROGRAM = re.compile(r"-(?:mcp|cli|server|mcp-server|tool|tools|py|app)$")
 
 
 def misnames(command: str, has: Collection[str]) -> bool:
     """Whether a command that isn't there is meant to be one that the
     installed package has: `my_demo` for `my-demo`, `demo` for `demo-mcp`."""
+    if command in has or command in COMMON_TOOLS:
+        return False
     name, names = _plain(command), {_plain(h) for h in has}
-    return command not in has and any(
-        name == h or h.startswith(f"{name}-") or name.startswith(f"{h}-") for h in names)
+    return name in names or _SAME_PROGRAM.sub("", name) in {_SAME_PROGRAM.sub("", h) for h in names}
 
 
 def _plain(name: str) -> str:
@@ -458,8 +467,12 @@ def left_to_reader(tool: str, readme: str) -> bool:
 
 _INSTALLERS = {"pip", "pip3", "pipx", "uv", "conda", "mamba", "micromamba", "apt", "apt-get", "npm", "yarn",
                "pnpm", "bun", "cargo", "go", "gem", "poetry", "pdm", "pipenv", "brew", "dpkg"}
-_RUNS_OTHERS = _INSTALLERS | {"python", "python3", "bash", "sh", "sudo", "env", "source", ".", "make", "just",
-                              "npx", "uvx", "node", "cd", "git"}
+# They run something else, or install it: what they did says nothing about their next command.
+_RUNS_OTHERS = re.compile(
+    rf"(?:python|pip|pypy)[\d.]*|{'|'.join(sorted(_INSTALLERS))}|bash|sh|zsh|sudo|env|source|\.|make|just|npx|uvx|node"
+    r"|cd|git|pixi|hatch|rye|tox|nox|mise|docker|podman|pytest")
+_ADDS = {"install", "add", "plugin", "plugins", "extension", "extensions", "pip", "setup", "update",
+         "upgrade"}
 _INSTALLS = {"install", "add", "sync", "lock", "i", "ci", "update", "upgrade", "create", "get", "-i"}
 _CONDA = {"conda", "mamba", "micromamba"}
 # What these install is for one app or assistant; later commands don't see it.
@@ -473,13 +486,13 @@ _PROMPT = re.compile(r"^\s*(?:\([\w.-]+\) ?)?[$%] ", re.MULTILINE)
 
 def effects(script: str, but: Collection[str] = ()) -> frozenset[str]:
     """What these commands, had they run, could have changed for later ones,
-    except for those of the programs in `but`.
+    except for those of the programs in `but` that don't install anything.
     Running a program (`demo "ask it something"`) or a container, logging in
     or setting a key changes nothing that an error above is about."""
     found: set[str] = set()
     for _, commands in commands_by_line(split_lines(_PROMPT.sub("", script))):
         for c in commands:
-            if not c.words or c.name not in but:
+            if not c.words or c.name not in but or _ADDS.intersection(c.args()[:3]):
                 found |= _effects(c)
     return frozenset(found)
 
@@ -543,7 +556,8 @@ def may_come_from(kind: Kind, undone: Iterable[str], command: str = "") -> bool:
     programs: set[str] = set()
     if kind in (INSTALLED_IMPORT, OPTION, CRASH, COMMAND):
         programs = {c.name for _, line in commands_by_line([command]) for c in line if c.words}
-    return any(kind.causes & effects(script, programs - _RUNS_OTHERS) for script in undone)
+        programs = {name for name in programs if not _RUNS_OTHERS.fullmatch(name.rsplit("/", 1)[-1])}
+    return any(kind.causes & effects(script, programs) for script in undone)
 
 
 _NEEDS_PYTHON = re.compile(

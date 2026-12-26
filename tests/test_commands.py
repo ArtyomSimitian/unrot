@@ -233,6 +233,9 @@ def test_shell_tagged_and_maybe_commands(text: str) -> None:
     ("tool your_script.py [script arguments...]", True),
     ("tool your_script.py [1, 2]", False),
     ("pip install tool[cli]\ntool format <path> [<path> ...]", False),
+    ("tool scan [--plain | --table | --json] [--output FILE]", True),
+    ("tool scan [--name NAME|--all]", True),
+    ("tool scan 'a [--x | --y]'", False),
 ])
 def test_usage_syntax(text: str, usage: bool) -> None:
     assert usage_syntax(text) is usage

@@ -705,7 +705,7 @@ what counts as shown output):
   section 4), `for_contributors` (the steps that a `pass` may leave out, section 4), `supplied` (how a block that lacked a tool did once unrot had installed it:
   `status`, `detail`, `reason`, `line` and `output_tail`, else null), `timed_out`, `shell_exited`, `duration`, `port` (a background dev server's port, else null), `answered` (a command got Enter for an answer, 3.3), `output_diff` (for `output differs`: the missing shown line and nearby real lines) and `output_tail` (last 50
   lines, at most 8000 characters, control characters stripped). Beside `notes`, `only_installs` says
-  that a `pass` only proves the install, and `import` (`module` and `error`, or null)
+  that a `pass` (or `works-so-far`) only proves the install, and `import` (`module` and `error`, or null)
   what importing the package came to (section 4). When unrot
   itself fails (exit 2), stdout is `{"schema", "unrot", "error",
   "exit_code"}`. Both the table and the JSON render from one `RunReport`
@@ -965,10 +965,10 @@ step that couldn't be verified itself. The terminal summary ends with `README: <
 for users that installs or uses something passed, all of those steps were tried, and
 the only ones that couldn't be verified lack what nobody but the reader has (a key or an account,
 a value to fill in, a file of their own, Docker, a GPU, a display, another product, an answer
-to a question), more tries wouldn't tell more. That is its own verdict, between `pass` and
+to a question, an SSH key, systemd), more tries wouldn't tell more. That is its own verdict, between `pass` and
 `couldn't-verify`, with a note that lists those lines and what each of them needs. Any other
 reason (an unclear error, a step that may depend on another) keeps the README at
-`couldn't-verify`: something there went wrong, and it may be the README's mistake.
+`couldn't-verify`, and so does a key that the README never mentions: something there went wrong, and it may be the README's mistake.
 
 Decided: after the first failure, stop and mark later blocks `not reached`.
 A real new user stops there too, and later blocks almost always depend on

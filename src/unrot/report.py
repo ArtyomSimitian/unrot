@@ -19,12 +19,13 @@ from typing import Any
 from unrot.annotate import shorten
 from unrot.check import Mismatch, is_installer
 from unrot.checkout import wants_branch
-from unrot.evidence import (BUILD, CLEAR, COMMAND, CONFLICT, IMPORT, INSTALLED_IMPORT, NO_REPO, PACKAGE, TOOL,
-                            UNCLEAR, WRONG_FOLDER, Kind, bad_line, clear_error, left_to_reader, may_come_from,
-                            misnames, needs_python, not_pythons, only_formats, pip_does_it_too, pip_works,
-                            wants_other_python)
+from unrot.evidence import (BUILD, CLEAR, COMMAND, CONFLICT, CUT, IMPORT, INSTALLED_IMPORT, NO_REPO, PACKAGE,
+                            TOOL, UNCLEAR, WRONG_FOLDER, Kind, bad_line, clear_error, left_to_reader,
+                            may_come_from, misnames, needs_python, not_pythons, only_formats, pip_does_it_too,
+                            pip_works, wants_other_python)
 from unrot.installs import block_for_contributors
-from unrot.needs import ONLY_THE_READER, PYTHON_VERSION, assumed_product, missing_need, readers_file
+from unrot.needs import (ONLY_THE_READER, PYTHON_VERSION, assumed_product, made_above, missing_need,
+                         readers_file)
 from unrot.runner import BlockResult, unhandled
 from unrot.planner import BACKGROUND, IN_PROSE, RUN, SKIP, Step, notes
 from unrot.rules import PLACEHOLDER, SECRET, YOUR_FILE, commands_by_line
@@ -115,6 +116,8 @@ class BlockReport:
     only_sets: bool = False
     """Whether all that it lacks is a value of the reader's own to set, such as
     `export API_KEY=your-key`."""
+    unnamed_key: bool = False
+    """It stopped for want of a key that the README doesn't mention."""
     does_something: bool = True
     """Whether it installs or uses anything, not only `git clone` and `cd`."""
 
@@ -164,7 +167,10 @@ class RunReport:
         step of theirs works: an account, a key, a file of their own."""
         aside = {b.index for b in self.set_aside}
         left = [b for b in self.blocks if b.status == COULDNT_VERIFY and b.index not in aside]
-        return left if self._works and all(b.reason in ONLY_THE_READER | {SSH_KEY} for b in left) else []
+        # A file that the README shows, and unrot wrote, may be what is wrong.
+        known = all(b.reason in ONLY_THE_READER | {SSH_KEY} and not b.unnamed_key
+                    and not (b.reason == YOUR_FILE and b.files and b.exit_code) for b in left)
+        return left if self._works and known else []
 
     @property
     def _works(self) -> bool:
@@ -442,7 +448,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                             detail=f"{SHOWN_FIRST} ({b.detail})")
             if b.status == "fail" and kind is None and (
                     path := readers_file(_failed_command(s, b), screen_lines(result.output))) and (
-                    path in yours or path not in _scripts_before(s, b, steps)):
+                    path in yours or not made_above(path, _scripts_before(s, b, steps), before)):
                 yours.add(path)
                 b = replace(b, status=COULDNT_VERIFY, reason=YOUR_FILE,
                             detail=f"{YOUR_FILE}: {path} ({b.detail})")
@@ -511,14 +517,27 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                 and (result is None or result.ok) and _only_sets(_undone(s, b))
                 and (result is None
                      or bad_line(screen_lines(result.output), *unhandled(s.script or "")) is None))
+        if b.reason == SECRET and result is not None and not result.ok:
+            b = replace(b, unnamed_key=_unnamed_key(screen_lines(result.output)[-TAIL_LINES:], markdown))
         blocks.append(replace(b, runs_own=any(package_name(name) in own for name, _ in _tools(s)),
                               only_sets=sets, does_something=does_something(s.script or "")))
     r = RunReport(readme=str(readme), blocks=blocks, notes=notes(steps))
     ran = [s.script or "" for s, b in zip(steps, blocks, strict=True) if b.status == "pass" or b.only_sets]
-    r.only_installs = r.verdict == "pass" and only_installs(ran)
+    r.only_installs = r.verdict in ("pass", WORKS_SO_FAR) and only_installs(ran)
     r.notes += [f"the README doesn't say how to get {tool}, which line{'s' * (len(lines) > 1)} "
                 f"{', '.join(lines)} need{'s' * (len(lines) == 1)}" for tool, lines in unnamed.items()]
     return r
+
+
+_KEY_NAME = re.compile(
+    r"\b[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)*_(?:key|token|secret|credentials?|password)\b", re.IGNORECASE)
+
+
+def _unnamed_key(output: list[str], markdown: str) -> bool:
+    """Whether the error names a key ("DEMO_API_KEY") whose service, by its
+    first word, the README never speaks of: then it leaves out a step."""
+    services = {name.split("_")[0].lower() for line in output for name in _KEY_NAME.findall(line[:1000])}
+    return bool(services) and not any(service in markdown.lower() for service in services)
 
 
 def _is_unnamed(step: Step, b: BlockReport, markdown: str) -> bool:
@@ -615,10 +634,21 @@ def _clear_kind(step: Step, b: BlockReport, result: BlockResult, markdown: str,
     kind = clear_error(screen_lines(result.output), command, above, markdown, own, lead_in)
     if kind is NO_REPO and not result.asks_login:
         return None  # only seen once
+    if kind is CUT and not _starts_with_option(step, b):
+        return None
     if kind is IMPORT and (m := _TOOL_AS_MODULE.search(result.output)) and m[1] in COMMON_TOOLS and (
             pip_works(markdown, own)):
         return None  # `python -m pipx install x`: as for `pipx` itself
     return kind if result.earlier_error is None or kind is WRONG_FOLDER else None
+
+
+def _starts_with_option(step: Step, b: BlockReport) -> bool:
+    """Whether the README line that failed is the rest of the one above,
+    where a backslash is missing, and not another shell's way to go on."""
+    lines = split_lines(step.block.text)
+    at = (b.line or b.start_line) - step.block.start_line
+    return 0 < at < len(lines) and re.match(r"\s*--?[A-Za-z]", lines[at]) is not None and not (
+        lines[at - 1].rstrip().endswith(("`", "^")))
 
 
 _TOOL_AS_MODULE = re.compile(r"^(?:\S*/)?python[\d.]*: No module named ([\w-]+)\r*$", re.MULTILINE)
@@ -724,12 +754,13 @@ _RUNS_IN = re.compile(r"\s*(?:\w+=\S+ )*(poetry|pdm|pipenv|uv) run\b")
 def _in_empty_project(command: str, steps: list[Step]) -> bool:
     """`poetry run demo`, where unrot left out the `poetry add demo` that
     fills its environment, because the README has another way, too."""
-    if not (m := _RUNS_IN.match(command)):
+    if not (m := _RUNS_IN.match(command)) or " --with" in command:
         return False
     fills = re.compile(rf"\b{m[1]} (?:add|install|sync)\b")
+    if any(fills.search(s.script or "") for s in steps):
+        return False
     return any((s.skip_reason or "").startswith("alternative to line ") and fills.search(s.block.text)
-               or s.left_out and fills.search(s.block.text) and not fills.search(s.script or "")
-               for s in steps)
+               or s.left_out and fills.search(s.block.text) for s in steps)
 
 
 def _repo_installed_later(b: BlockReport, markdown: str, own: Collection[str]) -> bool:
@@ -792,7 +823,10 @@ def _lines(blocks: list[BlockReport]) -> str:
 
 
 def _with_reasons(blocks: list[BlockReport]) -> str:
-    return ", ".join(f"line {b.line or b.start_line} ({b.reason})" for b in blocks)
+    """What wasn't checked: the rest of the block, too, as the shell stopped there."""
+    lines = [(b.line or b.start_line, b.end_line, b.reason) for b in blocks]
+    return ", ".join((f"lines {at}-{end}" if end > at else f"line {at}") + f" ({why})"
+                     for at, end, why in lines)
 
 
 def _table_detail(b: BlockReport) -> str:
