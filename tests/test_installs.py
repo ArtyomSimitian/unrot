@@ -6,7 +6,7 @@ import pytest
 from tests.test_checkout import _make_repo
 from tests.timing import cpu_limit
 from unrot.cli import EXIT_PASS, main
-from unrot.installs import Install, _words, for_contributors, parse_install
+from unrot.installs import Install, _words, block_for_contributors, for_contributors, parse_install
 from unrot.parser import inline_code, parse
 from unrot.planner import Step, notes, prepare_all
 
@@ -1183,7 +1183,44 @@ def test_sections_for_contributors(headings: tuple[str, ...], expected: bool) ->
     assert for_contributors(headings) is expected
 
 
+@pytest.mark.parametrize(("above", "code", "expected"), [
+    ("## Installation\n\nFor development from source:", "uv sync", True),
+    ("## Installation\n\n**For contributors** (adds the linters):", "pip install -e .[dev]", True),
+    ("## Installation\n\nIt works.\nTo develop Demo, install it from source:", "uv sync", True),
+    ("## Installation\n\nFor development versions:", "pip install --pre demo", False),
+    ("## Installation\n\nTo develop your app:", "demo dev", False),
+    ("## Testing", "uv sync\nuv run pytest -q", True),
+    ("## Test coverage", "tox", True),
+    ("## Testing", "demo test site.yml", False),  # what the project does
+    ("## Usage", "pytest --demo", False),
+])
+def test_blocks_for_contributors(above: str, code: str, expected: bool) -> None:
+    [block] = parse(f"# Demo\n\n{above}\n\n{_sh(code)}")
+    assert block_for_contributors(block) is expected
+
+
 def test_a_title_about_development_is_no_section() -> None:
     md = ("# Robot Development Kit\n\n## Install\n\n### Users\n\n" + _sh("pip install .")
           + "\n### Tools\n\n" + _sh("uv tool install ."))
     assert _runs(md) == [True, False]
+
+
+@pytest.mark.parametrize(("script", "left"), [
+    ("# With uv:\nuv pip install my-demo\n\n# Or with pip:\npip install my-demo\n\n"
+     "# Or from source:\nuv pip install -e .", [1, 7]),
+    ("uvx --with 'demo[all]' demo  # run directly\npip install 'demo[one]'  # or install", [0]),
+    ("pip install demo-sdk  # the library\npipx install demo  # or just the command (also: uvx demo)", [1]),
+    ("pip install demo\npipx install tool", []),
+    ("pip install demo\nuv add tool  # or: pip install tool", []),
+])
+def test_installs_joined_by_or(script: str, left: list[int]) -> None:
+    [step] = _steps("# X\n\n## Installation\n\n" + _sh(script))
+    lines = script.split("\n")
+    assert step.script is not None
+    assert [n for n, line in enumerate(lines) if line and line[0] != "#" and line not in step.script] == left
+
+
+def test_or_written_as_a_heading() -> None:
+    md = "# X\n\n## Install\n\n" + _sh("pip install demo") + "\n# or\n\n" + _sh("pipx install demo")
+    assert _runs(md + "\n## Usage\n\n" + _sh("demo --version")) == [True, False, True]
+    assert parse(md)[1].headings == ("X", "Install")

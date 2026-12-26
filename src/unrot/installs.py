@@ -656,6 +656,36 @@ def _label(script: Candidate, cmds: list[_Command], c: int) -> str:
     return script.prose.strip() if first else ""
 
 
+# "uv add x  # or: pip install x" is about its own line, not the one above.
+_ALSO_SHOWN = re.compile(r"\b(?:pip3?|pipx|uvx?|conda|poetry|pdm|npm|npx|brew)\b.* \S", re.IGNORECASE)
+
+
+def _said_or(scripts: list[Candidate | None], parsed: list[list[_Command]], options: list[_Option],
+             in_list: list[bool]) -> Iterator[tuple[_Option, _Option]]:
+    """Installs that the README joins with "or", whatever their packages are
+    called: `pip install x`, "# Or from source", `uv pip install -e .`. Of
+    two of them, the one whose tool isn't there, and the other."""
+    before: _Option | None = None
+    last_available: _Option | None = None
+    for o in sorted((o for o in options if o.ours and o.command >= 0), key=lambda o: (o.step, o.command)):
+        script = scripts[o.step]
+        assert script is not None
+        if before is not None and before.step != o.step and not (
+                before.step == o.step - 1 and in_list[before.step] and in_list[o.step]):
+            before = last_available = None
+        line = split_lines(script.text)[parsed[o.step][o.command].last]
+        beside = re.search(r"\s#+\s*([^#(]+)", line)
+        if before is not None and (before.step, before.command) != (o.step, o.command) and (
+                _OR.match(_label(script, parsed[o.step], o.command))
+                or beside and _OR.match(beside[1]) and not _ALSO_SHOWN.search(beside[1])):
+            if o.available and not before.available:
+                yield before, o
+            elif last_available is not None and not o.available:
+                yield o, last_available
+        before = o
+        last_available = o if o.available else last_available
+
+
 def _is_other_way(scripts: list[Candidate | None], parsed: list[list[_Command]], project: tuple[int, int],
                   pip: tuple[int, int], tool: str) -> bool:
     """Whether the README offers these two as ways to do the same: the later
@@ -861,6 +891,11 @@ def alternatives(scripts: list[Candidate | None], all_headings: list[tuple[str, 
             else:
                 instead.setdefault(o, set()).add(chosen)
 
+    for o, chosen in _said_or(scripts, parsed, options, in_list):
+        if o not in instead and not scripts[o.step].forced:  # type: ignore[union-attr]
+            kept.discard(o)
+            instead[o] = {chosen}
+
     dropped: dict[int, list[tuple[_Option, _Option]]] = {}
     for o in sorted(instead.keys() - kept, key=in_order):
         dropped.setdefault(o.step, []).extend((o, chosen) for chosen in sorted(instead[o], key=in_order))
@@ -997,7 +1032,7 @@ _ABOUT_CONTRIBUTING = re.compile(
     r"^\W*(?:\d+\W+)?(?:how to|(?:set(?:ting)?[ -]?up|running|installing)\b[^\n]{0,80})"
     r" develop(?:ment|ing)?\b(?:\W*$| (?:environment|set|server|mode|install))|"
     r"^\W*(?:\d+\W+)?(?:[\w.-]+ )?(?:for (?:local )?)?(?:hacking|develop(?:ment|ers?|ing))\W*(?:$|"
-    r"(?:and|&|setup|set up|guide|environment|install\w*|instructions|notes|mode|server|docs)\b)|"
+    r"(?:and|&|setup|set up|usage|guide|environment|install\w*|instructions|notes|mode|server|docs)\b)|"
     r"^\W*(?:\d+\W+)?(?:本地|二次)?开发(?:\W*$|指南|环境|说明|设置|与|和)", re.IGNORECASE)
 # Not a README's "Testing", which may be what the project is for.
 _TESTS = re.compile(
@@ -1012,6 +1047,25 @@ def for_contributors(headings: tuple[str, ...]) -> bool:
     Developers" are users."""
     return bool(headings) and (_ABOUT_CONTRIBUTING.search(headings[0][:200]) is not None or any(
         _CONTRIBUTING.search(_DEVELOPERS.sub("", h)) or _TESTS.match(h) for h in headings[1:]))
+
+
+# "For development from source:", "To contribute, clone the repo": how the
+# sentence right above a block starts. Not "For the development version".
+_FOR_CONTRIBUTORS = re.compile(
+    r"\W*(?:for|to) (?:local |secondary )?(?:develop(?:ment|ers?)?|contribut(?:e|ors?|ing))\b"
+    r"(?! (?:versions?|releases?|servers?|mode|builds?|on|with|an?|your|apps?|applications?)\b)",
+    re.IGNORECASE)
+_TESTING = re.compile(r"^\W*(?:\d+\W+)?(?:testing|test (?:coverage|suite))\W*$", re.IGNORECASE)
+_TEST_RUNNER = re.compile(r"(?:^|[\s/])(?:pytest|tox|nox|unittest)(?=\s|$)", re.MULTILINE)
+
+
+def block_for_contributors(block: Block) -> bool:
+    """Whether a block is for people who work on the project: by its section,
+    by the sentence right above it, or as "Testing" that runs a test suite."""
+    sentence = re.split(r"[.!?]\s+|\n", (block.prose_before or "").strip())[-1]
+    return (for_contributors(block.headings) or _FOR_CONTRIBUTORS.match(sentence) is not None
+            or bool(block.headings[1:]) and _TESTING.match(block.headings[-1]) is not None
+            and _TEST_RUNNER.search(block.text) is not None)
 
 
 _ENVIRONMENTS = (("venv",), ("virtualenv",), ("uv", "venv"), ("conda", "create"))

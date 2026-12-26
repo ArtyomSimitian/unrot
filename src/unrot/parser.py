@@ -371,6 +371,7 @@ def inline_code(text: str) -> list[InlineCode]:
     return out
 
 
+_ONLY_OR = re.compile(r"[\W_]*or[\W_]*$", re.IGNORECASE)
 _INTRODUCES = re.compile(r"[:：][*_]{0,3}\s*$")
 
 
@@ -414,7 +415,11 @@ def parse(text: str) -> list[Block]:
         if tok.type == "inline":
             continue  # read through its parent's _open token below
 
-        if tok.type == "heading_open" and tok.level == 0:
+        if tok.type == "heading_open" and tok.level == 0 and _ONLY_OR.match(tokens[i + 1].content):
+            prev_para = tokens[i + 1].content  # "# or" between two blocks
+            directive = None
+
+        elif tok.type == "heading_open" and tok.level == 0:
             level = int(tok.tag[1])  # "h2" -> 2
             while headings and headings[-1][0] >= level:
                 headings.pop()
