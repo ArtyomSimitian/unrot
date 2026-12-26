@@ -83,10 +83,14 @@ def looks_like_commands(lines: Iterable[str], names: Collection[str] = ()) -> bo
 # 'requests{code="200"} 3'), and an image name on its own ("host/app:1.0").
 # Python's text over several lines or list ('"""Hi', "[1, 2]"), and a line of
 # /etc/hosts ("127.0.0.1 localhost"). JSON on one line, and a URL on its own.
+# A line of a requirements.txt ("x==1.0"), and Python's imports and calls
+# ("f(x)"): not `import shot.png`, which takes a screenshot.
 _NOT_A_COMMAND = re.compile(r"""
     [A-Za-z][\w()/-]*(?:[ ][\w()/]+){0,4}:(?:\s|$) | \w[\w.-]*/$ | @\w+\{ | \w+\{\w+=
     | \w[\w.-]*(?:/[\w.-]+)+:[\w.-]+$
-    | \"{3} | '{3} | \[[^\s\[] | \d{1,3}(?:\.\d{1,3}){3}\s
+    | [\w.-]+(?:\[[\w,.-]+\])?==\d[\w.]*$
+    | import[ ]\w+$ | import[ ][\w.]+[ ]as[ ]\w+$ | from[ ][\w.]+[ ]import[ ] | \w+(?:\.\w+)*\([^\s)]
+    | \"{3} | '{3} | \[{1,2}[^\s\[] | \d{1,3}(?:\.\d{1,3}){3}\s
     | \{\s*\"[^\"]*\"\s*: | https?://\S+$""", re.VERBOSE)
 # First lines that only the second gives away: JSON, and `uv tool list`.
 _OUTPUT_START = re.compile(
@@ -115,12 +119,25 @@ def is_folder_tree(lines: Iterable[str]) -> bool:
 _DRAWS_TREES = {"tree", "eza", "exa", "lsd"}
 
 
+_USAGE_LINE = re.compile(r"\s*usage: (?:\S*/)?([\w.-]+)", re.IGNORECASE)
+_HELP_TITLE = re.compile(r"\s*(?:sub)?(?:commands|options|arguments):\s*$", re.IGNORECASE)
+
+
+def _is_help(lines: list[str]) -> bool:
+    """Whether this is what `x --help` prints, from its first line on: "Does
+    this and that", "Usage: x [OPTIONS]", "Options:"."""
+    at, tool = next(((i, m[1]) for i, ln in enumerate(lines[:6]) if (m := _USAGE_LINE.match(ln))), (0, ""))
+    return bool(tool) and any(map(_HELP_TITLE.match, lines[at:])) and not any(
+        prompt(ln) or {tool, "--help", "-h"} & {*ln.split()} or _is_command(ln.strip(), ())
+        for ln in lines[:at])
+
+
 def cannot_be_commands(lines: Iterable[str]) -> bool:
     """Whether a shell-tagged block is something else: its first line can't
     be a command (output, a file tree, config, a list of options), and no
     other line is one we know."""
     lines = [ln for ln in lines if ln.strip() and not ln.lstrip().startswith("#")]
-    if _OUTPUT_START.match("\n".join(lines[:2])):
+    if _OUTPUT_START.match("\n".join(lines[:2])) or _is_help(lines):
         return True
     first = True
     for line in lines:
