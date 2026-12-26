@@ -1159,6 +1159,12 @@ def test_headings_that_are_not_two_ways(first: str, second: str, conda: list[str
     (("Running AI agents: a development framework",), False),
     (("🛠️ Development",), True),
     (("Foo", "For developers"), True),
+    (("Foo", "Running the tests"), True),
+    (("Foo", "🚦 Run unit tests and lint"), True),
+    (("Foo", "Tests"), True),
+    (("Run tests in parallel",), False),  # what the project does
+    (("Foo", "Testing"), False),
+    (("Foo", "Write your first test case"), False),
 ])
 def test_sections_for_contributors(headings: tuple[str, ...], expected: bool) -> None:
     assert for_contributors(headings) is expected

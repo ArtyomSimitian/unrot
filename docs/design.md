@@ -871,8 +871,8 @@ Three more kinds of missing tool are `couldn't-verify` (Dec 24):
 
 `port taken` is a command that couldn't listen on a port, after an earlier block
 of the README started a server that still runs. A reader stops the first one,
-or starts only one of the two. If unrot started that server in the background, it
-stops it and runs the command again; otherwise the step couldn't be verified.
+or starts only one of the two. If unrot can tell which server has the port, it
+stops that one and runs the command again; otherwise the step couldn't be verified.
 
 If the README above the command does install the tool, and it still isn't there,
 it stays a `fail`. A README that wrongly says it works without Docker is

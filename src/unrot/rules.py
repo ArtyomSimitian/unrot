@@ -624,6 +624,14 @@ def _is_placeholder(w: Word, command: Simple, makes: bool, flag: str) -> bool:
     return bool(_BRACKETS.match(text) or _CURLY.search(text) or _CAPS.match(text))
 
 
+def _no_host(args: list[str]) -> bool:
+    """`curl -X POST /api/users`: the reader is to put the address in front."""
+    urls = [a for flag, a in zip(["", *args], args, strict=False)
+            if not a.startswith("-") and (not flag.startswith("-") or flag in ("-X", "-s", "-i", "-v", "-L"))]
+    urls = [a for a in urls if not a.isupper()]
+    return len(urls) == 1 and re.match(r"/\w", urls[0]) is not None
+
+
 # -- files the reader writes
 
 _FILE_NAME = re.compile(r"[\w./-]+")
@@ -792,6 +800,8 @@ class Rules:
             if _is_placeholder(w, c, makes, flag):
                 return PLACEHOLDER
             flag = w.text
+        if c.name == "curl" and _no_host(c.args()):
+            return PLACEHOLDER
         own = {name for name, _ in c.assigns}
         for w in [*(w for _, w in c.assigns), *c.words]:
             if any(self._unset(v, line) and v not in own for v in w.variables):
@@ -1179,6 +1189,8 @@ def _files(c: Simple) -> Iterator[str]:
     if not words:
         return
     name, args = words[0].text, [w.text for w in words[1:]]
+    if name in ("python", "python3") and len(args) > 1 and args[0] == "-m" and args[1] in _APPS:
+        name, args = args[1], args[2:]
     if name in _APPS:
         for a in args:
             if m := _APP.match(a):

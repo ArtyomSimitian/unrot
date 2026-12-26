@@ -999,6 +999,10 @@ _ABOUT_CONTRIBUTING = re.compile(
     r"^\W*(?:\d+\W+)?(?:[\w.-]+ )?(?:for (?:local )?)?(?:hacking|develop(?:ment|ers?|ing))\W*(?:$|"
     r"(?:and|&|setup|set up|guide|environment|install\w*|instructions|notes|mode|server|docs)\b)|"
     r"^\W*(?:\d+\W+)?(?:本地|二次)?开发(?:\W*$|指南|环境|说明|设置|与|和)", re.IGNORECASE)
+# Not a README's "Testing", which may be what the project is for.
+_TESTS = re.compile(
+    r"^\W*(?:\d+\W+)?(?:how to )?run(?:ning)?(?: the| all| our)?(?: unit| integration)? tests?\b"
+    r"|^\W*(?:\d+\W+)?(?:unit )?tests\W*$", re.IGNORECASE)
 _DEVELOPERS = re.compile(r"\b(?:windows|mac(?:os)?|linux) developers\b", re.IGNORECASE)
 
 
@@ -1006,7 +1010,7 @@ def for_contributors(headings: tuple[str, ...]) -> bool:
     """Whether a step is for people who work on the project. "Linux / Windows
     Developers" are users."""
     return bool(headings) and (_ABOUT_CONTRIBUTING.search(headings[0][:200]) is not None or any(
-        _CONTRIBUTING.search(_DEVELOPERS.sub("", h)) for h in headings[1:]))
+        _CONTRIBUTING.search(_DEVELOPERS.sub("", h)) or _TESTS.match(h) for h in headings[1:]))
 
 
 _ENVIRONMENTS = (("venv",), ("virtualenv",), ("uv", "venv"), ("conda", "create"))
