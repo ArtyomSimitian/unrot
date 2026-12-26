@@ -22,7 +22,7 @@ from unrot.checkout import wants_branch
 from unrot.evidence import (BUILD, CLEAR, CONFLICT, IMPORT, PACKAGE, TOOL, UNCLEAR, WRONG_FOLDER, Kind,
                             bad_line, clear_error, left_to_reader, may_come_from, needs_python,
                             not_pythons, wants_other_python)
-from unrot.installs import for_contributors
+from unrot.installs import block_for_contributors
 from unrot.needs import PYTHON_VERSION, assumed_product, missing_need
 from unrot.runner import BlockResult, unhandled
 from unrot.planner import BACKGROUND, IN_PROSE, RUN, SKIP, Step, notes
@@ -106,6 +106,8 @@ class BlockReport:
     supplied: BlockReport | None = None
     """For a block that lacked a tool, which unrot then installed: how the
     block did from there on. The block's own status is what it is without."""
+    for_contributors: bool = False
+    """Whether the block is for people who work on the project."""
 
 
 @dataclass(frozen=True)
@@ -150,8 +152,8 @@ class RunReport:
     def set_aside(self) -> list[BlockReport]:
         """Steps for people who work on the project that couldn't be verified:
         they don't keep a README from passing whose steps for users work."""
-        ours = [b for b in self.blocks if b.status == COULDNT_VERIFY and for_contributors(b.headings)]
-        users = {b.status for b in self.blocks if not for_contributors(b.headings)}
+        ours = [b for b in self.blocks if b.status == COULDNT_VERIFY and b.for_contributors]
+        users = {b.status for b in self.blocks if not b.for_contributors}
         return ours if "pass" in users else []
 
     @property
@@ -260,6 +262,7 @@ def _block_report(step: Step, result: BlockResult | None, out_of_time: bool, tot
     lang = language(b.info) if b.info else ""
     base: dict[str, Any] = dict(index=b.index, start_line=b.start_line, end_line=b.end_line,
                                 lang=lang, info=b.info, headings=b.headings, in_prose=step.in_prose,
+                                for_contributors=block_for_contributors(b),
                                 left_out=step.left_out, files=tuple((f.name, f.line) for f in step.files))
     unverified: dict[str, Any] = dict(status=COULDNT_VERIFY, line=step.stop_line, reason=step.unverified,
                                       detail=step.reason)
@@ -476,6 +479,9 @@ _DEV_COMMENT = re.compile(
     r"(?! (?:versions?|servers?|mode|builds?|on)\b)", re.IGNORECASE)
 
 
+_REMOVES = re.compile(r"\s*(?:sudo )?(?:uv (?:tool|pip)|[\w.-]+) (?:uninstall|remove|rm)\b")
+
+
 def _under_dev_comment(above: str) -> bool:
     """Whether the commands right above, up to an empty line, start with a
     comment that says they are for people who work on the project."""
@@ -497,11 +503,13 @@ def _clear_kind(step: Step, b: BlockReport, result: BlockResult, markdown: str,
         return None
     at = step.line_map.index(b.line) if b.line in step.line_map else None
     above = "\n".join((step.script or "").split("\n")[:at])
-    if ((for_contributors(b.headings) or _under_dev_comment(above))
+    if ((b.for_contributors or _under_dev_comment(above))
             and not any(installs(name, command) for name in own)):
         return None  # the published package is for users, wherever the README puts it
     if b.reason == "assumes a tool":
-        known = b.missing_tool in COMMON_TOOLS and not left_to_reader(b.missing_tool, markdown)
+        # `pipx uninstall x`: for who already has x, and pipx.
+        known = (b.missing_tool in COMMON_TOOLS and not left_to_reader(b.missing_tool, markdown)
+                 and not _REMOVES.match(command))
         return TOOL if known else None
     if b.missing_tool is not None:
         return None

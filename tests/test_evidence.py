@@ -435,3 +435,13 @@ def test_usage_shown_above_the_setup_of_the_repo(above: str, below: str, error: 
     failed = BlockResult(1, trace, 1, 0.1)
     r = report.build("README.md", steps, {steps[at].block.index: failed}, markdown=md, own={"demo"})
     assert r.blocks[at].reason == reason
+
+
+@pytest.mark.parametrize(("command", "status"), [
+    ("pipx uninstall old && pipx install demo", "couldn't-verify"), ("pipx install demo", "fail"),
+])
+def test_uninstalling_is_for_who_has_the_tool(command: str, status: str) -> None:
+    md = f"```sh\n{command}\n```\n"
+    missing = BlockResult(127, "/tmp/unrot/block_1.sh: line 1: pipx: command not found\n", 1, 0.1)
+    steps = prepare_all(parse(md), md)
+    assert report.build("README.md", steps, {0: missing}, markdown=md).blocks[0].status == status

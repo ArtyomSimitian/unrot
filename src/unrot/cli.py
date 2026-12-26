@@ -26,7 +26,7 @@ from unrot.annotate import command
 from unrot.checkout import (Checkout, CheckoutError, clone, clone_folder, clones_another, clones_into,
                             clones_itself, enters, from_local, github_path)
 from unrot.image import IMAGE_PYTHON, ImageError, ensure_image
-from unrot.installs import adds_to_project, for_contributors
+from unrot.installs import adds_to_project, block_for_contributors
 from unrot.parser import parse
 from unrot.runner import (DEFAULT_LIFETIME, DEFAULT_MEMORY, DEFAULT_PIDS, BlockResult, Limits, SessionError,
                           ShellSession)
@@ -392,7 +392,7 @@ def _run(args: argparse.Namespace) -> int:
                     # `uv add x` is for the reader's project, and uv refuses it in x's own repo.
                     shell.enter_project()
                     in_project = True
-                elif in_project and for_contributors(step.block.headings):
+                elif in_project and block_for_contributors(step.block):
                     shell.leave_project()
                     in_project = False
                 if step.files:
