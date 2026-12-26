@@ -114,6 +114,7 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
             r"torch\.cuda\.is_available\(\) is False|no CUDA-capable device",
             r"couldn't communicate with the NVIDIA driver|CUDA_HOME environment variable is not set",
             r"^(?:ImportError|OSError): lib(?:cuda|nvidia-ml)\.so",
+            r"\bfatal error: (?:cuda|cuda_runtime|nvml)\.h: No such file",
             r"(?i:\bno (?:cuda |nvidia |supported |compatible )?gpus? "
             r"(?:was |were |is |are )?(?:found|detected|available))",
             r"(?i:\b(?:requires?|needs?) (?:an? )?(?:cuda|nvidia|gpu)\b(?! (?:toolkit|version)))",

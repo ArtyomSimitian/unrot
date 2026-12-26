@@ -243,6 +243,17 @@ def test_changing_an_install_that_was_left_out() -> None:
     assert _reasons(md) == ["run", *["alternative to line 2"] * 3, "run"]
 
 
+def test_upgrading_an_install_that_was_left_out() -> None:
+    md = "# T\n\n## Install\n\n" + _sh("pip install foo\nuv tool install foo") + "\n## Upgrading\n\n"
+    upgrade = "uv tool upgrade foo\nX=1\nsystemctl --user restart foo\nfoo --version"
+    assert _reasons(md + _sh(upgrade))[1] == "alternative to line 6"
+    # Anything else in the block may matter to the reader who used pip, too.
+    assert _reasons(md + _sh(upgrade + "\nfoo migrate"))[1] == "run"
+    assert _reasons(md + _sh("uvx foo@latest --version"))[1] == "alternative to line 6"
+    assert _reasons(md + _sh("uv cache clean foo"))[1] == "alternative to line 6"
+    assert _reasons(md + _sh("npm update bar"))[1] == "run"
+
+
 def test_an_install_section_inside_another_one() -> None:
     md = "# T\n\n## Usage\n\n### Installation\n\n" + _sh("pip install foo", "uvx foo")
     assert _reasons(md) == ["run", "alternative to line 8"]

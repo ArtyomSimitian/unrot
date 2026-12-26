@@ -468,6 +468,13 @@ def project_for_other_os(markdown: str) -> bool:
 _ABOUT = re.compile(r"(?i)\s+(?:is|isn't|are|aren't|support\w*|users? (?:may|can) skip)\b")
 
 
+# "foo is built for macOS, and it needs Chrome.", "It requires macOS and approval:"
+_REQUIRES_OS = re.compile(
+    r"(?:^|[.!:]\s+)(?!If\b|When\b)(?:[\w`*-]+ ){1,3}(?:is (?:built|made|only) for"
+    rf"|(?:runs|works) only on|only (?:runs|works) on|(?:currently )?(?:requires|needs))"
+    rf" (?:a )?{_ONLY_OS}(?=[\s,.:]|$)(?! or\b)")
+
+
 def for_other_os(block: Block) -> bool:
     """Whether the text around a block says so: the paragraph before it, or
     the innermost heading that names any OS ("Windows" > "Option 2: WSL" is
@@ -475,6 +482,8 @@ def for_other_os(block: Block) -> bool:
     prose = (block.prose_before or "").strip()
     if names_ours(prose):
         return False
+    if _REQUIRES_OS.search(prose):
+        return True
     # Only text that introduces the block: a label ("**macOS**"), or a
     # paragraph that ends in a colon and starts, or whose last sentence
     # starts, with the OS. "On macOS, MPS was tested with 2.3." isn't one.

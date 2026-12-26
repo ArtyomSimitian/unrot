@@ -835,3 +835,18 @@ def test_a_key_step_that_copies_the_env_file() -> None:
     s = _one("# Add your API keys\ncp .env.example .env\nuv sync && tool run")
     assert (s.unverified, s.stop_line) == ("secret", 6)
     assert _one("# Add your API keys\nuv sync").stop_line == 5
+
+
+@pytest.mark.parametrize("prose, other", [
+    ("foo is built for macOS, and it needs Google Chrome.", True),
+    ("It requires macOS, Python 3.13 or newer, and approval for its extension:", True),
+    ("The app only runs on Windows.", True),
+    ("foo works on macOS and Linux.", False),
+    ("foo is built for macOS or any other desktop.", False),
+    ("If it requires macOS, skip this.", False),
+    ("The sync feature needs macOSX-style paths.", False),
+])
+def test_a_lead_in_that_says_the_program_is_for_another_os(prose: str, other: bool) -> None:
+    md = f"# T\n\n## Quick start\n\n{prose}\n\n```sh\npip install foo\n```\n"
+    [step] = prepare_all(parse(md), md)
+    assert (step.skip_reason == "other OS") is other
