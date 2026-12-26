@@ -277,6 +277,11 @@ def test_a_tool_that_the_readme_leaves_to_the_reader() -> None:
     assert left_to_reader("conda", "```sh\npip install x\n```\n### conda\n```sh\nconda install x-all\n```\n")
     assert not left_to_reader("conda", "```sh\nconda env create -f x.yml\n```\n")
     assert not left_to_reader("poetry", "Run `poetry install`. [Docs](https://x.org/poetry)\n")
+    assert left_to_reader("cmake", "You need CMake 3.22 or newer and a C++17 compiler.")
+    assert left_to_reader("pipx", "If you used PipX to install Poetry:\n\n```sh\npipx inject poetry x\n```\n")
+    assert left_to_reader("uv", "This project requires **uv**.")
+    assert not left_to_reader("uv", "You need Python 3.10.\n\n```sh\n# you need uv\nuv sync\n```\n")
+    assert not left_to_reader("uv", "If you need speed, uv is faster. You need to run `uv sync`.")
 
 
 def test_an_unclear_failure_counts_only_if_strict() -> None:

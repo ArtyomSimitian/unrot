@@ -1173,6 +1173,8 @@ def test_headings_that_are_not_two_ways(first: str, second: str, conda: list[str
     (("Foo", "Running the tests"), True),
     (("Foo", "🚦 Run unit tests and lint"), True),
     (("Foo", "Tests"), True),
+    (("Foo", "Build and test instructions"), True),
+    (("Foo", "Build and testnet"), False),
     (("Run tests in parallel",), False),  # what the project does
     (("Foo", "Testing"), False),
     (("Foo", "Write your first test case"), False),

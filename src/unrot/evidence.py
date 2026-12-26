@@ -234,15 +234,23 @@ _LINKED_AS = {
     "npm": "(?:npm|node)", "npx": "(?:npx|npm|node)"}
 
 
+_FENCED = re.compile(r"^[ \t]*(```|~~~).*?(?:^[ \t]*\1[^\n]*$|\Z)", re.MULTILINE | re.DOTALL)
+_YOU_NEED = (r"\b(?:you(?:'ll| will)?(?: also)? need(?: to have|(?! to\b))|you must have|make sure you have"
+             r"|(?:this|the|it|building|\w+ project)[ *`]+(?:also )?requires|if you (?:used?|installed))")
+
+
 def left_to_reader(tool: str, readme: str) -> bool:
     """Whether the README lets a new user know that they need a tool, or that
-    they don't: it links to it ("Prerequisites: [Poetry](...)"), or conda is
-    one way to install and pip another."""
+    they don't: it links to it ("Prerequisites: [Poetry](...)"), says it ("You
+    need CMake 3.22 or newer", "If you used pipx to install Poetry"), or conda
+    is one way to install and pip another."""
     name = _LINKED_AS.get(tool) or re.escape(tool)
     if tool in _CONDA and re.search(r"\bpip3? install\b", readme):
         return True
     link = rf"\[[^\]\n]*(?<![\w-]){name}(?![\w-])[^\]\n]*\]\(http"
-    return re.search(link, readme, re.IGNORECASE) is not None
+    said = rf"{_YOU_NEED}[ *`]+(?:(?!uv pip|pip3?\b)[\w-]+[ *`]+){{0,2}}{name}(?![\w-])"
+    return (re.search(link, readme, re.IGNORECASE) is not None
+            or re.search(said, _FENCED.sub("", readme), re.IGNORECASE) is not None)
 
 
 # -- what a command that wasn't run would have done -----------------------------------

@@ -1002,7 +1002,8 @@ _ABOUT_CONTRIBUTING = re.compile(
 # Not a README's "Testing", which may be what the project is for.
 _TESTS = re.compile(
     r"^\W*(?:\d+\W+)?(?:how to )?run(?:ning)?(?: the| all| our)?(?: unit| integration)? tests?\b"
-    r"|^\W*(?:\d+\W+)?(?:unit )?tests\W*$", re.IGNORECASE)
+    r"|^\W*(?:\d+\W+)?(?:unit )?tests\W*$"
+    r"|^\W*(?:\d+\W+)?build(?:ing)? (?:and|&) test(?:ing|s)?\b", re.IGNORECASE)
 _DEVELOPERS = re.compile(r"\b(?:windows|mac(?:os)?|linux) developers\b", re.IGNORECASE)
 
 
