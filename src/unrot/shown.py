@@ -4,6 +4,8 @@ unrot writes them, as the reader would, so that `python main.py` can be tried
 (design doc, 3.2). Rules only: what isn't clearly the whole file isn't
 written, and the command that needs it can't be verified."""
 
+import ast
+import builtins
 import json
 import posixpath
 import re
@@ -11,6 +13,7 @@ import tomllib
 import warnings
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 
 from unrot.parser import Block
 from unrot.script import SHELL_LANGS, language, split_lines
@@ -25,6 +28,14 @@ class ShownFile:
     guessed: bool = False
     """The README doesn't say that this code is the file: it only comes right
     before the command. What fails with it isn't the README's fault."""
+    made: bool = False
+    """The README says to make it, not only "See `demo.py`:"."""
+
+    @property
+    def certain(self) -> bool:
+        """Whether this is all there is to the file. Of a config, there's no
+        telling what else it needs."""
+        return not self.guessed and _extension(self.name) in _PROGRAMS
 
 
 # The languages a fence may name for a file with this extension.
@@ -34,6 +45,7 @@ _LANGS = {
     "json": {"json", "jsonc", "json5"}, "toml": {"toml"}, "ini": {"ini", "cfg", "conf"},
     "cfg": {"ini", "cfg", "conf"}, "html": {"html"}, "sql": {"sql"}, "csv": {"csv"},
 }
+_PROGRAMS = {"py", "js", "mjs", "ts", "rb"}
 _NAME = re.compile(r"(?<![\w./\\-])[A-Za-z][\w-]*(?:\.[\w-]+)*\.(?:" + "|".join(_LANGS) + r")(?![\w/-]|\.\w)",
                    re.ASCII)
 _COMMENT = re.compile(
@@ -41,14 +53,20 @@ _COMMENT = re.compile(
     re.IGNORECASE)
 _WITH = re.compile(
     r"(?i)\b(?:creat|sav|writ|past|put|updat|chang|edit|add|make|new file|named|called|contents?)")
+_MAKE = re.compile(r"(?i)\b(?:creat(?:e|ing)|sav(?:e|ing)|writ(?:e|ing)|past(?:e|ing)|put|new file)\b")
 _APPENDS = re.compile(r"(?i)\b(?:add|append|insert|edit)\b(?!\s+(?:an?\s+)?(?:new\s+)?(?:\S+\s+)?file\b)")
+# "This creates a `config.yaml`:" shows what a command makes, not what to write.
+_MADE = re.compile(r"(?i)\b(?:creates|generate[sd]|writes|produce[sd]|(?:will|to) (?:generate|produce))\b")
 _SAVE_ABOVE = re.compile(
     r"(?i)\b(?:sav(?:e|ing)|put|past(?:e|ing)|copy|store)\s+"
     r"(?:this|that|it|the\s+(?:above\s+)?(?:code|script|example|snippet|file|program))\b")
 # "... your code here", or a value that only the reader has.
 _NOT_WHOLE = re.compile(
-    r"(?im)^(?:\s*(?:#|//)\s*)?(?:\.\.\.|…)|^\s*(?:#|//).*(?:\.\.\.|…)\s*$"
+    r"(?im)^(?:[ \t]*(?:#|//)[ \t]*)?(?:\.\.\.|…)|^[ \t]*(?:#|//).*(?:\.\.\.|…)[ \t]*$"
     r"|\byour[\s_-]+(?:code|api|key|token|secret|password|username|account|project|model|data|file|path|email)"
+    # a module of the reader's own
+    r"|^[ \t]*(?:from|import)\s+(?:(?:my|your|our)_\w+|my(?:app|project|module|package|agent|lib)\w*"
+    r"|app|src|project|services|handlers|routes|models|utils|settings|config)\b"
     r"|<your\b|\bYOUR_|\bsk-|\bxxx+|path/to/|\b(?:api_?key|token|password|secret)\s*[=:]\s*[\"']")
 _MAX_CHARS = 100_000
 
@@ -62,6 +80,25 @@ def _fits(b: Block, name: str) -> bool:
     return not b.indented and lang not in SHELL_LANGS and lang in _LANGS.get(_extension(name), ())
 
 
+def _undefined(tree: ast.AST) -> bool:
+    """Whether Python code uses a name that it never sets: a part of a file."""
+    used: set[str] = set()
+    known = {*dir(builtins), "__file__", "__class__", "__annotations__"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            (used if isinstance(node.ctx, ast.Load) else known).add(node.id)
+        elif isinstance(node, ast.alias):
+            if node.name == "*":
+                return False
+            known.add(node.asname or node.name.split(".")[0])
+        elif isinstance(node, ast.arg):
+            known.add(node.arg)
+        else:  # functions, classes, `except ... as e`, `case [*rest]`
+            known |= {v for f in ("name", "rest") if isinstance(v := getattr(node, f, None), str)}
+    return not used <= known
+
+
+@lru_cache(maxsize=2000)
 def is_whole(name: str, text: str) -> bool:
     """Whether this can be all of the file, with nothing left to fill in."""
     if not text.strip() or len(text) > _MAX_CHARS or _NOT_WHOLE.search(text):
@@ -70,7 +107,9 @@ def is_whole(name: str, text: str) -> bool:
         if _extension(name) == "py":
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                compile(text, name, "exec", dont_inherit=True)
+                tree = ast.parse(text, name)
+                compile(tree, name, "exec", dont_inherit=True)
+            return not _undefined(tree)
         elif _extension(name) == "json":
             json.loads(text)
         elif _extension(name) == "toml":
@@ -92,11 +131,11 @@ def told_name(b: Block) -> str | None:
     """The file that a README says a block is: in its fence, in a comment on
     its first line, or in the sentence above it."""
     names = _names(b.info.partition(" ")[2] or b.info.partition(":")[2])
-    if not names and (m := _COMMENT.fullmatch(split_lines(b.text)[0] if b.text else "")):
+    if not names and (m := _COMMENT.fullmatch(split_lines(b.text)[0][:300] if b.text else "")):
         names = _names(m[1])
     prose = b.prose_before or ""
     leads_in = prose.rstrip().endswith((":", "："))
-    if not names and len(prose) <= 300 and not _APPENDS.search(prose) and (
+    if not names and len(prose) <= 300 and not _APPENDS.search(prose) and not _MADE.search(prose) and (
             leads_in or _WITH.search(prose) and not _SAVE_ABOVE.search(prose)):
         names = _names(prose)
     name = next(iter(names)) if len(names) == 1 else None
@@ -121,7 +160,8 @@ class ShownFiles:
         told = next((b for b in reversed(before) if self._told[b.index] == name), None)
         # The newest code of that kind that isn't said to be another file.
         last = next((b for b in reversed(before)
-                     if _fits(b, name) and self._told[b.index] in (None, name)), None)
+                     if _fits(b, name) and self._told[b.index] in (None, name)
+                     and not _MADE.search((b.prose_before or "")[-300:])), None)
         if last is None:
             return None
         if last is told:
@@ -139,11 +179,12 @@ class ShownFiles:
             return None
         if says:
             self._told[last.index] = name
-        return self._shown(name, last, guessed=not says)
+        return self._shown(name, last, guessed=not says, said=says)
 
-    def _shown(self, name: str, b: Block, guessed: bool) -> ShownFile | None:
+    def _shown(self, name: str, b: Block, guessed: bool, said: bool = False) -> ShownFile | None:
         text = b.text.replace("\r\n", "\n")
-        return ShownFile(name, text, b.start_line, guessed) if is_whole(name, text) else None
+        made = said or _MAKE.search(b.prose_before or "") is not None
+        return ShownFile(name, text, b.start_line, guessed, made) if is_whole(name, text) else None
 
     def beside(self, line: int) -> Iterator[ShownFile | None]:
         """The other files the README has had its reader make by then, which

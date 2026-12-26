@@ -6,6 +6,7 @@ import subprocess
 import pytest
 
 from unrot.runner import MAX_OUTPUT, Limits, SessionError, ShellSession
+from unrot.shown import ShownFile
 
 pytestmark = pytest.mark.docker
 
@@ -1475,22 +1476,46 @@ def test_a_server_that_never_listens_after_its_install(shell: ShellSession, monk
     assert 5 <= float(r.server_error.split()[-1][:-1]) < 12, r
 
 
+def _shown(name: str, text: str, guessed: bool = False) -> ShownFile:
+    return ShownFile(name, text, 1, guessed)
+
+
 def test_files_the_readme_shows(base_image: str, tmp_path) -> None:
     with ShellSession(base_image, checkout=_repo(tmp_path)) as shell:
         text = "print('it''s $HOME `x` \\\\')\n"
-        shell.write_files({"main.py": text}, outside=True)
+        shell.write_files([_shown("main.py", text)], outside=True)
         r = shell.run("pwd\ncat main.py\n")
         assert r.output == f"/home/ubuntu/my-files\n{text}"
-        shell.write_files({"main.py": "2\n"}, outside=True)  # its next version
+        shell.write_files([_shown("main.py", "2\n")], outside=True)  # its next version
         assert shell.run("cat main.py\necho mine > main.py; echo > out.txt\n").output == "2\n"
-        shell.write_files({"main.py": "3\n"}, outside=True)  # something else changed it
+        # A command changed it since: a reader doesn't write the same version again.
+        shell.write_files([_shown("main.py", "2\n")], outside=True)
         assert shell.run("cat main.py\n").output == "mine\n"
-        shell.leave_files(["out.txt"])
+        shell.write_files([_shown("main.py", "3\n", guessed=True)], outside=True)
+        assert shell.run("cat main.py\n").output == "mine\n"
+        shell.write_files([_shown("main.py", "4\n")], outside=True)
+        assert shell.run("cat main.py\n").output == "4\n"
+        shell.leave_files(["other.txt"], False)  # the repo hasn't got it either
+        shell.leave_files(["out.txt", "main.py"], False)
         assert shell.run("pwd\n").output == "/home/ubuntu/my-files\n"
-        shell.leave_files(["other.txt"])
+        shell.leave_files(["hello.txt"], False)
         assert shell.run("pwd\n").output == "/home/ubuntu/demo\n"
-        shell.write_files({"new.py": "4\n"})
-        assert shell.run("pwd; cat new.py\n").output == "/home/ubuntu/demo\n4\n"
+
+
+def test_files_beside_those_of_the_repo(base_image: str, tmp_path) -> None:
+    with ShellSession(base_image, checkout=_repo(tmp_path)) as shell:
+        # The block needs something that is in the repo.
+        shell.write_files([_shown("c.yaml", "4\n"), _shown("hello.txt", "5\n")], outside=True,
+                          needs=["c.yaml", "hello.txt"])
+        assert shell.run("pwd\ncat c.yaml\n").output == "/home/ubuntu/my-files\n4\n"
+        shell.leave_files([], True)
+        shell.write_files([_shown("c.yaml", "4\n"), _shown("new.txt", "5\n")], outside=True,
+                          needs=["hello.txt"])
+        assert shell.run("pwd\ncat c.yaml new.txt\n").output == "/home/ubuntu/demo\n4\n5\n"
+        shell.write_files([_shown("hello.txt", "mine\n")])  # never over the repo's own
+        assert shell.run("grep -c mine hello.txt\nrm -rf /tmp/* 2>/dev/null\n").output == "0\n"
+        shell.write_files([_shown("late.txt", "6\n")])
+        assert shell.run("cat late.txt\n").output == "6\n"
 
 
 def test_an_earlier_server_can_be_stopped(shell: ShellSession) -> None:
@@ -1515,3 +1540,12 @@ def test_a_server_in_a_terminal_of_its_own_can_be_stopped(shell: ShellSession, q
     assert shell.run("python3 -m http.server 8162\n", timeout=60).kept_terminal
     assert shell.stop_server_on("[Errno 98] Address already in use") is False  # two again
     assert shell.stop_server_on("port 8161 is in use") and shell.stop_server_on("Address already in use")
+
+
+def test_stopping_a_server_leaves_what_runs_beside_it(shell: ShellSession, quick: None) -> None:
+    r = shell.run("(python3 -m http.server 8171) &\nsleep 1\n"
+                  "(python3 -m http.server 8172); true\n", timeout=60)
+    assert r.kept_terminal
+    assert shell.stop_server_on("Address already in use: ('', 8172)")
+    r = shell.run("curl -s -o /dev/null localhost:8171 && echo up\ncurl -s localhost:8172 || echo down\n")
+    assert r.output == "up\ndown\n"

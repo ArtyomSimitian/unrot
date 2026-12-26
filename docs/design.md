@@ -190,11 +190,16 @@ Rules run in order; the first match wins, and the match is the reason:
      If the README shows the whole file, unrot makes it, as the reader would, and
      runs the command (`shown.py`): "create `main.py` with:", a fence titled
      `main.py` or beginning with `# main.py`, "save the code as `main.py`". The
-     newest version counts, and the README's other files are written with it. In a
+     newest version counts, and the README's other files are written with it, over
+     one that a command made, but never over the repo's. In a
      README that only installs the package they go to a new folder, not into the
-     repo. Not if the code has something to fill in, or can't be all of the file
-     (`# ...`, a syntax error). Code that isn't said to be that file, but comes right
-     before the command, is tried too; what fails with it couldn't be verified.
+     repo, unless the command needs something else from the repo. Not if the code
+     has something to fill in, or can't be all of the file (`# ...`, a syntax error,
+     a name that it never sets, an import of the reader's own `my_app`), or if a
+     command makes it ("This creates a `config.yaml`:"). Code that isn't said to be
+     that file, but comes right before the command, is tried too; what fails with
+     it, or with a config file, which may need more than the README shows, couldn't
+     be verified.
 
    The commands of one line are checked in order, so `cd x && python y.py`
    looks for `y.py` in `x`; if one of them can't run, none of the line does.
@@ -691,7 +696,7 @@ what counts as shown output):
   line a failure, or a step that can't be verified, points at), `exit_code`,
   `evidence` (of a failure: `clear` or `unclear`, section 4) and
   `evidence_reason` (what shows it), `bad_line` (for `printed an error`: the line that shows it,
-  section 4), `supplied` (how a block that lacked a tool did once unrot had installed it:
+  section 4), `for_contributors` (the steps that a `pass` may leave out, section 4), `supplied` (how a block that lacked a tool did once unrot had installed it:
   `status`, `detail`, `reason`, `line` and `output_tail`, else null), `timed_out`, `shell_exited`, `duration`, `port` (a background dev server's port, else null), `answered` (a command got Enter for an answer, 3.3), `output_diff` (for `output differs`: the missing shown line and nearby real lines) and `output_tail` (last 50
   lines, at most 8000 characters, control characters stripped). Beside `notes`, `only_installs` says
   that a `pass` only proves the install, and `import` (`module` and `error`, or null)
@@ -933,19 +938,23 @@ but don't get a verdict. A README's verdict is `fail` if any block fails,
 otherwise `couldn't-verify` if any block couldn't be verified, otherwise
 `pass`. Steps for contributors (under "Development" or "Running tests", below a line
 like "For development:", or a test suite under "Testing")
-that couldn't be verified don't count if a step for users passed: the README can
-still pass, with a note that names those lines. One that fails still counts. The
-terminal summary ends with `README: <verdict>` if any block has one.
+that couldn't be verified don't count if a step for users passed that installs or
+uses something, and all of those steps ran: the README can still pass, with a note
+that names those lines. One that fails still counts, and so does one that runs the
+project's own command: `demo run` under "Running tests" may be what the project is
+for. The terminal summary ends with `README: <verdict>` if any block has one.
 
 Decided: after the first failure, stop and mark later blocks `not reached`.
 A real new user stops there too, and later blocks almost always depend on
 earlier ones. One exception: a tool the README never installs. The block fails,
 but if unrot can install the tool (`supply.py`: uv, pipx, poetry, pnpm, jq and
 the like), it does so outside the README's shell, runs the block again from the
-line that failed, and goes on. What the block came to then decides about later
+command that failed (`retry.py`; `cd app &&` in front of it has worked), and goes on.
+Not if commands after that one ran already, as they would run twice. What the block came to then decides about later
 blocks, not about its own status, unless the README isn't to blame for the tool:
 it links to it, it shows a `pip install` of the same package too, or the step is for
-contributors.
+contributors. The last two are about that step only: a later one that runs the tool
+is judged as if it weren't there.
 
 ## 5. The "brand-new user" environment
 
@@ -1192,6 +1201,8 @@ src/unrot/
   installs.py    # install commands: alternatives, installs in prose
   shown.py       # files the README shows in full, to write before a command
   script.py      # a block's text -> bash script: fence language, prompts
+  retry.py       # a step again, once a missing tool or taken port is dealt with
+  supply.py      # tools that unrot can install
   runner.py      # container + persistent shell
   check.py       # output matching (shown output vs real)
   evidence.py    # whether an error shows that the README is at fault

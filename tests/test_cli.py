@@ -21,6 +21,7 @@ from unrot.parser import parse
 from unrot.planner import prepare_all
 from unrot.usage import Import
 from unrot.runner import BlockResult, SessionError, ShellSession
+from unrot.shown import ShownFile
 
 
 
@@ -858,10 +859,10 @@ class FakeShell:
     def leave_project(self) -> None:
         self.calls.append(("leave_project",))
 
-    def write_files(self, files: dict[str, str], outside: bool) -> None:
-        self.calls.append(("write_files", files, outside))
+    def write_files(self, files: tuple[ShownFile, ...], outside: bool, needs: list[str]) -> None:
+        self.calls.append(("write_files", {f.name: f.text for f in files}, outside))
 
-    def leave_files(self, needs: list[str]) -> None:
+    def leave_files(self, needs: list[str], anyway: bool) -> None:
         self.calls.append(("leave_files", *needs))
 
     def stop_server_on(self, told: str) -> bool:

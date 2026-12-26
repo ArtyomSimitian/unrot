@@ -51,6 +51,13 @@ def only_installs(scripts: Iterable[str]) -> bool:
             and not any(map(_uses, commands)))
 
 
+def does_something(script: str) -> bool:
+    """Whether these commands install or use anything: `git clone` and `cd`
+    don't."""
+    return any(installs(" ".join([c.name, *c.args()])) or _uses(c)
+               for _, line in commands_by_line(split_lines(script)) for c in line if c.words)
+
+
 @dataclass(frozen=True)
 class Import:
     """An attempt to import what the README installed."""

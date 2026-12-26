@@ -1170,12 +1170,6 @@ def test_headings_that_are_not_two_ways(first: str, second: str, conda: list[str
     (("Running AI agents: a development framework",), False),
     (("🛠️ Development",), True),
     (("Foo", "For developers"), True),
-    (("Foo", "Running the tests"), True),
-    (("Foo", "🚦 Run unit tests and lint"), True),
-    (("Foo", "Tests"), True),
-    (("Foo", "Build and test instructions"), True),
-    (("Foo", "Build and testnet"), False),
-    (("Run tests in parallel",), False),  # what the project does
     (("Foo", "Testing"), False),
     (("Foo", "Write your first test case"), False),
 ])
@@ -1238,3 +1232,20 @@ def test_or_written_as_a_heading() -> None:
 def test_a_checkout_is_another_way_to_install(between: str, second: str, expected: list[bool]) -> None:
     md = f"# X\n\n## Install\n\n{_sh('pip install my-demo')}\n{between}\n\n{_sh(second)}"
     assert _runs(md) == expected
+
+
+@pytest.mark.parametrize("heading", ["Running the tests", "🚦 Run unit tests and lint", "Tests"])
+@pytest.mark.parametrize(("code", "expected"), [
+    ("pytest -q", True), ("make test", True),
+    ("git clone --recursive https://github.com/x/demo\ncd demo", True),
+    ("demo run --headless", False), ("git clone https://github.com/x/demo\ndemo run", False),
+])
+def test_a_section_about_tests_may_show_the_project(heading: str, code: str, expected: bool) -> None:
+    [block] = parse(f"# Demo\n\n## {heading}\n\n{_sh(code)}")
+    assert block_for_contributors(block) is expected
+
+
+def test_a_checkout_that_a_later_step_runs_in_is_kept() -> None:
+    md = f"# X\n\n## Install\n\n{_sh('pip install my-demo')}\nFrom source:\n\n{_sh('poetry install')}"
+    assert _runs(md) == [True, False]
+    assert _runs(f"{md}\nThen:\n\n{_sh('poetry run python examples/a.py')}") == [True, True, True]

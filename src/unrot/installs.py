@@ -699,7 +699,7 @@ def _from_checkout(scripts: list[Candidate | None], parsed: list[list[_Command]]
     out: dict[int, int] = {}
     for n, script in enumerate(scripts[1:], 1):
         if script is None or script.forced or not (in_list[n] and in_list[n - 1]) or not (
-                _OR.match(script.prose.strip()) or _CHECKOUT.match(script.prose.strip())):
+                _OR.match(script.prose.strip()) or _CHECKOUT.match(script.prose.strip()[:200])):
             continue
         words = [w for c in parsed[n] for w in c.parts or [("?",)]]
         if not words or not all(map(_installs_project, words)) or any(
@@ -707,7 +707,10 @@ def _from_checkout(scripts: list[Candidate | None], parsed: list[list[_Command]]
             continue
         pip = next((o for o in options if o.step == n - 1 and o in kept and o.ours and o.available
                     and not any(map(_LOCAL.match, o.install.packages))), None)
-        if pip is not None and _unwrap(words[0])[0] not in ("pip", "pip3", "python", "python3"):
+        tool = _unwrap(words[0])[0]
+        runs = any(w[:2] in ((tool, "run"), (tool, "shell")) for cmds in parsed[n + 1:]
+                   for c in cmds for w in c.parts or ())
+        if pip is not None and tool not in ("pip", "pip3", "python", "python3") and not runs:
             out[n] = pip.line
     return out
 
@@ -1073,7 +1076,7 @@ def for_contributors(headings: tuple[str, ...]) -> bool:
     """Whether a step is for people who work on the project. "Linux / Windows
     Developers" are users."""
     return bool(headings) and (_ABOUT_CONTRIBUTING.search(headings[0][:200]) is not None or any(
-        _CONTRIBUTING.search(_DEVELOPERS.sub("", h)) or _TESTS.match(h) for h in headings[1:]))
+        _CONTRIBUTING.search(_DEVELOPERS.sub("", h)) for h in headings[1:]))
 
 
 # "For development from source:", "To contribute, clone the repo": how the
@@ -1085,6 +1088,11 @@ _FOR_CONTRIBUTORS = re.compile(
 _TESTING = re.compile(r"^\W*(?:\d+\W+)?(?:test(?:ing)?|test (?:coverage|suite))\W*$", re.IGNORECASE)
 _TEST_RUNNER = re.compile(r"(?:^|[\s/])(?:pytest|tox|nox|unittest)(?=\s|$)"
                           r"|\s-e \S*\[(?:dev|tests?)\b", re.MULTILINE)
+# Under "Running tests", unless running tests is what the project is for. Or it only gets the code.
+_RUNS_TESTS = re.compile(
+    r"\A(?:\s*(?:\$ )?(?:git clone|cd|git submodule)\b[^\n]*)+\s*\Z|"
+    r"(?<![\w-])(?:pytest|py\.test|tox|nox|unittest|ctest|coverage|mypy|ruff)(?![\w-])"
+    r"|(?<![A-Za-z-])(?:run_?)?tests?(?![\w-])|\w[_-]tests?\b|\[(?:dev|tests?|testing)\b")
 
 
 def block_for_contributors(block: Block) -> bool:
@@ -1094,6 +1102,7 @@ def block_for_contributors(block: Block) -> bool:
     *others, last = re.split(r"[.!?]\s+|\n", (block.prose_before or "").strip())
     said = [last, *(s for s in others if re.match(r"\W*for\b", s, re.IGNORECASE))]
     return (for_contributors(block.headings) or any(map(_FOR_CONTRIBUTORS.match, said))
+            or any(map(_TESTS.match, block.headings[1:])) and _RUNS_TESTS.search(block.text) is not None
             or bool(block.headings[1:]) and _TESTING.match(block.headings[-1]) is not None
             and _TEST_RUNNER.search(block.text) is not None)
 
