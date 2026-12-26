@@ -931,7 +931,8 @@ its Python, and curl's HTTP errors. A command that expects to fail
 Skipped blocks (`not shell`, `other OS`, `illustrative`) are listed in `plan`
 but don't get a verdict. A README's verdict is `fail` if any block fails,
 otherwise `couldn't-verify` if any block couldn't be verified, otherwise
-`pass`. Steps under a heading for contributors ("Development", "Running tests")
+`pass`. Steps for contributors (under "Development" or "Running tests", below a line
+like "For development:", or a test suite under "Testing")
 that couldn't be verified don't count if a step for users passed: the README can
 still pass, with a note that names those lines. One that fails still counts. The
 terminal summary ends with `README: <verdict>` if any block has one.
