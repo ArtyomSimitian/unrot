@@ -180,7 +180,8 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
         return None
     text = "\n".join(error_lines([line for line in output if not _NEWS.match(line)]))
     if _CLONE.search(above) and _NOT_THERE.search("\n".join(output[-3:] if not text else [text])):
-        return WRONG_FOLDER  # the block says itself where the reader is
+        # The block says itself where the reader is; "~/code/foo" is a project of theirs.
+        return None if re.search(r"\bcd \S*(?<![\w-])(?:foo|bar)(?![\w-])", command) else WRONG_FOLDER
     kind = next((kind for kind, pattern in _KINDS if pattern.search(text)), None)
     if kind is None and _NO_SKILL.search(near):
         return MISNAMED  # followed by the ones that there are
@@ -243,6 +244,8 @@ def _provided(module: str, readme: str, own: Collection[str]) -> bool:
         return True
     if re.search(r"_pb2(?:_grpc)?$", top) and "protoc" in readme:
         return True  # what another step makes from a .proto file
+    if re.search(rf"(?<![\w-]){re.escape(top)}\.py\b", readme):
+        return True  # a file, which may be the reader's or only in the repo
     names = {top, top.replace("_", "-"), _PACKAGE_OF.get(top, top)}
     if below and top not in _NAMESPACES and not _COMPILED.match(below.split(".")[0]):
         # The package has no such module (any more), however it's installed,
@@ -295,7 +298,8 @@ def left_to_reader(tool: str, readme: str) -> bool:
         return True
     link = rf"\[[^\]\n]*(?<![\w-]){name}(?![\w-])[^\]\n]*\]\(http"
     said = rf"{_YOU_NEED}[ *`]+(?:(?!uv pip|pip3?\b)[\w-]+[ *`]+){{0,2}}{name}(?![\w-])"
-    return (re.search(link, readme, re.IGNORECASE) is not None
+    built = rf"\b(?:built|compiled) with[ *`]+{name}[*`]* \(?[>=]*\s?\d"
+    return (re.search(f"{link}|{built}", readme, re.IGNORECASE) is not None
             or re.search(said, _FENCED.sub("", readme), re.IGNORECASE) is not None)
 
 

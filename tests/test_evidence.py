@@ -489,3 +489,14 @@ def test_a_tool_is_no_must_if_pip_installs_the_same(command: str, elsewhere: str
     steps = prepare_all(parse(md), md)[:1]
     r = report.build("README.md", steps, {0: missing}, markdown=md, own={"my-demo"})
     assert r.blocks[0].status == status
+
+
+def test_the_readers_own_project_and_files_are_no_mistake() -> None:
+    gone = ["bash: line 2: cd: /home/ubuntu/code/foo: No such file or directory"]
+    clone = "git clone https://github.com/x/demo ~/code/demo"
+    assert clear_error(gone, "cd ~/code/foo && ~/code/demo/demo", above=clone) is None
+    assert clear_error(gone, "cd demo2", above=clone) is not None
+    error = ["ModuleNotFoundError: No module named 'train'"]
+    assert clear_error(error, "demo show examples/train.py", readme="demo show examples/train.py") is None
+    assert left_to_reader("cmake", "The library is built with CMake (3.20 or later).")
+    assert not left_to_reader("uv", "Built with uv and love.")

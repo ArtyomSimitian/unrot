@@ -1187,6 +1187,8 @@ def test_sections_for_contributors(headings: tuple[str, ...], expected: bool) ->
     ("## Installation\n\nFor development from source:", "uv sync", True),
     ("## Installation\n\n**For contributors** (adds the linters):", "pip install -e .[dev]", True),
     ("## Installation\n\nIt works.\nTo develop Demo, install it from source:", "uv sync", True),
+    ("## Installation\n\nFor a development environment, we use uv. Clone the repo:", "uv sync", True),
+    ("## Installation\n\nTo contribute, see below. Install it:", "uv sync", False),
     ("## Installation\n\nFor development versions:", "pip install --pre demo", False),
     ("## Installation\n\nTo develop your app:", "demo dev", False),
     ("## Testing", "uv sync\nuv run pytest -q", True),

@@ -1079,7 +1079,7 @@ def for_contributors(headings: tuple[str, ...]) -> bool:
 # "For development from source:", "To contribute, clone the repo": how the
 # sentence right above a block starts. Not "For the development version".
 _FOR_CONTRIBUTORS = re.compile(
-    r"\W*(?:for|to) (?:local |secondary )?(?:develop(?:ment|ers?)?|contribut(?:e|ors?|ing))\b"
+    r"\W*(?:for|to) (?:an? )?(?:local |secondary )?(?:develop(?:ment|ers?)?|contribut(?:e|ors?|ing))\b"
     r"(?! (?:versions?|releases?|servers?|mode|builds?|on|with|an?|your|apps?|applications?)\b)",
     re.IGNORECASE)
 _TESTING = re.compile(r"^\W*(?:\d+\W+)?(?:test(?:ing)?|test (?:coverage|suite))\W*$", re.IGNORECASE)
@@ -1090,8 +1090,10 @@ _TEST_RUNNER = re.compile(r"(?:^|[\s/])(?:pytest|tox|nox|unittest)(?=\s|$)"
 def block_for_contributors(block: Block) -> bool:
     """Whether a block is for people who work on the project: by its section,
     by the sentence right above it, or as "Testing" that runs a test suite."""
-    sentence = re.split(r"[.!?]\s+|\n", (block.prose_before or "").strip())[-1]
-    return (for_contributors(block.headings) or _FOR_CONTRIBUTORS.match(sentence) is not None
+    # "To contribute, see x. To install:" is about two things; "For development, do x. Run:" isn't.
+    *others, last = re.split(r"[.!?]\s+|\n", (block.prose_before or "").strip())
+    said = [last, *(s for s in others if re.match(r"\W*for\b", s, re.IGNORECASE))]
+    return (for_contributors(block.headings) or any(map(_FOR_CONTRIBUTORS.match, said))
             or bool(block.headings[1:]) and _TESTING.match(block.headings[-1]) is not None
             and _TEST_RUNNER.search(block.text) is not None)
 
