@@ -50,7 +50,8 @@ def test_json_shape() -> None:
     assert [b["status"] for b in obj["blocks"]] == ["pass", "fail", "skipped", "not reached"]
     ok, bad, skipped, later = obj["blocks"]
     assert ok == {"index": 0, "start_line": 2, "end_line": 2, "lang": "sh", "info": "sh", "headings": [],
-                  "in_prose": False, "left_out": [], "status": "pass", "detail": "0.5s", "skip_reason": None,
+                  "in_prose": False, "left_out": [], "files": [],
+                  "status": "pass", "detail": "0.5s", "skip_reason": None,
                   "reason": None, "missing_tool": None, "server_error": None, "line": None,
                   "exit_code": 0, "timed_out": False, "shell_exited": False, "duration": 0.5,
                   "port": None, "answered": False, "evidence": None, "evidence_reason": None,

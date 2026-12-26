@@ -18,6 +18,7 @@ import time
 import tomllib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import NamedTuple
 
@@ -34,6 +35,8 @@ from unrot.check import Mismatch, compare
 from unrot.needs import PROMPT, missing_need
 from unrot.planner import COULDNT_VERIFY, Step, apt_without_update, prepare_all
 from unrot.rules import paths_here
+from unrot.script import statements
+from unrot.verdict import uses_repo
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
 _README_NAMES = ("readme.md", "readme.markdown")  # in order of preference
@@ -361,7 +364,8 @@ def _run(args: argparse.Namespace) -> int:
             # or pulling the image and copying the repo aren't its fault.
             deadline = time.monotonic() + args.total_timeout
             block_timeout = args.block_timeout or BLOCK_TIMEOUT
-            in_project = False
+            in_project = in_files = False
+            in_repo = not start_in_repo or uses_repo(markdown)
             cloned_to: str | None = None
             for step in runnable:
                 left = deadline - time.monotonic()
@@ -388,11 +392,20 @@ def _run(args: argparse.Namespace) -> int:
                 elif in_project and for_contributors(step.block.headings):
                     shell.leave_project()
                     in_project = False
-                if step.server_line is not None:
-                    result = shell.run_server(step.script or "", step.server_line, timeout=budget,
-                                              guessed=step.server_guessed, install_timeout=install_timeout)
-                else:
-                    result = shell.run(step.script or "", timeout=budget, install_timeout=install_timeout)
+                if step.files:
+                    in_files = not in_repo
+                    shell.write_files({f.name: f.text for f in step.files}, outside=not in_repo)
+                elif in_files:
+                    shell.leave_files(paths_here(step.script or ""))
+                result = _run_step(shell, step, step.script or "", budget, install_timeout)
+                if (not result.ok and not result.shell_exited and not result.timed_out
+                        and report.port_taken(result.output) and (rest := _from_failure(step, result))
+                        and shell.stop_server_on(result.output)):
+                    print("unrot: an earlier server has its port; again, without it ...", file=sys.stderr)
+                    left = max(1.0, deadline - time.monotonic())
+                    again = _run_step(shell, step, rest, min(block_timeout, left),
+                                      None if install_timeout is None else left)
+                    result = replace(again, duration=result.duration + again.duration)
                 while step.server_line is None and result.failed_line is not None and (
                         missing_need(report.screen_lines(result.output)) == PROMPT):
                     print("unrot: it asks something; again, with Enter for the defaults ...", file=sys.stderr)
@@ -423,6 +436,26 @@ def _run(args: argparse.Namespace) -> int:
                 # No SSH key, API key, GPU, ..., or what may come from that: later blocks may still work.
 
             return finish(results, out_of_time, mismatches, shell)
+
+
+def _run_step(shell: ShellSession, step: Step, script: str, timeout: float,
+              install_timeout: float | None) -> BlockResult:
+    if step.server_line is None:
+        return shell.run(script, timeout=timeout, install_timeout=install_timeout)
+    return shell.run_server(script, step.server_line, timeout=timeout, guessed=step.server_guessed,
+                            install_timeout=install_timeout)
+
+
+def _from_failure(step: Step, result: BlockResult) -> str | None:
+    """The step's script with empty lines in place of the commands that ran
+    before the one that failed; None if it isn't known which one did."""
+    at = step.server_line if result.server_error is not None else None
+    if at is None and result.failed_line is not None:
+        at = next((a for a, b in statements(step.script or "") if a < result.failed_line <= b), None)
+    if at is None:
+        return None
+    lines = (step.script or "").split("\n")
+    return "\n".join([""] * at + lines[at:])
 
 
 def _annotation_path(checkout: Checkout, rel: Path) -> str:

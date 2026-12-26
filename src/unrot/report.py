@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, field, replace
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -26,11 +26,13 @@ from unrot.installs import for_contributors
 from unrot.needs import PYTHON_VERSION, assumed_product, missing_need
 from unrot.runner import BlockResult, unhandled
 from unrot.planner import BACKGROUND, IN_PROSE, RUN, SKIP, Step, notes
+from unrot.rules import YOUR_FILE
 from unrot.script import language, split_lines, statements
 from unrot.usage import Import, only_installs
 from unrot.verdict import (ASSUMES_TOOL, COMMON_TOOLS, COULDNT_VERIFY, DOWNLOAD, MAY_DEPEND, PORT_TAKEN,
                            PRINTED_ERROR, SHOWN_FIRST, SSH_KEY, UNCLEAR_ERROR, before_tool, command_at,
-                           downloads, installs, installs_repo, missing_tool, readme_verdict, ssh_key_missing)
+                           downloads, installs, installs_repo, missing_tool, readme_verdict, sets_up_repo,
+                           ssh_key_missing)
 
 SCHEMA = 1  # bump only for a change that breaks existing JSON consumers
 TAIL_LINES = 20  # failure tail in the table
@@ -90,6 +92,9 @@ class BlockReport:
     left_out: tuple[tuple[int, str], ...] = ()
     """Commands of the block that weren't meant to run, as (README line, why):
     Step.left_out."""
+    files: tuple[tuple[str, int], ...] = ()
+    """Files that the README shows and unrot wrote for the block, as (name,
+    README line of the code): Step.files."""
     evidence: str | None = None
     """For a failure: `clear` if the error itself shows that the step can't
     work for a new user, else `unclear` (evidence.py)."""
@@ -163,7 +168,7 @@ def block_report(step: Step, result: BlockResult | None, out_of_time: bool = Fal
     lines = (step.script or "").split("\n")
     # As a terminal shows it: an error may follow a progress bar's "\r".
     output = "\n".join(screen_lines(result.output))
-    if serving is not None and _port_taken(output) and missing_tool(output, result.failed_line,
+    if serving is not None and port_taken(output) and missing_tool(output, result.failed_line,
                                                                     result.exit_code) is None:
         # A reader stops the first one, or starts only one of the two.
         return replace(r, status=COULDNT_VERIFY, reason=PORT_TAKEN,
@@ -194,7 +199,7 @@ def block_report(step: Step, result: BlockResult | None, out_of_time: bool = Fal
 
 # Python's and most others', Node's, and what start scripts say.
 _PORT_TAKEN = re.compile(
-    r"\baddress (?:is )?already in use\b|\bEADDRINUSE\b"
+    r"\b(?:address (?:is )?already|connection) in use\b|\bEADDRINUSE\b"
     r"|\bport:? \d{2,5} (?:is |already )*(?:in use|taken|occupied)\b|\balready responding on \S*:\d{2,5}\b",
     re.IGNORECASE)
 
@@ -203,7 +208,8 @@ _PORT_TAKEN = re.compile(
 _OTHER_PORT = re.compile(r"\b(?:trying|using|instead|another one|continuing)\b", re.IGNORECASE)
 
 
-def _port_taken(output: str) -> bool:
+def port_taken(output: str) -> bool:
+    """Whether a command says that something else has its port."""
     return any(_PORT_TAKEN.search(ln) and not _OTHER_PORT.search(ln) for ln in output.split("\n"))
 
 
@@ -242,7 +248,7 @@ def _block_report(step: Step, result: BlockResult | None, out_of_time: bool, tot
     lang = language(b.info) if b.info else ""
     base: dict[str, Any] = dict(index=b.index, start_line=b.start_line, end_line=b.end_line,
                                 lang=lang, info=b.info, headings=b.headings, in_prose=step.in_prose,
-                                left_out=step.left_out)
+                                left_out=step.left_out, files=tuple((f.name, f.line) for f in step.files))
     unverified: dict[str, Any] = dict(status=COULDNT_VERIFY, line=step.stop_line, reason=step.unverified,
                                       detail=step.reason)
     if step.script is None and step.unverified is not None:
@@ -354,6 +360,8 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                     and not _installs(s, b) and _repo_installed_later(b, markdown, own)):
                 b = replace(b, status=COULDNT_VERIFY, reason=SHOWN_FIRST,
                             detail=f"{SHOWN_FIRST} ({b.detail})")
+            if b.status == "fail" and any(f.guessed for f in s.files):
+                b = replace(b, status=COULDNT_VERIFY, reason=YOUR_FILE, detail=f"{YOUR_FILE} ({b.detail})")
             if partial and wants_branch(_failed_command(s, b), result.output):
                 b = replace(b, status=COULDNT_VERIFY, reason=PARTIAL, detail=f"{PARTIAL} ({b.detail})")
         if b.status == COULDNT_VERIFY:
@@ -497,16 +505,7 @@ def _repo_installed_later(b: BlockReport, markdown: str, own: Collection[str]) -
     that failed: `python main.py` under "Usage", then `uv sync`."""
     lines = re.split(r"\r\n?|\n", markdown)
     above, below = ("\n".join(part) for part in (lines[:b.line or b.start_line], lines[b.end_line:]))
-    return _sets_up_repo(below) and not (_sets_up_repo(above) or any(installs(name, above) for name in own))
-
-
-_SETS_UP_REPO = re.compile(
-    r"\b(?:uv sync|(?:poetry|pdm|pipenv) install)(?![\w-])"
-    r"|\b(?:pip3?|uv pip) install\b[^\n;&|]*\s(?:-r|--requirement)[ =]")
-
-
-def _sets_up_repo(text: str) -> bool:
-    return installs_repo(text) or _SETS_UP_REPO.search(text) is not None
+    return sets_up_repo(below) and not (sets_up_repo(above) or any(installs(name, above) for name in own))
 
 
 # What a command that ran too early would have made isn't there.
@@ -625,6 +624,10 @@ def _left_out_json(left_out: tuple[tuple[int, str], ...]) -> list[dict[str, Any]
     return [{"line": line, "reason": _plain(why)} for line, why in left_out]
 
 
+def _files_json(files: Iterable[tuple[str, int]]) -> list[dict[str, Any]]:
+    return [{"name": _plain(name), "line": line} for name, line in files]
+
+
 def to_json(report: RunReport) -> dict[str, Any]:
     """The --json object (docs/design.md, section 3.5). README, repo and
     container text is cleaned of control characters, as in the table."""
@@ -652,6 +655,7 @@ def to_json(report: RunReport) -> dict[str, Any]:
             "headings": [_plain(h) for h in b.headings],
             "in_prose": b.in_prose,
             "left_out": _left_out_json(b.left_out),
+            "files": _files_json(b.files),
             "status": b.status,
             "detail": _plain(b.detail),
             "skip_reason": text(b.skip_reason),
@@ -694,6 +698,7 @@ def plan_json(readme: Path | str, steps: list[Step], target: Target, start_in_re
             "action": s.action,
             "reason": _plain(s.reason),
             "left_out": _left_out_json(s.left_out),
+            "files": _files_json((f.name, f.line) for f in s.files),
             "script": None if s.script is None else _plain_lines(s.script),
         } for s in steps],
     }

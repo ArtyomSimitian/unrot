@@ -16,11 +16,12 @@ from __future__ import annotations
 import posixpath
 import re
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from unrot.check import is_installer
 from unrot.parser import Block
 from unrot.script import NO_ARGUMENTS, SHELL_LANGS, Scanner, language, split_lines
+from unrot.shown import ShownFile, ShownFiles
 
 PLACEHOLDER, SECRET, GPU, DOCKER, YOUR_FILE = (
     "placeholder", "secret", "GPU", "needs Docker", "needs your file")
@@ -689,8 +690,11 @@ class Rules:
     """The rules for one README. Call `check` on its blocks in order: what
     earlier blocks set, write and download decides about later ones."""
 
-    def __init__(self, blocks: list[Block], markdown: str, exists: Exists | None = None) -> None:
+    def __init__(self, blocks: list[Block], markdown: str, exists: Exists | None = None,
+                 in_repo: bool = True) -> None:
+        """`in_repo`: the README has its reader work in a copy of the repo."""
         self._exists = exists
+        self._in_repo = in_repo
         self._set_at: dict[str, int] = {}
         for b in blocks:
             for j, line in enumerate(split_lines(b.text)):
@@ -710,6 +714,11 @@ class Rules:
         self._changes: list[tuple[set[str], set[str], bool]] = []
         """What `ran` added to a set (True) or took out, to undo it."""
         self._asked = self._asked_for(blocks, markdown)
+        self._shown = ShownFiles(blocks)
+        self._wrote: set[str] = set()
+        self._went = False  # to another folder, in this block
+        self.files: dict[str, ShownFile] = {}
+        """What the block that `check` looked at last needs written first."""
 
     @staticmethod
     def _asked_for(blocks: list[Block], markdown: str) -> dict[str, int]:
@@ -797,10 +806,25 @@ class Rules:
         # Deploying puts something on somebody's cloud.
         if c.args()[:1] == ["deploy"] and c.name not in _BUILDS and "--help" not in c.args():
             return SECRET
-        if any(self._is_yours(name, line) for name in _files(c)) or any(
-                self._not_there(name) for name in _inputs(c)) or self._needs_unmade(c):
+        if any(self._is_yours(name, line) and not self._write(name, line) for name in _files(c)) or any(
+                self._not_there(name) and not self._write(name, line) for name in _inputs(c)):
             return YOUR_FILE
-        return None
+        return YOUR_FILE if self._needs_unmade(c) else None
+
+    def _write(self, path: str, line: int) -> bool:
+        """Whether the README shows that file, so that unrot can write it
+        where the block starts."""
+        name = path.removeprefix("./")
+        if "/" in name or self._went or (shown := self._shown.file(name, line)) is None:
+            return False
+        beside = [f for f in self._shown.beside(line) if f is None or f.name != name]
+        if None in beside:  # it may read one that has a key to fill in
+            shown = replace(shown, guessed=True)
+        for f in [*beside, shown]:
+            if f is not None and (f is shown or not self._is_there(f.name)):
+                self.files[f.name] = f
+                self._wrote.add(f.name)
+        return True
 
     def _unset(self, name: str, line: int) -> bool:
         return not (self._sourced or name in _STANDARD or name.startswith(("XDG_", "BASH_", "LC_"))
@@ -843,12 +867,17 @@ class Rules:
 
     def _is_yours(self, path: str, line: int) -> bool:
         name = posixpath.basename(path)
-        if name in self._yours:
+        if name in self._yours or name in self._wrote:
             return True
         if name in self._known:
             return False
         if self._is_there(path):
-            return False
+            if self._in_repo or _extension(name) not in _SCRIPTS:
+                return False
+            # "Create a `main.py`", in a README that only installs the
+            # package: not the one that the repo happens to have.
+            shown = self._shown.file(name, line)
+            return shown is not None and not shown.guessed and "/" not in path.removeprefix("./")
         asked = self._asked.get(name, line + 1) <= line
         # Without the README saying so, only a bare name: a missing
         # `tools/demo.py` is more likely a file the repo has moved. In a
@@ -904,6 +933,7 @@ class Rules:
         if c.name in ("source", ".", "eval") and posixpath.basename("".join(args[:1])) != "activate" or (
                 c.name == "set" and args[:1] == ["-a"]):
             self._sourced = True
+        self._went |= c.name in ("cd", "pushd")
         if c.name == "cd" and args and args[0].rstrip("/") not in self._cloned:
             folder = posixpath.normpath(posixpath.join(self._folder, args[0]))
             if self._exists is not None and len(folder) <= 4096 and self._exists(folder):
@@ -952,6 +982,7 @@ class Rules:
         lines = split_lines(script)
         stop: tuple[int, str] | None = None
         needs_key = copied = False
+        self._went, self.files = False, {}
         for first, last in _spans(lines):
             if last == first:
                 text = lines[first][:300]

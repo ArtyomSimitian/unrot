@@ -209,8 +209,8 @@ def test_without_a_repo_only_the_readme_decides() -> None:
     run = "```bash\npython app.py\n```\n"
     assert _steps(run)[0].unverified is None
     for before in ("Create a file `app.py` with your code.\n\n",
-    "Save this as `app.py`:\n\n```python\nx\n```\n\n",
-                   "```python title=\"app.py\"\nx\n```\n\n", "```python\n# app.py\nx\n```\n\n"):
+    "Save this as `app.py`:\n\n```python\n...\n```\n\n",
+                   "```python title=\"app.py\"\n...\n```\n\n", "```python\n# app.py\n...\n```\n\n"):
         assert _steps(before + run)[-1].unverified == "needs your file", before
         assert _steps(before + run, files={"app.py"})[-1].unverified is None, before
 
@@ -666,7 +666,7 @@ def test_the_projects_system_is_told_before_the_second_heading() -> None:
 
 
 def test_a_file_the_readme_asks_for_later_was_not_asked_for_yet() -> None:
-    use, make = "```sh\npython tools/new.py\n```\n\n", "Create `new.py`:\n\n```python\nx\n```\n\n"
+    use, make = "```sh\npython tools/new.py\n```\n\n", "Create `new.py`:\n\n```python\n...\n```\n\n"
     assert _steps(use + make, files=set())[0].unverified is None
     assert _steps(make + use, files=set())[1].unverified == "needs your file"
 
