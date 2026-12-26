@@ -7,6 +7,8 @@ container, and tells you which line fails. The README needs no annotations and
 no config. It is early: expect rough edges, and check a failure by hand before
 you trust it.
 
+![Demo: a README says to run todo ls, but the command is now called todo list. unrot runs the README and reports that line 10 fails.](https://raw.githubusercontent.com/ArtyomSimitian/unrot/main/docs/demo.svg)
+
 ## Try it
 
 You need Linux, Python 3.11 or newer, and git. `unrot run` also needs Docker.
