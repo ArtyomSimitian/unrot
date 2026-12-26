@@ -1128,6 +1128,19 @@ def test_leaving_the_repo_is_not_up_to_the_readme(base_image: str, tmp_path, set
         assert shell.run("\\builtin pwd\n").output.startswith("/tmp/")
 
 
+def test_entering_the_clone_that_has_what_a_block_needs(base_image: str) -> None:
+    with ShellSession(base_image) as shell:
+        def where(*needs: str) -> str:
+            shell.enter_clone("de mo", needs)
+            return shell.run("\\builtin pwd\n").output.strip()
+        assert shell.run("mkdir -p 'de mo/.git' other; touch 'de mo/setup.py' 'de mo/a.txt' a.txt\n").ok
+        assert where() == where("a.txt") == where("nowhere.py") == "/home/ubuntu"
+        assert where("nowhere.py", "setup.py") == "/home/ubuntu/de mo"
+        assert where("setup.py") == "/home/ubuntu/de mo"  # already there
+        assert shell.run("cd ../other\n").ok and where("setup.py") == "/home/ubuntu/other"
+        assert shell.run("cd ..; touch 'de mo/de mo'\n").ok and where("de mo") == "/home/ubuntu/de mo"
+
+
 def test_leaving_the_repo_with_a_dead_shell(base_image: str) -> None:
     with ShellSession(base_image) as shell:
         assert shell.run("exit\n").shell_exited

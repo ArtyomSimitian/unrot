@@ -3,6 +3,7 @@
 expected.json is the list of blocks parse() must return, written by hand.
 """
 
+import time
 import json
 from dataclasses import asdict
 from pathlib import Path
@@ -250,3 +251,39 @@ def test_the_lines_of_inline_code(md: str, found: list[tuple[str, int]]) -> None
 def test_first_heading() -> None:
     assert first_heading("```sh\n# no\n```\n\n<p>x</p>\n\nMy *Tool*\n===\n\n# Other\n") == "My Tool"
     assert first_heading("text\n") == ""
+
+
+def test_a_pre_with_a_language_is_a_block() -> None:
+    md = ("# T\n\nBefore:\n\n<pre lang=\"bash\"><code>demo a &amp;&amp; demo b\n# <b>two</b>\n</code></pre>\n"
+          "\n<details>\n<summary><b>On Linux</b></summary>\n<pre lang='sh'>\nx --y &lt;z\n</pre>\n<ol>\n"
+          "<li>Now <i>start</i> it.\n<pre lang=sh>run it</pre></li>\n</ol>\n</details>\n\n```sh\nlast\n```\n")
+    blocks = parse(md)
+    assert [(b.lang, b.text, b.prose_before) for b in blocks] == [
+        ("bash", "demo a && demo b\n# two\n", "Before:"), ("sh", "x --y <z\n", "On Linux"),
+        ("sh", "run it\n", "Now start it."), ("sh", "last\n", None)]
+    assert [b.start_line for b in blocks] == [5, 12, 16, 21] and blocks[0].end_line == 6
+    assert blocks[0].headings == ("T",) and [b.index for b in blocks] == [0, 1, 2, 3]
+
+
+@pytest.mark.parametrize("html", [
+    "<pre>  _ __\n | '_ \\</pre>", "<pre><code>@Article{x}</code></pre>", "<!-- <pre lang=sh>rm x</pre> -->",
+    "<pre lang=sh", "<pre lang=sh>never closed", "</pre>", "<div><pretty lang=sh>x</pretty></div>",
+])
+def test_other_html_is_no_block(html: str) -> None:
+    assert parse(html + "\n") == []
+
+
+def test_a_directive_above_a_pre() -> None:
+    pre = "<pre lang=\"sh\">rm -rf x</pre>\n"
+    assert parse(f"<!-- unrot: skip -->\n{pre}")[0].directive == "skip"
+    assert parse(f"<!-- unrot: skip -->\n\n{pre}")[0].directive == "skip"
+    assert parse(f"<div>\n<!-- unrot: skip -->\n{pre}</div>\n")[0].directive == "skip"
+    two = parse(f"<!-- unrot: skip -->\n\n<div>\n{pre}{pre}</div>\n")
+    assert [b.directive for b in two] == ["skip", None]
+
+
+def test_many_pre_tags_are_fast() -> None:
+    start = time.perf_counter()
+    for html in ("<pre " * 20_000, "<!-- x --><pre lang=sh>a</pre>" * 5_000, "<pre lang=sh>" * 20_000):
+        parse(f"<div>{html}\n")
+    assert time.perf_counter() - start < 5

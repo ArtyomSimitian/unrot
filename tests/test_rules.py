@@ -5,7 +5,7 @@ import pytest
 from tests.timing import cpu_limit
 from unrot.parser import parse
 from unrot.planner import Step, prepare_all
-from unrot.rules import simple_commands
+from unrot.rules import paths_here, simple_commands
 
 
 def _steps(md: str, files: set[str] | None = None) -> list[Step]:
@@ -752,3 +752,16 @@ def test_a_local_install_for_another_os_provides_no_command() -> None:
 def test_a_package_with_a_version_provides_the_command(name: str, package: str) -> None:
     s = _one(f"brew install {name}\nsudo apt install -y {package}\n{name} -v")
     assert s.script == f"sudo apt install -y {package}\n{name} -v\n"
+
+
+@pytest.mark.parametrize(("script", "paths"), [
+    ("conda env create --file environment.yml", {"environment.yml"}), ("./install.py", {"./install.py"}),
+    ("pip install -r requirements/dev.txt", {"requirements/dev.txt"}), ("cd server\npython a.py", {"server"}),
+    ("demo --config=conf/a.yaml", {"conf/a.yaml"}), ("make build", {"Makefile"}),
+    ("pip install -e '.[dev]'", {"pyproject.toml", "setup.py"}),
+    ("uv sync --all-extras", {"pyproject.toml", "setup.py"}), ("ls", set()),
+    ("npm install", {"package.json"}), ("npm install x", set()), ("npm run dev", {"package.json"}),
+    ("cd ~/x\npython a.py", set()), ("curl https://x.io/a.sh", set()), ("cat /etc/a.txt", set()),
+])
+def test_paths_here(script: str, paths: set[str]) -> None:
+    assert set(paths_here(script)) == paths

@@ -62,6 +62,7 @@ SETTLE = 10.0  # seconds a guessed one must stay up: `./start.sh` may start a se
 # HTTP on the same new port all that time is a server the plan didn't see.
 HOLDS = 30.0
 _POLL = 10.0
+_MAX_NEEDS = 50  # paths of one block that enter_clone() looks for
 _SERVER_LOG_LINES = 20
 _RUN_GRACE = 10.0  # seconds an interrupted `docker run -d` gets to name its container
 # Put in front of a server's command, on the same line: note the ports
@@ -730,6 +731,18 @@ class ShellSession:
         the next block's result says so."""
         self._go(rf"if [[ -e .git && ( -e {shlex.quote(name)} || -L {shlex.quote(name)} ) ]]; then "
                  r'\builtin cd -- "$(\builtin command -p mktemp -d)"; fi 2>/dev/null')
+
+    def enter_clone(self, name: str, needs: Collection[str]) -> None:
+        """Go into the clone `name` that an earlier block made here and no
+        `cd` followed, if one of the paths in `needs` is there and not here: a
+        reader who gets to "Setup: pip install -r requirements.txt" does."""
+        # `./algo` may be a script in a clone that is itself called algo.
+        tests = " || ".join(f"( -e {there} && ( ! -e {here} || ( -d {here} && -f {there} ) ) )"
+                            for here, there in ((shlex.quote(p), shlex.quote(f"{name}/{p}"))
+                                                for p in list(dict.fromkeys(needs))[:_MAX_NEEDS]))
+        if tests:
+            self._go(rf"if [[ -e {shlex.quote(f'{name}/.git')} && ( {tests} ) ]]; then "
+                     rf"\builtin cd -- {shlex.quote(name)}; fi 2>/dev/null")
 
     def enter_project(self) -> None:
         """Go to a new, empty Python project if the shell is in the repo, or

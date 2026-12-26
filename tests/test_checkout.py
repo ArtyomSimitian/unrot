@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from unrot.checkout import clone, clones_into, clones_itself, from_local, github_slug
+from unrot.checkout import clone, clone_folder, clones_into, clones_itself, from_local, github_slug
 
 
 @pytest.mark.parametrize("url", [
@@ -335,3 +335,12 @@ def test_a_commit_is_checked_out_on_the_default_branch(tmp_path: Path) -> None:
     assert git("symbolic-ref", "HEAD") == "refs/heads/main"
     git("pull", "--quiet")  # as in "to update: git pull"
     assert git("rev-parse", "HEAD") == from_local(src).sha
+
+
+@pytest.mark.parametrize(("block", "folder"), [
+    ("git clone https://github.com/o/demo.git --recursive", "demo"),
+    ("git clone --depth 1 https://github.com/o/demo my-demo", "my-demo"),
+    ("git clone https://github.com/o/other", None), ("pip install demo", None),
+])
+def test_clone_folder(block: str, folder: str | None) -> None:
+    assert clone_folder(block, "o/demo") == folder

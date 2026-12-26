@@ -20,7 +20,8 @@ from pathlib import Path
 from typing import NamedTuple
 
 from unrot.annotate import command
-from unrot.checkout import Checkout, CheckoutError, clone, clones_into, clones_itself, from_local, github_path
+from unrot.checkout import (Checkout, CheckoutError, clone, clone_folder, clones_into, clones_itself,
+                            from_local, github_path)
 from unrot.image import IMAGE_PYTHON, ImageError, ensure_image
 from unrot.installs import adds_to_project, for_contributors
 from unrot.parser import parse
@@ -30,6 +31,7 @@ from unrot import report
 from unrot.check import Mismatch, compare
 from unrot.needs import PROMPT, missing_need
 from unrot.planner import COULDNT_VERIFY, Step, apt_without_update, prepare_all
+from unrot.rules import paths_here
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
 _README_NAMES = ("readme.md", "readme.markdown")  # in order of preference
@@ -329,6 +331,7 @@ def _run(args: argparse.Namespace) -> int:
             # or pulling the image and copying the repo aren't its fault.
             deadline = time.monotonic() + args.total_timeout
             in_project = False
+            cloned_to: str | None = None
             for step in runnable:
                 budget = min(args.block_timeout, deadline - time.monotonic())
                 if budget <= 0:
@@ -338,6 +341,10 @@ def _run(args: argparse.Namespace) -> int:
                 if checkout.slug and (name := clones_into(step.script or "", checkout.slug)):
                     # A reader who gets to "Contributing" isn't in the repo yet.
                     shell.leave_repo(name)
+                if cloned_to is not None:
+                    shell.enter_clone(cloned_to, paths_here(step.script or ""))
+                if checkout.slug:
+                    cloned_to = clone_folder(step.script or "", checkout.slug) or cloned_to
                 if adds_to_project(step.script or "", own):
                     # `uv add x` is for the reader's project, and uv refuses it in x's own repo.
                     shell.enter_project()

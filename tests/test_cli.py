@@ -779,6 +779,9 @@ class FakeShell:
     def leave_repo(self, name: str) -> None:
         self.calls.append(("leave_repo", name))
 
+    def enter_clone(self, name: str, needs: list[str]) -> None:
+        self.calls.append(("enter_clone", name, *needs))
+
     def enter_project(self) -> None:
         self.calls.append(("enter_project",))
 
@@ -1095,6 +1098,15 @@ def test_bad_limits_are_refused(flag: str, capsys) -> None:
     with pytest.raises(SystemExit) as e:
         main(["run", ".", flag])
     assert e.value.code == EXIT_ERROR and flag.split("=")[0] in capsys.readouterr().err
+
+
+def test_the_blocks_after_a_clone_may_need_its_folder(fake_run) -> None:
+    md = ("# D\n\n## Get it\n\n```sh\ngit clone https://github.com/example/demo\n```\n\n"
+          "## Set up\n\n```sh\nbash install.sh\n```\n")
+    code, _, calls = fake_run(md, OK, OK)
+    assert code == EXIT_PASS and [c[:3] for c in calls if c[0] != "leave_repo"] == [
+        ("run", "git clone https://github.com/example/demo\n"), ("enter_clone", "demo", "install.sh"),
+        ("run", "bash install.sh\n")]
 
 
 def test_the_shell_leaves_the_repo_before_a_second_clone(fake_run) -> None:
