@@ -178,6 +178,9 @@ def test_directives_cannot_run_another_language_or_nothing() -> None:
     "@article{x2024,\n  title={A Title},\n}",
     "# py39\nghcr.io/org/app:1.0-py39",
     "*** Downloading x\nDone",
+    "demo==0.3.4", "demo[cli]==1.0\nother==2", "import demo as d", "from demo import run\n\nrun(3)",
+    "demo.build(a, 'b')", "[['005', '1C', 0.1], ...]",
+    "Does this and that\n\nUsage: demo <COMMAND>\n\nCommands:\n  init  Set it up",
 ])
 def test_shell_tagged_but_not_commands(text: str) -> None:
     assert cannot_be_commands(text.split("\n"))
@@ -192,6 +195,8 @@ def test_shell_tagged_but_not_commands(text: str) -> None:
     "f() { ls; }",
     "./run.sh: x", "~/bin/x", "% pip install x", "❯ pip install x", "docker image: x", "bin/tool",
     "Install it:\npip install x", "tests/\n$ ls", '"$HOME/x" y', "`which x` y", "", "# only a comment",
+    "import shot.png", "import -window root x.png", "f () { ls; }", "demo x==1", "[[ -f x ]] && ls",
+    "demo --help\nUsage: demo.py [-h]\n\nOptions:\n  -h", "from demo import x\npip install demo",
 ])
 def test_shell_tagged_and_maybe_commands(text: str) -> None:
     assert not cannot_be_commands(text.split("\n"))
