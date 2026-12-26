@@ -140,7 +140,16 @@ class RunReport:
         statuses = [b.status for b in self.blocks]
         if not any(s in ("pass", "fail", COULDNT_VERIFY) for s in statuses):
             return "none"
-        return readme_verdict(statuses)
+        aside = {b.index for b in self.set_aside}
+        return readme_verdict(b.status for b in self.blocks if b.index not in aside)
+
+    @property
+    def set_aside(self) -> list[BlockReport]:
+        """Steps for people who work on the project that couldn't be verified:
+        they don't keep a README from passing whose steps for users work."""
+        ours = [b for b in self.blocks if b.status == COULDNT_VERIFY and for_contributors(b.headings)]
+        users = {b.status for b in self.blocks if not for_contributors(b.headings)}
+        return ours if "pass" in users else []
 
     @property
     def exit_code(self) -> int:
@@ -544,7 +553,10 @@ def print_plan(readme: Path | str, steps: list[Step], start_in_repo: bool) -> No
 
 def _all_notes(report: RunReport) -> list[str]:
     note = usage_note(report)
-    return [*report.notes, *([note] if note else [])]
+    aside = [str(b.line or b.start_line) for b in report.set_aside] if report.verdict == "pass" else []
+    lines = f"line{'s' * (len(aside) > 1)} {', '.join(aside)}"
+    return [*report.notes, *([f"not verified, but only for contributors: {lines}"] if aside else []),
+            *([note] if note else [])]
 
 
 def _table_detail(b: BlockReport) -> str:

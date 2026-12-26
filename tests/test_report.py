@@ -587,3 +587,20 @@ def test_a_server_that_the_readme_stopped_has_no_port() -> None:
     taken = BlockResult(1, "OSError: [Errno 98] Address already in use\n", 1, 0.1)
     b = _build(md, BlockResult(0, "", None, 0.1, port=8000), BlockResult(0, "", None, 0.1), taken)[2]
     assert (b.status, b.reason) == ("fail", "exit code")
+
+
+def test_steps_for_contributors_do_not_keep_a_readme_from_passing() -> None:
+    md = "# Demo\n\n## Usage\n\n```sh\ndemo\n```\n\n## Development\n\n```sh\nuv sync\n```\n"
+    steps = prepare_all(parse(md), md)
+    missing = BlockResult(127, "/tmp/unrot/block_2.sh: line 1: uv: command not found\n", 1, 0.1)
+    ok = BlockResult(0, "", None, 0.1)
+    r = report.build("README.md", steps, {0: ok, 1: missing}, markdown=md)
+    assert [b.status for b in r.blocks] == ["pass", "couldn't-verify"] and r.verdict == "pass"
+    assert report.to_json(r)["notes"][0] == "not verified, but only for contributors: line 12"
+    # Nothing for users passed, or something for them couldn't be verified.
+    only = md.replace("## Usage", "## Contributing")
+    assert report.build("README.md", prepare_all(parse(only), only), {0: ok, 1: missing},
+                        markdown=only).verdict == "couldn't-verify"
+    asks = md.replace("```sh\ndemo\n", "```sh\npip install demo\n```\n\n```sh\ndemo <file>\n")
+    r = report.build("README.md", prepare_all(parse(asks), asks), {0: ok, 2: missing}, markdown=asks)
+    assert r.verdict == "couldn't-verify" and not any("contributors" in n for n in report.to_json(r)["notes"])
