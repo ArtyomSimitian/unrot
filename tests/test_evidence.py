@@ -270,6 +270,15 @@ def test_a_comment_that_says_a_step_is_for_contributors(comment: str, status: st
     assert report.build("README.md", steps, {0: missing}, markdown=md).blocks[0].status == status
 
 
+def test_a_program_that_asks_for_a_package_the_readme_never_names() -> None:
+    click = ["ImportError: `click` is required for the CLI. Please install it with `pip install click`."]
+    extra = ["ImportError: MCP support requires the 'mcp' package. Install it with: pip install foo[mcp]"]
+    assert clear_error(click, "python -m foo --help", readme="pip install foo") is not None
+    assert clear_error(click, "python -m foo --help", readme="The command line needs click.") is None
+    assert clear_error(extra, "foo-mcp", readme="pip install foo") is not None
+    assert clear_error(extra, "foo-mcp", readme="`pip install foo[mcp]` for the server") is None
+
+
 def test_a_tool_that_the_readme_leaves_to_the_reader() -> None:
     assert left_to_reader("poetry", "Prerequisites:\n* [Poetry 1.2.1+](https://python-poetry.org)\n")
     assert left_to_reader("conda", "Install [Miniconda](https://x.org).")

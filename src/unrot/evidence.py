@@ -186,6 +186,8 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
         return MISNAMED  # followed by the ones that there are
     if kind is None and (m := _NO_CHOICE.search(text)) and m[1] in command.split():
         return OPTION
+    if kind is None and _asks_for_unnamed(text, readme):
+        return IMPORT
     # "In the `web` folder, run:", which unrot doesn't follow.
     elsewhere = _IN_FOLDER.search(lead_in) and not _GOES.search(above)
     if kind is None and (m := _RUN_MODULE.search(text)):
@@ -209,6 +211,21 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
             if _provided(m[1], readme, own):
                 return None
     return kind
+
+
+# "`click` is required to use the foo CLI. Please install it with `pip install click`"
+_ASKS_FOR = re.compile(
+    r"^(?:ImportError|ModuleNotFoundError|RuntimeError): [^\n]*"
+    r"\binstall (?:it|them|this) (?:with|via|using|by running):? [`'\"]*"
+    r"pip3? install [`'\"]*(?P<name>[\w.-]+)(?:\[(?P<extra>[\w-]+)\])?", re.MULTILINE | re.IGNORECASE)
+
+
+def _asks_for_unnamed(text: str, readme: str) -> bool:
+    """Whether a program says which package or extra it lacks, and the README
+    never names that."""
+    m = _ASKS_FOR.search(text)
+    return m is not None and re.search(
+        rf"(?<![\w-]){re.escape(m['extra'] or m['name'])}(?![\w-])", readme, re.IGNORECASE) is None
 
 
 def _provided(module: str, readme: str, own: Collection[str]) -> bool:

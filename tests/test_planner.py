@@ -99,7 +99,7 @@ def test_backslash_parity() -> None:
     assert s.script == "echo a\\\\\necho b \\\n  c\n"
 
 
-@pytest.mark.parametrize("prompt", ["(venv) $ ", "$\t", "% "])
+@pytest.mark.parametrize("prompt", ["(venv) $ ", "$\t", "% ", "❯ "])
 def test_prompt_forms(prompt: str) -> None:
     [s] = _steps(f"```console\n{prompt}pip list\nshown\n```\n")
     assert s.script == "pip list\n"

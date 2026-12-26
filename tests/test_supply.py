@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from unrot import report
-from unrot.cli import main
+from unrot.cli import _lacks, main
 from unrot.parser import parse
 from unrot.planner import prepare_all
 from unrot.runner import BlockResult
@@ -77,3 +77,14 @@ def test_the_rest_of_the_readme_runs(tmp_path: Path, capsys: pytest.CaptureFixtu
     assert first["status"] == "fail" and first["reason"] == "assumes a tool"
     assert first["supplied"]["status"] == "pass"
     assert second["status"] == "pass" and second["output_tail"].count("once") == 1
+
+
+@pytest.mark.parametrize("script, found", [
+    ("uvx foo", ("uv", 1)), ("curl -LsSf https://astral.sh/uv/install.sh | sh\nuv sync", None)])
+def test_a_tool_that_only_the_text_mentions_is_installed_too(
+        script: str, found: tuple[str, int] | None) -> None:
+    md = f"# T\n\nYou can install uv with your package manager: `brew install uv`.\n\n```sh\n{script}\n```\n"
+    steps = prepare_all(parse(md), md)
+    line = script.count("\n") + 1
+    result = BlockResult(127, NO_UV.replace("line 1", f"line {line}"), line, 0.1)
+    assert _lacks(steps[0], steps, result, md, set()) == found
