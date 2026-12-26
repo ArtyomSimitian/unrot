@@ -26,7 +26,10 @@ _NONE_SELECTED = re.compile(
     r"(?i)\bselect at least (?:one|1)\b"
     r"|\bat least one (?:\w+ )?(?:must|has to|should) be (?:selected|chosen)\b")
 # It asked "Go on? [y/N]", took the Enter for a no, and exits 0 all the same.
-_CALLED_OFF = re.compile(r"(?i)\b(?:cancell?ed|cancell?ing|abort(?:ed|ing)?)\b")
+# "Abort." at the end is apt's; "Ctrl+C to abort" is only a hint.
+_CALLED_OFF = re.compile(
+    r"(?im)\b(?:cancell?ed|cancell?ing|abort(?:ed|ing))\b|(?<!to )\babort[.!]?$")
+_QUESTION = re.compile(r"[?:]|\[y(?:es)?/n(?:o)?\]", re.IGNORECASE)
 
 
 def plain(output: str) -> str:
@@ -72,11 +75,16 @@ def press_enter(command: Sequence[str], timeout: float, quiet: float = QUIET) ->
             # A command that is only slow says nothing: ask less and less often.
             wait = quiet if plain(said).strip() else min(2 * wait, _LONGEST_QUIET)
             now = _last_lines(said, 3)
-            if now:
+            working = plain(said).endswith("\n") and not _QUESTION.search(now)
+            if now and not working:
                 repeats = repeats + 1 if now == asked else 0
                 asked = now
-            if pressed == _MOST_ENTERS or repeats == _MOST_REPEATS:
+            if working:
+                pass  # whole lines without a question: it is busy, and the time limit is enough
+            elif pressed == _MOST_ENTERS or repeats == _MOST_REPEATS:
                 break
+            else:
+                pressed += 1
             try:
                 if _NONE_SELECTED.search(plain(said)):
                     p.stdin.write(b" ")
@@ -86,7 +94,7 @@ def press_enter(command: Sequence[str], timeout: float, quiet: float = QUIET) ->
                 p.stdin.flush()
             except OSError:
                 pass  # it is about to exit
-            pressed, said, last_output = pressed + 1, "", time.monotonic()
+            said, last_output = "", time.monotonic()
     finally:
         if p.poll() is None:
             p.kill()

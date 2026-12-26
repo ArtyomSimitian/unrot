@@ -765,3 +765,71 @@ def test_a_package_with_a_version_provides_the_command(name: str, package: str) 
 ])
 def test_paths_here(script: str, paths: set[str]) -> None:
     assert set(paths_here(script)) == paths
+
+
+# -- fourth audit -----------------------------------------------------------------
+
+@pytest.mark.parametrize(("command", "why"), [
+    ("git clone --branch vX.Y.Z https://x.dev/a", "placeholder"), ("tar xf tool-X.X.X.tar.gz", "placeholder"),
+    ("tool X.Yes AX.Y.Z", None),
+    ("tool <language(optional)>", "placeholder"),
+    ("tool --dir <your folder like \"log/\"> -v", "placeholder"),
+    ("make\ntool --device <a|b> --x", "placeholder"),
+    ("sort <in.txt | uniq> out.txt", None), ("sort <in.txt|uniq> out.txt", None),
+    ("tool <in.txt 2>&1", None), ("tool <in.txt 2>/dev/null", None),
+    ('export FORMAT="{time} | <lvl>{message}</lvl>"', None), ('tool "<lvl> x"', "placeholder"),
+    ("tool --path_to_data ./data", None), ("tool path_to_data", "placeholder"),
+    ("CUDA_DEVICE_ORDER=PCI_BUS_ID tool", None),
+    ("uv sync --extra cuda", None), ("conda install -y cuda", None), ("tool run cuda", "GPU"),
+    ("pip install x --device cuda:0", "GPU"),
+    ('tool --api-key ""', None), ('tool --api-key=""', None), ("tool --api-key=", "secret"),
+    ("export API_KEY=''", "secret"),
+    ('tool --eos_token "<|im_end|>"', None), ("tool --hf_token '<token>'", "secret"),
+    ("tool get https://x.dev/c out.md", None), ("tool --proxy https://x.dev in.csv", "needs your file"),
+    ("tool --download-archive archive.txt x", None),
+    ("cp config.example.yaml my_config.yaml", None), ("cp my_config.yaml b.yaml", "needs your file"),
+])
+def test_narrower_and_wider_patterns(command: str, why: str | None) -> None:
+    assert _why(command, files={"in.txt", "config.example.yaml"}) == why
+
+
+def test_a_choice_between_two_other_systems_is_dropped() -> None:
+    assert _one("sudo dnf install -y a || sudo yum install -y a").reason == "other OS"
+
+
+@pytest.mark.parametrize(("before", "skipped"), [
+    ("- Linux:\n```sh\nx\n```\n- Windows (Command Prompt):\n", True), ("* **macOS:**\n\n", True),
+    ("Tested on:\n\n- Linux\n- Windows\n\n", False),  # a list of what works
+    ("## Running on a Mac\n\n", True), ("### On your Mac\n\n", True),
+    ("## Data that stays on your Mac\n\n", False),
+    ("## Alpine based version\n\n", False), ("## Alpine\n\n", True),
+])
+def test_more_labels(before: str, skipped: bool) -> None:
+    assert (_steps(f"# X\n\n{before}```sh\ntool a\n```\n")[-1].reason == "other OS") is skipped
+
+
+def test_a_note_that_starts_with_a_system_is_no_label() -> None:
+    assert _one("make arch  # Arch only has a 'latest' archive").action == "run"
+    assert _one("make arch  # Arch only").reason == "other OS"
+
+
+def test_a_file_in_the_folder_the_readme_went_to() -> None:
+    files = {"examples", "examples/sample.txt"}
+    assert _why("cd examples\ntool count sample.txt", files) is None
+    assert _why("cd examples\ntool count other.txt", files) == "needs your file"
+
+
+def test_showing_the_readers_file_does_not_make_it() -> None:
+    show = "cat input.html | tool > output.txt\n"
+    assert _why(f"{show}tool -i input.html", files=set()) == "needs your file"
+    assert _why(f"{show}tool -i input.html", files={"input.html"}) is None
+    # The tool may have made this one.
+    assert _why("tool run\ncat report.json\ntool -i report.json", files=set()) is None
+
+
+def test_a_key_step_that_copies_the_env_file() -> None:
+    s = _one("# Add your API keys\ncp .env.example .env\n# Install\nuv sync\ntool run")
+    assert (s.unverified, s.stop_line) == ("secret", 8)
+    s = _one("# Add your API keys\ncp .env.example .env\nuv sync && tool run")
+    assert (s.unverified, s.stop_line) == ("secret", 6)
+    assert _one("# Add your API keys\nuv sync").stop_line == 5

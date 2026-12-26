@@ -4,8 +4,8 @@ import pytest
 
 from tests.timing import cpu_limit
 from unrot.check import is_installer
-from unrot.verdict import (COULDNT_VERIFY, before_tool, command_at, installs, is_ssh_git, missing_tool,
-                           readme_verdict, ssh_key_missing)
+from unrot.verdict import (COULDNT_VERIFY, before_tool, command_at, installs, installs_repo, is_ssh_git,
+                           missing_tool, readme_verdict, ssh_key_missing)
 
 
 @pytest.mark.parametrize("command", [
@@ -171,6 +171,7 @@ def test_installs(tool: str, text: str) -> None:
     ("uv", "curl https://x.org/uv.md; curl https://x.org/other.sh | sh"),
     ("cargo", "Requires rustup."),
     ("cargo", "cargo install cargo-watch"),
+    ("conda", "pip install anaconda-client"),
 ])
 def test_does_not_install(tool: str, text: str) -> None:
     assert not installs(tool, text)
@@ -259,3 +260,30 @@ def test_installers(command: str, installer: bool) -> None:
 
 def test_what_runs_before_a_tool_with_a_variable() -> None:
     assert before_tool("pip install x && FOO=1 uv sync && pip install uv", "uv") == "pip install x &&"
+
+
+@pytest.mark.parametrize(("text", "tool"), [
+    ("curl -fsSL https://bun.sh/install | bash", "bunx"), ("npm i -g bun", "bunx"),
+    ("bash Miniconda3-latest-Linux-x86_64.sh -b", "conda"),
+    ("bash Miniforge3-$(uname)-$(uname -m).sh", "mamba"),
+    ("brew install miniconda", "conda"),
+])
+def test_other_ways_to_get_bunx_and_conda(text: str, tool: str) -> None:
+    assert installs(tool, text)
+
+
+@pytest.mark.parametrize(("text", "found"), [
+    ("pip install .", True), ("pip install -e .", True), ('uv pip install -e ".[dev,test]"  # x', True),
+    ("pipx install ./ && x", True), ("npm install -g .", True),
+    ("pip install x", False), ("pip install -r requirements.txt", False), ("pip install ./sub", False),
+    ("Run pip install x.", False), ("cp a .", False),
+])
+def test_installs_the_repo_itself(text: str, found: bool) -> None:
+    assert installs_repo(text) is found
+
+
+def test_git_lfs_is_a_tool_of_its_own() -> None:
+    error = "git: 'lfs' is not a git command. See 'git --help'.\n"
+    assert missing_tool(error, 1, 1) == "git-lfs"
+    assert missing_tool(error + "\nThe most similar command is\n\tlog\n", 1, 1) == "git-lfs"
+    assert missing_tool(error + "boom\n", 2, 1) is None  # an earlier line, handled

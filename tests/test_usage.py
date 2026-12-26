@@ -20,6 +20,10 @@ MD = "```sh\npip install x\n```\n"
     ("pip install x\nx run\n", False),
     ("pip install x\npython -c 'import x'\n", False),
     ("npm install && npm start\n", False),
+    ("pipenv install x\n", True),
+    ("pip install x\nsudo make install\n", True),
+    ("python setup.py install\n", True),
+    ("pip install x\nmake\n", False),
     ("git clone https://github.com/o/x\n", False),  # installs nothing
     ("echo hello\n", False),
 ])
@@ -39,7 +43,8 @@ def test_the_note(capsys: pytest.CaptureFixture[str]) -> None:
     assert (r.verdict, r.only_installs) == ("pass", True)
     data = report.to_json(r)
     assert data["only_installs"] is True and data["import"] is None
-    assert data["notes"] == ["only the install was tested: no command here uses what it installs"]
+    assert data["notes"] == ["only the install was tested: no command here does more with it than "
+                             "`--version` or `--help`"]
     r.imported = Import("x", "ImportError: no \x1b[31my")
     report.print_table(r)
     out = capsys.readouterr().out

@@ -6,7 +6,7 @@ import pytest
 from tests.test_checkout import _make_repo
 from tests.timing import cpu_limit
 from unrot.cli import EXIT_PASS, main
-from unrot.installs import Install, _words, parse_install
+from unrot.installs import Install, _words, for_contributors, parse_install
 from unrot.parser import inline_code, parse
 from unrot.planner import Step, notes, prepare_all
 
@@ -549,6 +549,11 @@ def test_hostile_readmes_take_linear_time() -> None:
         _sh("pip install foo", *[f"git clone https://github.com/a/b{i}\ncd b{i} && uv pip install foo"
                                  for i in range(n // 2)]),
         _sh(*["cd a\nconda env create", "pip install -r requirements.txt"] * (n // 10)),
+        _sh("git clone git@github.com:a/b\n" * n + "cd b", "git clone https://github.com/a/b\n" * n),
+        "".join(f"### Option {i}\n\n" + _sh("conda create -n a", "conda run ls") for i in range(n // 5))
+        + "### Option 0: venv\n\n" + _sh("python -m venv a"),
+        "".join(f"- [a{i}](https://a.b) `pip install c{i}`\n" for i in range(n)),
+        _sh("".join(f"conda install a{i}\npip install a{i}[x]\n" for i in range(n))),
     ):
         with cpu_limit(10, md[:80]):
             _steps(md)
@@ -988,3 +993,178 @@ def test_environments_that_are_not_alternatives(blocks: tuple[str, ...]) -> None
 
 def test_environments_in_two_sections() -> None:
     assert all(_scripts(f"# A\n\n## Use\n\n{_sh(_VENV)}\n## Develop\n\n{_sh(_UV_VENV)}"))
+
+
+# -- which of two ways ------------------------------------------------------------
+
+_INSTALL = "# Foo\n\n## Installation\n\n"  # its first block is on line 6
+
+
+def _runs(md: str) -> list[bool]:
+    return [s is not None for s in _scripts(md)]
+
+
+def test_a_dependency_from_git_is_not_the_readmes_own_package() -> None:
+    git, own = "pip install git+https://github.com/x/{}", "pip install -e ."
+    assert _runs(_INSTALL + _sh(git.format("bar"), own)) == [True, True]
+    assert _runs(_INSTALL + _sh("pip install bar", git.format("bar"), own)) == [True, False, True]
+    assert _runs(_INSTALL + _sh(git.format("foo"), own)) == [True, False]
+
+
+def test_pipenv_is_an_installer() -> None:
+    block = "pip install foo\n# or\npipenv install foo\npipenv run foo"
+    assert _scripts(_sh(block)) == ["pip install foo\n# or\n"]
+    file = "install -r requirements.txt"
+    assert _runs(_sh(f"pip {file}", f"pipenv {file}")) == [True, False]
+    # With pipenv, `pipenv run` needs it.
+    assert all(_runs(_sh("pip install pipenv foo", "pipenv install foo", "pipenv run foo")))
+
+
+@pytest.mark.parametrize(("url", "other_way"), [
+    ("https://foo.org/wizard/setup.sh", False),
+    ("https://foo.org/install.sh", True),
+    ("https://foo.org/get-cli", True),
+    ("https://get.foo.io", True),
+    ("https://foo.org/v1.2/linux/foo-install.sh", True),
+    ("https://raw.githubusercontent.com/org/foo/main/install.sh", True),
+])
+def test_what_an_install_script_installs(url: str, other_way: bool) -> None:
+    assert _runs(_INSTALL + _sh(f"curl -fsSL {url} | sh", "pip install foo")) == [True, not other_way]
+
+
+def test_conda_has_no_extras() -> None:
+    pip = "pip install foo[torch]"
+    assert _runs(_sh(pip, "conda install -c conda-forge foo")) == [True, False]
+    assert _runs(_sh("conda install foo bar", pip)) == [True, True]
+    assert _runs(_sh(pip, "pip install conda", "conda install foo")) == [True, True, True]
+
+
+def test_the_folder_of_a_project_that_is_not_made() -> None:
+    assert _runs(_sh("uv init app && cd app\nuv add foo", "pip install foo")) == [False, True]
+    # This one is there already, for the next command.
+    first = _scripts(_sh("uv sync && cd web\nuv add foo\nnpm install", "pip install foo"))[0]
+    assert first is not None and "cd web" in first
+
+
+def test_using_a_tool_does_not_install_it() -> None:
+    uv = "uv run ./a.py\nuv sync"
+    pip = "\n### With pip\n\n" + _sh("pip install -r requirements.txt")
+    assert _runs(f"{_INSTALL}### With uv\n\n{_sh(uv)}{pip}") == [False, True]
+    assert _runs(f"{_INSTALL}### With uv\n\n{_sh('mise use uv', uv)}{pip}") == [True, True, True]
+
+
+def test_get_started_is_about_installing() -> None:
+    title = "## Get Started\n\n### Downloads\n\n"
+    assert _runs(title + _sh("uvx foo", "pip install foo")) == [False, True]
+
+
+def test_an_entry_in_a_list_of_projects_is_no_install() -> None:
+    entry = "- [Bar](https://bar.io) - charts for bar (`pip install bar`)\n"
+    others = "".join(f"- [P{i}](https://p{i}.io) - a tool\n" for i in range(30))
+    assert _steps(f"# Awesome charts\n\n{others}{entry}") == []
+    # The project's own link, where the title is a logo.
+    assert _scripts(f"![logo](a.png)\n\n{entry}") == ["pip install bar\n"]
+
+
+def test_a_javascript_and_a_python_library() -> None:
+    assert _runs(_INSTALL + _sh("npm install bar", "pip install bar")) == [True, True]
+    assert _runs(_INSTALL + _sh("npm install -g bar", "pip install bar")) == [True, False]
+    assert _runs(_INSTALL + _sh("npm install bar", "pip install bar", "uv add bar")) == [True, True, False]
+
+
+_SSH, _HTTPS = "git clone git@github.com:me/foo.git", "git clone https://github.com/me/foo"
+
+
+def test_a_clone_over_ssh_or_https() -> None:
+    both = [f"{_SSH}\ncd foo", f"{_HTTPS}\ncd foo"]
+    assert _reasons(_INSTALL + _sh(*both)) == ["alternative to line 11", "run"]
+    assert _reasons(_INSTALL + _sh(_HTTPS, _SSH)) == ["run", "alternative to line 6"]
+    assert _scripts(_sh(f"{_SSH}\n# or\n{_HTTPS}\ncd foo")) == [f"# or\n{_HTTPS}\ncd foo\n"]
+    pip = "pip install git+{}github.com/me/bar.git"
+    assert _runs(_sh(pip.format("ssh://git@"), pip.format("https://"))) == [False, True]
+    # With a way from PyPI, both go.
+    assert _reasons(_INSTALL + _sh("pip install foo", *(f"{b}\npip install ." for b in both))) == [
+        "run", "alternative to line 6", "alternative to line 6"]
+
+
+@pytest.mark.parametrize("blocks", [
+    (_SSH, "git clone https://github.com/me/other"),
+    (_SSH + " mine", _HTTPS),
+    (_SSH + "\ncd foo\nmake", _HTTPS),  # it does more
+])
+def test_clones_that_are_not_the_same(blocks: tuple[str, ...]) -> None:
+    assert all(_runs(_sh(*blocks)))
+
+
+@pytest.mark.parametrize("tool", ["pipx install .", "uv tool install ."])
+def test_the_project_as_a_command_of_its_own(tool: str) -> None:
+    title = "# Logo\n\n## Install\n\n"
+    assert _runs(title + _sh("pip install .", tool)) == [True, False]
+    assert _runs(title + _sh(f"{tool}\npip install .")) == [True]
+    # With pipx, a later section may still need the library.
+    later = _sh("pip install pipx", "pipx install .") + "\n### Library\n\n" + _sh("pip install -e .")
+    assert _runs(title + later) == [True, True, True]
+
+
+@pytest.mark.parametrize("url", ["install.sh?channel=beta", "linux-amd64/install.sh", "stable/x86_64/get.sh"])
+def test_a_script_named_by_its_host(url: str) -> None:
+    md = _INSTALL + _sh(f"curl -fsSL https://foo.dev/{url} | sh", "pip install foo")
+    assert _runs(md) == [True, False]
+
+
+def test_npm_global_is_a_program() -> None:
+    assert _runs(_INSTALL + _sh("npm install --location=global demo", "pip install demo")) == [True, False]
+
+
+def _two_ways(first: str, second: str, conda: list[str], venv: list[str]) -> list[bool]:
+    return _runs(f"{_INSTALL}### {first}\n\n{_sh(*conda)}\n### {second}\n\n{_sh(*venv)}")
+
+
+@pytest.mark.parametrize(("first", "second"), [
+    ("Option A: conda", "Option B: venv"), ("Method 1", "Method 2 (recommended)"),
+    ("Linux (Using Anaconda)", "Linux (Using Python Venv)"), ("With conda", "With pip")])
+def test_environments_under_headings_of_their_own(first: str, second: str) -> None:
+    assert _two_ways(first, second, [_CONDA], [_VENV]) == [False, True]
+    pip, venv = "\npip install .", f"{_VENV}\npip install ."
+    assert _two_ways(first, second, [_CONDA + pip], [venv]) == [False, True]
+    conda = ["conda env create -f environment.yaml\nconda activate demo" + pip,
+             "conda activate demo\npython a.py"]
+    run = "source .venv/bin/activate\npython a.py"
+    assert _two_ways(first, second, conda, [venv, run]) == [False, False, True, True]
+    # Nothing else runs a.py: it waits for conda, or goes on in the other environment.
+    assert _two_ways(first, second, conda, [venv]) == [False, True, True]
+    assert _two_ways(first, second, [venv], conda) == [True, False, True]
+
+
+@pytest.mark.parametrize(("first", "second", "conda", "venv"), [
+    ("Training (conda)", "Serving (venv)", [_CONDA], [_VENV]),  # two projects
+    ("1. Conda", "2. Venv", [_CONDA], [_VENV]),  # two steps
+    ("Option A: conda", "Option B: venv", [_CONDA + "\npip install .[gpu]"], [_VENV + "\npip install ."]),
+    ("Option A: conda", "Option B: venv", ["cd a\n" + _CONDA], ["cd b\n" + _VENV]),
+    ("Option A: conda", "Option B: uv", [_CONDA], [_UV_VENV]),  # neither is there
+    ("Option A: conda", "Option B: venv", ["bash Miniconda3-latest-Linux-x86_64.sh -b", _CONDA], [_VENV]),
+])
+def test_headings_that_are_not_two_ways(first: str, second: str, conda: list[str], venv: list[str]) -> None:
+    assert all(_two_ways(first, second, conda, venv))
+
+
+@pytest.mark.parametrize(("headings", "expected"), [
+    (("Robot Development Kit", "Installation"), False),
+    (("Foo: A Development Workflow", "Usage"), False),
+    (("Foo", "Source Deployment (macOS / Linux / Windows Developers)"), False),
+    (("Robot Development Kit", "Development"), True),
+    (("Contributing", "Setup"), True),
+    (("Setting up the development environment",), True),
+    (("How to develop", "Setup"), True),
+    (("Running AI agents: a development framework",), False),
+    (("🛠️ Development",), True),
+    (("Foo", "For developers"), True),
+])
+def test_sections_for_contributors(headings: tuple[str, ...], expected: bool) -> None:
+    assert for_contributors(headings) is expected
+
+
+def test_a_title_about_development_is_no_section() -> None:
+    md = ("# Robot Development Kit\n\n## Install\n\n### Users\n\n" + _sh("pip install .")
+          + "\n### Tools\n\n" + _sh("uv tool install ."))
+    assert _runs(md) == [True, False]

@@ -2,7 +2,10 @@
 
 import importlib.util
 import json
+import os
 import platform
+import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -52,10 +55,10 @@ else:
     blocks = [{"reason": None, "missing_tool": None, "status": "pass", "start_line": n, "output_tail": "",
                "line": None, "exit_code": 0, "timed_out": False}
               for n in range(1, int(line or 1))]
-    no_venv = tool == "venv"
-    blocks.append({"reason": reason or None, "missing_tool": None if no_venv else tool or None,
+    no_venv, slow = tool == "venv", tool == "slow"
+    blocks.append({"reason": reason or None, "missing_tool": None if no_venv or slow else tool or None,
                    "status": verdict, "start_line": int(line or 1), "line": None, "exit_code": 1,
-                   "timed_out": False,
+                   "timed_out": slow,
                    "output_tail": "error: No virtual environment found; run `uv venv`" if no_venv else "x"})
     print(json.dumps({"verdict": verdict, "blocks": blocks}))
     sys.exit(verdict == "fail")
@@ -140,15 +143,35 @@ def test_what_is_run_again_and_what_it_comes_to(study, tmp_path) -> None:
 
 
 def test_a_block_that_fails_only_sometimes(study) -> None:
-    s = study(["o/sometimes", "o/further", "o/slow", "o/same"], {
+    s = study(["o/sometimes", "o/further", "o/slow", "o/same", "o/lost"], {
         "o/sometimes": {"run": ["fail: 1@exit code", "fail: 2@timed out", "fail: 1@exit code"]},
         "o/further": {"run": ["fail: 1@exit code", "fail: 2@exit code"]},
         "o/slow": {"run": ["fail: 1@timed out", "fail: 2@timed out"]},  # alone, it gets further
         "o/same": {"run": ["fail: 2@exit code", "fail: 2@exit code"]},
+        "o/lost": {"run": ["fail: 1@exit code", "fail: 2@timed out", "pass: 3@"]},
     })
     s.go()
     assert _statuses(s) == {"o/sometimes": "unstable", "o/further": "unstable", "o/slow": "out of time",
-                            "o/same": "fail"}
+                            "o/same": "fail", "o/lost": "unstable"}
+
+
+def test_out_of_time_after_an_earlier_step_is_run_again_alone(study) -> None:
+    slow = "couldn't-verify: may depend on an earlier step: slow"
+    s = study(["o/slow"], {"o/slow": {"run": [slow, "pass"]}})
+    s.go()
+    assert _statuses(s) == {"o/slow": "pass"}
+
+
+def test_a_tool_that_is_missed_only_when_alone(study, tmp_path) -> None:
+    late = ["fail: 1@timed out", "fail: 2@assumes a tool: uv"]
+    s = study(["o/works", "o/broken", "o/slow"], {
+        "o/works": {"run": [*late, "pass"]}, "o/broken": {"run": [*late, "fail: exit code"]},
+        "o/slow": {"run": [*late, "fail: 3@timed out", "pass"]}})
+    s.go()
+    assert _statuses(s) == {"o/works": "pass", "o/broken": "fail", "o/slow": "pass"}
+    assert _summary(s)["missing_tools"] == {"uv": 3}
+    runs = [c for c in _calls(tmp_path) if c.startswith("run o/broken")]
+    assert ["with-tools" in c for c in runs] == [False, False, True, True]
 
 
 def test_no_virtual_environment_has_a_line_of_its_own(study) -> None:
@@ -318,8 +341,9 @@ def test_what_ran_during_an_outage_is_run_again(study, batch, tmp_path) -> None:
     assert result["problems"] == ["no answer from pypi.org in the meantime"]
 
 
-def test_a_failure_is_not_kept_if_a_service_is_down_right_then(study) -> None:
-    s = study(["o/a"], {"o/a": {"run": ["fail: exit code", "pass"]}})
+@pytest.mark.parametrize("said", ["fail: exit code", "couldn't-verify: unclear error"])
+def test_a_failure_is_not_kept_if_a_service_is_down_right_then(study, said: str) -> None:
+    s = study(["o/a"], {"o/a": {"run": [said, "pass"]}})
     s.repos = json.loads((s.root / "candidates.json").read_text())["repos"]
     s.watch.up.set()
     s.plan(s.repos[0])
@@ -493,10 +517,44 @@ def test_one_set_of_results_is_from_one_unrot(study, batch, monkeypatch) -> None
         study(["o/a"], {}).go()
 
 
-def test_only_one_batch_at_a_time(batch, tmp_path) -> None:
+def test_only_one_batch_at_a_time(batch, tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(batch, "BATCH_NAME", str(tmp_path))
     with batch.only_one(tmp_path):
         with pytest.raises(SystemExit, match="another batch"), batch.only_one(tmp_path):
             pass
+        if sys.platform == "linux":  # it would remove the first one's containers
+            with pytest.raises(SystemExit, match="on this machine"), batch.only_one(tmp_path / "other"):
+                pass
+    with batch.only_one(tmp_path / "other"):
+        pass
+
+
+@pytest.mark.skipif(shutil.which("timeout") is None, reason="needs GNU timeout")
+def test_stopping_the_fresh_service_tells_the_batch(tmp_path) -> None:
+    """`systemctl stop` sends SIGTERM to the script only."""
+    tools, lib, fresh = tmp_path / "bin", tmp_path / "lib", tmp_path / "fresh"
+    for folder in (tools, lib, fresh / "unrot" / ".git"):
+        folder.mkdir(parents=True)
+    said = tmp_path / "said"
+    batch = (f'case "$*" in *batch.py*) trap "echo cleaned >{said}; exit 0" TERM; echo started >{said}; '
+             "while :; do sleep 0.1; done ;; esac")
+    for file, does in ((tools / "setpriv", batch), (tools / "systemctl", "echo inactive"),
+                       (lib / "network.sh", ":"), (lib / "check.sh", ":")):
+        file.write_text(f"#!/bin/bash\n{does}\n")
+        file.chmod(0o755)
+    p = subprocess.Popen(["bash", str(BATCH.parent / "machine" / "fresh.sh"), "work", "a" * 40, "2100-01-01"],
+                         stdout=subprocess.DEVNULL, env={
+                             **os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "LIB": str(lib),
+                             "FRESH": str(fresh)})
+    try:
+        until = time.monotonic() + 20
+        while not said.exists() and time.monotonic() < until:
+            time.sleep(0.05)
+        p.terminate()
+        assert p.wait(20) == 0
+        assert said.read_text() == "cleaned\n" and (fresh / "status").read_text() == "stopped\n"
+    finally:
+        p.kill()
 
 
 def test_the_list_in_the_repo_is_valid(batch) -> None:

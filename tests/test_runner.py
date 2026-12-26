@@ -1261,3 +1261,161 @@ def test_enter_is_pressed_for_a_command_that_asks(shell: ShellSession) -> None:
     assert done is None
     assert shell.answer("cd /tmp && ls\n", 1) is None
     assert shell.answer("ls /nope\n", 1) is None
+
+
+# -- the audit of the runner ---------------------------------------------------------
+
+_SERVE = "import http.server as h; h.HTTPServer((\"\", {}), h.SimpleHTTPRequestHandler).serve_forever()"
+
+
+def test_a_port_of_an_earlier_block_is_not_this_ones(shell: ShellSession, quick: None) -> None:
+    late = f"import time; time.sleep(4); {_SERVE}"
+    assert shell.run(f"python3 -c '{late.format(8150)}' >/dev/null 2>&1 &\n").ok
+    r = shell.run("sleep 8; echo it failed; false\n", timeout=60)
+    assert (r.exit_code, r.kept_terminal) == (1, False), r
+    # Nor when the plan knows the server.
+    assert shell.run(f"python3 -c '{late.format(8151)}' >/dev/null 2>&1 &\n").ok
+    r = shell.run_server("python3 -c 'import time; time.sleep(7); 1/0'\n", 0, timeout=60)
+    assert (r.exit_code, r.server_error) == (1, "exited with 1 before listening"), r
+    # The kept terminal's server opens another port.
+    second = "h.HTTPServer((\"\", 8153), h.SimpleHTTPRequestHandler).serve_forever()"
+    both = f"import threading; threading.Timer(6, lambda: {second}).start(); {_SERVE}"
+    assert shell.run(f"python3 -c '{both.format(8152)}'\n", timeout=60).kept_terminal
+    r = shell.run("sleep 9; false\n", timeout=60)
+    assert (r.exit_code, r.kept_terminal) == (1, False), r
+
+
+def test_a_server_run_by_an_earlier_daemon_counts(shell: ShellSession) -> None:
+    # Like Gradle's: the daemon isn't the shell's job, and starts the server.
+    daemon = "until [ -e /tmp/go ]; do sleep 0.1; done; exec python3 -m http.server 8154"
+    assert shell.run(f"(setsid bash -c '{daemon}' >/dev/null 2>&1 &)\n").ok
+    r = shell.run_server("touch /tmp/go; sleep 100\n", 0, timeout=30)
+    assert r.ok and r.port == 8154, r
+
+
+def test_a_job_that_goes_on_talking_is_no_server(shell: ShellSession, monkeypatch) -> None:
+    monkeypatch.setattr("unrot.runner.HOLDS", 4.0)
+    monkeypatch.setattr("unrot.runner._POLL", 0.5)
+    r = shell.run("cat > job.py <<'E'\nimport http.server as h, threading, time\n"
+                  "s = h.HTTPServer(('', 8155), h.SimpleHTTPRequestHandler)\n"
+                  "threading.Thread(target=s.serve_forever, daemon=True).start()\n"
+                  "for i in range(5):\n    print('epoch', i, flush=True); time.sleep(2)\n"
+                  "raise SystemExit('diverged')\nE\npython3 job.py\n", timeout=60)
+    assert (r.exit_code, r.kept_terminal) == (1, False) and "diverged" in r.output, r
+
+
+def test_commands_after_a_server_on_its_line(shell: ShellSession, quick: None) -> None:
+    r = shell.run(f"python3 -c '{_SERVE.format(8156)}'; echo after\n", timeout=60)
+    assert (r.ok, r.kept_terminal, r.lines_left) == (False, True, True), r
+    r = shell.run(f"export FOO=1 && cd /tmp && python3 -c '{_SERVE.format(8157)}'\n", timeout=60)
+    assert (r.ok, r.kept_terminal, r.lines_left) == (True, True, False), r
+    assert shell.run("echo $FOO $PWD\n").output == "1 /tmp\n"
+
+
+def test_an_error_before_a_server_counts(base_image: str, quick: None) -> None:
+    with ShellSession(base_image) as shell:
+        r = shell.run(f"cd nope && ls\npython3 -c '{_SERVE.format(8158)}'\n", timeout=60)
+        assert (r.ok, r.exit_code, r.failed_line, r.kept_terminal) == (False, 1, 1, True), r
+        assert shell.run("echo next\n").output == "next\n"
+        r = shell.run("cd nope && ls\npython3 -c 'import socket, time; "
+                      "s = socket.create_server((\"\", 8159)); time.sleep(60)'\n", timeout=5)
+        assert (r.timed_out, r.port, r.failed_line) == (True, None, 1), r
+
+
+def test_any_of_the_new_ports_may_be_the_web_servers(shell: ShellSession, quick: None) -> None:
+    both = f"import socket; s = socket.create_server((\"\", 5678)); {_SERVE.format(8160)}"
+    r = shell.run(f"python3 -c '{both}'\n", timeout=60)
+    assert r.ok and r.port == 8160, r
+
+
+def test_the_new_terminal_has_the_environment(shell: ShellSession, quick: None) -> None:
+    # Where the server's own can't be read, or is the one bash began with.
+    assert shell.run(f"export FOO='a b'\nsudo python3 -c '{_SERVE.format(8161)}'\n", timeout=60).kept_terminal
+    r = shell.run(f"export BAR=2\n(python3 -c '{_SERVE.format(8162)}'; echo x)\n", timeout=60)
+    assert r.kept_terminal, r
+    assert shell.run("echo $FOO $BAR ${PATH:+path}\n").output == "a b 2 path\n"
+
+
+def test_an_answered_command_fails_as_in_a_block(shell: ShellSession) -> None:
+    assert shell.run("cat > /tmp/bad.py <<'E'\ninput('Go on? ')\nraise SystemExit('no registry')\nE\n"
+                     "echo 'input(\"Go on? \")' > /tmp/ask.py\n").ok
+    assert shell.answer("python3 /tmp/bad.py; echo finished\n", 1) is None
+    assert shell.answer("for i in 1 2; do python3 /tmp/bad.py; done; echo z\n", 1) is None
+    assert shell.answer("python3 /tmp/ask.py; cd /nope && ls; echo z\n", 1) is None
+    done = shell.answer("for i in 1 2; do python3 /tmp/ask.py $i $UID; done\n", 1)
+    assert done is not None and done.ok, done
+
+
+def test_a_command_that_needs_more_than_the_environment_is_not_answered(shell: ShellSession) -> None:
+    assert shell.run("DIR=x\nexport OUT=y\nask() { python3 -c 'input()'; }\nalias q=ls\n").ok
+    ask = "python3 -c 'input()'"
+    assert shell.answer(f"{ask} $OUT\n", 1) is not None
+    for command in (f"{ask} $DIR", f"{ask} \"${{DIR}}\"", "ask", f"q; {ask}", f"name=$({ask})"):
+        assert shell.answer(f"{command}\n", 1) is None, command
+
+
+def test_a_command_given_up_is_stopped(shell: ShellSession) -> None:
+    assert shell.answer("sleep 4331; echo\n", 1, timeout=3) is None
+    r = shell.run("ps -eo args | grep '[s]leep 4331' || echo none\n")
+    assert r.output == "none\n", r
+
+
+def test_a_download_that_a_shell_was_to_run(shell: ShellSession) -> None:
+    dead = "curl -fsSL http://127.0.0.1:9/i.sh"
+    for command in (f'bash -c "$({dead})"', f"bash <({dead})", f"{dead} | python3 -", f"{dead} | sh"):
+        r = shell.run(f"echo first\n{command}\n")
+        assert (r.ok, r.failed_line) == (False, 2), (command, r)
+    r = shell.run("echo 'echo hi' >/tmp/i.sh\nbash -c \"$(curl -fsSL file:///tmp/i.sh)\"\n")
+    assert r.ok and r.output == "hi\n", r
+    assert shell.run(f'bash -c "$({dead})" || true\n').ok
+
+
+def test_without_the_folder_for_logs(shell: ShellSession) -> None:
+    assert shell.run("rm -rf /tmp/unrot-bg\n").ok
+    r = shell.run("echo hello\n")
+    assert r.ok and r.output == "hello\n", r
+    assert shell.run("rm -rf /tmp/unrot-bg\n").ok
+    assert shell.run_server("python3 -m http.server 8163\n", 0, timeout=30).ok
+
+
+def test_the_memory_an_answered_command_ran_out_of(base_image: str) -> None:
+    with ShellSession(base_image, limits=Limits(memory="300m")) as shell:
+        assert shell.answer("python3 -c 'input(); b = [bytearray(10**7) for _ in range(100)]'\n", 1) is None
+        r = shell.run("ls /nope\n")
+        assert not r.ok and not r.out_of_memory, r
+
+
+def test_unrots_own_additions_stay_out_of_syntax_errors(shell: ShellSession) -> None:
+    r = shell.run("echo a\nmytool <your key>\n")
+    assert r.exit_code == 2 and "mytool <your key>" in r.output and "builtin" not in r.output, r
+    r = shell.run("cd /tmp && mytool <your key>\n")
+    assert r.exit_code == 2 and "`cd /tmp && mytool <your key>'" in r.output, r
+
+
+def test_the_last_line_can_use_the_one_before(shell: ShellSession) -> None:
+    assert shell.run("mkdir made\ncd $_\n").ok
+    assert shell.run("mkdir made && cd $_\n").ok
+
+
+def test_the_users_name_is_set(shell: ShellSession) -> None:
+    assert shell.run("[ \"$USER\" = \"$(id -un)\" ]\n[ \"$LOGNAME\" = \"$USER\" ]\n").ok
+
+
+def test_conda_is_answered_with_its_hook_loaded(shell: ShellSession) -> None:
+    assert shell.run("mkdir ~/bin && printf '#!/bin/sh\\nread -r a </dev/tty && echo made' >~/bin/conda\n"
+                     "chmod +x ~/bin/conda && export PATH=~/bin:$PATH\n"
+                     "conda() { command conda \"$@\"; }\n").ok
+    done = shell.answer("conda create -n x --shell $SHELL\n", 1)
+    assert done is not None, done
+    assert "made" in done.output, done
+
+
+def test_exported_functions_are_in_the_new_terminal(shell: ShellSession, quick: None) -> None:
+    assert shell.run("greet() { echo hi; }\nexport -f greet\n").ok
+    assert shell.run(f"python3 -c '{_SERVE.format(8164)}'\n", timeout=60).kept_terminal
+    assert shell.run("bash -c greet\n").output == "hi\n"
+
+
+def test_a_server_whose_environment_cannot_be_read(shell: ShellSession, quick: None) -> None:
+    r = shell.run(f"sudo python3 -c '{_SERVE.format(8165)}'\necho never\n", timeout=20)
+    assert (r.timed_out, r.port) == (True, 8165), r

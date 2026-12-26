@@ -50,8 +50,17 @@ def test_a_slow_command_is_left_alone(monkeypatch) -> None:
     assert _ask("import time; time.sleep(2.5)")[0] == 0
 
 
+def test_a_command_that_works_on_after_its_question(monkeypatch) -> None:
+    monkeypatch.setattr(answer, "_MOST_ENTERS", 3)
+    for line in ("'Still working...'", "'Compiling', i"):
+        code, _ = _ask("import time; input('Go on? ')\n"
+                       f"for i in range(6): print({line}, flush=True); time.sleep(0.5)")
+        assert code == 0
+
+
 @pytest.mark.parametrize(("output", "off"), [
     ("Go on? [y/N] \r\nCancelled.\r\n", True), ("\x1b[31mAborted\x1b[0m!", True),
+    ("Continue? [Y/n] Abort.", True), ("Press ENTER, or Ctrl+C to abort: \r\nDone", False),
     ("Installed 1 skill", False), ("canceled one\n1\n2\n3\n4\n5\n", False)])
 def test_called_off(output: str, off: bool) -> None:
     assert called_off(output) == off

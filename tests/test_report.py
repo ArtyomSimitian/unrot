@@ -54,7 +54,7 @@ def test_json_shape() -> None:
                   "reason": None, "missing_tool": None, "server_error": None, "line": None,
                   "exit_code": 0, "timed_out": False, "shell_exited": False, "duration": 0.5,
                   "port": None, "answered": False, "evidence": None, "evidence_reason": None,
-                  "output_diff": None,
+                  "bad_line": None, "output_diff": None,
                   "output_tail": "hi"}
     assert bad["line"] == 6 and bad["exit_code"] == 1
     assert (bad["evidence"], bad["evidence_reason"]) == ("unclear", None)
@@ -333,6 +333,11 @@ def test_server_error_is_its_own_field() -> None:
     b = _one("```sh\npython3 -m http.server\n```\n",
              BlockResult(1, "", None, 0.1, server_error="exited with 1 before listening"))
     assert (b["reason"], b["server_error"]) == ("server error", "exited with 1 before listening")
+    assert b["detail"] == "server exited with 1 before listening (line 2)"
+    # Only its name looked like a server's.
+    b = _one("```sh\npython3 scripts/demo.py\n```\n",
+             BlockResult(2, "", None, 0.1, server_error="exited with 2 before listening"))
+    assert (b["reason"], b["detail"]) == ("server error", "exit 2 at line 2")
 
 
 def test_running_out_of_the_readme_budget_is_not_a_block_timeout() -> None:
@@ -555,3 +560,29 @@ def test_a_command_shown_before_its_install_leaves_the_rest_as_it_is() -> None:
     second = BlockResult(127, _not_found("demo", 2), 2, 0.1)
     [a, b] = _build(md.format("cd x\n"), second, failed, own={"demo"})
     assert (a.reason, b.reason) == ("installed further down", "may depend on an earlier step")
+
+
+def test_the_repos_own_command_and_an_install_from_its_folder() -> None:
+    md = "```sh\n{}\n```\n\n```sh\n{}\n```\n"
+    missing, ok = BlockResult(127, _not_found("demo", 1), 1, 0.1), BlockResult(0, "", None, 0.1)
+    b = _build(md.format("demo --help", "pip install -e ."), missing, ok, own={"demo"})[0]
+    assert (b.status, b.reason) == ("couldn't-verify", "installed further down")
+    b = _build(md.format("pip install -e .", "demo --help"), ok, missing, own={"demo"})[1]
+    assert (b.status, b.reason, b.missing_tool) == ("fail", "exit code", "demo")
+    # Another tool doesn't come from there.
+    assert _build(md.format("pip install -e .", "demo --help"), ok, missing)[1].reason == "assumes a tool"
+
+
+def test_a_command_shown_before_its_install_excuses_only_a_missing_file() -> None:
+    md = "```sh\ndemo x\n```\n\n```sh\npip install demo\n```\n\n```sh\npython -m other\n```\n"
+    first, ok = BlockResult(127, _not_found("demo", 1), 1, 0.1), BlockResult(0, "", None, 0.1)
+    assert _build(md, first, ok, BlockResult(1, "boom\n", 1, 0.1), own={"demo"})[2].status == "fail"
+    gone = BlockResult(1, "open out/a: no such file or directory\n", 1, 0.1)
+    assert _build(md, first, ok, gone, own={"demo"})[2].reason == "may depend on an earlier step"
+
+
+def test_a_server_that_the_readme_stopped_has_no_port() -> None:
+    md = "```sh\nuvicorn a:app\n```\n\n```sh\npkill uvicorn\n```\n\n```sh\npython3 -m demo\n```\n"
+    taken = BlockResult(1, "OSError: [Errno 98] Address already in use\n", 1, 0.1)
+    b = _build(md, BlockResult(0, "", None, 0.1, port=8000), BlockResult(0, "", None, 0.1), taken)[2]
+    assert (b.status, b.reason) == ("fail", "exit code")

@@ -28,6 +28,7 @@ import random
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -80,6 +81,7 @@ TOOLS = ("uv", "uvx", "conda", "mamba", "pipx", "poetry", "pdm", "hatch", "pipen
          "pre-commit", "virtualenv", "just", "pnpm", "yarn", "bun", "bunx", "deno", "gh", "jq", "cmake",
          "ninja", "ffmpeg")
 BUILD_KILL = 1800
+BATCH_NAME = "unrot-study-batch"
 # What uv says to `uv pip install` outside a virtual environment. Counted as a
 # failure, with a line of its own.
 _NO_VENV = re.compile(r"^error: No virtual environment found", re.MULTILINE)
@@ -455,7 +457,8 @@ class Study:
             if self.stop.is_set() or (problem == "interrupted" and self.stop.wait(5)):
                 raise Stopped
             problem = problem or then(report)
-            if problem or report.get("verdict") == "fail":
+            if problem or report.get("verdict") == "fail" or any(
+                    b.get("reason") in UNSURE for b in report.get("blocks", ())):
                 # A service that is down makes READMEs fail within seconds:
                 # look now, not when the next minute is over.
                 self.watch.look(time.monotonic())
@@ -534,14 +537,21 @@ class Study:
         return next((b for b in self.blocks(repo, name)
                      if b["missing_tool"] and (b["status"] == "fail" or b["reason"] in UNSURE)), None)
 
+    def lacks(self, repo: Json) -> Json | None:
+        """The same on a new user's machine. A run that was out of time may
+        get to the tool only when it is alone."""
+        return self.missing(repo, "run-1") or self.missing(repo, "run-alone")
+
     def series(self, repo: Json) -> str:
         """Which runs count: those with the usual tools, if it needs one."""
-        block = self.missing(repo, "run-1")
+        block = self.lacks(repo)
         return "tools" if block and block["missing_tool"] in TOOLS else "run"
 
     def needs_more(self, repo: Json) -> bool:
-        """Out of time or memory, which four at once and gVisor make likelier."""
-        return any(b["reason"] in OUT_OF for n in "12" for b in self.blocks(repo, f"{self.series(repo)}-{n}"))
+        """Out of time or memory, which four at once and gVisor make likelier.
+        Also if unrot adds that it may depend on an earlier step."""
+        return any(b["reason"] in OUT_OF or (b["timed_out"] and b["reason"] in UNSURE)
+                   for n in "12" for b in self.blocks(repo, f"{self.series(repo)}-{n}"))
 
     def readme_says(self, repo: Json, tool: str) -> str:
         """What the README says about a tool that it needs, for the review:
@@ -592,7 +602,7 @@ class Study:
         if alone is None and first == "fail" and second != "fail":
             return "unstable"
         last = alone or first
-        if last == "fail" and self.passed_before(repo, series, "alone" if alone else "2"):
+        if self.passed_before(repo, series, "alone" if alone else "2"):
             return "unstable"
         block = self.missing(repo, f"{series}-{'alone' if alone else '1'}")
         if last == "fail" and block and block["reason"] == "assumes a tool":
@@ -634,6 +644,12 @@ class Study:
         for repo in ready:
             if self.needs_more(repo):
                 self.run(repo, f"{self.series(repo)}-alone", ALONE)
+            if self.series(repo) == "tools" and self.said(repo, "tools-1") is None:  # seen only now
+                self.run(repo, "tools-1", LIMITS)
+                if self.said(repo, "tools-1") == "fail" and not self.needs_more(repo):
+                    self.run(repo, "tools-2", LIMITS)
+                if self.needs_more(repo):
+                    self.run(repo, "tools-alone", ALONE)
         self.summary(chosen, seen)
         waiting = len(chosen) - len(ready)
         print(f"done, {waiting} to check first: see to_check in {self.root / 'summary.json'}" if waiting
@@ -670,7 +686,7 @@ class Study:
             assert plan is not None
             row = {"repo": repo["repo"], "stars": repo["stars"], "sha": plan["report"]["target"]["sha"],
                    "status": self.status(repo)}
-            if block := self.missing(repo, "run-1"):  # on a new user's machine
+            if block := self.lacks(repo):
                 tool = block["missing_tool"]
                 row |= {"missing_tool": tool, "readme_says": self.readme_says(repo, tool)}
                 lacking.append(row)
@@ -774,13 +790,20 @@ def unrot_version() -> Json:
 
 @contextlib.contextmanager
 def only_one(out: Path) -> Iterator[None]:
-    """A second batch would remove the first one's containers."""
+    """A second batch would remove the first one's containers, also if its
+    results go elsewhere: so there is a name, which the kernel frees when the
+    process ends, for the whole machine. Services have a /tmp and HOME of their own."""
     out.mkdir(parents=True, exist_ok=True)
-    with open(out / "lock", "w") as f:
+    with open(out / "lock", "w") as f, socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as machine:
         try:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             raise SystemExit(f"another batch is running in {out}") from None
+        if sys.platform == "linux":  # only there are such names no files
+            try:
+                machine.bind(f"\0{BATCH_NAME}")
+            except OSError:
+                raise SystemExit("another batch is running on this machine") from None
         yield
 
 

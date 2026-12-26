@@ -3,6 +3,9 @@
 import dataclasses
 import json
 import os
+import signal
+import subprocess
+import sys
 import time
 from importlib.metadata import version
 from pathlib import Path
@@ -154,9 +157,43 @@ def test_file_outside_repo(tmp_path, capsys, name) -> None:
 
 def test_non_utf8_readme(tmp_path, capsys) -> None:
     repo = _make_repo(tmp_path)
-    (repo / "README.md").write_bytes(b"# caf\xe9\n")
+    (repo / "README.md").write_bytes(b"# caf\xe9\n```sh\necho hi\n```\n")
+    assert main(["plan", str(repo)]) == EXIT_PASS
+    said = capsys.readouterr()
+    assert "not valid UTF-8" in said.err and "README.md:3" in said.out
+    (repo / "README.md").write_bytes("# caf\xe9\n".encode("utf-16"))  # nothing would run, and pass
     assert main(["run", "--strict", str(repo)]) == EXIT_ERROR
     assert "not valid UTF-8" in capsys.readouterr().err
+
+
+def test_a_reader_that_stops_reading_is_no_internal_error(tmp_path) -> None:
+    repo = _make_repo(tmp_path)
+    _write(repo, "```sh\necho hi\n```\n" * 3000)
+    p = subprocess.Popen([sys.executable, "-m", "unrot.cli", "plan", str(repo)],
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert p.stdout is not None and p.stderr is not None
+    p.stdout.readline()
+    p.stdout.close()
+    err = p.stderr.read().decode()
+    p.stderr.close()
+    assert p.wait() == EXIT_ERROR and "rror" not in err, err
+
+
+def test_a_locale_without_the_character(tmp_path) -> None:
+    repo = _make_repo(tmp_path)
+    (repo / "caf\xe9.md").write_text("```sh\necho hi\n```\n")
+    r = subprocess.run([sys.executable, "-m", "unrot.cli", "plan", str(repo), "--file", "caf\xe9.md"],
+                       capture_output=True, check=False, env={**os.environ, "PYTHONIOENCODING": "ascii"})
+    assert r.returncode == EXIT_PASS and rb"caf\xe9.md:2" in r.stdout, r.stderr
+
+
+def test_a_folder_of_a_repo_is_told_what_its_clone_gets(tmp_path, capsys) -> None:
+    repo = _make_repo(tmp_path)
+    (repo / "pkg").mkdir()
+    for url, noted in ("https://github.com/example/demo", True), ("https://x.org/y", False):
+        _write(repo / "pkg", f"```sh\ngit clone {url}\n```\n")
+        assert main(["plan", str(repo / "pkg")]) == EXIT_PASS
+        assert ("a folder of example/demo" in capsys.readouterr().err) == noted
 
 
 @pytest.mark.parametrize("value", ["0", "-5", "nan", "inf", "soon"])
@@ -416,6 +453,11 @@ def test_missing_readme_names_the_repo_not_a_temp_path(tmp_path, capsys) -> None
     (repo / "Readme.rst").write_text("x")
     assert main(["run", "--strict", str(repo)]) == EXIT_ERROR
     assert "no README.md in example/demo (only Readme.rst, which isn't Markdown)" in capsys.readouterr().err
+    (repo / "Readme.rst").unlink()
+    (repo / "docs").mkdir()
+    _write(repo / "docs", "# x\n")
+    assert main(["run", "--strict", str(repo)]) == EXIT_ERROR
+    assert "add --file docs/README.md" in capsys.readouterr().err
 
 
 # -- targets (audit-2 PR 3) ---------------------------------------------------
@@ -482,22 +524,45 @@ def test_missing_git_is_not_blamed_on_docker(tmp_path, capsys, monkeypatch) -> N
     assert "git: not found (is git installed?)" in err and "Docker" not in err
 
 
-def test_sigterm_handler_is_restored(tmp_path) -> None:
-    import signal
-    before = signal.getsignal(signal.SIGTERM)
-    main(["run", ""])
-    assert signal.getsignal(signal.SIGTERM) == before
+def test_signal_handlers_are_restored(monkeypatch) -> None:
+    # Started in the background by a shell, pytest itself has SIGINT ignored.
+    mine = [signal.signal(s, signal.SIG_DFL) for s in cli._STOP_SIGNALS]
+    before = [signal.getsignal(s) for s in cli._STOP_SIGNALS]
+    during: list[object] = []
+
+    def run(args) -> int:
+        during.extend(signal.getsignal(s) for s in cli._STOP_SIGNALS)
+        return 0
+    monkeypatch.setattr(cli, "_run", run)
+    try:
+        main(["run", "x"])
+        after = [signal.getsignal(s) for s in cli._STOP_SIGNALS]
+    finally:
+        for s, handler in zip(cli._STOP_SIGNALS, mine, strict=True):
+            signal.signal(s, handler)
+    assert during == [cli._interrupt] * 3
+    assert after == before
 
 
-def test_second_sigterm_is_ignored_during_cleanup() -> None:
-    import signal
-    before = signal.getsignal(signal.SIGTERM)
+def test_nohup_is_left_alone(monkeypatch) -> None:
+    before = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        monkeypatch.setattr(cli, "_run", lambda args: int(signal.getsignal(signal.SIGHUP) != signal.SIG_IGN))
+        assert main(["run", "x"]) == 0
+    finally:
+        signal.signal(signal.SIGHUP, before)
+
+
+@pytest.mark.parametrize("first", ["SIGINT", "SIGTERM", "SIGHUP"])
+def test_a_second_signal_is_ignored_during_cleanup(first: str) -> None:
+    before = {s: signal.getsignal(s) for s in cli._STOP_SIGNALS}
     try:
         with pytest.raises(KeyboardInterrupt):
-            cli._interrupt(signal.SIGTERM, None)
-        assert signal.getsignal(signal.SIGTERM) == signal.SIG_IGN
+            cli._interrupt(getattr(signal, first), None)
+        assert {signal.getsignal(s) for s in cli._STOP_SIGNALS} == {signal.SIG_IGN}
     finally:
-        signal.signal(signal.SIGTERM, before)
+        for s, handler in before.items():
+            signal.signal(s, handler)
 
 
 # -- third audit: PR 3 ---------------------------------------------------------
@@ -781,6 +846,9 @@ class FakeShell:
 
     def enter_clone(self, name: str, needs: list[str]) -> None:
         self.calls.append(("enter_clone", name, *needs))
+
+    def leave_for(self, name: str) -> None:
+        self.calls.append(("leave_for", name))
 
     def enter_project(self) -> None:
         self.calls.append(("enter_project",))
@@ -1113,6 +1181,41 @@ def test_the_shell_leaves_the_repo_before_a_second_clone(fake_run) -> None:
     md = "# D\n\n## Use\n\n```sh\nls\n```\n\n## Contributing\n\n```sh\ngit clone https://github.com/example/demo\n```\n"
     code, blocks, calls = fake_run(md, OK, OK)
     assert code == EXIT_PASS and [c[0] for c in calls] == ["run", "leave_repo", "run"]
+
+
+def test_cd_into_the_repo_that_the_shell_is_in(fake_run) -> None:
+    code, _, calls = fake_run("```sh\ncd demo\nls\n```\n\n```sh\ncd other\n```\n", OK, OK)
+    assert code == EXIT_PASS and calls == [
+        ("leave_for", "demo"), ("run", "cd demo\nls\n"), ("run", "cd other\n")]
+
+
+@pytest.mark.docker
+def test_cd_into_the_repo_works_unless_it_has_such_a_folder(tmp_path, base_image, capsys) -> None:
+    repo = _make_repo(tmp_path)
+    _write(repo, "```sh\ncd demo\ncat hello.txt\n```\n\n```sh\ncd demo\ncat hello.txt\n```\n")
+    assert main(["run", "--strict", str(repo)]) == EXIT_PASS, capsys.readouterr().out
+    (repo / "demo").mkdir()
+    (repo / "demo" / "in.txt").write_text("x\n")
+    _write(repo, "```sh\ncd demo\ncat in.txt\n```\n")
+    assert main(["run", "--strict", str(repo)]) == EXIT_PASS, capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("command", "output", "status"), [
+    ("git pull", "You are not currently on a branch.", "couldn't-verify"),
+    ("git checkout main", "error: pathspec 'main' did not match any file(s) known to git", "couldn't-verify"),
+    ("git pull origin main", "Need to specify how to reconcile divergent branches.", "couldn't-verify"),
+    ("git pull origin gone", "fatal: couldn't find remote ref gone", "fail"),
+    ("cat x", "error: pathspec 'x' did not match any file(s) known to git", "fail"),
+])
+def test_a_branch_that_only_cis_checkout_lacks(
+        tmp_path, fake_run, command: str, output: str, status: str) -> None:
+    failed = BlockResult(1, output + "\n", 1, 0.1)
+    md = f"```sh\n{command}\n```\n"
+    assert fake_run(md, failed)[1][0]["status"] == "fail"
+    subprocess.run(["git", "-C", str(tmp_path / "demo"), "checkout", "-q", "--detach"], check=True)
+    assert fake_run(md, failed)[1][0]["status"] == status
+    other = "```sh\ngit clone https://github.com/a/b && cd b\n```\n\n"
+    assert fake_run(other + md, OK, failed)[1][1]["status"] == "fail"
 
 
 @pytest.mark.parametrize(("error", "said"), [

@@ -18,6 +18,7 @@ import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
+from unrot.check import is_installer
 from unrot.parser import Block
 from unrot.script import NO_ARGUMENTS, SHELL_LANGS, Scanner, language, split_lines
 
@@ -65,8 +66,13 @@ class Simple:
 
 # What an unquoted <...> must look like to be a placeholder and not two
 # redirections: `sort <in >out` has a space before the ">", and
-# `x </dev/null 2>&1` isn't one either.
-_ANGLE = re.compile(r"<(?!/dev/null\s)(?![\s<(&=-])[^<>\n|;&()`\"']{0,59}[^<>\n|;&()`\"'\s]>(?!\w)")
+# `x </dev/null 2>&1` or `x <in.txt 2>&1` isn't one either. With a "|", a ")"
+# or a quote in it (`<en|de>`, `<language (optional)>`) it must end the word,
+# and not start with a file: `x <in.txt|y>`.
+_ANGLE = re.compile(
+    r"<(?!/dev/null\s)(?![\s<(&=-])[^<>\n|;&()`\"']{0,59}[^<>\n|;&()`\"'\s](?!(?<=\s\d)>[&/])>(?!\w)"
+    r"|<(?![\w./-]*\.\w+[ |])[A-Za-z](?:[^<>\n;&|`$\s]{0,60}\|[^<>\n;&`$\s]{1,60}|[^<>\n;&|`$]{0,80}[)\"'])"
+    r">(?=\s|$)")
 _HEREDOC = re.compile(r"<<(-?)[ \t]*(?:'([^']*)'|\"([^\"]*)\"|\\?([^\s;&|<>()'\"]+))")
 _REDIRECT = re.compile(r"&?(?:<<<|>>|>\||>&|<&|<>|<|>)&?")
 _VARIABLE = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
@@ -369,8 +375,8 @@ def _simple(words: list[Word], writes: list[str], reads: list[str], subshell: bo
 # -- another OS -----------------------------------------------------------------
 
 _OS = (r"(?:mac ?os(?: ?x)?|os ?x|mac|macbook|homebrew|windows|win(?:32|64|1[01])|powershell|freebsd"
-       r"|fedora|centos|rhel|red ?hat|rocky(?: linux)?|arch(?: ?linux)?|manjaro|alpine|opensuse|gentoo"
-       r"|nixos)(?![-\w])")
+       r"|fedora|centos|rhel|red ?hat|rocky(?: linux)?|arch(?: ?linux)?|manjaro|alpine(?! based)|opensuse"
+       r"|gentoo|nixos)(?![-\w])")
 # The reader's own system, or everyone's.
 _OURS = re.compile(r"\b(?:linux|ubuntu|debian|unix|wsl2?|posix|any (?:os|platform)|all platforms)\b", re.I)
 _NOT_OURS = re.compile(r"\b(?:arch|alpine|rocky|void|calculate) linux\b", re.I)
@@ -379,13 +385,14 @@ _NOT_OURS = re.compile(r"\b(?:arch|alpine|rocky|void|calculate) linux\b", re.I)
 _LABEL = re.compile(
     r"[^\w<]*(?:\d+[.)]\s*)?(?:(?:on|for|in|via|using|with|if (?:you are|you're) (?:on|using|running))"
     r"\s+)?"
-    rf"(?:an?\s+|the\s+)?{_OS}", re.I)
+    rf"(?:an?\s+|the\s+|your\s+)?{_OS}", re.I)
 _LABEL_END = re.compile(
-    r"\s*(?:$|[(:,/&|+–—.-]|\d|(?:only|users?|or|and|with|via|setup|install\w*|powershell|cmd|terminal)\b)",
-    re.I)
-# In a heading it may also come last: "Installation (macOS)", "Install on Windows".
+    r"\s*(?:$|[(:,/&|+–—.-]|\d|(?:only(?! has\b)|users?|or|and|with|via|setup|install\w*"
+    r"|powershell|cmd|terminal)\b)", re.I)
+# In a heading it may also come last: "Installation (macOS)", "Install on Windows",
+# "Running on a Mac".
 _IN_HEADING = re.compile(
-    rf"(?:\b(?:on|for|in|under)\s+|[(:/|–—]\s*){_OS}|\b(?:mac ?os(?: x)?|osx|freebsd)\W*$", re.I)
+    rf"(?:\b(?:on|for|in|under)\s+(?:an?\s+)?|[(:/|–—]\s*){_OS}|\b(?:mac ?os(?: x)?|osx|freebsd)\W*$", re.I)
 
 _OTHER_OS_COMMANDS = {
     "brew", "choco", "winget", "scoop", "port", "pacman", "yay", "paru", "dnf", "yum", "zypper", "apk",
@@ -496,7 +503,8 @@ def _needs_other_os(command: Simple) -> bool:
 _DOCKER = {"docker", "docker-compose", "podman", "podman-compose", "nvidia-docker", "nerdctl"}
 
 _SECRET_NAME = re.compile(r"(?i)(?:api_?key|token|secret|passw(?:or)?d|credential|_pat|_key)s?$")
-_SECRET_FLAG = re.compile(r"(?i)^--?(?:[a-z]+[-_])*(?:api[-_]?key|key|token|secret|password)$")
+_SECRET_FLAG = re.compile(r"(?i)^--?(?!(?:eos|bos|pad|unk|sep)[-_])"  # not a tokenizer's
+                          r"(?:[a-z]+[-_])*(?:api[-_]?key|key|token|secret|password)$")
 # NAME=value inside a longer word: echo "OPENAI_API_KEY=sk-..." >> .env
 _SECRET_PAIR = re.compile(r"(?i)(?<![\w-])([a-z]\w{0,60})\s?=\s?[\"']?([^\s\"']{0,200})")
 # What a README writes where a key goes.
@@ -539,14 +547,18 @@ _IN_IMAGE = {"apt", "apt-get", "bash", "c++", "cargo", "cc", "corepack", "curl",
 _HTML = {"a", "b", "body", "br", "button", "code", "div", "em", "form", "h1", "h2", "h3", "head", "html", "i",
          "img", "input", "li", "link", "meta", "p", "pre", "script", "span", "strong", "style", "svg",
          "table", "title", "ul"}
-_QUOTED_ANGLE = re.compile(r"(?<![A-Za-z<])<(?![\s<(&=/!?])([^<>\n]{1,60})>")
+# Not a tokenizer's "<|end|>".
+_QUOTED_ANGLE = re.compile(r"(?<![A-Za-z<])<(?![\s<(&=/!?|])([^<>\n]{1,60})>")
 _ASKS = re.compile(r"(?i)your|key|token|secret|password|path|name|url|\bid\b|[_-]")
 _YOURS = re.compile(
-    r"(?i)(?<![a-z])your(?:[-_.]?[a-z]\w*|$)|(?<![\w.])/?path(?:[/\\]to\b|[_-]to[_-])"
+    r"(?i)(?<![a-z])your(?:[-_.]?[a-z]\w*|$)|(?<![\w.])(?<!--)/?path(?:[/\\]to\b|[_-]to[_-])"
     r"|(?<![a-z0-9])x{3,}(?![a-z0-9])|(?<=[a-wyz0-9])x{4,}(?![a-z0-9])"
     r"|(?<![\w-])(?:user|username|me|root)@(?:host|hostname|server|remote|ip|your)\b"
     r"|(?<![\w-])(?:user|username|owner|org|organization)/(?:repo|repository|project|private-repo)\b"
     r"|github\.com/(?:username|user|owner)/|你的|您的|替换|填入")
+# git clone --branch vX.Y.Z
+_VERSION = re.compile(r"(?<![A-Za-z0-9])[vV]?X\.[XY]\.[XZ](?![A-Za-z0-9])")
+_CLOSING_TAG = re.compile(r"</([\w-]+)>")
 _YOUR_WORDS = re.compile(
     r"(?i)^(?:your|enter) (?:\w+ ){0,3}(?:key|token|secret|password|path|url|name|id|email|username)\b")
 _DOTS = re.compile(r"(?:^|[\w=:?&-])(?:\.\.\.|…)$")
@@ -558,7 +570,8 @@ _CURLY = re.compile(r"(?<![$\w{])\{(?!\w+\.\.\w+\})[A-Za-z_][\w./-]{0,80}\}")
 # FILE, MODEL_PATH, SCRIPT.py, IP_ADDRESS:PORT, --data=DIR
 _CAPS = re.compile(
     r"(?:^|^--?[\w-]+=)(?:(?:[A-Z0-9]+_){0,5}(?:APIKEY|KEY|SECRET|TOKEN|PASSWORD|FILENAME|FILE|NAME|SCRIPT"
-    r"|DIRECTORY|DIR|PATH|USERNAME|URL|IP|ADDRESS|DEVICE)|(?:[A-Z0-9]+_){1,5}ID|HOST(?=:))(?=$|[/:]|\.[a-z]{1,5}$)"
+    r"|DIRECTORY|DIR|PATH|USERNAME|URL|IP|ADDRESS|DEVICE)|(?!PCI_BUS_ID$)(?:[A-Z0-9]+_){1,5}ID"
+    r"|HOST(?=:))(?=$|[/:]|\.[a-z]{1,5}$)"
     r"|^(?:PATH_TO|MY|YOUR)_[A-Z_]+$")
 # A file in a top folder that Linux doesn't have: /user/tf/example.tf,
 # /voices/me.wav. From `app` on: folders that Colab and Docker images do have.
@@ -587,14 +600,15 @@ def _is_placeholder(w: Word, command: Simple, makes: bool, flag: str) -> bool:
     if makes:
         return False
     says = command.name in _SAYS
+    markup = _HTML.union(t.lower() for t in _CLOSING_TAG.findall(text))  # "<lvl>{message}</lvl>"
     for inner in _QUOTED_ANGLE.findall(text):
         tag = inner.split()[0].strip("/").lower()
-        if tag not in _HTML and (not says or _ASKS.search(inner)):
+        if tag not in markup and (not says or _ASKS.search(inner)):
             return True
     if " " in text.strip():
         # Prose in quotes: `git commit -m "your message"` works as it is.
         return bool(_YOUR_WORDS.match(text)) and not says
-    if _YOURS.search(text):
+    if _YOURS.search(text) or _VERSION.search(text):
         return True
     if says:
         return False
@@ -641,12 +655,16 @@ _RUNNERS = {"uv", "poetry", "pipenv", "pdm", "hatch", "rye", "pixi"}
 _APPS = {"uvicorn", "gunicorn", "hypercorn", "daphne", "granian"}
 _APP = re.compile(r"^([A-Za-z_][\w.]*):[A-Za-z_]\w*(?:\(\))?$")
 _OUTPUT_FLAG = re.compile(
-    r"(?i)^(?:-o|--?(?=[\w-]*(?:out|write|save|export|dest|log))[\w-]+|--(?:json|html|csv|xml|report))$")
+    r"(?i)^(?:-o|--?(?=[\w-]*(?:out|write|save|export|dest|log|download[-_]archive))[\w-]+"
+    r"|--(?:json|html|csv|xml|report))$")
 # A name that stands for "the one you have".
 _BRING = re.compile(
     r"(?i)^(?:my|your|input|in|file|document|doc|audio|video|image|photo|picture|recording|speech|song|movie|report"
     r"|book|paper|resume|invoice|manual)(?:[-_ ]?\w*)?$")
 _MINE = re.compile(r"(?i)^(?:my|your)[-_]?\w+$")
+# Commands that only show a file, and names of one that the reader brings.
+_SHOWS = {"cat", "head", "tail", "less", "more", "wc", "ls"}
+_INPUT = re.compile(r"(?i)^(?:my|your|input)(?![a-z])")
 _WRITE_IT = re.compile(
     r"(?i)\b(?:creat(?:e|ing)|sav(?:e|ed|ing)|writ(?:e|ing)|past(?:e|ing)|put|named|called|following|contents?)\b")
 # After one of these the folder may hold files the README didn't mention.
@@ -769,7 +787,10 @@ class Rules:
         for w in [*(w for _, w in c.assigns), *c.words]:
             if any(self._unset(v, line) and v not in own for v in w.variables):
                 return PLACEHOLDER
-        if c.name in _GPU_COMMANDS or any(_GPU_WORD.search(w.text) for w in c.words) or any(
+        # `uv sync --extra cuda`: a build of a package, which needs no GPU.
+        installs = any(a in ("install", "sync", "add") for a in c.args()[:2])
+        if c.name in _GPU_COMMANDS or any(
+                _GPU_WORD.search(w.text) and not (installs and w.text == "cuda") for w in c.words) or any(
                 _GPU_WORD.search(w.text) or (name == "CUDA_VISIBLE_DEVICES" and w.text not in ("", "-1"))
                 for name, w in c.assigns):
             return GPU
@@ -807,9 +828,10 @@ class Rules:
         flag = ""
         for w in c.words:
             key, eq, value = w.text.partition("=")
-            if _SECRET_FLAG.match(flag) and _is_fake(flag, w.text):
+            # `--api-key ""` says there is none, as for a server of one's own.
+            if _SECRET_FLAG.match(flag) and w.text and _is_fake(flag, w.text):
                 return True
-            if eq and _SECRET_FLAG.match(key) and _is_fake(key, value):
+            if eq and _SECRET_FLAG.match(key) and (value or not w.quoted) and _is_fake(key, value):
                 return True
             if w.quoted and any(_SECRET_NAME.search(k) and _is_fake(k, v)
                                 for k, v in _SECRET_PAIR.findall(w.text)):
@@ -825,8 +847,7 @@ class Rules:
             return True
         if name in self._known:
             return False
-        here = posixpath.join(self._folder, path)
-        if self._exists is not None and (self._exists(path) or self._exists(here)):
+        if self._is_there(path):
             return False
         asked = self._asked.get(name, line + 1) <= line
         # Without the README saying so, only a bare name: a missing
@@ -842,6 +863,11 @@ class Rules:
             return True
         return False
 
+    def _is_there(self, path: str) -> bool:
+        """Whether the repo has it, seen from its root or the current folder."""
+        return self._exists is not None and (
+            self._exists(path) or self._exists(posixpath.join(self._folder, path)))
+
     def _not_there(self, name: str) -> bool:
         """Whether nothing in the README or the repo brings a file that a
         tool is given."""
@@ -849,7 +875,7 @@ class Rules:
             return True
         if name in self._known or self._cloned or self._elsewhere:
             return False
-        if self._exists is not None and self._exists(name):
+        if self._is_there(name):
             return False
         self._yours.add(name)
         return True
@@ -859,7 +885,7 @@ class Rules:
         flag = ""
         for a in [*c.args(), *c.reads]:
             if posixpath.basename(a) in self._unmade and not _OUTPUT_FLAG.match(flag) and c.name != "rm":
-                return self._exists is None or not self._exists(a)
+                return not self._is_there(a)
             flag = a
         return False
 
@@ -912,6 +938,8 @@ class Rules:
             self._change(self._unmade, made - self._known, add=True)
             return
         self._change(self._unmade, made, add=False)
+        if c.name in _SHOWS:  # `cat input.html | tool` may well have failed
+            args = [a for a in args if self._is_there(a) or not _INPUT.match(posixpath.basename(a))]
         names = {posixpath.basename(text) for text in [*args, *written]} - self._yours
         self._change(self._known, {n for n in names if _extension(n) in _EXTENSIONS | _DATA}, add=True)
 
@@ -923,15 +951,21 @@ class Rules:
         script runs to its end whatever is found."""
         lines = split_lines(script)
         stop: tuple[int, str] | None = None
-        needs_key = False
+        needs_key = copied = False
         for first, last in _spans(lines):
             if last == first:
                 text = lines[first][:300]
-                needs_key |= bool(_KEY_STEP.search(text)) and not _NOT_NEEDED.search(text)
+                if _KEY_STEP.search(text) and not _NOT_NEEDED.search(text):
+                    needs_key, copied = True, False
                 continue
-            if stop is None and needs_key:
-                stop = first, SECRET
             commands, _ = simple_commands("\n".join(lines[first:last]))
+            # Under "# Add your API keys", `cp .env.example .env` is the step
+            # itself; it and the installs after it need no key yet.
+            copies = needs_key and _copies_env(commands)
+            copied |= copies
+            installs = copied and len(commands) == 1 and is_installer(lines[first])
+            if stop is None and needs_key and not (copies or installs):
+                stop = first, SECRET
             if stop is None:
                 # The last line, as the command may set a variable on the way.
                 reason = self.missing(commands, line_map[last - 1])
@@ -940,6 +974,12 @@ class Rules:
                 stop = first, reason
             self.ran(commands, stopped=not forced)
         return stop
+
+
+def _copies_env(commands: list[Simple]) -> bool:
+    """`cp .env.example .env`."""
+    return all(c.name in ("cp", "mv") and posixpath.basename("".join(c.args()[-1:])) == ".env"
+               for c in commands)
 
 
 def for_this_os(lines: list[str]) -> list[int]:
@@ -964,8 +1004,10 @@ def split_by_os(lines: list[str]) -> tuple[list[int], int | None]:
                 kept.append((first, first + 1, set()))
             continue
         commands, comment = simple_commands("\n".join(lines[first:last]))
-        # With an `if`, a function or a `||`, it may handle both systems.
-        either = bool(_COMPOUND.match(lines[first])) or "||" in "".join(lines[first:last])
+        # With an `if`, a function or a `||`, it may handle both systems, but
+        # not in `dnf install x || yum install x`.
+        either = bool(_COMPOUND.match(lines[first])) or (
+            "||" in "".join(lines[first:last]) and not all(_needs_other_os(c) for c in commands))
         if label or _is_only_for_other_os(comment) or (
                 not either and any(_needs_other_os(c) for c in commands)):
             for c in commands:
@@ -1096,6 +1138,8 @@ def _files(c: Simple) -> Iterator[str]:
     """The files a command reads that a reader could be the one to write."""
     yield from (r for r in c.reads if _FILE_NAME.fullmatch(r) and _extension(r) in _EXTENSIONS)
     words = c.words
+    if c.name in ("cp", "mv") and len(words) > 2:
+        words = words[:-1]  # what it makes
     if c.name in _RUNNERS and len(words) > 2 and words[1].text == "run":
         words = words[2:]
         if words[0].text.endswith(".py"):
@@ -1147,5 +1191,7 @@ def _inputs(c: Simple) -> Iterator[str]:
         if _extension(name) in _DATA and _BARE.fullmatch(name) and not _OUTPUT_FLAG.match(flag):
             if first or flag.startswith("-"):  # `x in.csv out.html` may make the second
                 yield name
+            first = first and flag.startswith("-")
+        elif "://" in w:  # `x get https://x.dev out.md`
             first = first and flag.startswith("-")
         flag = w

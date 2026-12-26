@@ -50,6 +50,12 @@ runs:
         # that is the repo being tested.
         PYTHONDONTWRITEBYTECODE: "1"
       run: |
+        # Or unrot would take a mistyped docs/api for a repo on GitHub.
+        if [[ ! -d $UNROT_TARGET ]]; then
+          echo "::error::unrot: \`path\` is not a folder in the workspace (is the repo checked out?)"
+          echo "exit-code=2" >> "$GITHUB_OUTPUT"
+          exit 2
+        fi
         args=(run --annotations --strict)
         # `=`, so a value that starts with a dash isn't read as an option.
         [[ -z $UNROT_FILE ]] || args+=(--file="$UNROT_FILE")
@@ -58,6 +64,11 @@ runs:
         # unrot from this action's own checkout with the dependencies in its
         # uv.lock, so @<ref> pins both. --project keeps the working directory.
         export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/unrot-venv"
+        # The tested repo's settings for uv aren't for unrot's own install.
+        unset UV_FROZEN UV_LOCKED UV_PYTHON UV_NO_BUILD UV_NO_BUILD_PACKAGE UV_NO_BINARY UV_NO_BINARY_PACKAGE \
+          UV_INDEX UV_DEFAULT_INDEX UV_INDEX_URL UV_EXTRA_INDEX_URL UV_FIND_LINKS UV_NO_INDEX UV_EXCLUDE_NEWER \
+          UV_RESOLUTION UV_PRERELEASE UV_CONFIG_FILE UV_ENV_FILE \
+          UV_FORK_STRATEGY UV_NO_SYNC UV_NO_PROJECT UV_ISOLATED UV_WORKING_DIR
         # On its own: uv exits 1 or 2 if it fails, and 1 means a broken README.
         if ! uv sync --project "$GITHUB_ACTION_PATH" --no-dev --locked; then
           echo "::error::unrot could not be installed"

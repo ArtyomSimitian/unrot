@@ -128,10 +128,10 @@ Rules run in order; the first match wins, and the match is the reason:
    command and no other line is a well-known one: a label or YAML key
    (`Passed checks: 1`), a list of options, a file tree, a line with no
    letters, a citation, or an image name with its registry or owner on its own
-   (`ghcr.io/me/app:1.0`) -> `tagged bash, not commands`. It is also skipped
+   (`ghcr.io/me/app:1.0`), a URL or JSON -> `tagged bash, not commands`. It is also skipped
    if from its first command on it only shows
    syntax -> `usage syntax`: a bracketed word that isn't an option (`tool
-   [options] FILE`), a choice (`<s | m | l>`), or a blank for the command
+   [options] FILE`), a choice (`<s | m | l>`, `--size s|m|l`), or a blank for the command
    itself (`<command> | tool`). `[--flag]` alone doesn't count, and neither
    does a command with something to fill in (`path/to/x`, `<your-file>`):
    that is a real command, `couldn't-verify` by rule 5. Commands for an AI
@@ -164,9 +164,10 @@ Rules run in order; the first match wins, and the match is the reason:
      never set (`$HF_TOKEN`), and `x login`, `aws configure`, `git push`,
      `twine upload`, `x deploy`, also behind a runner (`uvx x login`). A
      real value (`PGPASSWORD=postgres`) is fine. So does a comment between
-     two commands that tells the reader to fill in an API key.
+     two commands that tells the reader to fill in an API key; if the next
+     one is `cp .env.example .env`, that and the installs after it still run.
    - `placeholder`: `<your-...>`, `YOUR_ID`, `your-project-name`,
-     `path/to/x`, `DATA_PATH`, `[options]`, `...`, or a `$VAR` the README
+     `path/to/x`, `vX.Y.Z`, `DATA_PATH`, `[options]`, `...`, or a `$VAR` the README
      never sets above. Also `BVxxxxx`, and a file in a top folder Linux
      doesn't have (`/user/tf/example.tf`). Not in echoed text, quoted
      prose, heredocs or comments, nor as the name of something being made
@@ -221,7 +222,7 @@ READMEs:
   installers (`pip install x`, then `conda install x`), the first one the
   image can run is run and the others are skipped as `alternative to line N`.
   "Can run" means the tool is in the image or an earlier block installs it.
-  It must be the same package (extras included: `x[dev]` is another one; a
+  It must be the same package (extras included: `x[dev]` is another one, except to conda, which has none; a
   system package from `apt` or an install script and a Python library
   of the same name are two things, and both run, unless it is the README's
   own package) in
@@ -248,7 +249,10 @@ READMEs:
   - **Another way to make a virtual environment:** blocks one after the
     other in a section, here also before any install, that each only make and
     activate one, with different tools (`python -m venv`, `uv venv`, `conda
-    create`).
+    create`). Also under headings side by side that name the tool or say
+    "Option 1", there with the same install in each. A later block that starts
+    with `conda activate` goes too if the other section runs the same; if that
+    section came first, only its `conda activate` lines go.
   - **The same install again, in a place of its own:** a virtualenv or
     `apt-get install python3-pip`, then the `pip install x` that already ran.
   - **Changing an install that was left out**, with the same tool: after
@@ -262,7 +266,8 @@ READMEs:
   `npm run dev`, "or", `yarn dev` are the same script with another tool: in
   one section (or the sections about installing), with no `cd` between them
   or after the same `cd` in blocks of their own, npm's runs if the README
-  doesn't install the other tool.
+  doesn't install the other tool. An SSH clone gives way to the same one over HTTPS
+  in its section.
   **Installing the project with its own tool** (`uv sync`, `poetry install`,
   `pdm install`, `pipenv install`, `pixi install`, `rye sync`) is one more way
   to do the `pip install -e .` or `pip install -r requirements.txt` next to it, but only
@@ -280,8 +285,9 @@ READMEs:
   image lacks, it still runs and fails with "assumes a tool". Known gaps, left
   since each extra rule here has broken more common READMEs: if
   the option kept comes after a line that can't run here, the package isn't
-  installed at all (later failures "may depend on" that line); an npm and a
-  pip package of the same name count as one; clones of one repo under two
+  installed at all (later failures "may depend on" that line); an `npm install -g x`
+  and a pip package of the same name count as one (without `-g` they are two
+  libraries, and both run); clones of one repo under two
   names count as two projects, and a folder with the title's first word as
   the repo; with uv installed, a block between `cd ../b` and its `pip install` can
   hide that install from the one in `a`; a whole block left out takes its `cd` with it,
@@ -423,7 +429,9 @@ How a block runs (accepted Dec 21, revised after the second audit):
    link the shell reads nothing and exits 0, and the block would pass. A
    script that ends before its last byte is read is still fine. In a block
    with other commands, whose own functions may count on pipefail being
-   off, the later command that needs the tool fails instead.
+   off, the later command that needs the tool fails instead. If it is the
+   block's last command, or one like `bash -c "$(curl ...)"`, it fails when the
+   last line of output is curl's or wget's error.
    Also known and accepted: a block that removes or replaces unrot's ERR
    trap (`trap - ERR`) is judged on its exit status and bash's messages
    only; `set +E` plus a failing function under `set -e`, or a sourced
@@ -484,6 +492,8 @@ sections later, that expects to be inside. So a later block starts in the
 clone if it names a file or folder, or uses a project file, that is in the
 clone and not where the shell stands. Within one block, unrot runs what is
 written: a missing `cd` there is the README's mistake.
+A block that begins with `cd <repo>` and has no clone before it starts in
+the folder above, if the repo has nothing of that name.
 A block that adds the repo's own package to a project (`uv add x`, `poetry
 add x`, `pdm add x`) is about the reader's project: it runs in a new one,
 `~/my-project` with a minimal `pyproject.toml`, and so do the blocks after it, up
@@ -508,16 +518,16 @@ background server's child processes on timeout.
 something fails, and its error says so (`prompt`, section 4). A reader would
 take the defaults: unrot runs that one command again, in a terminal of its
 own (util-linux's `script`, in a shell with the same folder and exported
-variables), and presses Enter whenever it has been quiet for 2 s. If it says
+variables, and `set -e`), and presses Enter whenever it has been quiet for 2 s. If it says
 that nothing is selected, a space goes first, which ticks the entry under
 the cursor. If the command then exits 0, the block goes on after it, and
 passes with "after Enter at each question" in its detail (`answered` in the
 JSON). Otherwise the first result stands, `couldn't-verify: prompt`: after 5
 minutes, 40 Enters, or the same question for the fourth time (it wants a
-real answer), if the command fails, or if it ends with "cancelled" or
+real answer; whole lines without a question count as neither), if the command fails, or if it ends with "cancelled" or
 "aborted" (Enter meant no). The second run is never a failure of the
 README's, as Enter may be the wrong answer. A command that changes the shell itself (`cd`, `source`,
-`export`) isn't tried. Known gap: what the first try left behind can change
+`export`), or uses a variable that isn't exported, a function (other than conda's) or an alias, isn't tried. Known gap: what the first try left behind can change
 the second one's course.
 
 **Background blocks** (week 2, minimal and port-based): a block whose
@@ -551,20 +561,21 @@ it was an ordinary command: the block passes, and its shown output is
 compared. It gets the whole of the block's timeout to listen, and then fails as
 `timed out`. Once it listens it must stay up for 10 s: a `./start.sh` may start
 one server and then fail at the second. It still ran as a background job, so
-a variable or folder that it set is lost. Known gap: a port isn't matched to
-the server's own process, so a slow service started by an earlier line of
-the block could be taken for it, and a guessed server that fails later than 10 s
+a variable or folder that it set is lost. A port that a job of an earlier
+block or line opens only now isn't the server's. Known gaps: a daemon's
+port can't be told from the server's own (Gradle's daemon even runs it), and a guessed server that fails later than 10 s
 after its first port opened passes.
 
 No list of names finds them all (`python main.py`). So while a block says
 nothing, unrot looks for a TCP port that is open and wasn't before the block.
-If the same one stays open for 30 s and answers HTTP, the block runs a web
-server. unrot then does what a reader does: it leaves the server in its
+If the same one stays open for 30 s without output and answers HTTP, the block runs a web
+server (known gap: or a job with a dashboard that is silent for so long). unrot then does what a reader does: it leaves the server in its
 terminal and opens a second one, a new shell in the same folder with the
 server's environment (functions, aliases and variables that aren't exported
 are lost). If the server is the block's last command, the block passes like
 that of any other server. If more commands come after it, they didn't run, so
-the block is `couldn't-verify: still serving`. The next blocks run either way.
+the block is `couldn't-verify: still serving`. If bash printed an error before
+the server, the block fails (step 5). The next blocks run either way.
 
 A port that doesn't answer HTTP proves less: a training run opens one for its
 workers. Such a block goes on until its time is up, and is then
@@ -663,7 +674,8 @@ what counts as shown output):
   `skip_reason`, `reason`, `missing_tool`, `server_error`, `line` (README
   line a failure, or a step that can't be verified, points at), `exit_code`,
   `evidence` (of a failure: `clear` or `unclear`, section 4) and
-  `evidence_reason` (what shows it), `timed_out`, `shell_exited`, `duration`, `port` `port` (a background dev server's port, else null), `answered` (a command got Enter for an answer, 3.3), `output_diff` (for `output differs`: the missing shown line and nearby real lines) and `output_tail` (last 50
+  `evidence_reason` (what shows it), `bad_line` (of a pass: what it printed that shows a command
+  failed all the same, section 4), `timed_out`, `shell_exited`, `duration`, `port` (a background dev server's port, else null), `answered` (a command got Enter for an answer, 3.3), `output_diff` (for `output differs`: the missing shown line and nearby real lines) and `output_tail` (last 50
   lines, at most 8000 characters, control characters stripped). Beside `notes`, `only_installs` says
   that a `pass` only proves the install, and `import` (`module` and `error`, or null)
   what importing the package came to (section 4). When unrot
@@ -681,7 +693,9 @@ what counts as shown output):
   (what went wrong is in `detail` and the other fields), or for a step unrot
   doesn't run `placeholder`, `secret`, `GPU`, `needs Docker`, `needs your
   file` or `other OS`. `still serving` is a server on `port` that the plan
-  didn't see coming and that kept something else from running (3.3). `secret`, `GPU`, `needs Docker` and the
+  didn't see coming and that kept something else from running (3.3). `checkout without branches` is a `git pull` or
+  `git checkout x` that fails because CI checked the repo out shallow or on no
+  branch. `secret`, `GPU`, `needs Docker` and the
   other reasons of `needs.py` (`display`, `prompt`, `root`, ...) can also come
   from a failed command's error (section 4); then `exit_code` isn't 0. Null
   for any other status.
@@ -697,8 +711,8 @@ what counts as shown output):
   on a Linux runner (a `docker` action has no Docker socket), and it should
   check out with `persist-credentials: false`. Built (week 2): `action.yml`
   at the repo root sets up uv (pinned by SHA) and runs
-  `uv run --project "$GITHUB_ACTION_PATH" --no-dev --locked unrot run
-  --annotations`, so the action's ref pins unrot and, through `uv.lock`, its
+  `uv sync --no-dev --locked`, then `uv run --no-sync unrot run --annotations
+  --strict`, both with `--project "$GITHUB_ACTION_PATH"`, so the action's ref pins unrot and, through `uv.lock`, its
   dependencies (the build tools too, by `build-constraint-dependencies`); the environment goes to `$RUNNER_TEMP`, not into the
   checkout. Inputs (`path`, `file`, `block-timeout`, `total-timeout`) reach
   the script only through env vars. The `exit-code` output tells a broken
@@ -856,7 +870,8 @@ each `fail` says whether its error shows what's wrong with the README:
   old for this Python, a missing system library, a dead link, a download
   address that has moved, an option the tool doesn't have, a well-known tool
   the README doesn't install. Not under a heading for contributors, unless the
-  command installs the published package itself.
+  command installs the published package itself. A missing npm script or `python -m`
+  module isn't clear if the text above the block names a folder that no `cd` enters.
 - `unclear`: everything else, such as a timeout, an exit code without a known
   error, shown output that doesn't come, or a missing file.
 
@@ -880,10 +895,17 @@ Separately from the verdict, a README whose install step only appears in
 prose gets a **"not copy-pasteable"** note (see 3.2).
 
 So does a `pass` that only installs things (`usage.py`): **"only the install was
-tested"**, as no command uses what was installed. If the README
+tested"**, as no command does more with it than `--version` or `--help`. If the README
 installed the repo's own Python package, unrot then imports it, with the README's Python and from an empty folder, and the note says whether that
 works: some packages install, but crash on import. It never changes the verdict. A package
 that can't be found, takes more than two minutes, or needs a GPU or a screen, isn't mentioned.
+
+And so does a block that exits 0 but shows that one of its commands failed (`evidence.bad_line`):
+**"passed, but printed: ..."**. Bash only reports the last command of a pipe or a
+line, and some tools just warn. The list is short and literal: an extra of the block's own install that
+doesn't exist, output that ends in a Python traceback, `cat` or `find` on a missing
+file that the block names, git's `fatal:` after a `git clone`, a nox session skipped for want of
+its Python, and curl's HTTP errors. It is still a `pass`.
 
 Skipped blocks (`not shell`, `other OS`, `illustrative`) are listed in `plan`
 but don't get a verdict. A README's verdict is `fail` if any block fails,
@@ -938,7 +960,7 @@ Decided details, because they change the study's numbers:
   without answering a question passes without a word about it. It is worth it,
   as the reader is there to answer, and without it a menu fills the output, and a
   package that can't do without an answer fails for a reason that isn't the README's.
-  Other prompts are not answered (section 4), and apt still refuses to remove
+  Other prompts get Enter (section 3.3), and apt still refuses to remove
   essential packages.
 - **`apt update` runs first if the README skips it.** Decided (Dec 21): the
   image has no package lists, so `apt install` alone would fail with `Unable
@@ -1067,6 +1089,7 @@ stopped and started at any time.
 - A repo whose name, description or topics sound like a scanner or an attack
   tool isn't run until it has been looked at and added to `left_out.txt` or `checked.txt`.
 - What is still out of time then is `out of time`, not a failure.
+- Only one batch runs on a machine: it removes the containers left by another.
 - One folder of results is from one version of unrot: with other code or other
   notes it refuses to go on.
 - `not_verified` in `summary.json` lists, for each README, the commands that failed
@@ -1140,6 +1163,9 @@ src/unrot/
   script.py      # a block's text -> bash script: fence language, prompts
   runner.py      # container + persistent shell
   check.py       # output matching (shown output vs real)
+  evidence.py    # whether an error shows that the README is at fault
+  usage.py       # whether what the README installs can be imported
+  answer.py      # presses Enter when a command asks something
   verdict.py     # why a block failed: SSH key, a tool never installed
   needs.py       # what a failed command's error says is missing: API key, GPU, ...
   report.py      # one run report -> table, JSON

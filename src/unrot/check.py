@@ -80,6 +80,11 @@ def is_installer(command: str) -> bool:
     return any(_INSTALLER.match(part.strip()) for part in _SEGMENTS.split(command))
 
 
+def not_installs(command: str) -> str:
+    """The commands on this line that don't install anything."""
+    return "\n".join(part.strip() for part in _SEGMENTS.split(command) if not _INSTALLER.match(part.strip()))
+
+
 def normalize(line: str) -> str:
     """A line as compared: masked, whitespace collapsed, ends stripped."""
     for pattern, repl in _MASKS:

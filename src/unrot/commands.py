@@ -17,12 +17,13 @@ KNOWN = frozenset("""
     alias apk apt apt-get awk aws az bash brew bun bundle bunx cargo cat cd celery chmod choco chown clang
     cmake conda corepack cp curl deno df django-admin dnf docker docker-compose dotnet du echo emerge
     export ffmpeg find flask gcc gcloud gem gh git go gradle grep gunicorn gunzip hatch helm hf
-    huggingface-cli jupyter jupyter-lab just kill kubectl ln ls make mamba micromamba minikube mkdir mv
-    mvn mypy mysql nix nix-env nix-shell node npm npx nvm open pacman pdm pip pip2 pip3 pipenv pipx
-    pixi pkill pnpm podman poetry pre-commit prek printf psql pushd popd py.test pyenv pytest python
+    huggingface-cli irm iwr jupyter jupyter-lab just kill kubectl ln ls make mamba micromamba minikube
+    mkdir mv mvn mypy mysql nix nix-env nix-shell node npm npx nvm open pacman pdm pip pip2 pip3 pipenv pipx
+    pixi pkg pkill pnpm podman poetry powershell pre-commit prek printf psql pushd popd
+    pwsh py.test pyenv pytest python
     python2 python3 rm rsync ruby ruff rustup rye scoop scp screen sed set sh snap source sqlite3 ssh
     streamlit systemctl tar tee tmux torchrun touch tox tree uname unset unzip uv uvicorn uvx
-    vim virtualenv wandb wget which winget xcode-select yarn yay yum zcat zsh zypper
+    vim virtualenv wandb wget which winget xbps-install xcode-select yarn yay yum zcat zsh zypper
     . if for while case
 """.split())
 
@@ -81,11 +82,15 @@ def looks_like_commands(lines: Iterable[str], names: Collection[str] = ()) -> bo
 # folder in a file tree ("tests/"), a record ("@article{x",
 # 'requests{code="200"} 3'), and an image name on its own ("host/app:1.0").
 # Python's text over several lines or list ('"""Hi', "[1, 2]"), and a line of
-# /etc/hosts ("127.0.0.1 localhost").
+# /etc/hosts ("127.0.0.1 localhost"). JSON on one line, and a URL on its own.
 _NOT_A_COMMAND = re.compile(r"""
     [A-Za-z][\w()/-]*(?:[ ][\w()/]+){0,4}:(?:\s|$) | \w[\w.-]*/$ | @\w+\{ | \w+\{\w+=
     | \w[\w.-]*(?:/[\w.-]+)+:[\w.-]+$
-    | \"{3} | '{3} | \[[^\s\[] | \d{1,3}(?:\.\d{1,3}){3}\s""", re.VERBOSE)
+    | \"{3} | '{3} | \[[^\s\[] | \d{1,3}(?:\.\d{1,3}){3}\s
+    | \{\s*\"[^\"]*\"\s*: | https?://\S+$""", re.VERBOSE)
+# First lines that only the second gives away: JSON, and `uv tool list`.
+_OUTPUT_START = re.compile(
+    r"\s*[{\[]\s*\n\s*(?:\"[^\"\n]*\"\s*[:,\]]|[{\[]\s*$)|[\w.-]+ v\d+(?:\.\d+)+\s*\n- ")
 # A first word with no letter or digit in it ("***", "├──") isn't a command
 # either, except these.
 _SYMBOLS = {".", ":", "!", "{", "(", "((", "[", "[["}
@@ -114,11 +119,12 @@ def cannot_be_commands(lines: Iterable[str]) -> bool:
     """Whether a shell-tagged block is something else: its first line can't
     be a command (output, a file tree, config, a list of options), and no
     other line is one we know."""
+    lines = [ln for ln in lines if ln.strip() and not ln.lstrip().startswith("#")]
+    if _OUTPUT_START.match("\n".join(lines[:2])):
+        return True
     first = True
     for line in lines:
         text = line.strip()
-        if not text or text.startswith("#"):
-            continue
         if first:
             first = False
             word, *rest = text.split(maxsplit=1)
@@ -132,6 +138,19 @@ def cannot_be_commands(lines: Iterable[str]) -> bool:
     return not first
 
 
+_SAYS_OUTPUT = re.compile(r"(?i)\boutput\b")
+
+
+def is_shown_output(lines: Iterable[str], lead_in: str) -> bool:
+    """Whether a shell-tagged block is what a command prints: the text above
+    it speaks of output, and its first line starts like a sentence ("Starting
+    up server, ..."), not like a program ("Rscript run.R")."""
+    words = next((ln.split() for ln in lines if ln.strip()), [])
+    return bool(_SAYS_OUTPUT.search(lead_in)) and len(words) > 2 and (
+        re.fullmatch(r"[A-Z][a-z]+", words[0]) is not None
+        and re.search(r"^-|[/=]|\.\w", words[1]) is None)
+
+
 # `tool [options] FILE`, `<command> | tool`, `--size <s | m | l>`: how to
 # call something, not a command to type. `[--flag]` alone isn't enough: the
 # rest may well be the command. Nor do `tr [a-z] [A-Z]` and `sort <in.txt | uniq> out.txt`.
@@ -140,6 +159,9 @@ _USAGE = re.compile(r"""
         (?:\.\.\.[ ]?)?[A-Za-z][^\]\[\n,=]*\](?=[\s:]|$)
     | <(?![\w./-]*\.\w+[ ]*\|)\w[^<>\n&;()|]*\|[^<>\n&;()]*\w>(?=\s|$) | ^[ \t]*<\w[\w -]*>(?=\s)
 """, re.VERBOSE | re.MULTILINE)
+# `--target greatest|newest|minor`, unless a part is a command to pipe into.
+_CHOICE = re.compile(r"\s--[\w-]+[ =]([a-z][\w-]*(?:\|[a-z][\w-]*){2,})(?=\s|$)")
+_FILTERS = KNOWN | {"cut", "head", "jq", "less", "more", "sort", "tail", "tr", "uniq", "wc", "xargs"}
 _BLANK = re.compile(r"[\[<][\w.|-]")
 _QUOTED = re.compile(r"\"[^\"]*\"|'[^']*'")
 _SAYS = re.compile(r"(?:^|(?<=[;&|]))([ \t]*(?:echo|printf))[ \t][^\n;&|]*", re.MULTILINE)
@@ -156,6 +178,8 @@ def usage_syntax(script: str) -> bool:
     text = _QUOTED.sub("Q", _COMMENT.sub("", script)).replace("\\\n", " ").strip()
     text = _SAYS.sub(r"\1", text)  # what it prints is free text
     first = text.split("\n", 1)[0]
+    if any(_FILTERS.isdisjoint(m[1].split("|")) for m in _CHOICE.finditer(first)):
+        return True
     return bool(_BLANK.search(first) and _USAGE.search(text) and not _FILL_IN.search(text))
 
 
