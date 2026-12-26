@@ -1058,6 +1058,40 @@ def commands_by_line(lines: list[str]) -> Iterator[tuple[int, list[Simple]]]:
             yield first, simple_commands("\n".join(lines[first:last]))[0]
 
 
+_PYTHON_PROJECT = ("pyproject.toml", "setup.py")
+# Commands about the project in the current folder, and the file that makes it one.
+_PROJECT_FILES = {
+    ("make",): ("Makefile",), ("uv", "sync"): _PYTHON_PROJECT, ("poetry", "install"): _PYTHON_PROJECT,
+    ("npm", "ci"): ("package.json",), ("npm", "run"): ("package.json",),
+    ("npm", "install"): ("package.json",),
+}
+_HERE = re.compile(r"(?:\./)?[\w-][\w.-]*(?:/[\w.-]+)*/?")
+
+
+def paths_here(script: str) -> list[str]:
+    """What a script's commands may need to find in the folder it starts in:
+    the files and folders they name, up to the first `cd`. Generous, as the
+    caller looks whether they are there."""
+    found: list[str] = []
+    for _, commands in commands_by_line(split_lines(script)):
+        for c in commands:
+            args = c.args()
+            if c.name in ("cd", "pushd"):
+                return found + [a for a in args[:1] if _HERE.fullmatch(a)]
+            if c.name.startswith("./"):
+                found.append(c.name)
+            alone = all(a.startswith("-") for a in args[1:]) or c.name == "make" or args[:1] == ["run"]
+            if alone:
+                found += _PROJECT_FILES.get((c.name, *args[:1]), _PROJECT_FILES.get((c.name,), ()))
+            if "install" in args and any(re.fullmatch(r"\.(?:\[[\w,. -]+\])?", a) for a in args):
+                found += _PYTHON_PROJECT
+            for a in args:
+                name = a.partition("=")[2] if a.startswith("--") else a
+                if _HERE.fullmatch(name) and ("/" in name or _extension(name) in _EXTENSIONS):
+                    found.append(name)
+    return found
+
+
 def _files(c: Simple) -> Iterator[str]:
     """The files a command reads that a reader could be the one to write."""
     yield from (r for r in c.reads if _FILE_NAME.fullmatch(r) and _extension(r) in _EXTENSIONS)

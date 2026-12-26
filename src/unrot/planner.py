@@ -13,7 +13,8 @@ from collections.abc import Collection, Iterator
 from dataclasses import dataclass, replace
 
 from unrot.check import is_installer
-from unrot.commands import cannot_be_commands, looks_like_commands, readme_commands, usage_syntax
+from unrot.commands import (cannot_be_commands, is_folder_tree, looks_like_commands, readme_commands,
+                            usage_syntax)
 from unrot.installs import (Candidate, LeftOut, alternatives, install_in_blocks, install_in_prose,
                             prose_block, without)
 from unrot.parser import Block, inline_code
@@ -230,6 +231,10 @@ def _with_shown_output(steps: list[Step], lines_md: list[str]) -> list[Step]:
             continue
         if lead_in and not _SHOWS_OUTPUT.search(lead_in):
             continue  # "Then tell it what you want:", "Add to the file:"
+        if not lead_in and is_folder_tree(split_lines(nxt.block.text)) and not (
+                _TREE.search(step.block.text)):
+            steps[i + 1] = Step(nxt.block, None, (), FOLDER_TREE)
+            continue  # what the command leaves behind, more often than what it prints
         nxt = Step(nxt.block, None, ())
         shown_from = f"output shown for line {step.block.start_line}"
         if step.unverified is not None or step.script is None:
@@ -247,6 +252,8 @@ def _with_shown_output(steps: list[Step], lines_md: list[str]) -> list[Step]:
     return steps
 
 
+FOLDER_TREE = "a drawing of folders, not commands"
+_TREE = re.compile(r"\b(?:tree|eza|exa|lsd)\b")
 _USAGE_LEAD_IN = re.compile(r"\b(?:usage|syntax|synopsis)\b", re.IGNORECASE)
 _HELP = re.compile(r"\s(?:--help|-h|help)$")
 _TAKES = re.compile(r"(?i)(?!\s*usage\b).*[\[<](?:options?|flags?|args?|arguments?|commands?)\b")
@@ -528,6 +535,8 @@ def prepare(block: Block, names: frozenset[str] = frozenset()) -> Step:
         return Step(block, None, (), f"{what}, not commands")
     if all(not ln.strip() or ln.lstrip().startswith("#") for ln in lines) and not prompts:
         return Step(block, None, (), "only comments")
+    if not forced and is_folder_tree(lines):
+        return Step(block, None, (), FOLDER_TREE)
     if not forced and not prompts and cannot_be_commands(lines):
         return Step(block, None, (), f"tagged {lang}, not commands")
     # Prompt style only for console blocks, or when the block's first command

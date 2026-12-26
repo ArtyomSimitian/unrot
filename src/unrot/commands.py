@@ -92,6 +92,24 @@ _SYMBOLS = {".", ":", "!", "{", "(", "((", "[", "[["}
 _NO_WORD = re.compile(r"[^\w$~\"'`/<\\]+$")
 
 
+# "├── src/"; a table's "├─────┼" and "└─────┘" have no name after it.
+_BRANCH = re.compile(r"[\s│|]*[├└][─-]{1,3} ?[^\s─-]")
+
+
+def is_folder_tree(lines: Iterable[str]) -> bool:
+    """Whether this is a drawing of folders: at most their root above the
+    first branch, and mostly branches."""
+    lines = [ln for ln in lines if ln.strip() and not ln.lstrip().startswith("#")]
+    first = next((i for i, ln in enumerate(lines) if _BRANCH.match(ln)), len(lines))
+    root = lines[:first]
+    return len(root) < len(lines) and len(root) <= 1 and not any(
+        prompt(ln) or ln.split()[0] in _DRAWS_TREES for ln in root) and (
+        2 * sum(_BRANCH.match(ln) is not None for ln in lines) >= len(lines))
+
+
+_DRAWS_TREES = {"tree", "eza", "exa", "lsd"}
+
+
 def cannot_be_commands(lines: Iterable[str]) -> bool:
     """Whether a shell-tagged block is something else: its first line can't
     be a command (output, a file tree, config, a list of options), and no

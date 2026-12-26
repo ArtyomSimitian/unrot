@@ -3,7 +3,8 @@
 import pytest
 
 from tests.timing import cpu_limit
-from unrot.commands import cannot_be_commands, looks_like_commands, readme_commands, usage_syntax
+from unrot.commands import (cannot_be_commands, is_folder_tree, looks_like_commands, readme_commands,
+                            usage_syntax)
 from unrot.parser import parse
 from unrot.planner import prepare_all
 
@@ -181,7 +182,8 @@ def test_directives_cannot_run_another_language_or_nothing() -> None:
 def test_shell_tagged_but_not_commands(text: str) -> None:
     assert cannot_be_commands(text.split("\n"))
     [step] = _steps(f"```bash\n{text}\n```\n")
-    assert (step.action, step.reason) == ("skip", "tagged bash, not commands")
+    what = "a drawing of folders" if "├" in text else "tagged bash"
+    assert (step.action, step.reason) == ("skip", f"{what}, not commands")
     assert _steps(f"<!-- unrot: run -->\n```bash\n{text}\n```\n")[0].action != "skip"
 
 
@@ -253,3 +255,18 @@ def test_a_command_that_cannot_run_is_not_output() -> None:
     assert [s.action for s in _steps(md)] == ["run", "couldn't-verify", "couldn't-verify"]
     md = "```sh\ndemo\n```\n\nYou should see:\n\n```\ndemo started\n```\n"
     assert [s.action for s in _steps(md)] == ["run", "skip"]
+
+
+@pytest.mark.parametrize(("text", "tree"), [
+    ("user\n├── db\n│   ├── a.jpg\n│   └── b.jpg\n", True), ("./data/\n├── a (86MB)\n└── b\n", True),
+    ("# Layout\n├── a\n└── b\n", True), ("$ tree\n├── a\n└── b\n", False), ("tree .\n├── a\n└── b\n", False),
+    ("├────┤\n└────┘\n", False), ("demo a\ndemo b\n├── x\n", False), ("demo\n", False), ("", False),
+])
+def test_is_folder_tree(text: str, tree: bool) -> None:
+    assert is_folder_tree(text.split("\n")) is tree
+
+
+def test_a_folder_tree_tagged_as_shell_does_not_run() -> None:
+    md = "```bash\nuser\n├── db\n│   ├── a.jpg\n```\n"
+    [step] = prepare_all(parse(md), md)
+    assert (step.action, step.skip_reason) == ("skip", "a drawing of folders, not commands")

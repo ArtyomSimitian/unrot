@@ -298,6 +298,20 @@ def test_not_an_output_fence(between: str) -> None:
     assert steps[1].skip_reason == "no language tag, not commands"
 
 
+TREE = "out/\n├── a.md    The entry point\n└── scripts/  Added by --index\n    ├── b.db\n    └── c.py\n"
+
+
+def test_a_drawing_of_folders_is_not_output() -> None:
+    steps = _steps(f"```sh\ndemo create\n```\n\n```text\n{TREE}```\n")
+    assert steps[0].expected == () and "a drawing of folders" in (steps[1].skip_reason or "")
+    # Unless the README says that it is, or the command draws one.
+    for before, between in (("demo show", "Output:\n\n"), ("tree out", "")):
+        steps = _steps(f"```sh\n{before}\n```\n\n{between}```text\n{TREE}```\n")
+        assert len(steps[0].expected) == 5, before
+    table = "┌──────┐\n│ name │\n├──────┤\n│ demo │\n└──────┘\n"
+    assert _steps(f"```sh\ndemo ls\n```\n\n```text\n{table}```\n")[0].expected
+
+
 def test_fence_in_the_next_list_item_is_not_output() -> None:
     steps = _steps("1. ```sh\n   echo hi\n   ```\n2. ```\n   make\n   ```\n")
     assert steps[0].expected == ()

@@ -390,6 +390,20 @@ def _guarded_clone(block_text: str) -> bool:
     return False
 
 
+def clone_folder(block_text: str, slug: str) -> str | None:
+    """The folder that the block's last clone of this repo makes, as a path
+    from where git runs."""
+    found = None
+    for words in _commands(block_text):
+        args = _clone_args(words) or []
+        plain = [a for i, a in enumerate(args)
+                 if not a.startswith("-") and not (i and args[i - 1] in _WITH_VALUE)]
+        if plain and _is_clone_of(plain[0], slug):
+            named = plain[0].rstrip("/").rsplit("/", 1)[-1].removesuffix(".git")
+            found = plain[1] if len(plain) > 1 else named
+    return found
+
+
 def clones_into(block_text: str, slug: str) -> str | None:
     """The folder that the block's first clone of this repo makes where the
     block starts; None if it names one itself, or goes elsewhere first, or

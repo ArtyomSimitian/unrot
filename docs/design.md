@@ -80,6 +80,9 @@ indented)`.
   parsers, and line numbers must be exact.
 - Keep the fence info string (`bash`, `console`, `sh {.copy}`) and the
   paragraph just before the block. The planner uses both.
+- A `<pre lang="bash">` is a block like a fence with that language; its tags
+  are dropped and `&amp;` is read as `&`. Without a language it is as often a
+  drawing or a citation, so it isn't one.
 - Parse HTML comments right before a block (`<!-- unrot: skip -->`) and attach
   them to that block as overrides. Only blank lines, or HTML that only opens
   tags (`<details><summary>On macOS</summary>`), may come between; a closing
@@ -476,6 +479,11 @@ first heading below the title; the title is a `#` heading over every block.
 A later block that clones the repo with no folder of its own, from a root that
 has a file or folder of that name, starts in an empty folder, as git would
 refuse to clone there. The blocks after it go on from there.
+A block that clones the repo and leaves it at that is often followed by one,
+sections later, that expects to be inside. So a later block starts in the
+clone if it names a file or folder, or uses a project file, that is in the
+clone and not where the shell stands. Within one block, unrot runs what is
+written: a missing `cd` there is the README's mistake.
 A block that adds the repo's own package to a project (`uv add x`, `poetry
 add x`, `pdm add x`) is about the reader's project: it runs in a new one,
 `~/my-project` with a minimal `pyproject.toml`, and so do the blocks after it, up
@@ -601,7 +609,9 @@ what counts as shown output):
   short lead-in ending in a colon (at most 80 characters) that announces
   output (`Output:`, `**You should see:**`, not `Tell it what you want:` or
   `Add:`), may sit between them: not a heading, a second paragraph, a rule, a
-  list item, a quote, a table or HTML. The fence is then listed as
+  list item, a quote, a table or HTML. Nor may the fence be a drawing of
+  folders (`├── src/`), unless "Output:" is right above it or the command is
+  `tree`: it shows what the command made. The fence is then listed as
   `skipped: output shown for line N`. A fence that is skipped as another OS,
   another install option or usage syntax isn't output, unless its lead-in
   says so (`Output on macOS:`).

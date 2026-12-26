@@ -4,6 +4,7 @@ The parser only records what is in the file. Deciding what a block means
 (run it, skip it, is it output?) is the planner's job.
 """
 
+import html as html_lib
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -179,6 +180,70 @@ def _tags(html: str) -> list[tuple[str, str, bool, bool]]:
     return out
 
 
+@dataclass(frozen=True)
+class _Pre:
+    """A `<pre lang="bash">` and what is right above it."""
+
+    lang: str
+    text: str
+    line: int
+    """0-based line of the HTML that its text starts on."""
+    prose: str | None
+    directive: str | None
+
+
+# GitHub colours it like a fence with that language.
+_LANG = re.compile(r"""\slang\s*=\s*["']?([\w+-]+)""", re.IGNORECASE)
+_PRE = re.compile(r"</?pre(?=[\s>])", re.IGNORECASE)
+# What its text can't be separated from: `<li>Now run <b>this</b>:`.
+_INLINE = {"a", "b", "i", "em", "strong", "code", "span", "kbd", "sub", "sup", "small", "tt", "u"}
+
+
+def _pres(html: str) -> list[_Pre]:
+    """Every <pre> with a language in an HTML block. Without one, it is as
+    often a drawing or a citation as a command."""
+    seen, pos = [], 0  # the HTML with its comments blanked out
+    for start, _, end in _comments(html):
+        seen += [html[pos:start], re.sub(r"[^\n]", " ", html[start:end])]
+        pos = end
+    source, html = html, "".join([*seen, html[pos:]])
+    out: list[_Pre] = []
+    last = line = counted = 0
+    opened: tuple[int, int, str] | None = None  # where the tag starts and its text does, its language
+    for m in _PRE.finditer(html):
+        if opened is None and html[m.start() + 1] != "/":
+            end = html.find(">", m.end())
+            if end == -1:
+                break
+            if (lang := _LANG.search(html, m.end(), end)):
+                opened = m.start(), end + 1, lang[1]
+        elif opened is not None and html[m.start() + 1] == "/":
+            at, inside, name = opened
+            pieces = _tags(html[inside:m.start()])
+            text = html_lib.unescape("".join(value for kind, value, _, _ in pieces if kind == "text"))
+            first = inside
+            if text.startswith("\n"):
+                text, first = text[1:], html.index("\n", inside) + 1
+            line += html.count("\n", counted, first)
+            counted = first
+            out.append(_Pre(name, text, line, _text_above(html[last:at]),
+                            _trailing_directive(source[last:at])))
+            opened, last = None, m.end()
+    return out
+
+
+def _text_above(html: str) -> str | None:
+    """The last paragraph, list item or summary of some HTML."""
+    said = ""
+    fresh = True  # whether the next text starts another one
+    for kind, value, _, _ in _tags(html):
+        if kind == "tag":
+            fresh = fresh or value not in _INLINE
+        elif value.strip():
+            said, fresh = value if fresh else said + value, False
+    return html_lib.unescape(" ".join(said.split())) or None
+
+
 def _html_shape(html: str) -> tuple[bool, str | None, bool]:
     """(only opens elements, text of a trailing <summary>, opens <details>).
 
@@ -319,6 +384,28 @@ def parse(text: str) -> list[Block]:
     prev_para: str | None = None  # set only while the last block token was a paragraph
     directive: str | None = None  # set only while the last block token was a directive
 
+    def add(text: str, info: str, start: int, fenced: bool, prose: str | None, says: str | None) -> None:
+        # Count "\n" only: splitlines() would also split on \f, \u2028
+        # and others, which neither CommonMark nor bash treat as lines.
+        # An unclosed fence at the very end of the file has no final "\n".
+        content = text if not text or text.endswith("\n") else text + "\n"
+        path = [(n, h) for n, h in headings if h]  # image-only headings have no text
+        blocks.append(
+            Block(
+                index=len(blocks),
+                lang=info.split()[0] if info else None,
+                info=info,
+                text=content,
+                start_line=start,
+                end_line=start + content.count("\n") - 1,
+                prose_before=prose,
+                headings=tuple(h for _, h in path),
+                heading_levels=tuple(n for n, _ in path),
+                directive=says,
+                indented=not fenced,
+            )
+        )
+
     for i, tok in enumerate(tokens):
         if tok.type == "inline":
             continue  # read through its parent's _open token below
@@ -357,8 +444,15 @@ def parse(text: str) -> list[Block]:
             else:
                 # The section ends; a <summary> or a directive at the very
                 # end still belongs to the block that follows.
+                over, waiting = prev_para, directive
                 prev_para = summary
                 directive = _trailing_directive(tok.content)
+                assert tok.map is not None
+                for n, pre in enumerate(_pres(tok.content)):
+                    # The first one may follow a Markdown paragraph.
+                    first = n == 0
+                    add(pre.text, pre.lang, tok.map[0] + 1 + pre.line, True,
+                        pre.prose or (over if first else None), pre.directive or (waiting if first else None))
 
         elif tok.type in ("fence", "code_block"):
             assert tok.map is not None
@@ -369,27 +463,7 @@ def parse(text: str) -> list[Block]:
             # The end is counted from the content, not from map[1], because
             # map[1] includes the closing fence only when there is one.
             start = tok.map[0] + (2 if fenced else 1)
-            # Count "\n" only: splitlines() would also split on \f, \u2028
-            # and others, which neither CommonMark nor bash treat as lines.
-            # An unclosed fence at the very end of the file has no final "\n".
-            content = tok.content if not tok.content or tok.content.endswith("\n") else tok.content + "\n"
-            n_lines = content.count("\n")
-            path = [(n, h) for n, h in headings if h]  # image-only headings have no text
-            blocks.append(
-                Block(
-                    index=len(blocks),
-                    lang=info.split()[0] if info else None,
-                    info=info,
-                    text=content,
-                    start_line=start,
-                    end_line=start + n_lines - 1,
-                    prose_before=prev_para,
-                    headings=tuple(h for _, h in path),
-                    heading_levels=tuple(n for n, _ in path),
-                    directive=directive,
-                    indented=not fenced,
-                )
-            )
+            add(tok.content, info, start, fenced, prev_para, directive)
             prev_para = directive = None
 
         else:
