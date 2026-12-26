@@ -84,11 +84,12 @@ def looks_like_commands(lines: Iterable[str], names: Collection[str] = ()) -> bo
 # Python's text over several lines or list ('"""Hi', "[1, 2]"), and a line of
 # /etc/hosts ("127.0.0.1 localhost"). JSON on one line, and a URL on its own.
 # A line of a requirements.txt ("x==1.0"), and Python's imports and calls
-# ("f(x)"): not `import shot.png`, which takes a screenshot.
+# ("f(x)"): not `import shot.png`, which takes a screenshot. An API's "GET /users".
 _NOT_A_COMMAND = re.compile(r"""
     [A-Za-z][\w()/-]*(?:[ ][\w()/]+){0,4}:(?:\s|$) | \w[\w.-]*/$ | @\w+\{ | \w+\{\w+=
     | \w[\w.-]*(?:/[\w.-]+)+:[\w.-]+$
     | [\w.-]+(?:\[[\w,.-]+\])?==\d[\w.]*$
+    | (?:GET|POST|PUT|PATCH|DELETE)[ ]+/
     | import[ ]\w+$ | import[ ][\w.]+[ ]as[ ]\w+$ | from[ ][\w.]+[ ]import[ ] | \w+(?:\.\w+)*\([^\s)]
     | \"{3} | '{3} | \[{1,2}[^\s\[] | \d{1,3}(?:\.\d{1,3}){3}\s
     | \{\s*\"[^\"]*\"\s*: | https?://\S+$""", re.VERBOSE)

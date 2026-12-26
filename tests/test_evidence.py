@@ -472,3 +472,20 @@ def test_what_an_earlier_step_makes_is_no_missing_package() -> None:
     choice = ["demo: error: argument command: invalid choice: 'run' (choose from init, ai)"]
     assert clear_error(choice, "demo run x", lead_in="From the workspace root:") is None
     assert clear_error(choice, "demo run x", lead_in="Then:") is not None
+
+
+@pytest.mark.parametrize(("command", "elsewhere", "status"), [
+    ("pipx install my-demo", "Or run `pip install my_demo`.", "couldn't-verify"),
+    ('uv tool install "my-demo[all]"', "```sh\npip install -U 'my-demo[all]'\n```", "couldn't-verify"),
+    ("pipx install my-demo", "`uv pip install my-demo` works too.", "fail"),
+    ("pipx install my-demo", "Plugins: `pip install my-demo-extra`.", "fail"),
+    ("pipx install other", "`pip install my-demo`", "fail"),
+    ("uv run my-demo", "`pip install my-demo`", "fail"),
+])
+def test_a_tool_is_no_must_if_pip_installs_the_same(command: str, elsewhere: str, status: str) -> None:
+    md = f"## Quick start\n\n```sh\n{command}\n```\n\n## More\n\n{elsewhere}\n"
+    tool = command.split()[0]
+    missing = BlockResult(127, f"/tmp/unrot/block_1.sh: line 1: {tool}: command not found\n", 1, 0.1)
+    steps = prepare_all(parse(md), md)[:1]
+    r = report.build("README.md", steps, {0: missing}, markdown=md, own={"my-demo"})
+    assert r.blocks[0].status == status
