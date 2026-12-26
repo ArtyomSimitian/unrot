@@ -843,8 +843,10 @@ each `fail` says whether its error shows what's wrong with the README:
   that doesn't exist, a build that fails, `uv pip install` without a virtual
   environment, an import that fails right after its install, versions that
   clash, a file that isn't in the repo's folder but in another one, code too
-  old for this Python, a missing system library, a dead link, an option the
-  tool doesn't have, a well-known tool the README doesn't install.
+  old for this Python, a missing system library, a dead link, a download
+  address that has moved, an option the tool doesn't have, a well-known tool
+  the README doesn't install. Not under a heading for contributors, unless the
+  command installs the published package itself.
 - `unclear`: everything else, such as a timeout, an exit code without a known
   error, shown output that doesn't come, or a missing file.
 

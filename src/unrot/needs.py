@@ -217,6 +217,8 @@ def error_lines(lines: list[str]) -> list[str]:
         return [line for line in lines if line.strip()][-_LAST_LINES:]
     # Below the header the frames are indented; the exception is not.
     error = next((i for i in range(start + 1, len(lines)) if lines[i][:1].strip()), len(lines))
+    if start and any(ln.startswith("subprocess.CalledProcessError: ") for ln in lines[error:error + 1]):
+        return error_lines(lines[:start])  # a script around the command that failed, which printed why
     if not any("_execute_child" in line for line in lines[start:error]):  # subprocess: it is a command
         return [ln for ln in lines[error:error + _LAST_LINES] if not re.match(_NO_COMMAND, ln)]
     return lines[error:error + _LAST_LINES]

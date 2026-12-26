@@ -396,8 +396,11 @@ def _clear_kind(step: Step, b: BlockReport, result: BlockResult, markdown: str,
     """What the error of a failed block shows is wrong with the README, if
     it does. An earlier line that went wrong, a time limit, or a section for
     contributors leaves it open."""
-    if result.timed_out or result.shell_exited or b.diff is not None or for_contributors(b.headings):
+    command = _failed_command(step, b)
+    if result.timed_out or result.shell_exited or b.diff is not None:
         return None
+    if for_contributors(b.headings) and not any(installs(name, command) for name in own):
+        return None  # the published package is for users, wherever the README puts it
     if b.reason == "assumes a tool":
         known = b.missing_tool in COMMON_TOOLS and not left_to_reader(b.missing_tool, markdown)
         return TOOL if known else None
@@ -405,7 +408,7 @@ def _clear_kind(step: Step, b: BlockReport, result: BlockResult, markdown: str,
         return None
     at = step.line_map.index(b.line) if b.line in step.line_map else None
     above = "\n".join((step.script or "").split("\n")[:at])
-    kind = clear_error(screen_lines(result.output), _failed_command(step, b), above, markdown, own)
+    kind = clear_error(screen_lines(result.output), command, above, markdown, own)
     return kind if result.earlier_error is None or kind is WRONG_FOLDER else None
 
 
