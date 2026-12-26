@@ -28,6 +28,7 @@ SSH_KEY = "SSH key"
 MAY_DEPEND = "may depend on an earlier step"
 UNCLEAR_ERROR = "unclear error"  # it can be the README's mistake or unrot's (evidence.py)
 ASSUMES_TOOL = "assumes a tool the README doesn't install"
+PRINTED_ERROR = "printed an error"  # though the block exits 0 (evidence.bad_line)
 DOWNLOAD = "install by download"
 SHOWN_FIRST = "installed further down"
 PORT_TAKEN = "port taken"

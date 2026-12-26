@@ -1583,6 +1583,15 @@ def _handled(lines: list[str], n: int) -> bool:
     return any(_HANDLING.search(_without_text(text)) for text in lines[first:end])
 
 
+def unhandled(script: str) -> tuple[str, bool]:
+    """The script without the commands that handle their own failure (`cat x || touch x`),
+    and whether that is all of it."""
+    lines = script.split("\n")
+    all_of_it = statements(script)
+    left = [(first, end) for first, end in all_of_it if not _handled(lines, first + 1)]
+    return "\n".join("\n".join(lines[first:end]) for first, end in left), left == all_of_it
+
+
 def _without_text(line: str) -> str:
     """The line without its quoted text and comment, unless a command in the
     quotes may have an "||" of its own: `"$(x || y)"`, `eval "x || y"`."""
