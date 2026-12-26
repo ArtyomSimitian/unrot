@@ -49,11 +49,11 @@ from unrot.image import default_tag, ensure_image
 from unrot.parser import parse
 from unrot.report import MEMORY, clean
 from unrot.runner import LABEL
-from unrot.verdict import MAY_DEPEND, UNCLEAR_ERROR, installs
+from unrot.verdict import MAY_DEPEND, PRINTED_ERROR, UNCLEAR_ERROR, installs
 
 HERE = Path(__file__).resolve().parent
 SEARCH = "https://api.github.com/search/repositories"
-UNSURE = (MAY_DEPEND, UNCLEAR_ERROR)  # a command went wrong, but perhaps not by the README's fault
+UNSURE = (MAY_DEPEND, UNCLEAR_ERROR, PRINTED_ERROR)  # it went wrong, but perhaps not by the README's fault
 PAGE, SEARCH_LIMIT = 100, 1000  # GitHub gives no more than 1,000 results per search
 SEARCH_PAUSE = 7.0  # seconds: 10 searches a minute without a token
 POOL = 3  # candidates per repo wanted: most lists and books have nothing to run

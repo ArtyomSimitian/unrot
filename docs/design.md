@@ -674,8 +674,8 @@ what counts as shown output):
   `skip_reason`, `reason`, `missing_tool`, `server_error`, `line` (README
   line a failure, or a step that can't be verified, points at), `exit_code`,
   `evidence` (of a failure: `clear` or `unclear`, section 4) and
-  `evidence_reason` (what shows it), `bad_line` (of a pass: what it printed that shows a command
-  failed all the same, section 4), `timed_out`, `shell_exited`, `duration`, `port` (a background dev server's port, else null), `answered` (a command got Enter for an answer, 3.3), `output_diff` (for `output differs`: the missing shown line and nearby real lines) and `output_tail` (last 50
+  `evidence_reason` (what shows it), `bad_line` (for `printed an error`: the line that shows it,
+  section 4), `timed_out`, `shell_exited`, `duration`, `port` (a background dev server's port, else null), `answered` (a command got Enter for an answer, 3.3), `output_diff` (for `output differs`: the missing shown line and nearby real lines) and `output_tail` (last 50
   lines, at most 8000 characters, control characters stripped). Beside `notes`, `only_installs` says
   that a `pass` only proves the install, and `import` (`module` and `error`, or null)
   what importing the package came to (section 4). When unrot
@@ -689,7 +689,7 @@ what counts as shown output):
   name is in `missing_tool`, which is also set with `exit code` when the
   README does say how to install the tool), `install by download`,
   `installed further down`, `another product` and `another Python version` (the
-  same), `SSH key`, `unclear error` and `may depend on an earlier step`
+  same), `SSH key`, `unclear error`, `printed an error` and `may depend on an earlier step`
   (what went wrong is in `detail` and the other fields), or for a step unrot
   doesn't run `placeholder`, `secret`, `GPU`, `needs Docker`, `needs your
   file` or `other OS`. `still serving` is a server on `port` that the plan
@@ -751,7 +751,7 @@ Decided: three verdicts, always with a reason.
 |---|---|
 | `pass` | exit 0, shown output matched |
 | `fail` | exit 1 at README line 42; output differs; timed out; shell exited; assumes a tool the README doesn't install |
-| `couldn't-verify` | placeholder, secret, GPU, needs Docker, needs your file, other OS, SSH key, display, prompt, rate limit, root, systemd, folder already there, another product, another Python version, out of memory, out of disk space, install by download, installed further down, port taken, noted by hand, unclear error, may depend on an earlier step |
+| `couldn't-verify` | placeholder, secret, GPU, needs Docker, needs your file, other OS, SSH key, display, prompt, rate limit, root, systemd, folder already there, another product, another Python version, out of memory, out of disk space, install by download, installed further down, port taken, noted by hand, unclear error, printed an error, may depend on an earlier step |
 
 `SSH key`: a `git clone git@github.com:...` is never intercepted, so real git
 runs and fails, as it would for a new user. The block is `couldn't-verify:
@@ -900,12 +900,13 @@ installed the repo's own Python package, unrot then imports it, with the README'
 works: some packages install, but crash on import. It never changes the verdict. A package
 that can't be found, takes more than two minutes, or needs a GPU or a screen, isn't mentioned.
 
-And so does a block that exits 0 but shows that one of its commands failed (`evidence.bad_line`):
-**"passed, but printed: ..."**. Bash only reports the last command of a pipe or a
+Decided (Dec 25): a block that exits 0 but shows that one of its commands failed (`evidence.bad_line`)
+is `couldn't-verify: printed an error`, also with `--strict`, as the cause isn't always the README. Bash only reports the last command of a pipe or a
 line, and some tools just warn. The list is short and literal: an extra of the block's own install that
 doesn't exist, output that ends in a Python traceback, `cat` or `find` on a missing
 file that the block names, git's `fatal:` after a `git clone`, a nox session skipped for want of
-its Python, and curl's HTTP errors. It is still a `pass`.
+its Python, and curl's HTTP errors. A command that expects to fail
+(`cat x || touch x`) doesn't count, and what fails later isn't excused by it.
 
 Skipped blocks (`not shell`, `other OS`, `illustrative`) are listed in `plan`
 but don't get a verdict. A README's verdict is `fail` if any block fails,

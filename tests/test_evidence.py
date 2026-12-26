@@ -346,19 +346,35 @@ CRASH = "Traceback (most recent call last):\n  File \"x.py\", line 1, in <module
     ("x docs", "<title>404 page</title>", None),
     ("x", "ERROR: pip's dependency resolver does not currently take into account ...", None),
 ])
-def test_a_pass_that_shows_an_error(script, output, line) -> None:
+def test_an_error_in_spite_of_exit_code_0(script, output, line) -> None:
     assert bad_line(output.split("\n"), script) == line
 
 
-def test_the_note_on_a_pass_that_shows_an_error(capsys) -> None:
+@pytest.mark.parametrize("strict", [False, True])
+def test_a_block_that_prints_an_error_isnt_a_pass(strict, capsys) -> None:
     bad = BlockResult(0, "cat: a: No such file or directory\n", None, 0.1)
-    r = _build(_sh("cat a | wc", "true", "cat a | sort"), bad, OK, bad)
-    note = "the blocks at lines 2, 10 passed, but printed: cat: a: No such file or directory"
-    assert r.verdict == "pass" and r.blocks[1].bad_line is None
-    data = report.to_json(r)
-    assert note in data["notes"]
-    assert data["blocks"][0]["bad_line"] == "cat: a: No such file or directory"
+    r = _build(_sh("cat a | wc", "true"), bad, OK, strict=strict)
+    b = r.blocks[0]
+    assert (r.verdict, r.exit_code, b.status, b.reason) == (
+        "couldn't-verify", 0, "couldn't-verify", "printed an error")
+    assert r.blocks[1].status == "pass" and r.blocks[1].bad_line is None
+    assert report.to_json(r)["blocks"][0]["bad_line"] == "cat: a: No such file or directory"
     report.print_table(r)
-    assert f"Note: {note}" in capsys.readouterr().out
+    assert "printed an error: cat: a: No such file or directory" in capsys.readouterr().out
     failed = _build(_sh("cat a | wc"), BlockResult(1, bad.output, 1, 0.1))
     assert failed.blocks[0].bad_line is None
+
+
+def test_an_error_that_the_block_expects_is_a_pass() -> None:
+    assert _build(_sh("cat a || touch a"), BlockResult(0, "cat: a: No such file or directory\n", None, 0.1)
+                  ).verdict == "pass"
+    crash = BlockResult(0, CRASH + "KeyError: 'NAME'", None, 0.1)
+    assert _build(_sh("x --check || true\ny"), crash).verdict == "pass"
+    assert _build(_sh("eval $(x --alias)"), crash).verdict == "couldn't-verify"
+
+
+def test_a_printed_error_excuses_no_later_failure() -> None:
+    bad = BlockResult(0, "cat: a: No such file or directory\n", None, 0.1)
+    r = _build(_sh("cat a | wc", "pip install nope"), bad,
+               BlockResult(1, "ERROR: No matching distribution found for nope", 1, 0.1))
+    assert [b.status for b in r.blocks] == ["couldn't-verify", "fail"]

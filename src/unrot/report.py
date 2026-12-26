@@ -24,13 +24,13 @@ from unrot.evidence import (BUILD, CLEAR, CONFLICT, PACKAGE, TOOL, UNCLEAR, WRON
                             wants_other_python)
 from unrot.installs import for_contributors
 from unrot.needs import PYTHON_VERSION, assumed_product, missing_need
-from unrot.runner import BlockResult
+from unrot.runner import BlockResult, unhandled
 from unrot.planner import BACKGROUND, IN_PROSE, RUN, SKIP, Step, notes
 from unrot.script import language, split_lines, statements
 from unrot.usage import Import, only_installs
 from unrot.verdict import (ASSUMES_TOOL, COMMON_TOOLS, COULDNT_VERIFY, DOWNLOAD, MAY_DEPEND, PORT_TAKEN,
-                           SHOWN_FIRST, SSH_KEY, UNCLEAR_ERROR, before_tool, command_at, downloads, installs,
-                           installs_repo, missing_tool, readme_verdict, ssh_key_missing)
+                           PRINTED_ERROR, SHOWN_FIRST, SSH_KEY, UNCLEAR_ERROR, before_tool, command_at,
+                           downloads, installs, installs_repo, missing_tool, readme_verdict, ssh_key_missing)
 
 SCHEMA = 1  # bump only for a change that breaks existing JSON consumers
 TAIL_LINES = 20  # failure tail in the table
@@ -96,8 +96,8 @@ class BlockReport:
     evidence_reason: str | None = None
     """For `clear`: what the error shows, e.g. `package not found`."""
     bad_line: str | None = None
-    """For a pass: a line it printed that shows that a command failed all the
-    same (evidence.bad_line)."""
+    """For `printed an error`: the line that shows that a command failed,
+    though the block exits 0 (evidence.bad_line)."""
 
 
 @dataclass(frozen=True)
@@ -344,8 +344,6 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
         b = block_report(s, result, s.block.index == out_of_time, total_timeout,
                          mismatches.get(s.block.index), before, stopped,
                          own_installed_later(s, markdown, own) if failed else (), serving, own)
-        if b.status == "pass" and result is not None:
-            b = replace(b, bad_line=bad_line(screen_lines(result.output), s.script or ""))
         kind = None
         if b.status == "fail" and result is not None:
             kind = _clear_kind(s, b, result, markdown, own)
@@ -387,21 +385,16 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
             serving = s.readme_line((s.server_line or 0) + 1)
         elif b.status == "pass" and _STOPS_ONE.search(s.script or ""):
             serving = None  # `pkill uvicorn`
+        if b.status == "pass" and result is not None and (
+                bad := bad_line(screen_lines(result.output), *unhandled(s.script or ""))) is not None:
+            # Last: its commands did run, so it excuses nothing that fails later.
+            b = replace(b, status=COULDNT_VERIFY, reason=PRINTED_ERROR, bad_line=bad,
+                        detail=f"{PRINTED_ERROR}: {shorten(bad, 200)}")
         blocks.append(b)
     r = RunReport(readme=str(readme), blocks=blocks, notes=notes(steps))
     ran = [s.script or "" for s, b in zip(steps, blocks, strict=True) if b.status == "pass"]
     r.only_installs = r.verdict == "pass" and only_installs(ran)
     return r
-
-
-def _bad_line_notes(report: RunReport) -> list[str]:
-    """One note per message that a passing block shouldn't print."""
-    lines: dict[str, list[str]] = {}
-    for b in report.blocks:
-        if b.bad_line is not None:
-            lines.setdefault(b.bad_line, []).append(str(b.start_line))
-    return [f"the block{'s' if len(at) > 1 else ''} at line{'s' if len(at) > 1 else ''} {', '.join(at)} "
-            f"passed, but printed: {shorten(text, 300)}" for text, at in lines.items()]
 
 
 def usage_note(report: RunReport) -> str | None:
@@ -531,7 +524,7 @@ def print_plan(readme: Path | str, steps: list[Step], start_in_repo: bool) -> No
 
 def _all_notes(report: RunReport) -> list[str]:
     note = usage_note(report)
-    return [*report.notes, *_bad_line_notes(report), *([note] if note else [])]
+    return [*report.notes, *([note] if note else [])]
 
 
 def _table_detail(b: BlockReport) -> str:

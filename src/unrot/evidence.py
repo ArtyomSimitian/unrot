@@ -338,7 +338,7 @@ def not_pythons(output: list[str]) -> bool:
     return _NO_PYTHON.search("\n".join(error_lines(output))) is not None
 
 
-# -- a pass that shows an error ------------------------------------------------------------
+# -- an error in spite of exit code 0 ------------------------------------------------------------
 
 _HEADER = "Traceback (most recent call last):"
 _EXCEPTION = re.compile(r"[A-Za-z_][\w.]*(?:: .*)?$")
@@ -363,10 +363,12 @@ def _ends_in_traceback(output: list[str]) -> bool:
     return lines[start] == _HEADER
 
 
-def bad_line(output: list[str], script: str) -> str | None:
-    """The line of a passing block's output (as screen lines) that shows that
-    one of its commands failed all the same: the exit code is only the last
-    command's, or the tool just warns. For a note, never a verdict."""
+def bad_line(output: list[str], script: str, whole: bool = True) -> str | None:
+    """The line in the output (as screen lines) of a block that exits 0 that
+    shows that one of its commands failed all the same: the exit code is only
+    the last command's, or the tool just warns. `script` is without the
+    commands that expect to fail (`cat x || touch x`), and `whole` if there
+    are none: a traceback doesn't say whose it is."""
     curl, clone = _CURL.search(script), _CLONE.search(script)
     for line in output:
         if ((m := _NO_EXTRA.match(line)) and re.search(
@@ -375,7 +377,7 @@ def bad_line(output: list[str], script: str) -> str | None:
         if (_NO_SESSION.match(line) or curl and _HTTP_ERROR.match(line) or clone and _FATAL.match(line)
                 or (m := _NO_FILE.match(line)) and m[1] in script):
             return line.strip()
-    return output[-1].strip() if _ends_in_traceback(output) else None
+    return output[-1].strip() if whole and _ends_in_traceback(output) else None
 
 
 # -- the Python that a README asks for -----------------------------------------------------
