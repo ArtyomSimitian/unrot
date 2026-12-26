@@ -1473,3 +1473,32 @@ def test_a_server_that_never_listens_after_its_install(shell: ShellSession, monk
     r = shell.run_server("sh -c 'pip install 4; sleep 100'\n", 0, timeout=30, wait=2, install_timeout=60)
     assert r.server_error and r.server_error.startswith("never listened on a port within "), r
     assert 5 <= float(r.server_error.split()[-1][:-1]) < 12, r
+
+
+def test_files_the_readme_shows(base_image: str, tmp_path) -> None:
+    with ShellSession(base_image, checkout=_repo(tmp_path)) as shell:
+        text = "print('it''s $HOME `x` \\\\')\n"
+        shell.write_files({"main.py": text}, outside=True)
+        r = shell.run("pwd\ncat main.py\n")
+        assert r.output == f"/home/ubuntu/my-files\n{text}"
+        shell.write_files({"main.py": "2\n"}, outside=True)  # its next version
+        assert shell.run("cat main.py\necho mine > main.py; echo > out.txt\n").output == "2\n"
+        shell.write_files({"main.py": "3\n"}, outside=True)  # something else changed it
+        assert shell.run("cat main.py\n").output == "mine\n"
+        shell.leave_files(["out.txt"])
+        assert shell.run("pwd\n").output == "/home/ubuntu/my-files\n"
+        shell.leave_files(["other.txt"])
+        assert shell.run("pwd\n").output == "/home/ubuntu/demo\n"
+        shell.write_files({"new.py": "4\n"})
+        assert shell.run("pwd; cat new.py\n").output == "/home/ubuntu/demo\n4\n"
+
+
+def test_an_earlier_server_can_be_stopped(shell: ShellSession) -> None:
+    for port in (8123, 8124):
+        assert shell.run_server(f"python3 -m http.server {port}\n", 0).port == port
+    assert not shell.stop_server_on("Address already in use: 81230")
+    assert shell.stop_server_on("Address already in use: ('', 8123)")
+    assert not shell.stop_server_on("Address already in use: ('', 8123)")
+    r = shell.run("curl -s -o /dev/null localhost:8124 && echo up\ncurl -s localhost:8123 || echo down\n")
+    assert r.output == "up\ndown\n"
+    assert shell.run_server("python3 -m http.server 8123\n", 0).port == 8123

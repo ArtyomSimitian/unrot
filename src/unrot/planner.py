@@ -22,6 +22,8 @@ from unrot.rules import (OTHER_OS, Exists, Rules, Simple, commands_by_line, for_
                          project_for_other_os, split_by_os)
 from unrot.script import (PROMPT_LANGS, SHELL_LANGS, Scanner, fence_language, from_prompts, language, prompt,
                           split_lines, with_dollars)
+from unrot.shown import ShownFile
+from unrot.verdict import uses_repo
 
 IN_PROSE = "install command in prose"
 USAGE = "usage syntax"
@@ -73,6 +75,10 @@ class Step:
     """Commands of a block that runs which aren't in `script`, as (README
     line, why): `alternative to line N`, `other OS` or `typed in an AI
     assistant`."""
+
+    files: tuple[ShownFile, ...] = ()
+    """Files the README shows and tells the reader to make, which the block
+    needs: written where it starts."""
 
     in_prose: bool = False
     """Not a code block, but an install command in the README's prose:
@@ -128,6 +134,8 @@ class Step:
             why = "looks like commands (console, no prompts)"
         else:
             why = f"shell block ({lang})"
+        if self.files:
+            why += ", writes " + ", ".join(f"{f.name} from line {f.line}" for f in self.files)
         for line, instead in self.left_out:
             why += f", line {line} left out ({instead})"
         if self.server_line is not None:
@@ -205,7 +213,7 @@ def prepare_all(blocks: list[Block], markdown: str, exists: Exists | None = None
     steps = [_for_this_os(s) for s in _without_alternatives(steps, exists)]
     lines_md = split_lines(markdown)
     steps = [_with_told_server(s, lines_md) for s in steps]  # server patterns are in prepare()
-    rules = Rules(blocks, markdown, exists)
+    rules = Rules(blocks, markdown, exists, uses_repo(markdown))
     steps = [_until_unverified(rules, s, stop_lines) for s in steps]
     steps = _with_shown_output(steps, lines_md)
     if not not_for_us:
@@ -436,10 +444,12 @@ def _until_unverified(rules: Rules, step: Step, stop_lines: Collection[int] = ()
     if step.script is None:
         return step
     found = rules.check(step.script, step.line_map, forced=step.forced)
+    if rules.files:
+        step = replace(step, files=tuple(rules.files.values()))
     if found is not None and step.forced:
         found = None
     # The command with that line in it, which may start above.
-    starts = [first for first, _ in commands_by_line(split_lines(step.script))]
+    starts = [first for first, _ in commands_by_line(split_lines(step.script or ""))]
     noted = [starts[max(bisect_right(starts, i) - 1, 0)] for i, line in enumerate(step.line_map)
              if line in stop_lines and starts]
     if noted and (found is None or min(noted) <= found[0]):

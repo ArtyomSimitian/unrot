@@ -825,6 +825,7 @@ class FakeShell:
     limits: list[tuple[float, float | None]] = []
     imported: Import | None = None
     answers: list[BlockResult] = []
+    stops = False
 
     def __init__(self, *args, **kwargs) -> None:
         pass
@@ -856,6 +857,16 @@ class FakeShell:
 
     def leave_project(self) -> None:
         self.calls.append(("leave_project",))
+
+    def write_files(self, files: dict[str, str], outside: bool) -> None:
+        self.calls.append(("write_files", files, outside))
+
+    def leave_files(self, needs: list[str]) -> None:
+        self.calls.append(("leave_files", *needs))
+
+    def stop_server_on(self, told: str) -> bool:
+        self.calls.append(("stop_server_on",))
+        return self.stops
 
     def run(self, text: str, timeout: float, install_timeout: float | None) -> BlockResult:
         self.calls.append(("run", text))
@@ -967,6 +978,51 @@ def test_a_server_in_its_own_terminal_does_not_end_the_run(fake_run) -> None:
     code, blocks, _ = fake_run(md, server, taken)
     assert (blocks[1]["status"], blocks[1]["reason"]) == ("couldn't-verify", "port taken")
     assert "line 3's server" in blocks[1]["detail"]
+
+
+TAKEN = "[Errno 98] error while attempting to bind on address ('127.0.0.1', 8000): address already in use\n"
+
+
+def test_an_earlier_server_gives_its_port_to_the_next(fake_run, monkeypatch) -> None:
+    md = "```sh\npython -m http.server\n```\n\n```sh\nexport X=1\npython -m http.server\n```\n"
+    first = BlockResult(0, "", None, 1.0, port=8000)
+    taken = BlockResult(1, TAKEN, None, 1.0, server_error="exited with 1 before listening")
+    monkeypatch.setattr(FakeShell, "stops", True)
+    code, blocks, calls = fake_run(md, first, taken, first)
+    assert (code, [b["status"] for b in blocks], blocks[1]["duration"]) == (EXIT_PASS, ["pass", "pass"], 2.0)
+    assert calls[-1] == ("run_server", "\npython -m http.server\n", 1, False)  # not the lines that did run
+    # Not again if it is the first one's, or fails for another reason.
+    monkeypatch.setattr(FakeShell, "stops", False)
+    _, blocks, calls = fake_run(md, first, taken)
+    assert blocks[1]["reason"] == "port taken" and len(calls) == 3
+    _, blocks, calls = fake_run(md, first, dataclasses.replace(taken, output="KeyError: 'X'\n"))
+    assert blocks[1]["status"] == "fail" and len(calls) == 2
+    # A command that isn't taken for a server.
+    md = "```sh\npython -m http.server\n```\n\n```sh\necho one\nfoo go\necho two\n```\n"
+    monkeypatch.setattr(FakeShell, "stops", True)
+    _, _, calls = fake_run(md, first, BlockResult(1, TAKEN, 2, 1.0), OK)
+    assert calls[-1] == ("run", "\nfoo go\necho two\n")
+
+
+CREATE = "Create `main.py` with:\n\n```python\nprint('hi')\n```\n\n```sh\npython main.py\n```\n"
+
+
+def test_a_file_that_the_readme_shows_is_written_first(fake_run) -> None:
+    code, blocks, calls = fake_run(f"{CREATE}\n```sh\ncat a/b.txt\n```\n", OK, OK)
+    assert code == EXIT_PASS and blocks[1]["files"] == [{"name": "main.py", "line": 4}]
+    assert calls == [("write_files", {"main.py": "print('hi')\n"}, True), ("run", "python main.py\n"),
+                     ("leave_files", "a/b.txt"), ("run", "cat a/b.txt\n")]
+    _, _, calls = fake_run(f"```sh\npip install -e .\n```\n\n{CREATE}", OK, OK)
+    assert calls[1] == ("write_files", {"main.py": "print('hi')\n"}, False)  # in the repo
+
+
+def test_what_fails_with_a_guessed_file_is_not_the_readmes_fault(fake_run) -> None:
+    code = "import os\nimport sys\nprint(1)\n"
+    lost = BlockResult(1, "ModuleNotFoundError: No module named 'x'\n", 1, 0.1)
+    for lead_in, status in (("An example:", "couldn't-verify"), ("Create `go.py`:", "fail")):
+        _, blocks, _ = fake_run(f"{lead_in}\n\n```python\n{code}```\n\n```sh\npython go.py\n```\n", lost)
+        assert blocks[1]["status"] == status
+        assert blocks[1]["reason"] == ("needs your file" if status != "fail" else "exit code")
 
 
 def test_questions_are_answered(fake_run, monkeypatch) -> None:

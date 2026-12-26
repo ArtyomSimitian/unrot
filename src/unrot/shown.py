@@ -1,0 +1,153 @@
+"""Files that a README shows in full and tells its reader to make: "Create
+`main.py` with:", a block titled `main.py`, "save the code as `counter.py`".
+unrot writes them, as the reader would, so that `python main.py` can be tried
+(design doc, 3.2). Rules only: what isn't clearly the whole file isn't
+written, and the command that needs it can't be verified."""
+
+import json
+import posixpath
+import re
+import tomllib
+import warnings
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
+
+from unrot.parser import Block
+from unrot.script import SHELL_LANGS, language, split_lines
+
+
+@dataclass(frozen=True)
+class ShownFile:
+    name: str
+    text: str
+    line: int
+    """README line of its first line."""
+    guessed: bool = False
+    """The README doesn't say that this code is the file: it only comes right
+    before the command. What fails with it isn't the README's fault."""
+
+
+# The languages a fence may name for a file with this extension.
+_LANGS = {
+    "py": {"python", "py", "python3"}, "js": {"javascript", "js"}, "mjs": {"javascript", "js", "mjs"},
+    "ts": {"typescript", "ts"}, "rb": {"ruby", "rb"}, "yaml": {"yaml", "yml"}, "yml": {"yaml", "yml"},
+    "json": {"json", "jsonc", "json5"}, "toml": {"toml"}, "ini": {"ini", "cfg", "conf"},
+    "cfg": {"ini", "cfg", "conf"}, "html": {"html"}, "sql": {"sql"}, "csv": {"csv"},
+}
+_NAME = re.compile(r"(?<![\w./\\-])[A-Za-z][\w-]*(?:\.[\w-]+)*\.(?:" + "|".join(_LANGS) + r")(?![\w/-]|\.\w)",
+                   re.ASCII)
+_COMMENT = re.compile(
+    r"\s*(?:#|//|<!--|/\*)\s*(?:file(?:name)?\s*[:=]\s*)?[`'\"]?([\w.-]+)[`'\"]?\s*(?:-->|\*/)?\s*",
+    re.IGNORECASE)
+_WITH = re.compile(
+    r"(?i)\b(?:creat|sav|writ|past|put|updat|chang|edit|add|make|new file|named|called|contents?)")
+_APPENDS = re.compile(r"(?i)\b(?:add|append|insert|edit)\b(?!\s+(?:an?\s+)?(?:new\s+)?(?:\S+\s+)?file\b)")
+_SAVE_ABOVE = re.compile(
+    r"(?i)\b(?:sav(?:e|ing)|put|past(?:e|ing)|copy|store)\s+"
+    r"(?:this|that|it|the\s+(?:above\s+)?(?:code|script|example|snippet|file|program))\b")
+# "... your code here", or a value that only the reader has.
+_NOT_WHOLE = re.compile(
+    r"(?im)^\s*(?:(?:#|//)\s*)?(?:\.\.\.|…)|^\s*(?:#|//).*(?:\.\.\.|…)\s*$"
+    r"|\byour[\s_-]+(?:own|code|api|key|token|secret|password|username|account|project|model|data|file|path|email)"
+    r"|<your\b|\bYOUR_|\bsk-|\bxxx+|path/to/|\b(?:api_?key|token|password|secret)\s*[=:]\s*[\"']")
+_MAX_CHARS = 100_000
+
+
+def _extension(name: str) -> str:
+    return posixpath.splitext(name)[1][1:].lower()
+
+
+def _fits(b: Block, name: str) -> bool:
+    lang = language(b.info)
+    return not b.indented and lang not in SHELL_LANGS and lang in _LANGS.get(_extension(name), ())
+
+
+def is_whole(name: str, text: str) -> bool:
+    """Whether this can be all of the file, with nothing left to fill in."""
+    if not text.strip() or len(text) > _MAX_CHARS or _NOT_WHOLE.search(text):
+        return False
+    try:
+        if _extension(name) == "py":
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                compile(text, name, "exec", dont_inherit=True)
+        elif _extension(name) == "json":
+            json.loads(text)
+        elif _extension(name) == "toml":
+            tomllib.loads(text)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return False
+    return True
+
+
+def _first_line(b: Block) -> str:
+    return next((ln.strip() for ln in split_lines(b.text) if ln.strip()), "")
+
+
+def _names(text: str) -> set[str]:
+    return set(_NAME.findall(text))
+
+
+def told_name(b: Block) -> str | None:
+    """The file that a README says a block is: in its fence, in a comment on
+    its first line, or in the sentence above it."""
+    names = _names(b.info.partition(" ")[2] or b.info.partition(":")[2])
+    if not names and (m := _COMMENT.fullmatch(split_lines(b.text)[0] if b.text else "")):
+        names = _names(m[1])
+    prose = b.prose_before or ""
+    leads_in = prose.rstrip().endswith((":", "："))
+    if not names and len(prose) <= 300 and not _APPENDS.search(prose) and (
+            leads_in or _WITH.search(prose) and not _SAVE_ABOVE.search(prose)):
+        names = _names(prose)
+    name = next(iter(names)) if len(names) == 1 else None
+    return name if name and _fits(b, name) else None
+
+
+class ShownFiles:
+    """The files that one README shows."""
+
+    def __init__(self, blocks: Sequence[Block]) -> None:
+        self._blocks = [b for b in blocks if not b.indented]
+        self._told = {b.index: told_name(b) for b in self._blocks}
+
+    def _before(self, line: int) -> list[Block]:
+        return [b for b in self._blocks if b.end_line < line]
+
+    def file(self, name: str, line: int) -> ShownFile | None:
+        """The file `name` as a reader has it at README line `line`, where a
+        command needs it; None if the README doesn't show it."""
+        before = self._before(line)
+        here = next((b for b in self._blocks if b.start_line <= line <= b.end_line), None)
+        told = next((b for b in reversed(before) if self._told[b.index] == name), None)
+        # The newest code of that kind that isn't said to be another file.
+        last = next((b for b in reversed(before)
+                     if _fits(b, name) and self._told[b.index] in (None, name)), None)
+        if last is None:
+            return None
+        if last is told:
+            return self._shown(name, last, guessed=False)
+        if told is not None and _first_line(told) == _first_line(last):
+            return self._shown(name, last, guessed=True)  # its next version
+        if here is None or last.headings != here.headings:
+            # Code further up: an example of something else, if the file is known.
+            return self._shown(name, told, guessed=True) if told else None
+        prose = here.prose_before or ""
+        says = _SAVE_ABOVE.search(prose) is not None and _names(prose) == {name}
+        # Only an install may come in between.
+        between = [b for b in before if b.start_line > last.end_line and language(b.info) not in SHELL_LANGS]
+        if between or not (says or last.text.count("\n") >= 3):
+            return None
+        if says:
+            self._told[last.index] = name
+        return self._shown(name, last, guessed=not says)
+
+    def _shown(self, name: str, b: Block, guessed: bool) -> ShownFile | None:
+        text = b.text.replace("\r\n", "\n")
+        return ShownFile(name, text, b.start_line, guessed) if is_whole(name, text) else None
+
+    def beside(self, line: int) -> Iterator[ShownFile | None]:
+        """The other files the README has had its reader make by then, which
+        that one may read; None for one that isn't whole."""
+        newest = {name: b for b in self._before(line) if (name := self._told[b.index]) is not None}
+        for name, b in newest.items():
+            yield self._shown(name, b, guessed=False)

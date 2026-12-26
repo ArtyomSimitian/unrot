@@ -187,6 +187,14 @@ Rules run in order; the first match wins, and the match is the reason:
      and the like, not after a flag like `-o`, and only the first of several
      plain arguments, as the next may be what the tool writes. A file that
      only a command that didn't run would have written is missing too.
+     If the README shows the whole file, unrot makes it, as the reader would, and
+     runs the command (`shown.py`): "create `main.py` with:", a fence titled
+     `main.py` or beginning with `# main.py`, "save the code as `main.py`". The
+     newest version counts, and the README's other files are written with it. In a
+     README that only installs the package they go to a new folder, not into the
+     repo. Not if the code has something to fill in, or can't be all of the file
+     (`# ...`, a syntax error). Code that isn't said to be that file, but comes right
+     before the command, is tried too; what fails with it couldn't be verified.
 
    The commands of one line are checked in order, so `cd x && python y.py`
    looks for `y.py` in `x`; if one of them can't run, none of the line does.
@@ -664,7 +672,7 @@ what counts as shown output):
   language, action, reason), without Docker. `--json` prints them as one
   object: `schema`, `unrot`, `target`, `readme`, `start_in_repo`, `notes`, and
   `blocks` with `index`, `start_line`, `end_line`, `lang`, `info`,
-  `headings`, `in_prose`, `action`, `reason`, `left_out` and `script` (null if
+  `headings`, `in_prose`, `action`, `reason`, `left_out`, `files` and `script` (null if
   skipped). The exit
   code is 0, or 2 if unrot itself fails: a plan has no verdict.
 - `unrot run --json`: the results, which the study consumes. stdout
@@ -676,7 +684,8 @@ what counts as shown output):
   block with `index`, `start_line`, `end_line`, `lang`, `info`, `headings`,
   `in_prose`,
   `left_out` (lines of the block that weren't run and why, as in `plan`; the
-  table shows them too), `status` (pass, fail, couldn't-verify, skipped, not
+  table shows them too), `files` (`name` and `line` of the code that was written
+  to a file for it, 3.2), `status` (pass, fail, couldn't-verify, skipped, not
   reached), `detail` (the table's column),
   `skip_reason`, `reason`, `missing_tool`, `server_error`, `line` (README
   line a failure, or a step that can't be verified, points at), `exit_code`,
@@ -862,7 +871,8 @@ Three more kinds of missing tool are `couldn't-verify` (Dec 24):
 
 `port taken` is a command that couldn't listen on a port, after an earlier block
 of the README started a server that still runs. A reader stops the first one,
-or starts only one of the two.
+or starts only one of the two. If unrot started that server in the background, it
+stops it and runs the command again; otherwise the step couldn't be verified.
 
 If the README above the command does install the tool, and it still isn't there,
 it stays a `fail`. A README that wrongly says it works without Docker is
@@ -1170,6 +1180,7 @@ src/unrot/
   rules.py       # commands this machine can't run: other OS, placeholder, ...
   commands.py    # which untagged and indented blocks are commands, usage syntax
   installs.py    # install commands: alternatives, installs in prose
+  shown.py       # files the README shows in full, to write before a command
   script.py      # a block's text -> bash script: fence language, prompts
   runner.py      # container + persistent shell
   check.py       # output matching (shown output vs real)

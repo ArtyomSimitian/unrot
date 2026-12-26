@@ -32,7 +32,7 @@ import tarfile
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import IO, NamedTuple, Self
@@ -527,6 +527,8 @@ class ShellSession:
         self._error_pattern: re.Pattern[bytes] | None = None
         self._dropped_errors: list[tuple[int, bytes]] = []
         self._count = 0
+        self._servers: dict[int, str] = {}  # process group of each server that a block started, by port
+        self._written = 0  # files the README shows
         self._path = ""  # the last block's file
         self._dead = False
         self._oom_kills = 0
@@ -750,6 +752,37 @@ class ShellSession:
             except subprocess.TimeoutExpired:
                 pass  # the container still removes itself when `sleep` ends
             self.container_id = None
+
+    def write_files(self, files: Mapping[str, str], outside: bool = False) -> None:
+        """Write the files that the README shows where the shell is, but not
+        over one that somebody else made. With `outside`, not in the repo: a
+        reader who only installs the package has a folder of their own."""
+        assert self.container_id is not None
+        if self._dead or not files:
+            return
+        if outside:
+            mine = shlex.quote(self._files_folder())
+            self._go(rf"if [[ $PWD == {shlex.quote(self._repo_folder())} ]]; then "
+                     rf"\builtin command mkdir -p {mine} && \builtin cd -- {mine}; fi 2>/dev/null")
+        for name, text in files.items():
+            self._written += 1
+            new, last = (shlex.quote(f"{BG_DIR}/shown_{n}") for n in (self._written, name))
+            self._docker("exec", "-i", self.container_id, "sh", "-c",
+                         f"umask 022 && cat > {new}", input=text.encode(), timeout=60)
+            here = shlex.quote(f"./{name}")
+            copy = r"\builtin command cp -f"
+            self._go(rf"if [[ ! -e {here} ]] || \builtin command cmp -s {here} {last}; then "
+                     f"{copy} {new} {here} && {copy} {new} {last}; fi 2>/dev/null")
+
+    def leave_files(self, needs: Collection[str]) -> None:
+        """Back to the repo from the reader's own folder, unless that has
+        one of the paths that the next block `needs`: `cat out.txt`."""
+        there = "".join(f" && ! -e {shlex.quote(p)}" for p in list(needs)[:_MAX_NEEDS])
+        self._go(rf"if [[ $PWD == {shlex.quote(self._files_folder())}{there} ]]; then "
+                 rf"\builtin cd -- {shlex.quote(self._repo_folder())}; fi 2>/dev/null")
+
+    def _files_folder(self) -> str:
+        return f"{self.home.rstrip('/')}/my-files"
 
     def leave_repo(self, name: str) -> None:
         """Go to an empty folder if the shell is in a clone that has a
@@ -1158,6 +1191,8 @@ class ShellSession:
         try:
             port, code, error = self._await_server(allowed if guessed else min(wait, allowed), guessed, last)
             if port is not None:
+                pid = self._ask(r'\builtin echo "$__unrot_bg"')[1].decode().strip()
+                self._servers[port] = pid
                 return replace(result, port=port, duration=time.monotonic() - start)
             if error is None or code is None:
                 return self._not_a_server(text, result, log, start, timed_out=code is None)
@@ -1243,6 +1278,18 @@ class ShellSession:
                 return None, None if guessed else 1, error
             seen = new
             time.sleep(0.25)
+
+    def stop_server_on(self, told: str) -> bool:
+        """Stop the server of an earlier block whose port a failed command's
+        output `told` names, as a reader does with Ctrl+C before starting
+        another one there. False if there is none."""
+        port = next((p for p in self._servers if re.search(rf"(?<!\d){p}(?!\d)", told)), None)
+        pid = "" if port is None else self._servers.pop(port)
+        if self._dead or not pid.isdecimal() or int(pid) <= 1:
+            return False
+        self._go(rf"{{ \builtin kill -TERM -- -{pid}; \builtin command sleep 1; "
+                 rf"\builtin kill -KILL -- -{pid}; \builtin wait {pid}; }} 2>/dev/null")
+        return True
 
     def _stop_server(self) -> None:
         """Kill what is left of a failed server: its whole process group,
