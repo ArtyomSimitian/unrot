@@ -258,6 +258,18 @@ def test_contributor_steps_and_time_limits_are_never_clear() -> None:
     assert report.build("README.md", steps, {0: slow}).blocks[0].evidence == "unclear"
 
 
+@pytest.mark.parametrize("comment, status", [
+    ("# Development checkout", "couldn't-verify"), ("# For contributors:", "couldn't-verify"),
+    ("# dev setup", "couldn't-verify"), ("# Development server", "fail"), ("# Devices", "fail"),
+    ("# Everything", "fail"),
+])
+def test_a_comment_that_says_a_step_is_for_contributors(comment: str, status: str) -> None:
+    md = f"## Install\n\n```sh\npip install demo\n\n{comment}\nexport A=1\nuv sync\n```\n"
+    missing = BlockResult(127, "/tmp/unrot/block_1.sh: line 5: uv: command not found\n", 5, 0.1)
+    steps = prepare_all(parse(md), md)
+    assert report.build("README.md", steps, {0: missing}, markdown=md).blocks[0].status == status
+
+
 def test_a_tool_that_the_readme_leaves_to_the_reader() -> None:
     assert left_to_reader("poetry", "Prerequisites:\n* [Poetry 1.2.1+](https://python-poetry.org)\n")
     assert left_to_reader("conda", "Install [Miniconda](https://x.org).")
