@@ -278,6 +278,13 @@ def pip_does_it_too(line: str, lead_in: str) -> bool:
             or _PIP_TOO.search(sentence) is not None and re.search(r"\bor\b", sentence) is not None)
 
 
+def pip_installs(name: str, readme: str) -> bool:
+    """Whether the README shows a `pip install` of this package, anywhere."""
+    package = re.sub(r"[-_.]+", "[-_.]", name)
+    return re.search(rf"(?<!uv )\bpip3? install(?:[ ]+[^\s`]+)*?[ ]+[\"']?{package}(?![\w-]|\.\w)", readme,
+                     re.IGNORECASE) is not None
+
+
 def left_to_reader(tool: str, readme: str) -> bool:
     """Whether the README lets a new user know that they need a tool, or that
     they don't: it links to it ("Prerequisites: [Poetry](...)"), says it ("You

@@ -179,7 +179,7 @@ def test_directives_cannot_run_another_language_or_nothing() -> None:
     "# py39\nghcr.io/org/app:1.0-py39",
     "*** Downloading x\nDone",
     "demo==0.3.4", "demo[cli]==1.0\nother==2", "import demo as d", "from demo import run\n\nrun(3)",
-    "demo.build(a, 'b')", "[['005', '1C', 0.1], ...]",
+    "GET    /api/items/   # List them\nPOST   /api/items/", "demo.build(a, 'b')", "[['005', '1C', 0.1], ...]",
     "Does this and that\n\nUsage: demo <COMMAND>\n\nCommands:\n  init  Set it up",
 ])
 def test_shell_tagged_but_not_commands(text: str) -> None:

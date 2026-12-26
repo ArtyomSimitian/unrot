@@ -944,7 +944,8 @@ but if unrot can install the tool (`supply.py`: uv, pipx, poetry, pnpm, jq and
 the like), it does so outside the README's shell, runs the block again from the
 line that failed, and goes on. What the block came to then decides about later
 blocks, not about its own status, unless the README isn't to blame for the tool:
-it links to it, or the step is for contributors.
+it links to it, it shows a `pip install` of the same package too, or the step is for
+contributors.
 
 ## 5. The "brand-new user" environment
 
