@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 750" width="860" height="750" role="img" aria-labelledby="t">
+<title id="t">unrot runs a README's commands and finds the one that no longer works</title>
+<!-- The text is unrot's real output for a made-up project whose "ls" command was renamed to "list".
+     Only the red marks are added. It plays once; without animation it shows the last frame. -->
+<style>
+text { font: 14px ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; fill: #d1d7e0; white-space: pre }
+.p { fill: #57ab5a }
+.c { fill: #fff }
+.bar { fill: #9198a1 }
+.cur { fill: #d1d7e0 }
+.mark { fill: #f85149; fill-opacity: .28; animation: show .4s 7.29s both }
+.on { animation: show .01s both }
+.type { fill: #161b22; transform-box: fill-box; transform-origin: right; transform: scaleX(0); animation: type both }
+@keyframes type { from { transform: scaleX(1) } }
+@keyframes show { from { opacity: 0 } }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important } }
+</style>
+<rect x=".5" y=".5" width="859" height="749" rx="10" fill="#161b22" stroke="#3d444d"/>
+<path d="M.5 34.5h859" stroke="#3d444d"/>
+<g fill="#3d444d"><circle cx="22" cy="17.5" r="5.5"/><circle cx="41" cy="17.5" r="5.5"/><circle cx="60" cy="17.5" r="5.5"/></g>
+<text class="bar" x="430.0" y="22" text-anchor="middle">~/todo</text>
+<rect class="mark" x="14" y="247.5" width="832" height="20" rx="3"/>
+<rect class="mark" x="14" y="507.5" width="832" height="20" rx="3"/>
+<g class="on" style="animation-delay:0.05s"><text class="p" x="22" y="62">$</text></g>
+<text class="c" x="38.9" y="62" textLength="134.9">cat -n README.md</text>
+<rect class="type" x="38.9" y="47" width="136.9" height="20" style="animation-duration:0.88s;animation-delay:0.40s;animation-timing-function:steps(16)"/>
+<g class="on" style="animation-delay:1.63s"><text x="38.9" y="82" textLength="75.9">1  # todo</text></g>
+<g class="on" style="animation-delay:1.63s"><text x="38.9" y="102" textLength="8.4">2</text></g>
+<g class="on" style="animation-delay:1.63s"><text x="38.9" y="122" textLength="118.0">3  Install it:</text></g>
+<g class="on" style="animation-delay:1.63s"><text x="38.9" y="142" textLength="67.4">4  ```sh</text></g>
+<g class="on" style="animation-delay:1.63s"><text x="38.9" y="162" textLength="134.9">5  pip install .</text></g>
+<g class="on" style="animation-delay:1.63s"><text x="38.9" y="182" textLength="50.6">6  ```</text></g>
+<g class="on" style="animation-delay:1.63s"><text x="38.9" y="202" textLength="286.6">7  Add a task, then see your list:</text></g>
+<g class="on" style="animation-delay:1.63s"><text x="38.9" y="222" textLength="67.4">8  ```sh</text></g>
+<g class="on" style="animation-delay:1.63s"><text x="38.9" y="242" textLength="252.9">9  todo add "Water the plants"</text></g>
+<g class="on" style="animation-delay:1.63s"><text x="30.4" y="262" textLength="92.7">10  todo ls</text></g>
+<g class="on" style="animation-delay:1.63s"><text x="30.4" y="282" textLength="59.0">11  ```</text></g>
+<g class="on" style="animation-delay:1.63s"><text x="30.4" y="302" textLength="261.3">12  Tick it off when it's done:</text></g>
+<g class="on" style="animation-delay:1.63s"><text x="30.4" y="322" textLength="75.9">13  ```sh</text></g>
+<g class="on" style="animation-delay:1.63s"><text x="30.4" y="342" textLength="126.4">14  todo done 1</text></g>
+<g class="on" style="animation-delay:1.63s"><text x="30.4" y="362" textLength="59.0">15  ```</text></g>
+<g class="on" style="animation-delay:2.68s"><text class="p" x="22" y="402">$</text></g>
+<text class="c" x="38.9" y="402" textLength="92.7">unrot run .</text>
+<rect class="type" x="38.9" y="387" width="94.7" height="20" style="animation-duration:0.60s;animation-delay:3.03s;animation-timing-function:steps(11)"/>
+<g class="on" style="animation-delay:3.98s"><text x="22.0" y="422" textLength="581.7">unrot: /home/you/todo @ 7ccf9686ccdc, README.md: 3 of 3 blocks to run</text></g>
+<g class="on" style="animation-delay:4.58s"><text x="22.0" y="442" textLength="252.9">unrot: running README.md:5 ...</text></g>
+<g class="on" style="animation-delay:6.08s"><text x="22.0" y="462" textLength="252.9">unrot: running README.md:9 ...</text></g>
+<g class="on" style="animation-delay:6.79s"><text x="22.0" y="482" textLength="328.8">BLOCK         LANG  STATUS       DETAIL</text></g>
+<g class="on" style="animation-delay:6.79s"><text x="22.0" y="502" textLength="311.9">README.md:5   sh    pass         1.9s</text></g>
+<g class="on" style="animation-delay:6.79s"><text x="22.0" y="522" textLength="716.5">README.md:9   sh    fail         exit 2 at line 10 [clear: no such option or command]</text></g>
+<g class="on" style="animation-delay:6.79s"><text x="22.0" y="542" textLength="472.1">README.md:14  sh    not reached  an earlier block failed</text></g>
+<g class="on" style="animation-delay:6.79s"><text x="22.0" y="582" textLength="244.5">1 pass, 1 fail, 1 not reached</text></g>
+<g class="on" style="animation-delay:6.79s"><text x="22.0" y="602" textLength="101.2">README: fail</text></g>
+<g class="on" style="animation-delay:6.79s"><text x="22.0" y="642" textLength="337.2">Output from README.md:9 (last 20 lines):</text></g>
+<g class="on" style="animation-delay:6.79s"><text x="38.9" y="662" textLength="210.8">| Added: Water the plants</text></g>
+<g class="on" style="animation-delay:6.79s"><text x="38.9" y="682" textLength="320.3">| usage: todo [-h] {add,list,done} ...</text></g>
+<g class="on" style="animation-delay:6.79s"><text x="38.9" y="702" textLength="666.0">| todo: error: argument cmd: invalid choice: 'ls' (choose from add, list, done)</text></g>
+<g class="on" style="animation-delay:6.79s"><text class="p" x="22" y="722">$</text><rect class="cur" x="38.9" y="710" width="8" height="16"/></g>
+</svg>
