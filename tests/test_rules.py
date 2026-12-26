@@ -611,7 +611,9 @@ def test_a_label_may_go_on_after_the_system(block: str) -> None:
     ("Windows isn't supported, so run:", False),
     ("It is quick. To install Demo from PyPI on Windows:", True), ("To install it on Linux or macOS:", False),
     ("It is quick. To install it, also on Windows:", False), ("To run the tests against Windows:", False),
-    ("On macOS you can use:", True), ("For Mac users", True),
+    ("It is quick. Install it unless you are on Windows:", False),
+    ("It is quick. Run it if you aren't on Windows:", False), ("On macOS you can use:", True),
+    ("For Mac users", True),
 ])
 def test_prose_about_a_system_is_no_label(prose: str, skipped: bool) -> None:
     [s] = _steps(f"# X\n\n{prose}\n\n```bash\nmake\n```\n")

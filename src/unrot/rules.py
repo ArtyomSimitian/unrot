@@ -477,7 +477,8 @@ _REQUIRES_OS = re.compile(
 
 # "To install it from PyPI on Windows:"
 _DO_IT_ON = re.compile(
-    rf"\W*(?:to |for )?(?:install|set|build|run|activate)\w*\b(?![^\n]*\b(?:also|and|or)\b)"
+    r"\W*(?:to |for )?(?:install|set|build|run|activate)\w*\b"
+    r"(?![^\n]*(?:\b(?:also|and|or|as|not|unless|except)\b|n['’]t\b))"
     rf"[^\n]{{0,80}}\b(?:on|for|under) (?:an? )?{_OS}\W*$", re.I)
 
 

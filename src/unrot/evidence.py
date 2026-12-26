@@ -62,7 +62,7 @@ INSTALLED_IMPORT = _kind(IMPORT.what, *IMPORT.causes - {_FOLDER})  # by what is 
 CRASH = _kind("its own code has a mistake", _PYTHON, _VENV, _PACKAGES, _SETUP)
 CLASH = _kind("the installed versions don't fit together", *IMPORT.causes)
 INSTALLED_CLASH = _kind(CLASH.what, *CLASH.causes - {_FOLDER})
-NO_MODULE = _kind("no Python module can have that name")
+NO_MODULE = _kind("no package has a module of that name", _FOLDER, _SETUP)
 WRONG_FOLDER = _kind("wrong folder after its own `git clone`")
 OLD_PYTHON = _kind("needs another Python version, which the README doesn't say", _PYTHON)
 LIBRARY = _kind("a system library is missing", _PYTHON, _PACKAGES, _SETUP)
@@ -78,8 +78,8 @@ COMMAND = _kind("the installed package has no command of that name", _VENV, _PAC
 CUT = _kind("a line break cuts the command in two")
 
 # Not what a site answered with, or an error: those differ from one machine to the next.
-_A_CLASS = (r"(?!(?:Namespace|NoneType)')(?!\w*(?:Response|Result|Reply|Message|Error|Exception)')"
-            r"[A-Z]\w*[a-z]\w*")
+_A_CLASS = (r"(?!(?:Namespace|NoneType)')(?!\w{0,80}(?:Response|Result|Reply|Message|Error|Exception)')"
+            r"[A-Z](?=\w{0,80}[a-z])\w{0,80}")
 _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".join(patterns), re.MULTILINE))
                                                          for kind, patterns in (
     (NO_VENV, (r"^error: No virtual environment found",)),
@@ -244,6 +244,8 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
         return None  # `demo tidy [--all]` only says what there is
     if kind in (IMPORT, CLASH, CRASH):
         frames = _FRAME.findall(near)
+        if "\nException ignored in" in f"\n{near}":
+            return None  # from cleaning up after another error
         if kind is not CRASH and frames and _INSTALLED.search(frames[-1]):
             return INSTALLED_IMPORT if kind is IMPORT else INSTALLED_CLASH
         if kind is CLASH and _OF_OBJECT.search(text):
@@ -271,7 +273,7 @@ def misnames(command: str, has: Collection[str]) -> bool:
         return False
     name, names = _plain(command), {_plain(h) for h in has}
     words = set(name.split("-"))
-    if any(len(both := words & set(h.split("-"))) >= 2 and both in (words, set(h.split("-"))) for h in names):
+    if any(len(has_words := set(h.split("-"))) >= 2 and has_words < words for h in names):
         return True
     return name in names or _SAME_PROGRAM.sub("", name) in {_SAME_PROGRAM.sub("", h) for h in names}
 
@@ -281,12 +283,13 @@ def _plain(name: str) -> str:
 
 
 # "# (this will only work within our network)"
-_RESTRICTED = re.compile(r"#.*\bonly (?:works?|available|for|usable)\b.*"
-                         r"\b(?:network|vpn|intranet|employees|staff|internal|members)\b", re.IGNORECASE)
+_RESTRICTED = re.compile(
+    r"#[^#\n]{0,40}\bonly (?:works?|available|usable) (?:in|with|within|on|from|for|inside|to)\b"
+    r"[^#\n]{0,40}\b(?:network|vpn|intranet|employees|staff|internal|members)\b", re.IGNORECASE)
 # "Make sure you're in the virtual environment of your Demo Server installation": what is there helps.
 _IN_YOUR_INSTALL = re.compile(
     r"\b(?:venv|virtual ?env(?:ironment)?|environment)\b[^.\n]{0,20}\s(?:of|for) your [\w-]+(?: [\w-]+){0,3}?"
-    r"\s(?:installation|server|instance|site|project)\b", re.IGNORECASE)
+    r"\s(?:installation|server|instance|site)\b", re.IGNORECASE)
 _SAMPLE_OWNER = re.compile(
     r"https://github\.com/(?:(?:your|my|some|the|git|github)?[-_]?"
     r"(?:user(?:[-_]?(?:name|id))?|name|org|organi[sz]ation|account|company|team|owner)|you|me|foo|acme|x+"
@@ -405,7 +408,7 @@ _FENCED = re.compile(r"^[ \t]*(```|~~~).*?(?:^[ \t]*\1[^\n]*$|\Z)", re.MULTILINE
 _YOU_NEED = (r"\b(?:you(?:'ll| will)?(?: also)? need(?: to have|(?! to\b))|you must have"
              r"|(?:make sure|assuming)(?: that)? you have"
              r"|(?:this|the|it|building|\w+ project)[ *`]+(?:also )?requires"
-             r"|if you (?:used?|installed|have))")
+             r"|if you (?:used?|installed|have(?=[ *`]+[\w-]+[ *`]+installed\b)))")
 
 
 _PIP_TOO = re.compile(r"(?<![\w-])(?<!uv )pip3?(?![\w-])", re.IGNORECASE)
@@ -556,9 +559,11 @@ def _effects(c: Simple) -> set[str]:
                 found.add(_LISTED)
     elif name in ("source", "."):
         found |= {_VENV} if any("activate" in a for a in args) else {_SETUP}
-    elif name in ("docker", "docker-compose", "podman", "export", "echo", "cp", "mv", "mkdir", "touch",
+    elif name in ("docker", "docker-compose", "podman", "export", "echo", "mkdir", "touch",
                   "cat", "ls", "helm", "kubectl", *_APART):
         pass
+    elif name in ("cp", "mv") and args and args[-1].rsplit("/", 1)[-1].startswith(".env"):
+        pass  # settings
     elif (name in ("sh", "bash", "zsh", "make", "just", "eval") or name.endswith(".sh")
           or _SETS_UP.search(c.name) or any(_SETS_UP.search(a) for a in args[:2])):
         found.add(_SETUP)

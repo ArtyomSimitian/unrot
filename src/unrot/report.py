@@ -457,7 +457,8 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
             if partial and wants_branch(_failed_command(s, b), result.output):
                 b = replace(b, status=COULDNT_VERIFY, reason=PARTIAL, detail=f"{PARTIAL} ({b.detail})")
         if b.status in ("fail", COULDNT_VERIFY) and b.line is not None and b.line in s.line_map and (
-                _under_dev_comment("\n".join((s.script or "").split("\n")[:s.line_map.index(b.line)]))):
+                _under_dev_comment("\n".join((s.script or "").split("\n")[:s.line_map.index(b.line)]))) and (
+                not _more_commands(s, s.line_map.index(b.line))):
             b = replace(b, for_contributors=True)
         if b.status == COULDNT_VERIFY:
             if b.reason != SHOWN_FIRST or not _did_nothing(s, b):
@@ -597,11 +598,19 @@ def _installs(step: Step, b: BlockReport) -> bool:
 # "# For contributors", "# or, from a development checkout": a label inside a block.
 _DEV_COMMENT = re.compile(
     r"\s*#+\s*(?:or,? )?(?:for |(?:from|in) an? )?(?:dev(?:elopment|elopers?)?|contribut\w+)\b"
-    r"(?! (?:versions?|servers?|mode|builds?|on)\b)", re.IGNORECASE)
+    r"(?! (?:versions?|servers?|mode|builds?|on|previews?)\b)(?![^\n]*\brequired\b)", re.IGNORECASE)
 
 
 _RUNS_PACKAGE = re.compile(r"\s*(?:uvx|pipx run)\s")
 _REMOVES = re.compile(r"\s*(?:sudo )?(?:uv (?:tool|pip)|[\w.-]+) (?:uninstall|remove|rm)\b")
+
+
+def _more_commands(step: Step, at: int) -> bool:
+    """Whether a block goes on after the paragraph that this script line is
+    in: with something for users, for all we know."""
+    rest = (step.script or "").split("\n")[at:]
+    end = next((i for i, line in enumerate(rest) if not line.strip()), len(rest))
+    return any(line.strip() and not line.lstrip().startswith("#") for line in rest[end:])
 
 
 def _under_dev_comment(above: str) -> bool:
@@ -651,8 +660,9 @@ def _clear_kind(step: Step, b: BlockReport, result: BlockResult, markdown: str,
 
 # `sudo apt install cmake libdemo-dev`
 _BUILD_NEEDS = re.compile(
-    r"^[\s$>]*(?:sudo )?apt(?:-get)? install\b[^\n#]*"
-    r"\s(?:build-essential|cmake|pkg-config|lib[\w.+-]*-dev)(?=\s|$)",
+    r"^[ \t$>]*(?:(?:sudo )?apt(?:-get)?(?: -\S+)* update *(?:&&|;) *)?"
+    r"(?:sudo )?apt(?:-get)?(?: -\S+)* install\b"
+    r"[^\n#]{0,500}[ \t](?:build-essential|cmake|pkg-config|lib[\w.+-]*-dev)(?=\s|$)",
     re.MULTILINE)
 
 
@@ -683,7 +693,7 @@ def _reader_can_do_without(step: Step, b: BlockReport, command: str, markdown: s
     tool = b.missing_tool or ""
     if left_to_reader(tool, markdown) or only_formats(tool, command):
         return True
-    if re.search(r"\bfor example(?:,? (?:with|by running))?:?\s*$", step.block.prose_before or "") and (
+    if re.search(r"\bfor example,? (?:with|by running):?\s*$", step.block.prose_before or "") and (
             not _installs(step, b)):
         return True  # one way to do it, with what the reader has
     if _REMOVES.match(command):

@@ -596,7 +596,10 @@ terminal and opens a second one, a new shell in the same folder with the
 server's environment (functions, aliases and variables that aren't exported
 are lost). If the server is the block's last command, the block passes like
 that of any other server. If more commands come after it, they didn't run, so
-the block is `couldn't-verify: still serving`. If bash printed an error before
+the block is `couldn't-verify: still serving`. The exception is a block that
+only shows ways to start the same thing (`demo serve`, `demo serve --port 9000`,
+`demo --help`): unrot stops the server and tries the next way, unless a later
+step asks the server something. If bash printed an error before
 the server, the block fails (step 5). The next blocks run either way.
 A command that never ends and serves nothing, such as an animation, is stopped when its time is up,
 and the run goes on in a new shell in the same place. What earlier blocks left running stays.

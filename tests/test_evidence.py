@@ -285,7 +285,10 @@ def _one(md: str, output: str, code: int, line: int) -> report.RunReport:
 def test_a_contributor_line_among_the_users_keeps_no_readme_from_passing() -> None:
     md = "## Install\n\n```sh\npip install demo\n\n# {}\npip install -r reqs.txt\n```\n\n```sh\ndemo\n```\n"
     error = "ERROR: Could not open requirements file: [Errno 2] No such file or directory: 'reqs.txt'\n"
-    for comment, verdict in (("Development install", "pass"), ("More", "couldn't-verify")):
+    for comment, verdict in (("Development install", "pass"), ("More", "couldn't-verify"),
+                             ("Dev dependencies (required)", "couldn't-verify"),
+                             ("Developer preview", "couldn't-verify"),
+                             ("Dev\npip install -r reqs.txt\n\ndemo serve\n#", "couldn't-verify")):
         text = md.format(comment)
         steps = prepare_all(parse(text), text)
         results = {0: BlockResult(1, error, 4, 0.1), 1: BlockResult(0, "", None, 0.1)}
@@ -305,6 +308,8 @@ def test_a_build_whose_needs_the_readme_names_too_late() -> None:
     error = "error: failed-wheel-build-for-install\n"
     assert _one(md, error, 1, 1).verdict == "fail"
     assert _one(md + "```sh\nsudo apt install jq\n```\n", error, 1, 1).verdict == "fail"
+    chain = md + "```sh\nsudo apt-get update && sudo apt-get install -y cmake\n```\n"
+    assert _one(chain, error, 1, 1).verdict == "couldn't-verify"
     late = _one(md + "```sh\nsudo apt-get install -y cmake libdemo-dev\n```\n", error, 1, 1)
     assert late.blocks[0].status == "couldn't-verify"
 
@@ -664,7 +669,7 @@ def test_a_module_that_the_readme_may_bring(module: str, command: str, readme: s
     ("uv", "## Troubleshooting\n\n`uvx: command not found`", True),
     ("uv", "There is no uv plugin.", False),
     ("uv", "Using [uv][]:\n\n[uv]: https://x.org/uv/\n", True), ("uv", "[uv-docs]: https://x.org\n", False),
-    ("nix", "If you have `nix` installed:", True),
+    ("nix", "If you have `nix` installed:", True), ("poetry", "If you have trouble with poetry, ask.", False),
 ])
 def test_what_tells_a_reader_about_a_tool(tool: str, readme: str, told: bool) -> None:
     assert left_to_reader(tool, readme) is told
@@ -759,11 +764,18 @@ def test_what_only_some_readers_have(command: str, lead_in: str, clear: bool) ->
     assert (clear_error(error, command, lead_in=lead_in) is not None) is clear
 
 
+def test_an_error_while_cleaning_up_is_not_the_reason() -> None:
+    error = ["ValueError: Model path does not exist: x.gguf",
+             "Exception ignored in: <function Llama.__del__ at 0x7f>",
+             *_crash("AttributeError: 'Llama' object has no attribute 'sampler'")]
+    assert clear_error(error, "demo run") is None
+
+
 def test_a_module_name_that_python_cannot_have() -> None:
     def kind(name: str, readme: str = "") -> Kind | None:
         return clear_error([f"/usr/bin/python3: No module named {name}"], f"python -m {name}", readme=readme,
                            own={"my-demo"})
-    assert (found := kind("my-demo")) and not found.causes
+    assert (found := kind("my-demo")) and found.causes == {"folder", "a setup script"}
     assert kind("my-demo", "It is in `my-demo/`.") is None
     assert kind("my_demo") is None and (found := kind("other.server")) and found.causes
 
@@ -772,6 +784,7 @@ def test_node_packages_and_copied_settings_break_no_python_program() -> None:
     crash = clear_error(_crash("ModuleNotFoundError: No module named 'gone'"), "demo run")
     assert crash is not None
     assert not may_come_from(crash, ["npm install -g demo", "cp .env.example .env", "helm install demo ."])
+    assert may_come_from(crash, ["mv setup.py.example setup.py"])
     assert may_come_from(crash, ["pip install demo"])
 
 
@@ -789,6 +802,7 @@ def test_an_import_by_installed_code_does_not_depend_on_the_folder() -> None:
     ("demo", ("demo", "demo-mcp"), False), ("demo", ("other",), False), ("demo", (), False),
     ("dem", ("demo",), False), ("demo-work-search", ("search-work", "other"), True),
     ("demo-search", ("search-work",), False), ("search-work", ("demo-search", "demo-work"), False),
+    ("tree-sitter", ("tree-sitter-demo",), False), ("redis-server", ("redis-server-manager",), False),
 ])
 def test_misnamed_commands(command: str, has: tuple[str, ...], wrong: bool) -> None:
     assert misnames(command, has) is wrong

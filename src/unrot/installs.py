@@ -1070,7 +1070,7 @@ _TESTS = re.compile(
     r"|^\W*(?:\d+\W+)?(?:unit )?tests\W*$"
     r"|^\W*(?:\d+\W+)?build(?:ing)? (?:and|&) test(?:ing|s)?\b", re.IGNORECASE)
 # What a distribution does, with what the project publishes.
-_PACKAGING = re.compile(r"^\W*(?:\d+\W+)?build(?:ing)? (?:an? |the )?(?:debian|deb|rpm) packages?\W*$",
+_PACKAGING = re.compile(r"^\W*(?:\d+\W+)?build(?:ing)? (?:the )?(?:debian|deb|rpm) packages?\W*$",
                         re.IGNORECASE)
 _DEVELOPERS = re.compile(r"\b(?:windows|mac(?:os)?|linux) developers\b", re.IGNORECASE)
 
@@ -1088,7 +1088,7 @@ def for_contributors(headings: tuple[str, ...]) -> bool:
 _FOR_CONTRIBUTORS = re.compile(
     r"\W*(?:for|to) (?:an? )?(?:local |secondary )?(?:develop(?:ment|ers?)?|contribut(?:e|ors?|ing))\b"
     r"(?! (?:versions?|releases?|servers?|mode|builds?|on|with|an?|your|apps?|applications?)\b)"
-    r"|\W*to (?:work|hack) on (?:the )?[\w`*.-]+(?: \w+)? (?:itself|code|codebase)\b",
+    r"|\W*to (?:work|hack) on (?:the [\w`*.-]+ (?:itself|code|codebase)|(?:the )?[\w`*.-]+ itself)\b",
     re.IGNORECASE)
 _TESTING = re.compile(r"^\W*(?:\d+\W+)?(?:test(?:s|ing)?|test (?:coverage|suite)|checks"
                       r"|test(?:s|ing)? (?:and|&) (?:coverage|lint\w*|checks))\W*$", re.IGNORECASE)
@@ -1159,7 +1159,9 @@ def _tests_the_project(block: Block, last: str) -> bool:
     said = "\n".join([last, *block.headings[1:][-1:], *comments])
     return (bool(commands) and all(_TESTS_IT.match(c) or _installs_only(c, _FOR_TESTS) for c in commands)
             and any(map(_RUNS_ONE.search, commands))
-            and (_SAYS_TESTS.search(said) is not None or any(map(_ITS_TESTS.search, commands))))
+            and (_SAYS_TESTS.search(said) is not None
+                 or "pytest" not in "".join(block.headings[:1]).lower()
+                 and any(map(_ITS_TESTS.search, commands))))
 
 
 def _releases_the_project(block: Block) -> bool:
