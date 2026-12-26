@@ -470,6 +470,23 @@ def _installs(step: Step, b: BlockReport) -> bool:
     return is_installer(_failed_command(step, b))
 
 
+# "# Development checkout", "# For contributors": a label inside a block.
+_DEV_COMMENT = re.compile(
+    r"\s*#+\s*(?:for )?(?:dev(?:elopment|elopers?)?|contribut\w+)\b"
+    r"(?! (?:versions?|servers?|mode|builds?|on)\b)", re.IGNORECASE)
+
+
+def _under_dev_comment(above: str) -> bool:
+    """Whether the commands right above, up to an empty line, start with a
+    comment that says they are for people who work on the project."""
+    for line in reversed(above.split("\n")):
+        if not line.strip():
+            return False
+        if line.lstrip().startswith("#"):
+            return _DEV_COMMENT.match(line) is not None
+    return False
+
+
 def _clear_kind(step: Step, b: BlockReport, result: BlockResult, markdown: str,
                 own: Collection[str]) -> Kind | None:
     """What the error of a failed block shows is wrong with the README, if
@@ -478,15 +495,16 @@ def _clear_kind(step: Step, b: BlockReport, result: BlockResult, markdown: str,
     command = _failed_command(step, b)
     if result.timed_out or result.shell_exited or b.diff is not None:
         return None
-    if for_contributors(b.headings) and not any(installs(name, command) for name in own):
+    at = step.line_map.index(b.line) if b.line in step.line_map else None
+    above = "\n".join((step.script or "").split("\n")[:at])
+    if ((for_contributors(b.headings) or _under_dev_comment(above))
+            and not any(installs(name, command) for name in own)):
         return None  # the published package is for users, wherever the README puts it
     if b.reason == "assumes a tool":
         known = b.missing_tool in COMMON_TOOLS and not left_to_reader(b.missing_tool, markdown)
         return TOOL if known else None
     if b.missing_tool is not None:
         return None
-    at = step.line_map.index(b.line) if b.line in step.line_map else None
-    above = "\n".join((step.script or "").split("\n")[:at])
     lead_in = "\n".join([*b.headings[-1:], step.block.prose_before or ""])
     kind = clear_error(screen_lines(result.output), command, above, markdown, own, lead_in)
     return kind if result.earlier_error is None or kind is WRONG_FOLDER else None
