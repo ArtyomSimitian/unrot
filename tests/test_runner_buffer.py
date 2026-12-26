@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from unrot.runner import (_BUFFER_LIMIT, _KEPT_ERRORS, _KEPT_MESSAGE, ShellSession, _error_pattern, _holders,
-                          _last_command, _matches, _pipes_download)
+                          _installs_now, _last_command, _matches, _pipes_download)
 
 PATH = "/tmp/unrot/block_1_ab.sh"
 
@@ -138,3 +138,33 @@ def test_who_has_which_socket() -> None:
             "/proc/7/fd:\ntotal 0\nlrwx------ 1 u u 64 Dec  1 00:00 3 -> socket:[55]\n\n"
             "/proc/9/fd:\ntotal 0\nlrwx------ 1 u u 64 Dec  1 00:00 3 -> socket:[55]\n")
     assert _holders(told) == ({7: 1, 9: 7}, {"55": {7, 9}})
+
+
+def _told(*processes: tuple[int, int, str]) -> str:
+    return "".join(f"{pid} (x y) S {parent} 1 1\t{command}\n" for pid, parent, command in processes)
+
+
+@pytest.mark.parametrize("command, installs", [
+    ("/usr/bin/python3.12 /usr/bin/pip install -r requirements.txt ", True),
+    ("python -m pip install torch>=2; python_version > '3.8' ", True),
+    ("/opt/conda/bin/python3.13 /opt/conda/bin/conda env create -f environment.yml ", True),
+    ("sudo apt-get install -y ffmpeg ", True),
+    ("npm install", True),
+    ("uv sync --extra cpu ", True),
+    ("uv run app ", True),
+    ("uv tool uvx app ", True),
+    ("python3 setup.py develop ", True),
+    ("bash -c cd app && pip install x; python app.py ", False),  # its pip has a line of its own
+    ("python app.py install ", False),
+    ("git clone https://github.com/a/b ", False),
+    ("bash", False),
+    ("", False),
+])
+def test_what_counts_as_installing(command: str, installs: bool) -> None:
+    assert _installs_now(_told((1, 0, "sleep infinity "), (50, 1, command)), {1}) is installs
+    assert not _installs_now(_told((1, 0, "sleep infinity "), (50, 1, command)), {1, 50})
+
+
+def test_uv_run_has_installed_once_it_starts_the_program() -> None:
+    assert not _installs_now(_told((50, 1, "uv run app "), (51, 50, "python app ")), {1})
+    assert _installs_now(_told((50, 1, "uv sync "), (51, 50, "python build ")), {1})

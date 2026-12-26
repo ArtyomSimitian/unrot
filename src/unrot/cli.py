@@ -38,6 +38,7 @@ from unrot.rules import paths_here
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
 _README_NAMES = ("readme.md", "readme.markdown")  # in order of preference
 MAX_README_BYTES = 5 * 1024 * 1024
+BLOCK_TIMEOUT = 600  # seconds
 PLAN_TIMEOUT = 60  # seconds; a real README takes well under one
 # owner/repo as typed; github_path then normalizes it and rejects "." and
 # ".." repo names (those are missing local paths, e.g. "foo/..").
@@ -118,8 +119,11 @@ def _parser() -> argparse.ArgumentParser:
         default=None,
         help="Docker image to run in; pulled if missing, never built (default: the bundled unrot-base)",
     )
-    run.add_argument("--block-timeout", type=_seconds, default=600, metavar="SECONDS")
-    run.add_argument("--total-timeout", type=_seconds, default=1800, metavar="SECONDS")
+    run.add_argument("--block-timeout", type=_seconds, default=None, metavar="SECONDS",
+                     help=f"time for one block (default: {BLOCK_TIMEOUT}, longer while it still "
+                          "installs something)")
+    run.add_argument("--total-timeout", type=_seconds, default=1800, metavar="SECONDS",
+                     help="time for the whole README (default: %(default)s)")
     run.add_argument("--memory", type=_memory, default=DEFAULT_MEMORY, metavar="SIZE",
                      help="memory the container may use, or 'none' (default: %(default)s)")
     run.add_argument("--pids-limit", type=_count, default=DEFAULT_PIDS, metavar="N",
@@ -356,10 +360,14 @@ def _run(args: argparse.Namespace) -> int:
             # The README's budget starts once the container is up: building
             # or pulling the image and copying the repo aren't its fault.
             deadline = time.monotonic() + args.total_timeout
+            block_timeout = args.block_timeout or BLOCK_TIMEOUT
             in_project = False
             cloned_to: str | None = None
             for step in runnable:
-                budget = min(args.block_timeout, deadline - time.monotonic())
+                left = deadline - time.monotonic()
+                budget = min(block_timeout, left)
+                # Big installs take longer than that, but whoever sets a limit means it.
+                install_timeout = left if args.block_timeout is None else None
                 if budget <= 0:
                     out_of_time = step.block.index
                     break
@@ -382,14 +390,14 @@ def _run(args: argparse.Namespace) -> int:
                     in_project = False
                 if step.server_line is not None:
                     result = shell.run_server(step.script or "", step.server_line, timeout=budget,
-                                              guessed=step.server_guessed)
+                                              guessed=step.server_guessed, install_timeout=install_timeout)
                 else:
-                    result = shell.run(step.script or "", timeout=budget)
+                    result = shell.run(step.script or "", timeout=budget, install_timeout=install_timeout)
                 while step.server_line is None and result.failed_line is not None and (
                         missing_need(report.screen_lines(result.output)) == PROMPT):
                     print("unrot: it asks something; again, with Enter for the defaults ...", file=sys.stderr)
                     answered = shell.answer(step.script or "", result.failed_line,
-                                            max(1.0, min(args.block_timeout, deadline - time.monotonic())))
+                                            max(1.0, min(block_timeout, deadline - time.monotonic())))
                     if answered is None or answered.failed_line == result.failed_line:
                         break
                     result = answered

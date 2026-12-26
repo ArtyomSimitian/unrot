@@ -1419,3 +1419,57 @@ def test_exported_functions_are_in_the_new_terminal(shell: ShellSession, quick: 
 def test_a_server_whose_environment_cannot_be_read(shell: ShellSession, quick: None) -> None:
     r = shell.run(f"sudo python3 -c '{_SERVE.format(8165)}'\necho never\n", timeout=20)
     assert (r.timed_out, r.port) == (True, 8165), r
+
+
+# A `pip` that only takes its time.
+SLOW_PIP = ("mkdir -p ~/.local/bin && export PATH=~/.local/bin:$PATH\n"
+            "printf '#!/usr/bin/env python3\\nimport sys, time\\ntime.sleep(float(sys.argv[2]))\\n' "
+            "> ~/.local/bin/pip\nchmod +x ~/.local/bin/pip\n")
+
+
+def test_a_block_that_still_installs_gets_more_time(shell: ShellSession, monkeypatch) -> None:
+    monkeypatch.setattr("unrot.runner.LOOK_AGAIN", 0.5)
+    assert shell.run(SLOW_PIP).ok
+    r = shell.run("pip install 6\necho installed\nsleep 1\n", timeout=3, install_timeout=60)
+    assert r.ok and r.output == "installed\n" and r.duration > 6, r
+    # What comes after the install has the usual time, not all that is left.
+    r = shell.run("pip install 5\necho installed\nsleep 100\n", timeout=3, install_timeout=60)
+    assert r.timed_out and r.output == "installed\n" and 7 < r.duration < 20, r
+
+
+@pytest.mark.parametrize("script, install_timeout, least, most", [
+    ("pip install 100\n", None, 2, 6),  # the user's own limit
+    ("pip install 100\n", 6, 6, 12),  # never longer than the README has
+    ("pip download 100\n", 60, 2, 10),  # nothing is installed
+    ("sleep 100  # pip install 100\n", 60, 2, 10),
+])
+def test_a_block_that_installs_for_too_long_is_stopped(
+        shell: ShellSession, monkeypatch, script, install_timeout, least, most) -> None:
+    monkeypatch.setattr("unrot.runner.LOOK_AGAIN", 0.5)
+    assert shell.run(SLOW_PIP).ok
+    r = shell.run(script, timeout=2, install_timeout=install_timeout)
+    assert r.timed_out and least <= r.duration < most, r
+
+
+def test_an_earlier_blocks_install_gives_no_more_time(shell: ShellSession) -> None:
+    assert shell.run(SLOW_PIP + "pip install 100 >/dev/null 2>&1 &\n").ok
+    r = shell.run("sleep 100\n", timeout=2, install_timeout=60)
+    assert r.timed_out and r.duration < 10, r
+
+
+@pytest.mark.parametrize("guessed", [False, True])
+def test_a_server_that_installs_first_gets_more_time(shell: ShellSession, monkeypatch, guessed) -> None:
+    monkeypatch.setattr("unrot.runner.LOOK_AGAIN", 0.5)
+    assert shell.run(SLOW_PIP).ok
+    # In the lines before it, and in the command itself.
+    r = shell.run_server("pip install 5\nsh -c 'pip install 5; python3 -m http.server 8171'\n", 1,
+                         timeout=3, install_timeout=60, guessed=guessed)
+    assert r.ok and r.port == 8171 and r.duration > 10, r
+
+
+def test_a_server_that_never_listens_after_its_install(shell: ShellSession, monkeypatch) -> None:
+    monkeypatch.setattr("unrot.runner.LOOK_AGAIN", 0.5)
+    assert shell.run(SLOW_PIP).ok
+    r = shell.run_server("sh -c 'pip install 4; sleep 100'\n", 0, timeout=30, wait=2, install_timeout=60)
+    assert r.server_error and r.server_error.startswith("never listened on a port within "), r
+    assert 5 <= float(r.server_error.split()[-1][:-1]) < 12, r
