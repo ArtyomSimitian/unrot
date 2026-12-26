@@ -578,7 +578,7 @@ def prepare(block: Block, names: frozenset[str] = frozenset()) -> Step:
 # prefix (`uv run`, `poetry run`, `npx`, ...). Kept short on purpose: grow
 # it from what the study finds.
 SERVERS: tuple[str, ...] = (
-    r"(?:uvicorn|gunicorn|hypercorn|daphne)\b",
+    r"(?:python3?\s+-m\s+)?(?:uvicorn|gunicorn|hypercorn|daphne)\b",
     r"(?:python3?\s+-m\s+)?flask\s+run\b",
     r"python3?\s+-m\s+http\.server\b",
     r"python3?\s+(?:\./)?manage\.py\s+runserver\b",

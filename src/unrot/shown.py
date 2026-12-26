@@ -47,8 +47,8 @@ _SAVE_ABOVE = re.compile(
     r"(?:this|that|it|the\s+(?:above\s+)?(?:code|script|example|snippet|file|program))\b")
 # "... your code here", or a value that only the reader has.
 _NOT_WHOLE = re.compile(
-    r"(?im)^\s*(?:(?:#|//)\s*)?(?:\.\.\.|…)|^\s*(?:#|//).*(?:\.\.\.|…)\s*$"
-    r"|\byour[\s_-]+(?:own|code|api|key|token|secret|password|username|account|project|model|data|file|path|email)"
+    r"(?im)^(?:\s*(?:#|//)\s*)?(?:\.\.\.|…)|^\s*(?:#|//).*(?:\.\.\.|…)\s*$"
+    r"|\byour[\s_-]+(?:code|api|key|token|secret|password|username|account|project|model|data|file|path|email)"
     r"|<your\b|\bYOUR_|\bsk-|\bxxx+|path/to/|\b(?:api_?key|token|password|secret)\s*[=:]\s*[\"']")
 _MAX_CHARS = 100_000
 

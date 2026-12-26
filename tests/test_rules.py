@@ -451,6 +451,8 @@ def test_what_a_command_that_did_not_run_makes_is_missing(make: str) -> None:
 @pytest.mark.parametrize(("command", "why"), [
     ('tool get "https://video.example.com/watch/BVxxxxx"', "placeholder"),
     ("tool get ab12XXXXXXXX", "placeholder"),
+    ("curl -X POST /api/users -d '{}'", "placeholder"),
+    ("curl -o /tmp/x https://example.com/x", None),
     ("scan --file /user/tf/example.tf", "placeholder"), ("tool --voice /voices/me.wav", "placeholder"),
     ("launch --multi_gpu --num_processes 2 a/b.py", "GPU"), ("tool embed --gpu-ids 0,1", "GPU"),
     ("tool get https://example.com/xxl/maxx", None), ("tool /usr/share/dict/a.txt", None),

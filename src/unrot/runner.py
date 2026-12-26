@@ -76,6 +76,7 @@ _BEFORE_SERVER = (
     rf"\builtin :; \builtin command mkdir -p {BG_DIR}; "
     r"\builtin export -n __unrot_before; \builtin set -m; } 2>/dev/null; "
 )
+_NAMES_PORT = re.compile(r"(?i)\bport\b\W{0,3}\d{2,5}\b|:\d{2,5}\b|', \d{2,5}\)")
 ANSWER_TIME = 300.0  # seconds a command gets that is answered with Enter
 _IN_A_TERMINAL = (  # its size, as `script` has none to pass on
     '. "$1" || exit; export TERM="${TERM:-xterm-256color}"; '
@@ -83,12 +84,16 @@ _IN_A_TERMINAL = (  # its size, as `script` has none to pass on
     # -e: as in a block, a command that fails ends it.
     """exec script -qefc "stty cols 120 rows 40; echo \\$\\$ >'$1.pid'; bash -e '$1.cmd'" /dev/null""")
 _STOP_SESSION = r"""
-read -r sid <"$1" && [ "$sid" -gt 1 ] || exit 0
+[ ! -f "$1" ] || read -r sid <"$1"
+[ "${sid:=$1}" -gt 1 ] 2>/dev/null || exit 0
+shift
+keep=" $* "  # process groups that go on
 for s in /proc/[0-9]*/stat; do
   { read -r line <"$s"; } 2>/dev/null || continue
   pid=${line%% *}; line=${line##*) }
   set -- $line  # state, parent, group, session
-  [ "$4" != "$sid" ] || kill -KILL "$pid" 2>/dev/null
+  [ "$4" = "$sid" ] || continue
+  case $keep in *" $3 "*) ;; *) kill -KILL "$pid" 2>/dev/null ;; esac
 done
 :
 """
@@ -528,6 +533,7 @@ class ShellSession:
         self._dropped_errors: list[tuple[int, bytes]] = []
         self._count = 0
         self._servers: dict[int, str] = {}  # process group of each server that a block started, by port
+        self._terminals: dict[int, str] = {}  # the shell of each that got a terminal of its own
         self._written = 0  # files the README shows
         self._path = ""  # the last block's file
         self._dead = False
@@ -1074,6 +1080,8 @@ class ShellSession:
                               at_last], self.home)
             self._kept.append(kept)
             self._kept_pids.add(int(self._shell_pid))
+            if self._serves is not None:
+                self._terminals[self._serves] = self._shell_pid
             self._setup_shell()
         except (SessionError, _ShellGone):
             return None
@@ -1282,9 +1290,20 @@ class ShellSession:
     def stop_server_on(self, told: str) -> bool:
         """Stop the server of an earlier block whose port a failed command's
         output `told` names, as a reader does with Ctrl+C before starting
-        another one there. False if there is none."""
-        port = next((p for p in self._servers if re.search(rf"(?<!\d){p}(?!\d)", told)), None)
-        pid = "" if port is None else self._servers.pop(port)
+        another one there; the only one, if it names no port. False if there
+        is none."""
+        ours = [*self._servers, *self._terminals]
+        port = next((p for p in ours if re.search(rf"(?<!\d){p}(?!\d)", told)), None)
+        if port is None and len(ours) == 1 and not _NAMES_PORT.search(told):
+            [port] = ours
+        if port in self._terminals and not self._dead:
+            try:
+                self._docker("exec", "-u", "root", self.container_id or "", "sh", "-c", _STOP_SESSION, "sh",
+                             self._terminals.pop(port), *self._servers.values(), timeout=30)
+            except SessionError:
+                return False
+            return True
+        pid = self._servers.pop(port, "") if port is not None else ""
         if self._dead or not pid.isdecimal() or int(pid) <= 1:
             return False
         self._go(rf"{{ \builtin kill -TERM -- -{pid}; \builtin command sleep 1; "

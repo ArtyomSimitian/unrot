@@ -22,6 +22,8 @@ def _md(lead_in: str, info: str = "python", code: str = APP, then: str = "Run it
     (_md("Create a file `main.py` with:"), False),
     (_md("Create an app, in `main.py`:", command="uvicorn main:app"), False),
     (_md("Save this as `main.py`:"), False),
+    (_md("Create `main.py`:", command="python -m uvicorn main:app"), False),
+    (_md("Create `main.py`:", code="def f():\n    ...  # swap for your own\n\n\n"), False),
     (_md("Now update `main.py`:", command="uv run python main.py --help"), False),
     (_md("An app:", 'python title="main.py"'), False),
     (_md("An app:", "python", "# main.py\n" + APP), False),

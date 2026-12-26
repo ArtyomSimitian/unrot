@@ -345,6 +345,7 @@ def test_hash_alone_is_a_comment_not_a_root_prompt() -> None:
 
 @pytest.mark.parametrize("text", [
     "uvicorn main:app --reload\n",
+    "python -m uvicorn main:app\n",
     "pip install -e .\ngunicorn app:app\n",
     "FLASK_APP=hello flask run\n",
     "python -m flask run --port 5000\n",

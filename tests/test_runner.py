@@ -1497,8 +1497,21 @@ def test_an_earlier_server_can_be_stopped(shell: ShellSession) -> None:
     for port in (8123, 8124):
         assert shell.run_server(f"python3 -m http.server {port}\n", 0).port == port
     assert not shell.stop_server_on("Address already in use: 81230")
+    assert not shell.stop_server_on("Address already in use")  # which one?
     assert shell.stop_server_on("Address already in use: ('', 8123)")
     assert not shell.stop_server_on("Address already in use: ('', 8123)")
     r = shell.run("curl -s -o /dev/null localhost:8124 && echo up\ncurl -s localhost:8123 || echo down\n")
     assert r.output == "up\ndown\n"
     assert shell.run_server("python3 -m http.server 8123\n", 0).port == 8123
+
+
+def test_a_server_in_a_terminal_of_its_own_can_be_stopped(shell: ShellSession, quick: None) -> None:
+    assert shell.run_server("python3 -m http.server 8161\n", 0).port == 8161
+    assert shell.run("(python3 -m http.server 8162); true\n", timeout=60).kept_terminal
+    assert shell.stop_server_on("[Errno 98] Address already in use: 8162")
+    assert not shell.stop_server_on("listen tcp :8163: bind: address already in use")
+    r = shell.run("curl -s -o /dev/null localhost:8161 && echo up\ncurl -s localhost:8162 || echo down\n")
+    assert r.output == "up\ndown\n"
+    assert shell.run("python3 -m http.server 8162\n", timeout=60).kept_terminal
+    assert shell.stop_server_on("[Errno 98] Address already in use") is False  # two again
+    assert shell.stop_server_on("port 8161 is in use") and shell.stop_server_on("Address already in use")
