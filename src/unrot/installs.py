@@ -1238,24 +1238,35 @@ def _again(scripts: list[Candidate | None], parsed: list[list[_Command]], parts:
 
 
 _MANAGES = re.compile(r"(?:install|inject|upgrade|reinstall|update|add)$")
+_UPGRADING = re.compile(r"\W*(?:how to )?(?:upgrad|updat|uninstall)", re.IGNORECASE)
 
 
 def _managed(parsed: list[list[_Command]], parts: list[str],
              dropped: list[tuple[_Option, _Option]], keep: dict[int, set[int]]) -> dict[int, int]:
     """Later blocks that only change an install that was left out, with the
     same tool: `pipx install x`, then `pipx inject x y` or `pipx upgrade x`.
+    After an upgrade, restarting x or asking for its version is part of it.
+    In a section on upgrading, `uv cache clean x` is for who used uv, too.
     {step: README line of the install that runs instead}."""
     left = {(o.install.tool, p.split("[", 1)[0]): (o.step, chosen.line)
             for o, chosen in reversed(dropped) if not o.available for p in o.install.packages}
+    tools = {tool: at for (tool, _), at in left.items()}
     out = {}
     for n, cmds in enumerate(parsed):
-        found = []
+        found: list[int] = []
+        upgrading = bool(_UPGRADING.match(parts[n]))
         for words in (w for c in cmds for w in c.parts or [("?",)]):
             bare = _unwrap(words)
             named = ((_tool(bare), (_requirement(w) or "").split("[", 1)[0]) for w in bare[1:])
             step, line = next((left[x] for x in named if x in left), (n, 0))
-            found.append(line if step < n and any(map(_MANAGES.match, bare[1:3])) else 0)
-        if found and all(found) and not parts[n] and n not in keep:
+            if upgrading and not line:
+                step, line = tools.get("uv" if bare[:1] == ("uvx",) else _tool(bare), (n, 0))
+            restarts = bare[:1] in ((), ("systemctl",))
+            if any(found) and (restarts or bare[1:] in (("--version",), ("-V",), ("version",))):
+                continue
+            found.append(line if step < n and (upgrading or any(map(_MANAGES.match, bare[1:3]))) else 0)
+        # A section on upgrading is a part of its own, but still about the same install.
+        if found and all(found) and (upgrading or not parts[n]) and n not in keep:
             out[n] = found[0]
     return out
 

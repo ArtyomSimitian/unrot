@@ -61,6 +61,8 @@ def _need(output: str) -> str | None:
     ("GPU", "  Traceback (most recent call last):\n      OSError: CUDA_HOME environment variable is not set."
             "\n  [end of output]\nerror: metadata-generation-failed"),
     ("GPU", "Error: this model requires a GPU"),
+    ("GPU", "src/cpp/cuda.hpp:14:10: fatal error: cuda.h: No such file or directory\n"
+            "ERROR: Failed building wheel for foo"),
     ("display", "qt.qpa.xcb: could not connect to display\nAborted (core dumped)"),
     ("secret", "Usage: tool [OPTIONS]\n\nError: Missing option '--token' (env var: 'API_TOKEN')."),
     ("rate limit", "curl: (22) The requested URL returned error: 429 Too Many Requests"),
