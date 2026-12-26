@@ -96,6 +96,24 @@ def test_a_step_that_keeps_failing_ends() -> None:
     assert len(shell.ran) <= 11 and not ran.result.ok
 
 
+_SERVES = BlockResult(None, "Running\n", None, 30.0, port=8000, kept_terminal=True, lines_left=True)
+
+
+def test_every_way_to_start_a_server_is_tried() -> None:
+    script = "pip install demo\ndemo\npython -m demo\n\n# Another port\nPORT=9000 demo --debug\ndemo --help"
+    shell, ran = _run(script, _SERVES, _SERVES, _SERVES, OK)
+    assert [text.strip().split("\n")[0] for text in shell.ran[1:]] == [
+        "python -m demo", "PORT=9000 demo --debug", "demo --help"]
+    assert ran.result.ok and ran.since == 10
+
+
+@pytest.mark.parametrize("script", [
+    "demo\ncurl localhost:8000", "python app.py\npython client.py", "demo && demo2\ndemo", "demo"])
+def test_what_talks_to_a_server_is_not_another_way_to_start_it(script: str) -> None:
+    shell, ran = _run(script, _SERVES)
+    assert len(shell.ran) == 1 and not ran.result.ok
+
+
 def test_time_that_does_not_count() -> None:
     budget = Budget(50, 10)
     assert budget.step() == (10, None) and Budget(50, None).step()[0] <= 50

@@ -16,8 +16,9 @@ from unrot import report
 from unrot.evidence import wants_login
 from unrot.needs import PROMPT, missing_need
 from unrot.planner import Step
+from unrot.rules import Simple, commands_by_line
 from unrot.runner import BlockResult, ShellSession, after_and
-from unrot.script import statements
+from unrot.script import split_lines, statements
 from unrot.supply import install_command
 from unrot.verdict import installs
 
@@ -63,12 +64,19 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
     result = _run(shell, step, step.script or "", budget)
     lacked: list[BlockResult] = []
     tried: set[str] = set()
-    since = 0
+    since, way = 0, 0
+    rest: tuple[str, int] | None = None
     for _ in range(_MAX_TRIES):
         if result.ok or result.shell_exited or result.timed_out or budget.left() <= 0:
             break
         lack = None
-        if report.port_taken(result.output) and (rest := _from_failure(step, result)) and (
+        if result.lines_left:
+            rest = _next_way(step, way)
+            if rest is None or not shell.stop_server_on(f"port {result.port}"):
+                break
+            way = rest[1]
+            print("unrot: a server answers; now the next way to start it ...", file=sys.stderr)
+        elif report.port_taken(result.output) and (rest := _from_failure(step, result)) and (
                 shell.stop_server_on(result.output)):
             print("unrot: an earlier server has its port; again, without it ...", file=sys.stderr)
         elif step.server_line is None and result.failed_line is not None and (
@@ -91,6 +99,7 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
             lacked.append(result)
         else:
             break
+        assert rest is not None
         script, at = rest
         again = _run(shell, step, script, budget)
         since = step.readme_line(at + 1)
@@ -103,6 +112,46 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
         with budget.paused():
             result = replace(result, own_commands=shell.commands_of(own))
     return Ran(result, lacked, since)
+
+
+def _next_way(step: Step, after: int) -> tuple[str, int] | None:
+    """The rest of a script that shows several ways to start one server
+    (`demo`, `demo --port 9000`), from the way that comes after the one at
+    script line `after` or below it; None if it does anything else, such as
+    asking the server something."""
+    script = step.script or ""
+    commands = {line: found for line, found in commands_by_line(split_lines(script)) if found}
+    ways: list[int] = []
+    programs: set[str | None] = set()
+    for first, _ in statements(script):
+        found = commands.get(first, [])
+        if ways or not all(_prepares(c) for c in found):
+            ways.append(first)
+            programs.add(_program(found[0]) if len(found) == 1 else None)
+    later = [first for first in ways if first > max(after, ways[0])] if ways else []
+    if not later or len(programs) != 1 or None in programs:
+        return None
+    return _from_line(script, later[0]), later[0]
+
+
+def _prepares(c: Simple) -> bool:
+    return not c.words or c.name in ("cd", "export", "source", ".") or "install" in c.args()[:3]
+
+
+_RUNS_ANOTHER = re.compile(r"python[\d.]*|uvx?|pipx|npx|run|node|bash|sh|poetry|pdm|hatch")
+
+
+def _program(c: Simple) -> str | None:
+    """`demo`, for `uvx demo`, `uv run demo` and `python -m demo` too."""
+    words = [w.text for w in c.words if not w.text.startswith("-")]
+    while words and _RUNS_ANOTHER.fullmatch(words[0]):
+        words = words[1:]
+    return words[0].replace("_", "-") if words else None
+
+
+def _from_line(script: str, at: int) -> str:
+    lines = script.split("\n")
+    return "\n".join([*(line if _SETS_OPTION.match(line) else "" for line in lines[:at]), *lines[at:]])
 
 
 def _run(shell: ShellSession, step: Step, script: str, budget: Budget) -> BlockResult:

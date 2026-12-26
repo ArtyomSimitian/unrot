@@ -35,9 +35,9 @@ from unrot.verdict import COMMON_TOOLS, installs
 CLEAR, UNCLEAR = "clear", "unclear"
 
 # What a command that wasn't run would have changed for the ones after it.
-_PYTHON, _VENV, _PACKAGES, _SOURCES, _FOLDER, _SETUP, _LISTED = (
-    "python version", "virtual environment", "packages", "package sources", "folder", "a setup script",
-    "packages listed in a file")
+_PYTHON, _VENV, _PACKAGES, _NODE, _SOURCES, _FOLDER, _SETUP, _LISTED = (
+    "python version", "virtual environment", "packages", "node packages", "package sources", "folder",
+    "a setup script", "packages listed in a file")
 
 
 @dataclass(frozen=True)
@@ -55,12 +55,14 @@ def _kind(what: str, *causes: str) -> Kind:
 PACKAGE = _kind("package not found", _PYTHON, _SOURCES, _SETUP)
 CONFLICT = _kind("the versions it asks for conflict", _PYTHON, _SOURCES, _SETUP)
 EXTRA = _kind("the project has no such extra or group", _FOLDER)
-BUILD = _kind("a package doesn't build", _PYTHON, _PACKAGES, _SETUP)
+BUILD = _kind("a package doesn't build", _PYTHON, _PACKAGES, _NODE, _SETUP)
 NO_VENV = _kind("no virtual environment", _VENV, _PYTHON, _SETUP)
 IMPORT = _kind("an import fails", _PYTHON, _VENV, _PACKAGES, _FOLDER, _SETUP)
 INSTALLED_IMPORT = _kind(IMPORT.what, *IMPORT.causes - {_FOLDER})  # by what is installed, wherever it's run
 CRASH = _kind("its own code has a mistake", _PYTHON, _VENV, _PACKAGES, _SETUP)
 CLASH = _kind("the installed versions don't fit together", *IMPORT.causes)
+INSTALLED_CLASH = _kind(CLASH.what, *CLASH.causes - {_FOLDER})
+NO_MODULE = _kind("no Python module can have that name")
 WRONG_FOLDER = _kind("wrong folder after its own `git clone`")
 OLD_PYTHON = _kind("needs another Python version, which the README doesn't say", _PYTHON)
 LIBRARY = _kind("a system library is missing", _PYTHON, _PACKAGES, _SETUP)
@@ -68,13 +70,16 @@ LINK = _kind("dead link")
 NO_REPO = _kind("the repository it gets isn't there, or isn't public")
 MOVED = _kind("its download address has moved, and the command doesn't follow it")
 MISNAMED = _kind("what it installs isn't there under that name")
-LOCKFILE = _kind("its lockfile is out of date", _FOLDER, _PACKAGES, _SETUP)
-OPTION = _kind("no such option or command", _PYTHON, _VENV, _PACKAGES, _SETUP)
+LOCKFILE = _kind("its lockfile is out of date", _FOLDER, _PACKAGES, _NODE, _SETUP)
+OPTION = _kind("no such option or command", _PYTHON, _VENV, _PACKAGES, _NODE, _SETUP)
 SCRIPT = _kind("the project has no such script", _FOLDER, _SETUP)
 TOOL = _kind("the README doesn't install it", _SETUP, _LISTED)
-COMMAND = _kind("the installed package has no command of that name", _VENV, _PACKAGES, _SETUP)
+COMMAND = _kind("the installed package has no command of that name", _VENV, _PACKAGES, _NODE, _SETUP)
 CUT = _kind("a line break cuts the command in two")
 
+# Not what a site answered with, or an error: those differ from one machine to the next.
+_A_CLASS = (r"(?!(?:Namespace|NoneType)')(?!\w*(?:Response|Result|Reply|Message|Error|Exception)')"
+            r"[A-Z]\w*[a-z]\w*")
 _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".join(patterns), re.MULTILINE))
                                                          for kind, patterns in (
     (NO_VENV, (r"^error: No virtual environment found",)),
@@ -101,6 +106,7 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".j
         r"^AttributeError: module '[\w.]+' has no attribute ",
         r"^TypeError: [\w.<>]+\(\) got an unexpected keyword argument ",
         r"^TypeError: Descriptors cannot be created directly\.$",  # protobuf's
+        rf"^AttributeError: '{_A_CLASS}' object has no attribute '[a-z]\w*'",
     )),
     (OLD_PYTHON, (
         r"^ERROR: Package '[^'\n]+' requires a different Python: ",
@@ -150,8 +156,8 @@ _NOT_THE_PACKAGE = re.compile(r"\bCUDA_HOME\b|\bnvcc\b|\bnvidia-smi\b|\bhipcc\b|
 _NEWS = re.compile(r"^(?:\[notice\]|npm notice\b)")
 _NO_SKILL = re.compile(r"^\W*(?:\[\w+\] )?No matching skills found for: ", re.MULTILINE)
 _MODULE = re.compile(r"^ModuleNotFoundError: No module named ['\"]([\w.]+)", re.MULTILINE)
-# `python -m x`. For "x.y" it can say this when it stands in the wrong folder.
-_RUN_MODULE = re.compile(r"^(?:\S*/)?python[\d.]*: No module named (\w+)$", re.MULTILINE)
+# `python -m x`, or "x.y" when there is an x, but no y in it.
+_RUN_MODULE = re.compile(r"^(?:\S*/)?python[\d.]*: No module named (\w[\w-]*)(?:\.\w+)*$", re.MULTILINE)
 _IN_FOLDER = re.compile(r"\b(?:folder|directory|dir|cd)\b|目录|文件夹", re.IGNORECASE)
 _GOES = re.compile(r"^\s*(?:cd|pushd)\s|&&\s*cd\s", re.MULTILINE)
 # A part that is compiled is missing if it wasn't built, for want of a GPU, say (mmcv._ext).
@@ -208,8 +214,13 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
     if kind is None and (m := _RUN_MODULE.search(text)):
         # A folder or a file of the repo: unrot may be the one that stands in the wrong place.
         local = re.search(rf"(?<![\w-]){m[1]}(?:/|\.py\b)", readme)
+        if "-" in m[1]:
+            return None if elsewhere or local else NO_MODULE
         return None if elsewhere or local or _provided(m[1], readme, own) else IMPORT
     if kind is NO_REPO and (_SAMPLE_OWNER.match(wants_login(near, command) or "") or _LOGS_IN.search(readme)):
+        return None
+    if kind in (PACKAGE, BUILD, LIBRARY, IMPORT) and (
+            _RESTRICTED.search(command) or _IN_YOUR_INSTALL.search(lead_in)):
         return None
     if kind is BUILD and _named_as_needed("\n".join(output), readme):
         return None
@@ -231,10 +242,12 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
                 return None
     if kind in (OPTION, CUT) and re.search(r"\s\[-", _QUOTED.sub("", command)):
         return None  # `demo tidy [--all]` only says what there is
-    if kind in (IMPORT, CRASH):
+    if kind in (IMPORT, CLASH, CRASH):
         frames = _FRAME.findall(near)
-        if kind is IMPORT and frames and _INSTALLED.search(frames[-1]):
-            return INSTALLED_IMPORT
+        if kind is not CRASH and frames and _INSTALLED.search(frames[-1]):
+            return INSTALLED_IMPORT if kind is IMPORT else INSTALLED_CLASH
+        if kind is CLASH and _OF_OBJECT.search(text):
+            return None  # the reader's code, or the README's
         # Not in a file: code that the README has on its command line.
         if kind is CRASH and (not frames or frames[-1].startswith("<") or _UNBUILT.search(text)):
             return None
@@ -243,6 +256,7 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
 
 _FRAME = re.compile(r'^\s+File "([^"\n]+)", line \d+', re.MULTILINE)
 _INSTALLED = re.compile(r"/(?:site|dist)-packages/")
+_OF_OBJECT = re.compile(r"^AttributeError: '\w+' object ", re.MULTILINE)
 _UNBUILT = re.compile(rf"^NameError: name '\w*{_COMPILED.pattern[:-1]}'", re.MULTILINE)
 _QUOTED = re.compile(r"\"[^\"\n]*\"|'[^'\n]*'")
 # `demo-mcp`, in a package for `demo`: the same program. `pytest-demo` isn't pytest.
@@ -251,10 +265,14 @@ _SAME_PROGRAM = re.compile(r"-(?:mcp|cli|server|mcp-server|tool|tools|py|app)$")
 
 def misnames(command: str, has: Collection[str]) -> bool:
     """Whether a command that isn't there is meant to be one that the
-    installed package has: `my_demo` for `my-demo`, `demo` for `demo-mcp`."""
+    installed package has: `my_demo` for `my-demo`, `demo` for `demo-mcp`,
+    `demo-text-search` for `search-text`."""
     if command in has or command in COMMON_TOOLS:
         return False
     name, names = _plain(command), {_plain(h) for h in has}
+    words = set(name.split("-"))
+    if any(len(both := words & set(h.split("-"))) >= 2 and both in (words, set(h.split("-"))) for h in names):
+        return True
     return name in names or _SAME_PROGRAM.sub("", name) in {_SAME_PROGRAM.sub("", h) for h in names}
 
 
@@ -262,6 +280,13 @@ def _plain(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
+# "# (this will only work within our network)"
+_RESTRICTED = re.compile(r"#.*\bonly (?:works?|available|for|usable)\b.*"
+                         r"\b(?:network|vpn|intranet|employees|staff|internal|members)\b", re.IGNORECASE)
+# "Make sure you're in the virtual environment of your Demo Server installation": what is there helps.
+_IN_YOUR_INSTALL = re.compile(
+    r"\b(?:venv|virtual ?env(?:ironment)?|environment)\b[^.\n]{0,20}\s(?:of|for) your [\w-]+(?: [\w-]+){0,3}?"
+    r"\s(?:installation|server|instance|site|project)\b", re.IGNORECASE)
 _SAMPLE_OWNER = re.compile(
     r"https://github\.com/(?:(?:your|my|some|the|git|github)?[-_]?"
     r"(?:user(?:[-_]?(?:name|id))?|name|org|organi[sz]ation|account|company|team|owner)|you|me|foo|acme|x+"
@@ -379,7 +404,8 @@ _LINKED_AS = {
 _FENCED = re.compile(r"^[ \t]*(```|~~~).*?(?:^[ \t]*\1[^\n]*$|\Z)", re.MULTILINE | re.DOTALL)
 _YOU_NEED = (r"\b(?:you(?:'ll| will)?(?: also)? need(?: to have|(?! to\b))|you must have"
              r"|(?:make sure|assuming)(?: that)? you have"
-             r"|(?:this|the|it|building|\w+ project)[ *`]+(?:also )?requires|if you (?:used?|installed))")
+             r"|(?:this|the|it|building|\w+ project)[ *`]+(?:also )?requires"
+             r"|if you (?:used?|installed|have))")
 
 
 _PIP_TOO = re.compile(r"(?<![\w-])(?<!uv )pip3?(?![\w-])", re.IGNORECASE)
@@ -448,7 +474,8 @@ def left_to_reader(tool: str, readme: str) -> bool:
     name = _LINKED_AS.get(tool) or re.escape(tool)
     if tool in _CONDA and re.search(r"\bpip3? install\b", readme):
         return True
-    link = rf"\[[^\]\n]{{0,200}}(?<![\w-]){name}(?![\w-])[^\]\n]{{0,200}}\]\(http"
+    link = (rf"\[[^\]\n]{{0,200}}(?<![\w-]){name}(?![\w-])[^\]\n]{{0,200}}\]\(http"
+            rf"|^ {{0,3}}\[`?{name}`?\]: *<?http")
     plain = r"(?<=[*`])" if tool == "just" else ""  # "You need just one command"
     said = (rf"{_YOU_NEED}[ *`]+(?:(?!uv pip|(?:pip3?|not?|neither|without)\b)[\w-]+[ *`]+){{0,2}}"
             rf"{plain}{name}(?![\w-])"
@@ -459,7 +486,7 @@ def left_to_reader(tool: str, readme: str) -> bool:
              rf"|(?:do not|don['\u2019]t) have[ *`]+{name}[*`]*(?: installed| yet)?[?,:]"
              rf"|(?:omit|drop|skip|leave out|remove)(?: the)? `{name}(?: run)?`)"
              rf"|`{name}x?: command not found")
-    return (re.search(f"{link}|{built}|{lacks}", readme, re.IGNORECASE) is not None
+    return (re.search(f"{link}|{built}|{lacks}", readme, re.IGNORECASE | re.MULTILINE) is not None
             or re.search(said, _FENCED.sub("", readme), re.IGNORECASE) is not None)
 
 
@@ -524,12 +551,13 @@ def _effects(c: Simple) -> set[str]:
         found |= {_PYTHON, _VENV, _PACKAGES}
     elif name in _INSTALLERS:
         if any(a in _INSTALLS for a in args):
-            found.add(_PACKAGES)
+            found.add(_NODE if name in ("npm", "yarn", "pnpm", "bun") else _PACKAGES)
             if _from_a_list(name, args):
                 found.add(_LISTED)
     elif name in ("source", "."):
         found |= {_VENV} if any("activate" in a for a in args) else {_SETUP}
-    elif name in ("docker", "docker-compose", "podman", "export", "echo", *_APART):
+    elif name in ("docker", "docker-compose", "podman", "export", "echo", "cp", "mv", "mkdir", "touch",
+                  "cat", "ls", "helm", "kubectl", *_APART):
         pass
     elif (name in ("sh", "bash", "zsh", "make", "just", "eval") or name.endswith(".sh")
           or _SETS_UP.search(c.name) or any(_SETS_UP.search(a) for a in args[:2])):
@@ -554,7 +582,7 @@ def may_come_from(kind: Kind, undone: Iterable[str], command: str = "") -> bool:
     of what went wrong with this one. A program that doesn't even start, or
     knows no such option, wouldn't after `demo build` or `demo init` either."""
     programs: set[str] = set()
-    if kind in (INSTALLED_IMPORT, OPTION, CRASH, COMMAND):
+    if kind in (INSTALLED_IMPORT, INSTALLED_CLASH, OPTION, CRASH, COMMAND):
         programs = {c.name for _, line in commands_by_line([command]) for c in line if c.words}
         programs = {name for name in programs if not _RUNS_OTHERS.fullmatch(name.rsplit("/", 1)[-1])}
     return any(kind.causes & effects(script, programs) for script in undone)

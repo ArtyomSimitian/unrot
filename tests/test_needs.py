@@ -42,6 +42,10 @@ def _need(output: str) -> str | None:
     ("secret", "\x1b[1m\x1b[31mError: Not logged in. Run `hf auth login` first.\x1b[0m"),
     ("display", TRACE + "_tkinter.TclError: no display name and no $DISPLAY environment variable"),
     ("prompt", "Name: " + TRACE + "EOFError: EOF when reading a line"),
+    ("prompt", TRACE + "termios.error: (25, 'Inappropriate ioctl for device')"),
+    ("prompt", "(Y/n)\n\nError [ERR_USE_AFTER_CLOSE]: readline was closed"),
+    ("prompt", "Choose --client a or b in non-interactive sessions"),
+    ("GPU", "ops.h:6:10: fatal error: vector_types.h: No such file or directory"),
     ("prompt", "go [y/N]: " + TRACE + "click.exceptions.Abort"),
     ("prompt", "Name: Aborted!"),
     ("prompt", "After this operation, 1140 kB of additional disk space will be used.\n"

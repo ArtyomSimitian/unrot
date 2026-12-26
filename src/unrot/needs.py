@@ -158,7 +158,7 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
             r"torch\.cuda\.is_available\(\) is False|no CUDA-capable device",
             r"couldn't communicate with the NVIDIA driver|CUDA_HOME environment variable is not set",
             r"^(?:ImportError|OSError): lib(?:cuda|nvidia-ml)\.so",
-            r"\bfatal error: (?:cuda|cuda_runtime|nvml)\.h: No such file",
+            r"\bfatal error: (?:cuda|cuda_runtime|cutlass/\S+|vector_types|nvml)\.h: No such file",
             r"(?i:\bno (?:cuda |nvidia |supported |compatible )?gpus? "
             r"(?:was |were |is |are )?(?:found|detected|available))",
             r"(?i:\b(?:requires?|needs?) (?:an? )?(?:cuda|nvidia|gpu)\b(?! (?:toolkit|version)))",
@@ -172,6 +172,8 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
         )),
         (PROMPT, (
             r"^EOFError: EOF when reading a line$",
+            r"^termios\.error: \(25, 'Inappropriate ioctl for device'\)$",
+            r"\[ERR_USE_AFTER_CLOSE\]: readline was closed$",
             r"^(?:click\.exceptions\.)?Abort$",
             # The prompt has no line end: `Name: Aborted!` (click), `Do you
             # want to continue? [Y/n] Abort.` (apt, if told to ask). A lone `Aborted!` can be anything.
@@ -181,7 +183,8 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
             r"|\bstdin is not a (?:tty|terminal)\b|\bunable to run interactively\b)",
             # Only a remark, if another error comes after it.
             r"(?:(?i:\binput is not a (?:tty|terminal)\b"
-            r"|\bnon-interactive (?:environment|terminal|shell) detected\b)"
+            r"|\bnon-interactive (?:environment|terminal|shell) detected\b"
+            r"|\bin (?:an? )?non-interactive (?:mode|(?:session|environment|shell|terminal)s?)\b)"
             rf"|/dev/tty: No such device or address){_NO_LATER_ERROR}",
         )),
         (RATE_LIMIT, (

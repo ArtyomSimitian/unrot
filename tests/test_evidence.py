@@ -9,8 +9,8 @@ from tests.timing import cpu_limit
 from unrot import report
 from unrot.check import Mismatch
 from unrot.evidence import (BUILD, NO_REPO, Kind, bad_line, clear_error, effects, left_to_reader,
-                            misnames, needs_python, only_formats, pip_does_it_too, pip_installs,
-                            pip_works, wants_login,
+                            may_come_from, misnames, needs_python, only_formats, pip_does_it_too,
+                            pip_installs, pip_works, wants_login,
                             wants_other_python)
 from unrot.parser import parse
 from unrot.planner import prepare_all
@@ -275,6 +275,45 @@ def test_a_comment_that_says_a_step_is_for_contributors(comment: str, status: st
     missing = BlockResult(127, "/tmp/unrot/block_1.sh: line 5: uv: command not found\n", 5, 0.1)
     steps = prepare_all(parse(md), md)
     assert report.build("README.md", steps, {0: missing}, markdown=md).blocks[0].status == status
+
+
+def _one(md: str, output: str, code: int, line: int) -> report.RunReport:
+    steps = prepare_all(parse(md), md)
+    return report.build("README.md", steps, {0: BlockResult(code, output, line, 0.1)}, markdown=md)
+
+
+def test_a_contributor_line_among_the_users_keeps_no_readme_from_passing() -> None:
+    md = "## Install\n\n```sh\npip install demo\n\n# {}\npip install -r reqs.txt\n```\n\n```sh\ndemo\n```\n"
+    error = "ERROR: Could not open requirements file: [Errno 2] No such file or directory: 'reqs.txt'\n"
+    for comment, verdict in (("Development install", "pass"), ("More", "couldn't-verify")):
+        text = md.format(comment)
+        steps = prepare_all(parse(text), text)
+        results = {0: BlockResult(1, error, 4, 0.1), 1: BlockResult(0, "", None, 0.1)}
+        assert report.build("README.md", steps, results, markdown=text).verdict == verdict
+
+
+def test_a_whole_package_system_that_the_reader_may_have() -> None:
+    md = "```sh\nconda activate x\n```\n"
+    error = "/tmp/unrot/block_1.sh: line 1: conda: command not found\n"
+    [b] = _one(f"{md}\nOr `pip install x`.\n", error, 127, 1).blocks
+    assert (b.status, b.reason, b.missing_tool) == ("couldn't-verify", "another product", "conda")
+    assert _one(md, error, 127, 1).blocks[0].status == "fail"
+
+
+def test_a_build_whose_needs_the_readme_names_too_late() -> None:
+    md = "```sh\npip install demo\n```\n\n"
+    error = "error: failed-wheel-build-for-install\n"
+    assert _one(md, error, 1, 1).verdict == "fail"
+    assert _one(md + "```sh\nsudo apt install jq\n```\n", error, 1, 1).verdict == "fail"
+    late = _one(md + "```sh\nsudo apt-get install -y cmake libdemo-dev\n```\n", error, 1, 1)
+    assert late.blocks[0].status == "couldn't-verify"
+
+
+def test_a_tool_in_an_example_is_not_the_only_way() -> None:
+    error = "/tmp/unrot/block_1.sh: line 1: uv: command not found\n"
+    md = "Install the group{}:\n\n```sh\nuv run --group x pytest\n```\n"
+    assert _one(md.format(", for example with"), error, 127, 1).verdict == "couldn't-verify"
+    assert _one(md.format(""), error, 127, 1).verdict == "fail"
 
 
 def test_a_program_that_asks_for_a_package_the_readme_never_names() -> None:
@@ -624,6 +663,8 @@ def test_a_module_that_the_readme_may_bring(module: str, command: str, readme: s
     ("uv", "If you don't have uv installed, get it first.", True),
     ("uv", "## Troubleshooting\n\n`uvx: command not found`", True),
     ("uv", "There is no uv plugin.", False),
+    ("uv", "Using [uv][]:\n\n[uv]: https://x.org/uv/\n", True), ("uv", "[uv-docs]: https://x.org\n", False),
+    ("nix", "If you have `nix` installed:", True),
 ])
 def test_what_tells_a_reader_about_a_tool(tool: str, readme: str, told: bool) -> None:
     assert left_to_reader(tool, readme) is told
@@ -685,7 +726,11 @@ def _crash(error: str, path: str = "/opt/lib/python3.12/site-packages/demo/cli.p
     (_crash("NameError: name 'x' is not defined", "<string>"), None),
     (_crash("NameError: name '_C' is not defined"), None),
     (["./build.sh: line 2: --gpu: command not found"], None),
-    (_crash("AttributeError: 'Reader' object has no attribute 'json'"), None),
+    (_crash("AttributeError: 'Server' object has no attribute 'list_tools'"),
+     "the installed versions don't fit together"),
+    (_crash("AttributeError: 'Response' object has no attribute 'json'"), None),
+    (_crash("AttributeError: 'NoneType' object has no attribute 'json'"), None),
+    (_crash("AttributeError: 'str' object has no attribute 'json'"), None),
     (["/tmp/unrot/block_1.sh: line 2: --name: command not found"], "a line break cuts the command in two"),
     (["+- Error -+", "\u2502 Got unexpected extra argument(s) (80)   \u2502", "+---+"],
      "no such option or command"),
@@ -702,6 +747,34 @@ def test_a_build_for_a_gpu_that_is_not_here() -> None:
     assert clear_error(error, "pip install demo") is None
 
 
+@pytest.mark.parametrize(("command", "lead_in", "clear"), [
+    ("pip install demo", "", True),
+    ("pip install demo[db]  # (this only works in our network)", "", False),
+    ("pip install demo[db]  # only for Python 3.12", "", True),
+    ("pip install demo", "Stay in the virtual environment (venv) of your Big Server\ninstallation.", False),
+    ("pip install demo", "Make a virtual environment for your project.", True),
+])
+def test_what_only_some_readers_have(command: str, lead_in: str, clear: bool) -> None:
+    error = ["ERROR: No matching distribution found for inhouse"]
+    assert (clear_error(error, command, lead_in=lead_in) is not None) is clear
+
+
+def test_a_module_name_that_python_cannot_have() -> None:
+    def kind(name: str, readme: str = "") -> Kind | None:
+        return clear_error([f"/usr/bin/python3: No module named {name}"], f"python -m {name}", readme=readme,
+                           own={"my-demo"})
+    assert (found := kind("my-demo")) and not found.causes
+    assert kind("my-demo", "It is in `my-demo/`.") is None
+    assert kind("my_demo") is None and (found := kind("other.server")) and found.causes
+
+
+def test_node_packages_and_copied_settings_break_no_python_program() -> None:
+    crash = clear_error(_crash("ModuleNotFoundError: No module named 'gone'"), "demo run")
+    assert crash is not None
+    assert not may_come_from(crash, ["npm install -g demo", "cp .env.example .env", "helm install demo ."])
+    assert may_come_from(crash, ["pip install demo"])
+
+
 def test_an_import_by_installed_code_does_not_depend_on_the_folder() -> None:
     error = "ModuleNotFoundError: No module named 'gone'"
     installed, local = (clear_error(_crash(error, path), "demo") for path in (
@@ -714,7 +787,8 @@ def test_an_import_by_installed_code_does_not_depend_on_the_folder() -> None:
     ("datasette", ("datasette-apps",), False), ("poetry", ("poetry",), False),
     ("demo-desktop", ("demo",), False),
     ("demo", ("demo", "demo-mcp"), False), ("demo", ("other",), False), ("demo", (), False),
-    ("dem", ("demo",), False),
+    ("dem", ("demo",), False), ("demo-work-search", ("search-work", "other"), True),
+    ("demo-search", ("search-work",), False), ("search-work", ("demo-search", "demo-work"), False),
 ])
 def test_misnamed_commands(command: str, has: tuple[str, ...], wrong: bool) -> None:
     assert misnames(command, has) is wrong

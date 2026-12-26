@@ -1069,6 +1069,9 @@ _TESTS = re.compile(
     r"^\W*(?:\d+\W+)?(?:how to )?run(?:ning)?(?: the| all| our)?(?: unit| integration)? tests?\b"
     r"|^\W*(?:\d+\W+)?(?:unit )?tests\W*$"
     r"|^\W*(?:\d+\W+)?build(?:ing)? (?:and|&) test(?:ing|s)?\b", re.IGNORECASE)
+# What a distribution does, with what the project publishes.
+_PACKAGING = re.compile(r"^\W*(?:\d+\W+)?build(?:ing)? (?:an? |the )?(?:debian|deb|rpm) packages?\W*$",
+                        re.IGNORECASE)
 _DEVELOPERS = re.compile(r"\b(?:windows|mac(?:os)?|linux) developers\b", re.IGNORECASE)
 
 
@@ -1076,6 +1079,7 @@ def for_contributors(headings: tuple[str, ...]) -> bool:
     """Whether a step is for people who work on the project. "Linux / Windows
     Developers" are users."""
     return bool(headings) and (_ABOUT_CONTRIBUTING.search(headings[0][:200]) is not None or any(
+        map(_PACKAGING.match, headings)) or any(
         _CONTRIBUTING.search(_DEVELOPERS.sub("", h)) for h in headings[1:]))
 
 
@@ -1083,9 +1087,11 @@ def for_contributors(headings: tuple[str, ...]) -> bool:
 # sentence right above a block starts. Not "For the development version".
 _FOR_CONTRIBUTORS = re.compile(
     r"\W*(?:for|to) (?:an? )?(?:local |secondary )?(?:develop(?:ment|ers?)?|contribut(?:e|ors?|ing))\b"
-    r"(?! (?:versions?|releases?|servers?|mode|builds?|on|with|an?|your|apps?|applications?)\b)",
+    r"(?! (?:versions?|releases?|servers?|mode|builds?|on|with|an?|your|apps?|applications?)\b)"
+    r"|\W*to (?:work|hack) on (?:the )?[\w`*.-]+(?: \w+)? (?:itself|code|codebase)\b",
     re.IGNORECASE)
-_TESTING = re.compile(r"^\W*(?:\d+\W+)?(?:test(?:ing)?|test (?:coverage|suite))\W*$", re.IGNORECASE)
+_TESTING = re.compile(r"^\W*(?:\d+\W+)?(?:test(?:s|ing)?|test (?:coverage|suite)|checks"
+                      r"|test(?:s|ing)? (?:and|&) (?:coverage|lint\w*|checks))\W*$", re.IGNORECASE)
 _TEST_RUNNER = re.compile(r"(?:^|[\s/])(?:pytest|tox|nox|unittest)(?=\s|$)"
                           r"|\s-e \S*\[(?:dev|tests?)\b", re.MULTILINE)
 # Under "Running tests", unless running tests is what the project is for. Or it only gets the code.
@@ -1102,9 +1108,12 @@ _SAYS_TESTS = re.compile(
     r"|\btest (?:the )?(?:code|package|project)\b", re.IGNORECASE)
 # What gets a checkout ready for its tests, and runs them or a linter.
 _TESTS_IT = re.compile(
-    r"(?:\w+=\S+ )*(?:(?:uv|poetry|hatch|pdm) run )?(?:python[\d.]* -m )?"
+    r"(?:\w+=\S+ )*(?:(?:uv|poetry|hatch|pdm) run (?:--(?:extra|group) (?!-)\S+ |--\S+ )*)?"
+    r"(?:\S*python[\d.]* -m )?"
     r"(?:pytest|py\.test|tox|nox|unittest|coverage|mypy|ruff|black|flake8|pylint)(?![\w-])"
     r"|uv sync\b|poetry install\b|cd ")
+# `pytest tests/`, `uv run --extra test pytest`: the project's own, whatever the text says.
+_ITS_TESTS = re.compile(r"\s(?:\./)?tests?(?:/\S*)?(?=\s|$)|\s--cov=\w")
 _PIP_INSTALL = re.compile(r"(?:python[\d.]* -m |uv )?pip3? install\s")
 _FOR_TESTS = re.compile(r"[^\s\[]*\[(?:\w+,)*(?:dev|tests?|testing)\b\S*|\S*(?:dev|test)[\w-]{0,20}\.txt"
                         r"|(?:pytest|tox|nox)[\w-]*|-\S+")
@@ -1149,7 +1158,8 @@ def _tests_the_project(block: Block, last: str) -> bool:
     commands, comments = _pieces(block)
     said = "\n".join([last, *block.headings[1:][-1:], *comments])
     return (bool(commands) and all(_TESTS_IT.match(c) or _installs_only(c, _FOR_TESTS) for c in commands)
-            and any(map(_RUNS_ONE.search, commands)) and _SAYS_TESTS.search(said) is not None)
+            and any(map(_RUNS_ONE.search, commands))
+            and (_SAYS_TESTS.search(said) is not None or any(map(_ITS_TESTS.search, commands))))
 
 
 def _releases_the_project(block: Block) -> bool:
