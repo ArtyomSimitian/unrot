@@ -41,6 +41,7 @@ from unrot.answer import called_off, press_enter
 from unrot.checkout import Checkout
 from unrot.image import check_name, default_tag
 from unrot.script import Scanner, statements
+from unrot.supply import install_command
 from unrot.usage import IMPORT_TIMEOUT, Import, import_command, installs, read_import
 
 BLOCK_DIR = "/tmp/unrot"
@@ -673,6 +674,21 @@ class ShellSession:
         self._docker("exec", "-u", "root", self.container_id, "sh", "-c",
                      "! command -v apt-get >/dev/null || "
                      "apt-get -qq -o APT::Update::Error-Mode=any update", timeout=300)
+
+    def supply(self, tool: str) -> bool:
+        """Install a tool that the README takes for granted; whether that
+        worked. Not in the README's shell, which it leaves as it was."""
+        if self._dead or self.container_id is None:
+            raise RuntimeError("session is not running")
+        command = install_command(tool)
+        if command is None:
+            return False
+        try:
+            self._docker("exec", self.container_id, "sh", "-c",
+                         f"({command}) && command -v {tool} >/dev/null", timeout=300)
+        except SessionError:  # a bad connection, or an image without pip
+            return False
+        return True
 
     def _copy_in(self, src: Path, dest: str, timeout: float = 600) -> None:
         """Copy a folder's contents to `dest` in the container, as root's.

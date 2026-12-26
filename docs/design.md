@@ -691,7 +691,8 @@ what counts as shown output):
   line a failure, or a step that can't be verified, points at), `exit_code`,
   `evidence` (of a failure: `clear` or `unclear`, section 4) and
   `evidence_reason` (what shows it), `bad_line` (for `printed an error`: the line that shows it,
-  section 4), `timed_out`, `shell_exited`, `duration`, `port` (a background dev server's port, else null), `answered` (a command got Enter for an answer, 3.3), `output_diff` (for `output differs`: the missing shown line and nearby real lines) and `output_tail` (last 50
+  section 4), `supplied` (how a block that lacked a tool did once unrot had installed it:
+  `status`, `detail`, `reason`, `line` and `output_tail`, else null), `timed_out`, `shell_exited`, `duration`, `port` (a background dev server's port, else null), `answered` (a command got Enter for an answer, 3.3), `output_diff` (for `output differs`: the missing shown line and nearby real lines) and `output_tail` (last 50
   lines, at most 8000 characters, control characters stripped). Beside `notes`, `only_installs` says
   that a `pass` only proves the install, and `import` (`module` and `error`, or null)
   what importing the package came to (section 4). When unrot
@@ -937,7 +938,12 @@ terminal summary ends with `README: <verdict>` if any block has one.
 
 Decided: after the first failure, stop and mark later blocks `not reached`.
 A real new user stops there too, and later blocks almost always depend on
-earlier ones.
+earlier ones. One exception: a tool the README never installs. The block fails,
+but if unrot can install the tool (`supply.py`: uv, pipx, poetry, pnpm, jq and
+the like), it does so outside the README's shell, runs the block again from the
+line that failed, and goes on. What the block came to then decides about later
+blocks, not about its own status, unless the README isn't to blame for the tool:
+it links to it, or the step is for contributors.
 
 ## 5. The "brand-new user" environment
 

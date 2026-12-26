@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -103,6 +103,9 @@ class BlockReport:
     bad_line: str | None = None
     """For `printed an error`: the line that shows that a command failed,
     though the block exits 0 (evidence.bad_line)."""
+    supplied: BlockReport | None = None
+    """For a block that lacked a tool, which unrot then installed: how the
+    block did from there on. The block's own status is what it is without."""
 
 
 @dataclass(frozen=True)
@@ -328,11 +331,18 @@ def _block_report(step: Step, result: BlockResult | None, out_of_time: bool, tot
                        detail=f"exit {result.exit_code} at line {line}")
 
 
+def lacking_report(step: Step, steps: list[Step], result: BlockResult, markdown: str,
+                   own: Collection[str]) -> BlockReport:
+    """A failed block's row, as far as a missing tool goes."""
+    return block_report(step, result, before=text_before(step, steps, markdown),
+                        shown_first=own_installed_later(step, markdown, own), own=own)
+
+
 def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult],
           out_of_time: int | None = None, total_timeout: float = 0,
           mismatches: dict[int, Mismatch] | None = None, markdown: str = "",
           own: Collection[str] = (), python: int | None = None, strict: bool = False,
-          partial: bool = False) -> RunReport:
+          partial: bool = False, lacking: Mapping[int, BlockResult] | None = None) -> RunReport:
     """`markdown` is the README itself: a failed block's reason depends on
     all the text before it, not only on the blocks and what is right above
     them. Without it, that is all there is to go on. `own` is what the
@@ -340,6 +350,10 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
     minor version, if known. A failure whose error doesn't show whose mistake
     it is counts only if `strict`; otherwise it couldn't be verified.
     `partial`: the repo's copy lacks branches that a reader's clone has.
+    `lacking`: how blocks failed for want of a tool, by index; `results` has
+    how they did once unrot had installed it, and later blocks go by that.
+    If the README does tell its reader about the tool, so does the block's
+    own status.
 
     The run goes on after a block that couldn't be verified, but what fails
     after it isn't blamed on the README if the step that didn't happen could
@@ -352,7 +366,16 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
     shown_line: int | None = None  # of a command shown before its install
     undone: list[str] = []  # the commands that couldn't be verified
     serving: int | None = None
+    lacking = lacking or {}
     for s in steps:
+        without: BlockReport | None = None
+        if (first := lacking.get(s.block.index)) is not None:
+            without = lacking_report(s, steps, first, markdown, own)
+            kind = _clear_kind(s, without, first, markdown, own)
+            if unverified_line is not None and kind is not None and may_come_from(kind, undone):
+                kind = None  # an earlier step that didn't happen may bring the tool
+            without = replace(without, evidence=UNCLEAR if kind is None else CLEAR,
+                              evidence_reason=None if kind is None else kind.what)
         result = results.get(s.block.index)
         failed = result is not None and not result.ok
         before = text_before(s, steps, markdown) if failed else ""
@@ -411,6 +434,13 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
             # Last: its commands did run, so it excuses nothing that fails later.
             b = replace(b, status=COULDNT_VERIFY, reason=PRINTED_ERROR, bad_line=bad,
                         detail=f"{PRINTED_ERROR}: {shorten(bad, 200)}")
+        if without is not None and (strict or without.evidence == CLEAR):
+            b = replace(without, supplied=b)
+        elif without is not None:
+            # The README tells the reader about the tool, or the step is for
+            # contributors: nothing to blame, so what the step came to counts.
+            b = replace(b, missing_tool=b.missing_tool or without.missing_tool,
+                        detail=f"{b.detail} (with {without.missing_tool} installed by unrot)")
         blocks.append(b)
     r = RunReport(readme=str(readme), blocks=blocks, notes=notes(steps))
     ran = [s.script or "" for s, b in zip(steps, blocks, strict=True) if b.status == "pass"]
@@ -563,7 +593,10 @@ def _table_detail(b: BlockReport) -> str:
     left_out = "".join(f", line {line} left out ({why})" for line, why in b.left_out)
     sure = (f" [clear: {b.evidence_reason}]" if b.evidence == CLEAR
             else " [unclear]" if b.evidence and b.status == "fail" else "")
-    return f"{b.detail}{f' ({IN_PROSE})' if b.in_prose else ''}{sure}{left_out}"
+    rest = b.supplied
+    then = "" if rest is None else f"; with {b.missing_tool} installed by unrot, " + (
+        "the rest of the block passes" if rest.status == "pass" else f"{rest.status}: {rest.detail}")
+    return f"{b.detail}{f' ({IN_PROSE})' if b.in_prose else ''}{sure}{then}{left_out}"
 
 
 def print_table(report: RunReport) -> None:
@@ -684,6 +717,10 @@ def to_json(report: RunReport) -> dict[str, Any]:
             "evidence": b.evidence,
             "evidence_reason": b.evidence_reason,
             "bad_line": text(b.bad_line),
+            "supplied": None if b.supplied is None else {
+                "status": b.supplied.status, "detail": _plain(b.supplied.detail),
+                "reason": b.supplied.reason, "line": b.supplied.line,
+                "output_tail": _tail(b.supplied.output)},
             "output_diff": None if b.diff is None else [_plain(d) for d in b.diff],
             "output_tail": _tail(b.output),
         } for b in report.blocks],
