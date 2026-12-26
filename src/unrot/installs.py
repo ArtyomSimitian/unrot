@@ -686,6 +686,32 @@ def _said_or(scripts: list[Candidate | None], parsed: list[list[_Command]], opti
         last_available = o if o.available else last_available
 
 
+_CHECKOUT = re.compile(
+    r"\W*(?:or )?(?:[\w-]+ ){0,3}from (?:an? |the )?(?:[\w-]+ )?"
+    r"(?:source|clone|checkout|repo(?:sitory)?|git)\b",
+    re.IGNORECASE)
+
+
+def _from_checkout(scripts: list[Candidate | None], parsed: list[list[_Command]], in_list: list[bool],
+                   options: list[_Option], kept: set[_Option]) -> dict[int, int]:
+    """`pip install x`, then "Or from a clone:" `uv sync` in the next block:
+    another way to install, if uv isn't there. {step: README line of the first}."""
+    out: dict[int, int] = {}
+    for n, script in enumerate(scripts[1:], 1):
+        if script is None or script.forced or not (in_list[n] and in_list[n - 1]) or not (
+                _OR.match(script.prose.strip()) or _CHECKOUT.match(script.prose.strip())):
+            continue
+        words = [w for c in parsed[n] for w in c.parts or [("?",)]]
+        if not words or not all(map(_installs_project, words)) or any(
+                o.step == n and o.available for o in options):
+            continue
+        pip = next((o for o in options if o.step == n - 1 and o in kept and o.ours and o.available
+                    and not any(map(_LOCAL.match, o.install.packages))), None)
+        if pip is not None and _unwrap(words[0])[0] not in ("pip", "pip3", "python", "python3"):
+            out[n] = pip.line
+    return out
+
+
 def _is_other_way(scripts: list[Candidate | None], parsed: list[list[_Command]], project: tuple[int, int],
                   pip: tuple[int, int], tool: str) -> bool:
     """Whether the README offers these two as ways to do the same: the later
@@ -916,6 +942,7 @@ def alternatives(scripts: list[Candidate | None], all_headings: list[tuple[str, 
     installed_by = _installed_by(groups, kept)
     repeats = _again(scripts, parsed, parts, installed_by)
     repeats |= _managed(parsed, parts, [pair for pairs in dropped.values() for pair in pairs], keep)
+    repeats |= _from_checkout(scripts, parsed, in_list, options, kept)
     repeats |= {n: line for n, line in _in_docker(parsed, parts, installed_by, own, services).items()
                 if not available("docker", n)}
     for n, extra in _same_scripts(scripts, parsed, here, in_list, available).items():
@@ -1055,8 +1082,9 @@ _FOR_CONTRIBUTORS = re.compile(
     r"\W*(?:for|to) (?:local |secondary )?(?:develop(?:ment|ers?)?|contribut(?:e|ors?|ing))\b"
     r"(?! (?:versions?|releases?|servers?|mode|builds?|on|with|an?|your|apps?|applications?)\b)",
     re.IGNORECASE)
-_TESTING = re.compile(r"^\W*(?:\d+\W+)?(?:testing|test (?:coverage|suite))\W*$", re.IGNORECASE)
-_TEST_RUNNER = re.compile(r"(?:^|[\s/])(?:pytest|tox|nox|unittest)(?=\s|$)", re.MULTILINE)
+_TESTING = re.compile(r"^\W*(?:\d+\W+)?(?:test(?:ing)?|test (?:coverage|suite))\W*$", re.IGNORECASE)
+_TEST_RUNNER = re.compile(r"(?:^|[\s/])(?:pytest|tox|nox|unittest)(?=\s|$)"
+                          r"|\s-e \S*\[(?:dev|tests?)\b", re.MULTILINE)
 
 
 def block_for_contributors(block: Block) -> bool:

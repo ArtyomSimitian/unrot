@@ -185,7 +185,7 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
     if kind is None and _NO_SKILL.search(near):
         return MISNAMED  # followed by the ones that there are
     if kind is None and (m := _NO_CHOICE.search(text)) and m[1] in command.split():
-        return OPTION
+        return None if _IN_WORKSPACE.search(lead_in) and not _GOES.search(above) else OPTION
     if kind is None and _asks_for_unnamed(text, readme):
         return IMPORT
     # "In the `web` folder, run:", which unrot doesn't follow.
@@ -213,6 +213,13 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
     return kind
 
 
+# A tool may offer other commands inside a project that it has set up.
+_IN_WORKSPACE = re.compile(
+    r"\b(?:from|in|inside|within) (?:the|your|an?) (?:[\w-]+ )?(?:workspace|project)"
+    r"(?: root| folder| directory)?\b",
+    re.IGNORECASE)
+
+
 # "`click` is required to use the foo CLI. Please install it with `pip install click`"
 _ASKS_FOR = re.compile(
     r"^(?:ImportError|ModuleNotFoundError|RuntimeError): [^\n]*"
@@ -234,6 +241,8 @@ def _provided(module: str, readme: str, own: Collection[str]) -> bool:
     top, _, below = module.partition(".")
     if top.replace("_", "-").lower() in own:
         return True
+    if re.search(r"_pb2(?:_grpc)?$", top) and "protoc" in readme:
+        return True  # what another step makes from a .proto file
     names = {top, top.replace("_", "-"), _PACKAGE_OF.get(top, top)}
     if below and top not in _NAMESPACES and not _COMPILED.match(below.split(".")[0]):
         # The package has no such module (any more), however it's installed,
@@ -254,6 +263,19 @@ _LINKED_AS = {
 _FENCED = re.compile(r"^[ \t]*(```|~~~).*?(?:^[ \t]*\1[^\n]*$|\Z)", re.MULTILINE | re.DOTALL)
 _YOU_NEED = (r"\b(?:you(?:'ll| will)?(?: also)? need(?: to have|(?! to\b))|you must have|make sure you have"
              r"|(?:this|the|it|building|\w+ project)[ *`]+(?:also )?requires|if you (?:used?|installed))")
+
+
+_PIP_TOO = re.compile(r"(?<![\w-])(?<!uv )pip3?(?![\w-])", re.IGNORECASE)
+
+
+def pip_does_it_too(line: str, lead_in: str) -> bool:
+    """Whether the README says right at a command that pip does the same:
+    "Install this via pip or pipx", `uv add x  # or: pip install x`."""
+    beside = re.search(r"\s#+\s*(.+)", line)
+    sentence = re.split(r"[.!?]\s+|\n", lead_in.strip())[-1]
+    return (beside is not None and re.match(r"or\b", beside[1], re.IGNORECASE) is not None
+            and _PIP_TOO.search(beside[1]) is not None
+            or _PIP_TOO.search(sentence) is not None and re.search(r"\bor\b", sentence) is not None)
 
 
 def left_to_reader(tool: str, readme: str) -> bool:

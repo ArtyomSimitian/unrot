@@ -5,7 +5,8 @@ import pytest
 
 from unrot import report
 from unrot.check import Mismatch
-from unrot.evidence import bad_line, clear_error, effects, left_to_reader, needs_python, wants_other_python
+from unrot.evidence import (bad_line, clear_error, effects, left_to_reader, needs_python, pip_does_it_too,
+                            wants_other_python)
 from unrot.parser import parse
 from unrot.planner import prepare_all
 from unrot.runner import BlockResult
@@ -445,3 +446,29 @@ def test_uninstalling_is_for_who_has_the_tool(command: str, status: str) -> None
     missing = BlockResult(127, "/tmp/unrot/block_1.sh: line 1: pipx: command not found\n", 1, 0.1)
     steps = prepare_all(parse(md), md)
     assert report.build("README.md", steps, {0: missing}, markdown=md).blocks[0].status == status
+
+
+@pytest.mark.parametrize(("line", "above", "expected"), [
+    ("pipx install demo", "Install this via pip or pipx (or your favourite package manager):", True),
+    ("uv add demo  # or: pip install demo", "", True),
+    ("uv pip install demo", "Install it with `uv pip`:", False),
+    ("uv tool install demo  # or: uv pip install demo", "", False),
+    ("uv add demo  # not pip", "Pip won't do. Use uv or poetry:", False),
+])
+def test_a_readme_that_says_pip_does_it_too(line: str, above: str, expected: bool) -> None:
+    assert pip_does_it_too(line, above) is expected
+    md = f"{above}\n\n```sh\n{line}\n```\n"
+    tool = line.split()[0]
+    missing = BlockResult(127, f"/tmp/unrot/block_1.sh: line 1: {tool}: command not found\n", 1, 0.1)
+    steps = prepare_all(parse(md), md)
+    status = report.build("README.md", steps, {0: missing}, markdown=md).blocks[0].status
+    assert status == ("couldn't-verify" if expected else "fail")
+
+
+def test_what_an_earlier_step_makes_is_no_missing_package() -> None:
+    error = ["ModuleNotFoundError: No module named 'demo_pb2'"]
+    assert clear_error(error, "demo --proto demo_pb2", readme="protoc --python_out=. demo.proto") is None
+    assert clear_error(error, "demo --proto demo_pb2", readme="pip install demo") is not None
+    choice = ["demo: error: argument command: invalid choice: 'run' (choose from init, ai)"]
+    assert clear_error(choice, "demo run x", lead_in="From the workspace root:") is None
+    assert clear_error(choice, "demo run x", lead_in="Then:") is not None

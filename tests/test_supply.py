@@ -79,6 +79,15 @@ def test_the_rest_of_the_readme_runs(tmp_path: Path, capsys: pytest.CaptureFixtu
     assert second["status"] == "pass" and second["output_tail"].count("once") == 1
 
 
+@pytest.mark.docker
+def test_pipx_accepts_the_folders_that_unrot_made(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # It refuses to install anything below a folder that a group can write to.
+    (tmp_path / "README.md").write_text("# T\n\n```sh\npipx install pycowsay\n```\n")
+    main(["run", str(tmp_path), "--json"])
+    [block] = json.loads(capsys.readouterr().out)["blocks"]
+    assert block["supplied"]["status"] == "pass"
+
+
 @pytest.mark.parametrize("script, found", [
     ("uvx foo", ("uv", 1)), ("curl -LsSf https://astral.sh/uv/install.sh | sh\nuv sync", None)])
 def test_a_tool_that_only_the_text_mentions_is_installed_too(

@@ -21,6 +21,7 @@ from unrot.check import Mismatch, is_installer
 from unrot.checkout import wants_branch
 from unrot.evidence import (BUILD, CLEAR, CONFLICT, IMPORT, PACKAGE, TOOL, UNCLEAR, WRONG_FOLDER, Kind,
                             bad_line, clear_error, left_to_reader, may_come_from, needs_python,
+                            pip_does_it_too,
                             not_pythons, wants_other_python)
 from unrot.installs import block_for_contributors
 from unrot.needs import PYTHON_VERSION, assumed_product, missing_need
@@ -509,7 +510,10 @@ def _clear_kind(step: Step, b: BlockReport, result: BlockResult, markdown: str,
     if b.reason == "assumes a tool":
         # `pipx uninstall x`: for who already has x, and pipx.
         known = (b.missing_tool in COMMON_TOOLS and not left_to_reader(b.missing_tool, markdown)
-                 and not _REMOVES.match(command))
+                 and not _REMOVES.match(command)
+                 and not (_installs(step, b) and pip_does_it_too(
+                     split_lines(step.block.text)[(b.line or b.start_line) - b.start_line],
+                     step.block.prose_before or "")))
         return TOOL if known else None
     if b.missing_tool is not None:
         return None
