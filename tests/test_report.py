@@ -55,7 +55,7 @@ def test_json_shape() -> None:
                   "reason": None, "missing_tool": None, "server_error": None, "line": None,
                   "exit_code": 0, "timed_out": False, "shell_exited": False, "duration": 0.5,
                   "port": None, "answered": False, "evidence": None, "evidence_reason": None,
-                  "bad_line": None, "output_diff": None,
+                  "bad_line": None, "supplied": None, "output_diff": None,
                   "output_tail": "hi"}
     assert bad["line"] == 6 and bad["exit_code"] == 1
     assert (bad["evidence"], bad["evidence_reason"]) == ("unclear", None)

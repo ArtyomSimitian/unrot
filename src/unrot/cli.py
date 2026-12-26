@@ -36,6 +36,7 @@ from unrot.needs import PROMPT, missing_need
 from unrot.planner import COULDNT_VERIFY, Step, apt_without_update, prepare_all
 from unrot.rules import paths_here
 from unrot.script import statements
+from unrot.supply import install_command
 from unrot.verdict import uses_repo
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
@@ -325,10 +326,13 @@ def _run(args: argparse.Namespace) -> int:
         partial = checkout.partial and not any(
             clones_another(s.script or "", checkout.slug) for s in runnable)
 
+        results: dict[int, BlockResult] = {}
+        lacking: dict[int, BlockResult] = {}  # how blocks failed before unrot installed a tool
+
         def finish(results: dict[int, BlockResult], out_of_time: int | None = None,
                    mismatches: dict[int, Mismatch] | None = None, shell: ShellSession | None = None) -> int:
             r = report.build(rel, steps, results, out_of_time, args.total_timeout, mismatches, markdown,
-                             own, python, args.strict, partial)
+                             own, python, args.strict, partial, lacking)
             if shell is not None and r.only_installs:
                 print("unrot: importing what the README installs ...", file=sys.stderr)
                 tried = shell.try_import(own)
@@ -349,7 +353,6 @@ def _run(args: argparse.Namespace) -> int:
             return finish({})
 
         image = ensure_image(args.image)
-        results: dict[int, BlockResult] = {}
         mismatches: dict[int, Mismatch] = {}
         out_of_time: int | None = None  # index of the first block the total budget didn't reach
         # The time budget starts after the setup, whose steps have limits of their own.
@@ -414,6 +417,24 @@ def _run(args: argparse.Namespace) -> int:
                     if answered is None or answered.failed_line == result.failed_line:
                         break
                     result = answered
+                tried: set[str] = set()
+                while (lack := _lacks(step, steps, result, markdown, own)) and lack[0] not in tried:
+                    # The README fails for this, but the rest of it may work.
+                    tool, line = lack
+                    tried.add(tool)
+                    rest = _from_failure(step, replace(result, failed_line=line))
+                    if rest is None:
+                        break
+                    print(f"unrot: {_clean(tool)} is missing; again, with it installed ...", file=sys.stderr)
+                    since = time.monotonic()
+                    if not shell.supply(tool):
+                        break
+                    deadline += time.monotonic() - since  # not the README's time
+                    left = max(1.0, deadline - time.monotonic())
+                    lacking.setdefault(step.block.index, result)
+                    again = _run_step(shell, step, rest, min(block_timeout, left),
+                                      None if install_timeout is None else left)
+                    result = replace(again, duration=result.duration + again.duration)
                 results[step.block.index] = result
                 # Exit 0, but not what the README says you'll see: a failure too.
                 # A server's own output goes to its log, not here; what was only
@@ -429,8 +450,9 @@ def _run(args: argparse.Namespace) -> int:
                 if result.ok and step.block.index not in mismatches:
                     continue
                 so_far = report.build(rel, steps, results, mismatches=mismatches, markdown=markdown, own=own,
-                                      python=python, strict=args.strict, partial=partial)
+                                      python=python, strict=args.strict, partial=partial, lacking=lacking)
                 b = next(b for b in so_far.blocks if b.index == step.block.index)
+                b = b.supplied or b
                 if b.status != COULDNT_VERIFY or result.shell_exited or result.timed_out:
                     break  # a new user stops at the first failure (design doc, section 4)
                 # No SSH key, API key, GPU, ..., or what may come from that: later blocks may still work.
@@ -444,6 +466,19 @@ def _run_step(shell: ShellSession, step: Step, script: str, timeout: float,
         return shell.run(script, timeout=timeout, install_timeout=install_timeout)
     return shell.run_server(script, step.server_line, timeout=timeout, guessed=step.server_guessed,
                             install_timeout=install_timeout)
+
+
+def _lacks(step: Step, steps: list[Step], result: BlockResult, markdown: str,
+           own: set[str]) -> tuple[str, int | None] | None:
+    """The tool a block failed without and the script line that needs it, if
+    the README never installs it and unrot can."""
+    if result.ok or result.shell_exited or result.timed_out:
+        return None
+    b = report.lacking_report(step, steps, result, markdown, own)
+    if b.reason != "assumes a tool" or b.missing_tool is None or install_command(b.missing_tool) is None:
+        return None
+    earlier = result.earlier_error
+    return b.missing_tool, earlier if earlier and b.line == step.readme_line(earlier) else result.failed_line
 
 
 def _from_failure(step: Step, result: BlockResult) -> str | None:
