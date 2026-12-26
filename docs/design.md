@@ -225,6 +225,8 @@ README says "can be installed by running `pip install black`" in a sentence,
 and its first code block assumes that already happened. A human would run
 it, so the planner adds inline code that looks like an install command
 (`pip install x`, `npm install x`, ...) as a step before the next block.
+A block that only uninstalls what a later block runs is skipped: nobody follows a README in
+that order.
 Such a README also gets a **"not copy-pasteable"** note in the report, and a
 mark in the study's score, because the install step isn't in a code block.
 
@@ -463,7 +465,7 @@ How a block runs (accepted Dec 21, revised after the second audit):
    every 30 s. Once none of them runs, what is left of the block has 10 min.
    The wait for a server (3.3) is prolonged in the same way. With
    `--block-timeout`, the limit is exactly what the user set. On timeout the block is
-   interrupted and the run stops. If a block runs `exit`, the shell dies;
+   stopped, and the run goes on in a new shell (3.3), or stops with `--strict`. If a block runs `exit`, the shell dies;
    that block fails with `shell exited` and the run stops.
 8. Planning has a limit of its own, 60 s (a real README takes well under
    one), so that a README built to be slow can't hang the study: unrot
@@ -596,6 +598,10 @@ are lost). If the server is the block's last command, the block passes like
 that of any other server. If more commands come after it, they didn't run, so
 the block is `couldn't-verify: still serving`. If bash printed an error before
 the server, the block fails (step 5). The next blocks run either way.
+A command that never ends and serves nothing, such as an animation, is stopped when its time is up,
+and the run goes on in a new shell in the same place. What earlier blocks left running stays.
+Variables that weren't exported, functions and aliases are lost, so whatever fails after that may
+depend on that block, however clear its error is.
 
 A port that doesn't answer HTTP proves less: a training run opens one for its
 workers. Such a block goes on until its time is up, and is then
@@ -893,15 +899,18 @@ each `fail` says whether its error shows what's wrong with the README:
   environment, an import that fails right after its install, versions that
   clash, a file that isn't in the repo's folder but in another one, code too
   old for this Python, a missing system library, a dead link, a download
-  address that has moved, an option the tool doesn't have, a lockfile that is out
-  of date, a well-known tool the README doesn't install. Not under a heading for contributors, unless the
+  address that has moved, a GitHub repository that a stranger can't clone, because it's gone
+  or private (GitHub asks for a login, does so again, and serves a public one in between), an option the tool doesn't have, a lockfile that is out
+  of date, a well-known tool the README doesn't install. Not a build that stops for want of a
+  program that the README's text says is needed. Not under a heading for contributors, unless the
   command installs the published package itself. A missing npm script or `python -m`
   module isn't clear if the text above the block names a folder that no `cd` enters.
 - `unclear`: everything else, such as a timeout, an exit code without a known
   error, shown output that doesn't come, or a missing file.
 
 Decided (Dec 25): an unclear failure is `couldn't-verify: unclear error`, with what
-happened in parentheses, and the run goes on after it as after any other
+happened in parentheses (a timeout and a missing tool speak for themselves, so there only the `reason`
+in the JSON says it), and the run goes on after it as after any other
 `couldn't-verify`. Most of them are unrot's mistake, and blaming a README wrongly is
 worse than missing a failure. With `--strict`, for a maintainer's own README and in the
 GitHub Action, it stays a `fail`. Wherever this section says `fail`, that is
@@ -937,12 +946,15 @@ Skipped blocks (`not shell`, `other OS`, `illustrative`) are listed in `plan`
 but don't get a verdict. A README's verdict is `fail` if any block fails,
 otherwise `couldn't-verify` if any block couldn't be verified, otherwise
 `pass`. Steps for contributors (under "Development" or "Running tests", below a line
-like "For development:", or a test suite under "Testing")
+like "For development:", a block that only runs the project's tests, or one that
+publishes a release)
 that couldn't be verified don't count if a step for users passed that installs or
 uses something, and all of those steps ran: the README can still pass, with a note
 that names those lines. One that fails still counts, and so does one that runs the
 project's own command: `demo run` under "Running tests" may be what the project is
-for. The terminal summary ends with `README: <verdict>` if any block has one.
+for. The same goes for a step that only sets a value of the reader's own (`export API_KEY=your-key`,
+also after an install in the same block): there is nothing to check, and a command that needs the key is a
+step that couldn't be verified itself. The terminal summary ends with `README: <verdict>` if any block has one.
 
 Decided: after the first failure, stop and mark later blocks `not reached`.
 A real new user stops there too, and later blocks almost always depend on
@@ -952,9 +964,12 @@ the like), it does so outside the README's shell, runs the block again from the
 command that failed (`retry.py`; `cd app &&` in front of it has worked), and goes on.
 Not if commands after that one ran already, as they would run twice. What the block came to then decides about later
 blocks, not about its own status, unless the README isn't to blame for the tool:
-it links to it, it shows a `pip install` of the same package too, or the step is for
-contributors. The last two are about that step only: a later one that runs the tool
-is judged as if it weren't there.
+it links to it, it shows a plain `pip install` of its own package (a note still names the tool), or the step is for
+contributors. With the pip way a new user has the package, and what else needs uv or `just`
+(a demo, a checkout, a web page to build) they can leave: that isn't what makes a README
+broken. It doesn't excuse a program that does part of the work, like ffmpeg or cmake. `jq` at the
+end of a pipe only makes the output nicer to read, so it is never to blame. A step for contributors is
+about that step only: a later one that runs the tool is judged as if it weren't there.
 
 ## 5. The "brand-new user" environment
 

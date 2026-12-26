@@ -22,7 +22,7 @@ from itertools import pairwise
 
 from unrot.parser import Block, InlineCode, first_heading
 from unrot.rules import for_other_os, for_this_os, names_ours
-from unrot.script import Scanner, language, split_lines
+from unrot.script import Scanner, language, prompt, split_lines
 from unrot.verdict import installs as mentions_install
 
 # What the image has out of the box (design doc, section 5). Anything else
@@ -1095,8 +1095,67 @@ _RUNS_TESTS = re.compile(
     r"|(?<![A-Za-z-])(?:run_?)?tests?(?![\w-])|\w[_-]tests?\b|\[(?:dev|tests?|testing)\b")
 
 
-def block_for_contributors(block: Block) -> bool:
-    """Whether a block is for people who work on the project: by its section,
+# "Run the tests:", "# Run tests", "To test the code, run": the project's own, not "your tests".
+_SAYS_TESTS = re.compile(
+    r"\b(?:run|running|execute)(?: the| all| our)?(?: unit| integration| full)? tests?(?: suite)?\b"
+    r"(?! (?:suite|on|against|with|in)\b)"
+    r"|\btest (?:the )?(?:code|package|project)\b", re.IGNORECASE)
+# What gets a checkout ready for its tests, and runs them or a linter.
+_TESTS_IT = re.compile(
+    r"(?:\w+=\S+ )*(?:(?:uv|poetry|hatch|pdm) run )?(?:python[\d.]* -m )?"
+    r"(?:pytest|py\.test|tox|nox|unittest|coverage|mypy|ruff|black|flake8|pylint)(?![\w-])"
+    r"|uv sync\b|poetry install\b|cd ")
+_PIP_INSTALL = re.compile(r"(?:python[\d.]* -m |uv )?pip3? install\s")
+_FOR_TESTS = re.compile(r"[^\s\[]*\[(?:\w+,)*(?:dev|tests?|testing)\b\S*|\S*(?:dev|test)[\w-]{0,20}\.txt"
+                        r"|(?:pytest|tox|nox)[\w-]*|-\S+")
+_RUNS_ONE = re.compile(r"(?<![\w-])(?:pytest|py\.test|tox|nox|unittest)(?![\w-])")
+# A plugin for a test tool: running tests is what its users do.
+_TEST_TOOL = re.compile(r"(?<![\w-])(?:pytest|tox|nox)-\w", re.IGNORECASE)
+# "## Release", "Publishing to PyPI", "Package upload", and the commands for that.
+_RELEASING = re.compile(r"\b(?:releas(?:e|ing)|publish(?:ing)?|upload(?:ing)?)\b|发布|上传", re.IGNORECASE)
+_RELEASES = re.compile(
+    r"(?:python[\d.]* -m |uv run (?:--with twine )?)?twine (?:upload|check)\b"
+    r"|(?:uv|poetry|hatch|flit|pdm|npm|cargo) (?:publish|build|version)\b"
+    r"|git (?:tag|push|add|commit|checkout|switch|pull|fetch|merge)\b|gh release (?:create|upload)\b"
+    r"|python[\d.]* -m build\b|rm -rf? |tail |\w+=\$\(git (?:tag|describe)\b")
+_FOR_RELEASES = re.compile(r"build|twine|-\S+")
+
+
+def _pieces(block: Block) -> tuple[list[str], list[str]]:
+    """The commands of a block, one by one, and its comments."""
+    lines = [m["cmd"] if (m := prompt(ln)) else ln for ln in split_lines(block.text)]
+    lines = [ln.strip() for ln in lines if ln and ln.strip()]
+    pieces = [part.strip() for ln in lines if not ln.startswith("#") for part in re.split(r"&&|[;|]", ln)]
+    return [part for part in pieces if part], [ln for ln in lines if ln.startswith("#")]
+
+
+def _installs_only(command: str, what: re.Pattern[str]) -> bool:
+    m = _PIP_INSTALL.match(command)
+    words = re.sub(r"\s#.*", "", command[m.end():]).replace('"', "").replace("'", "").split() if m else []
+    return any(not w.startswith("-") for w in words) and all(
+        what.fullmatch(w) or words[i - 1] in ("-r", "-e") and w == "." for i, w in enumerate(words))
+
+
+def _tests_the_project(block: Block, last: str) -> bool:
+    """A block that does nothing but run the project's tests, and says so."""
+    if any(map(_TEST_TOOL.search, block.headings[:1])):
+        return False
+    commands, comments = _pieces(block)
+    said = "\n".join([last, *block.headings[1:][-1:], *comments])
+    return (bool(commands) and all(_TESTS_IT.match(c) or _installs_only(c, _FOR_TESTS) for c in commands)
+            and any(map(_RUNS_ONE.search, commands)) and _SAYS_TESTS.search(said) is not None)
+
+
+def _releases_the_project(block: Block) -> bool:
+    """A block under "Release" that does nothing but build and publish."""
+    if not any(map(_RELEASING.search, block.headings[1:])):
+        return False
+    commands, _ = _pieces(block)
+    return bool(commands) and all(_RELEASES.match(c) or _installs_only(c, _FOR_RELEASES) for c in commands)
+
+
+def said_for_contributors(block: Block) -> bool:
+    """Whether a block is for people who work on the project by its section,
     by the sentence right above it, or as "Testing" that runs a test suite."""
     # "To contribute, see x. To install:" is about two things; "For development, do x. Run:" isn't.
     *others, last = re.split(r"[.!?]\s+|\n", (block.prose_before or "").strip())
@@ -1105,6 +1164,13 @@ def block_for_contributors(block: Block) -> bool:
             or any(map(_TESTS.match, block.headings[1:])) and _RUNS_TESTS.search(block.text) is not None
             or bool(block.headings[1:]) and _TESTING.match(block.headings[-1]) is not None
             and _TEST_RUNNER.search(block.text) is not None)
+
+
+def block_for_contributors(block: Block) -> bool:
+    """The same, or by what it does: it only runs the project's tests, or
+    publishes it."""
+    last = re.split(r"[.!?]\s+|\n", (block.prose_before or "").strip())[-1]
+    return said_for_contributors(block) or _tests_the_project(block, last) or _releases_the_project(block)
 
 
 _ENVIRONMENTS = (("venv",), ("virtualenv",), ("uv", "venv"), ("conda", "create"))

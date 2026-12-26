@@ -1,13 +1,16 @@
 """How sure a failure is the README's fault (evidence.py). The errors are the
 ones the study's READMEs ended with."""
 
+from dataclasses import replace
+
 import pytest
 
 from tests.timing import cpu_limit
 from unrot import report
 from unrot.check import Mismatch
-from unrot.evidence import (bad_line, clear_error, effects, left_to_reader, needs_python, pip_does_it_too,
-                            pip_installs, wants_other_python)
+from unrot.evidence import (BUILD, NO_REPO, Kind, bad_line, clear_error, effects, left_to_reader,
+                            needs_python, only_formats, pip_does_it_too, pip_installs, wants_login,
+                            wants_other_python)
 from unrot.parser import parse
 from unrot.planner import prepare_all
 from unrot.runner import BlockResult
@@ -481,16 +484,95 @@ def test_what_an_earlier_step_makes_is_no_missing_package() -> None:
     ('uv tool install "my-demo[all]"', "```sh\npip install -U 'my-demo[all]'\n```", "couldn't-verify"),
     ("pipx install my-demo", "`uv pip install my-demo` works too.", "fail"),
     ("pipx install my-demo", "Plugins: `pip install my-demo-extra`.", "fail"),
-    ("pipx install other", "`pip install my-demo`", "fail"),
-    ("uv run my-demo", "`pip install my-demo`", "fail"),
+    ("pipx install my-demo", "```sh\npipx install my-demo\n```", "fail"),
+    # What else the tool is for isn't needed to have the package.
+    ("uv run examples/chat.py", "`pip install my-demo`", "couldn't-verify"),
+    ("just web", "`pip install my-demo`", "couldn't-verify"),
+    ("ffmpeg -version", "`pip install my-demo`", "fail"),
+    ("curl -s https://x.org/list | jq '.[] | .name'", "`pipx install my-demo`", "couldn't-verify"),
+    ("jq . list.json", "`pipx install my-demo`", "fail"),
+    ("URL=$(curl -s https://x.org/list | jq -r .url)", "`pipx install my-demo`", "fail"),
+    ("curl -s https://x.org/list | jq -r .url > url.txt", "`pipx install my-demo`", "fail"),
+    ("test -f list.json || jq -n 1", "`pipx install my-demo`", "fail"),
 ])
 def test_a_tool_is_no_must_if_pip_installs_the_same(command: str, elsewhere: str, status: str) -> None:
     md = f"## Quick start\n\n```sh\n{command}\n```\n\n## More\n\n{elsewhere}\n"
-    tool = command.split()[0]
+    tool = "jq" if "jq" in command else command.split()[0]
     missing = BlockResult(127, f"/tmp/unrot/block_1.sh: line 1: {tool}: command not found\n", 1, 0.1)
     steps = prepare_all(parse(md), md)[:1]
     r = report.build("README.md", steps, {0: missing}, markdown=md, own={"my-demo"})
     assert r.blocks[0].status == status
+    # The report still says so, if the README isn't blamed for it.
+    named = [n for n in r.notes if n.startswith("the README doesn't say how to get")]
+    assert named == ([] if status == "fail" else [
+        f"the README doesn't say how to get {tool}, which line 4 needs"])
+
+
+@pytest.mark.parametrize(("command", "kind"), [
+    ("git clone https://github.com/jane/demo.git", NO_REPO),
+    ("pip install git+https://github.com/jane/demo", NO_REPO),
+    ("git clone https://github.com/your-name/demo.git", None),
+    ("git clone https://github.com/myorg/demo.git", None),
+    ("git clone https://github.com/GIT_USER_ID/demo.git", None),
+    ("git clone https://github.com/handsome-examples/demo.git", NO_REPO),
+])
+def test_a_repository_that_a_stranger_cannot_get(command: str, kind: Kind | None) -> None:
+    error = ["Cloning into 'demo'...",
+             "fatal: could not read Username for 'https://github.com': No such device or address"]
+    assert clear_error(error, command) is kind
+    assert clear_error(error, command, readme="First run `gh auth login`.") is None
+
+
+ASKED = "fatal: could not read Username for 'https://github.com'"
+
+
+def test_only_a_repository_that_github_hides_twice_is_a_clear_failure() -> None:
+    md = "```sh\ngit clone https://github.com/jane/demo\n```\n"
+    asked = BlockResult(128, f"Cloning into 'demo'...\n{ASKED}: No such device or address\n", 1, 0.1)
+    for result, status in ((asked, "couldn't-verify"), (replace(asked, asks_login=True), "fail")):
+        r = report.build("README.md", prepare_all(parse(md), md), {0: result}, markdown=md)
+        assert r.blocks[0].status == status
+
+
+@pytest.mark.parametrize(("output", "script", "url"), [
+    (f"Cloning into 'a'...\n{ASKED}: x",
+     "git clone https://github.com/jane/a.git", "https://github.com/jane/a.git"),
+    (f"  Cloning https://github.com/jane/b.git to /tmp/x\n  {ASKED}: x",
+     "pip install -r requirements.txt", "https://github.com/jane/b.git"),
+    (f"{ASKED}: x",
+     "git clone https://github.com/jane/a\ngit clone https://github.com/jane/b", None),
+    (ASKED.replace("hub", "lab"), "git clone https://github.com/jane/a", None),
+    ("fatal: repository not found", "git clone https://github.com/jane/a", None),
+])
+def test_which_repository_wants_a_login(output: str, script: str, url: str | None) -> None:
+    assert wants_login(output, script) == url
+
+
+@pytest.mark.parametrize(("readme", "clear"), [
+    ("Requires: Python 3.9+, R 4.0+.", False),
+    ("## Requirements\n\n- numpy\n- R", False),
+    ("It uses:\n\n * R\n * numpy", False),
+    ("For r in the data, see below.", True),
+    ("Requires numpy.\n\n## News\n\nR users are welcome.", True),
+    ("```sh\n# requires R\n```", True),
+    ("It requires a reader for r files.", True),
+])
+def test_a_build_that_lacks_what_the_readme_asks_for(readme: str, clear: bool) -> None:
+    error = ["  Unable to determine R home: [Errno 2] No such file or directory: 'R'",
+             "ERROR: Failed to build 'rpy2' when getting requirements to build wheel"]
+    assert clear_error(error, "pip install demo", readme=readme) is (BUILD if clear else None)
+
+
+@pytest.mark.parametrize(("frame", "name", "clear"), [
+    ('  File "setup.py", line 3, in <module>', "VERSION", True),
+    ('  File "setup.py", line 3, in <module>', "requirements.txt", True),
+    ('  File "subprocess.py", line 1955, in _execute_child', "gdal-config", False),
+])
+def test_a_file_that_a_build_reads_is_no_program(frame: str, name: str, clear: bool) -> None:
+    readme = "Requires Python version 3.9 and GDAL, see requirements.txt. VERSION is needed."
+    error = [frame, f"FileNotFoundError: [Errno 2] No such file or directory: '{name}'",
+             "ERROR: Failed to build 'demo' when getting requirements to build wheel"]
+    assert (clear_error(error, "pip install demo", readme=readme) is BUILD) is clear
 
 
 def test_the_readers_own_project_and_files_are_no_mistake() -> None:
@@ -564,4 +646,7 @@ def test_patterns_are_fast_on_a_long_line() -> None:
         for text in ("pip install ", "pip install a ", "[a ", "you need a ", "no `uv "):
             left_to_reader("uv", text * 8000)
             pip_installs("demo", text * 8000)
+            only_formats("jq", text * 8000)
+            clear_error([f"No such file or directory: '{text * 20}'", "ERROR: Failed to build 'x'"],
+                        "pip install x", readme=text * 8000)
             sets_up_repo(text * 8000)

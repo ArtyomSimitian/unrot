@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
+import shutil
 import subprocess
 import sys
 from importlib.resources import as_file, files
@@ -117,8 +119,28 @@ def _pull_published(tag: str, docker: str) -> bool:
         reason = (r.stderr.strip().splitlines() or ["docker pull failed"])[-1]
     except ImageError as e:  # it took too long
         reason = str(e)
-    print(f"unrot: couldn't download it: {clean(reason)}", file=sys.stderr)
+    if re.search(r"^denied$|manifest unknown|manifest for \S+ not found"
+                 r"|(?:from registry|to the resource is|https://ghcr\.io\S*): denied", reason):
+        # What a registry says of an image that nobody published.
+        print(f"unrot: there is no ready-made image for this version ({clean(reason)})", file=sys.stderr)
+    else:
+        print(f"unrot: couldn't download it: {clean(reason)}", file=sys.stderr)
     return False
+
+
+# Where Docker Desktop puts its commands on a Mac. It adds the first to the PATH in
+# ~/.zprofile, which a shell that isn't a login shell doesn't read.
+_DESKTOP = ("~/.docker/bin", "/usr/local/bin", "/opt/homebrew/bin",
+            "/Applications/Docker.app/Contents/Resources/bin")
+
+
+def find_docker() -> None:
+    """Put Docker Desktop's folder on the PATH if `docker` isn't there."""
+    path = os.environ.get("PATH", os.defpath)
+    if shutil.which("docker", path=path) is None:
+        folders = map(os.path.expanduser, _DESKTOP)
+        if (folder := next((d for d in folders if os.access(f"{d}/docker", os.X_OK)), None)) is not None:
+            os.environ["PATH"] = os.pathsep.join(filter(None, (path, folder)))
 
 
 def _docker(docker: str, args: list[str], timeout: float) -> subprocess.CompletedProcess[str]:

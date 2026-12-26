@@ -24,8 +24,8 @@ from typing import NamedTuple
 from unrot.annotate import command
 from unrot.checkout import (Checkout, CheckoutError, clone, clone_folder, clones_another, clones_into,
                             clones_itself, enters, from_local, github_path)
-from unrot.image import IMAGE_PYTHON, ImageError, ensure_image
-from unrot.installs import adds_to_project, block_for_contributors
+from unrot.image import IMAGE_PYTHON, ImageError, ensure_image, find_docker
+from unrot.installs import adds_to_project, said_for_contributors
 from unrot.parser import parse
 from unrot.runner import (DEFAULT_LIFETIME, DEFAULT_MEMORY, DEFAULT_PIDS, BlockResult, Limits, SessionError,
                           ShellSession)
@@ -59,6 +59,7 @@ def main(argv: list[str] | None = None) -> int:
         for s in _STOP_SIGNALS:
             if signal.getsignal(s) != signal.SIG_IGN:  # as under nohup
                 previous[s] = signal.signal(s, _interrupt)
+    find_docker()
     if isinstance(sys.stdout, io.TextIOWrapper):
         sys.stdout.reconfigure(errors="backslashreplace")  # a locale without é, say
     try:
@@ -370,7 +371,8 @@ def _run(args: argparse.Namespace) -> int:
                 if budget.left() <= 0:
                     out_of_time = step.block.index
                     break
-                print(f"unrot: running {rel}:{step.block.start_line} ...", file=sys.stderr)
+                print(f"unrot: running {rel}:{step.block.start_line}: {_first_command(step)} ...",
+                      file=sys.stderr)
                 if checkout.slug and (name := clones_into(step.script or "", checkout.slug)):
                     # A reader who gets to "Contributing" isn't in the repo yet.
                     shell.leave_repo(name)
@@ -384,14 +386,14 @@ def _run(args: argparse.Namespace) -> int:
                     # `uv add x` is for the reader's project, and uv refuses it in x's own repo.
                     shell.enter_project()
                     in_project = True
-                elif in_project and block_for_contributors(step.block):
+                elif in_project and said_for_contributors(step.block):
                     shell.leave_project()
                     in_project = False
                 if step.files:
                     in_files = not in_repo
                     shell.write_files(step.files, outside=not in_repo, needs=_needs(step))
                 elif in_files:
-                    shell.leave_files(_needs(step), block_for_contributors(step.block))
+                    shell.leave_files(_needs(step), said_for_contributors(step.block))
                 ran = run_step(shell, step, steps, budget, markdown, own)
                 result = ran.result
                 if ran.lacked:
@@ -415,11 +417,19 @@ def _run(args: argparse.Namespace) -> int:
                                       python=python, strict=args.strict, partial=partial, lacking=lacking)
                 b = next(b for b in so_far.blocks if b.index == step.block.index)
                 b = b.supplied or b
-                if b.status != COULDNT_VERIFY or result.shell_exited or result.timed_out:
+                if (b.status != COULDNT_VERIFY or result.shell_exited
+                        or result.timed_out and not result.went_on):
                     break  # a new user stops at the first failure (design doc, section 4)
                 # No SSH key, API key, GPU, ..., or what may come from that: later blocks may still work.
 
             return finish(results, out_of_time, mismatches, shell)
+
+
+def _first_command(step: Step) -> str:
+    """What to call a block while it runs."""
+    lines = (ln.strip() for ln in (step.script or "").split("\n"))
+    line = report.clean(next((ln for ln in lines if ln and not ln.startswith("#")), ""))
+    return line if len(line) <= 70 else f"{line[:67].rstrip()}..."
 
 
 def _needs(step: Step) -> list[str]:
