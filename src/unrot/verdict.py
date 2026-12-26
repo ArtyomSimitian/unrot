@@ -32,6 +32,8 @@ PRINTED_ERROR = "printed an error"  # though the block exits 0 (evidence.bad_lin
 DOWNLOAD = "install by download"
 SHOWN_FIRST = "installed further down"
 PORT_TAKEN = "port taken"
+# A README's verdict when all that is left is what nobody but its reader can check.
+WORKS_SO_FAR = "works-so-far"
 
 # git subcommands that talk to a remote and need the key.
 _GIT_REMOTE = {"clone", "fetch", "pull", "push", "submodule", "ls-remote"}
@@ -155,8 +157,8 @@ def missing_tool(output: str, failed_line: int | None, exit_code: int | None) ->
     last = None  # what comes later is nearer the failure
     for m in _NOT_FOUND.finditer(output):
         tool = m["a"] or m["b"] or m["c"] or m["d"]
-        if tool.endswith("..."):
-            continue  # "Redirecting...": a web page's text, piped into the shell
+        if tool.endswith("...") or tool.startswith("-"):
+            continue  # "Redirecting...": a web page's text, piped into the shell. "--name": an option
         if m["file"] and m["file"].startswith(f"{BLOCK_DIR}/") and failed_line is not None:
             if int(m["line"]) == failed_line:
                 return tool
@@ -311,7 +313,8 @@ def before_tool(command: str, tool: str) -> str:
 
 def readme_verdict(statuses: Iterable[str]) -> str:
     """fail if any block failed, else couldn't-verify if any block
-    couldn't be verified, else pass (design doc, section 4)."""
+    couldn't be verified, else pass (design doc, section 4). A
+    couldn't-verify may still turn out to be WORKS_SO_FAR."""
     seen = set(statuses)
     if "fail" in seen:
         return "fail"

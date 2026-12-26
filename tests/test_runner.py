@@ -1594,3 +1594,9 @@ def test_a_repository_that_github_hides(monkeypatch, theirs: str, public: str, h
     monkeypatch.setattr(session, "_docker",
                         lambda *args, **_: public if args[-1].endswith("/git/git") else theirs)
     assert session.hides("https://github.com/x/y") is hidden
+
+
+def test_the_commands_of_an_installed_package(shell: ShellSession) -> None:
+    assert shell.commands_of({"pip"}) and "pip3" in shell.commands_of({"no-such", "pip"})
+    assert shell.commands_of(set()) == shell.commands_of({"no-such"}) == ()
+    assert shell.run("echo still here\n").output == "still here\n"

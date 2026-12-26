@@ -17,7 +17,8 @@ from __future__ import annotations
 import re
 from textwrap import dedent
 
-from unrot.rules import DOCKER, GPU, SECRET
+from unrot.rules import DOCKER, GPU, PLACEHOLDER, SECRET, YOUR_FILE, commands_by_line
+from unrot.script import split_lines
 
 DISPLAY, PROMPT, RATE_LIMIT = "display", "prompt", "rate limit"
 DISK = "out of disk space"  # the container's limit, or the machine's
@@ -39,6 +40,37 @@ def assumed_product(tool: str) -> str | None:
     if _PYTHON.fullmatch(tool):
         return PYTHON_VERSION  # `python3.10 -m venv x`: it says which one you need
     return DOCKER if tool in _DOCKER else PRODUCT if tool in _PRODUCTS else None
+
+
+# What only the reader has, so no run of unrot can tell how such a step goes.
+ONLY_THE_READER = frozenset({PLACEHOLDER, SECRET, GPU, DOCKER, YOUR_FILE, PRODUCT, PROMPT, DISPLAY, SYSTEMD})
+
+_ISNT_THERE = re.compile(
+    r"no such file|not found|n't exist|not exist|not a file"
+    r"|cannot (?:find|stat|open|read)|can(?:'|\u2019)t (?:find|open|read)|FileNotFound"
+    r"|could not (?:find|open|read)", re.IGNORECASE)
+_NAMES_DATA = re.compile(r"[\w+-][\w.+-]*\.[A-Za-z][A-Za-z0-9]{1,7}$")
+# These are as likely part of the project, moved or never added.
+_PARTS_OF_A_PROJECT = re.compile(
+    r"\.(?:pyi?|ipynb|sh|bash|zsh|bat|ps1|[cm]?[jt]sx?|json[5c]?|ya?ml|toml|ini|cfg|conf|env|example|sample"
+    r"|lock|txt|md|rst|html?|css|go|rs|c|cc|cpp|h|java|rb|sql|whl|gz|zip|tgz|deb|exe|service|so|com|org|io|net|dev|ai)$",
+    re.IGNORECASE)
+
+
+def readers_file(command: str, output: list[str]) -> str | None:
+    """The file of the reader's own that a failed command didn't find: data
+    by its name (`demo run scan.vcf`), or something in their home folder
+    (`cd ~/projects/app`). The error has to name it."""
+    for _, commands in commands_by_line(split_lines(command)):
+        for c in commands:
+            for word in c.args():
+                path = word.rpartition("=")[2] if word.startswith("-") else word
+                home = re.match(r"~/[^\s.]", path) is not None
+                name = path[2:] if home else path.removeprefix("./")
+                if (home or _NAMES_DATA.match(name) and not _PARTS_OF_A_PROJECT.search(name)) and any(
+                        name in line and _ISNT_THERE.search(line) for line in output[-_LAST_LINES:]):
+                    return path
+    return None
 
 
 _LAST_LINES = 15  # how far up from the end an error can start

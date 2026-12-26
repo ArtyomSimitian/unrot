@@ -99,6 +99,9 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
             and (url := wants_login(result.output, step.script or ""))):
         with budget.paused():
             result = replace(result, asks_login=shell.hides(url))
+    if result.exit_code == 127 and not result.shell_exited and not result.timed_out:
+        with budget.paused():
+            result = replace(result, own_commands=shell.commands_of(own))
     return Ran(result, lacked, since)
 
 

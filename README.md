@@ -59,7 +59,9 @@ be `couldn't-verify`: it needs something the container doesn't have, such as an
 API key or a GPU, or its error doesn't show whose mistake it is. When the
 README shows a command's output, that has to appear too, though versions,
 dates, paths and extra lines may differ. unrot stops at the first failure, as a
-new user would, but usually carries on after a `couldn't-verify`. A README that
+new user would, but usually carries on after a `couldn't-verify`. If everything it could check
+works and only such steps are left, the README "works as far as unrot can check",
+with a list of those steps. A README that
 uses a tool such as uv without saying how to get it fails too; unrot then installs
 the tool and runs the rest. When a command
 asks something, unrot presses Enter for the default. A web server stays up for the

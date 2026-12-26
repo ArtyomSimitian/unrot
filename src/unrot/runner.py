@@ -43,7 +43,8 @@ from unrot.image import check_name, default_tag
 from unrot.script import Scanner, statements
 from unrot.shown import ShownFile
 from unrot.supply import install_command
-from unrot.usage import IMPORT_TIMEOUT, Import, import_command, installs, read_import
+from unrot.usage import (IMPORT_TIMEOUT, Import, commands_command, import_command, installs, read_commands,
+                         read_import)
 
 BLOCK_DIR = "/tmp/unrot"
 TEMPLATE_DIR = "/opt/unrot/repo"  # clean copy of the repo under test; never modified
@@ -435,6 +436,10 @@ class BlockResult:
     asks_login: bool = False
     """GitHub asked who we are, for a repository that the block gets, and did
     so again while it served a public one (ShellSession.hides)."""
+
+    own_commands: tuple[str, ...] = ()
+    """For a command that wasn't found: the ones that the README's own
+    package has, if the README installed it."""
 
     lines_left: bool = False
     """With `kept_terminal`: it isn't the last command, so the block's other
@@ -887,6 +892,18 @@ class ShellSession:
         """Back to the repo, for the parts of a README about working on it."""
         self._go(rf"if [[ $PWD == {shlex.quote(self._project_folder())}* ]]; then "
                  rf"\builtin cd -- {shlex.quote(self._repo_folder())}; fi 2>/dev/null")
+
+    def commands_of(self, names: Collection[str]) -> tuple[str, ...]:
+        """The commands of these packages, of the ones that the README
+        installed for its Python."""
+        if self._dead or not names:
+            return ()
+        try:
+            _, out, _, _ = self._control(commands_command(names), timeout=30)
+        except (SessionError, _ShellGone):
+            self._dead = True
+            return ()
+        return read_commands(_decode(out))
 
     def try_import(self, names: Collection[str]) -> Import | None:
         """Import the first of these packages that the README installed for

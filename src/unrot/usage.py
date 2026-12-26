@@ -108,6 +108,29 @@ def import_command(names: Collection[str]) -> str:
             f"{quote(_SCRIPT)} {argv} </dev/null 2>/dev/null )")
 
 
+# The commands that these packages have put where the README's Python has its own.
+_COMMANDS_SCRIPT = r'''
+import sys
+from importlib import metadata
+for name in sys.argv[1:]:
+    try: found = metadata.distribution(name)
+    except metadata.PackageNotFoundError: continue
+    names = {e.name for e in found.entry_points if e.group == "console_scripts"}
+    names |= {f.name for f in found.files or () if f.parent.name == "bin" and ".." in f.parts}
+    for command in sorted(names): print("unrot-command\t" + command)
+'''
+
+
+def commands_command(names: Collection[str]) -> str:
+    """For the README's shell: which commands these packages have."""
+    return (r"\builtin command python -c "
+            f"{quote(_COMMANDS_SCRIPT)} {' '.join(map(quote, sorted(names)))} </dev/null 2>/dev/null")
+
+
+def read_commands(output: str) -> tuple[str, ...]:
+    return tuple(line.partition("\t")[2] for line in output.split("\n") if line.startswith("unrot-command\t"))
+
+
 def read_import(output: str) -> Import | None:
     """What import_command() printed. None if there was nothing to import."""
     for line in reversed(output.split("\n")):

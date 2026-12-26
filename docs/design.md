@@ -690,7 +690,7 @@ what counts as shown output):
   holds one JSON object and nothing else (progress stays on stderr):
   `schema` (1; bumped only for a breaking change, new keys may appear any
   time), `unrot` (version), `target` (`kind` github/local, `slug`, `path`,
-  `ref`, `sha`), `readme`, `verdict` (fail, couldn't-verify, pass, or
+  `ref`, `sha`), `readme`, `verdict` (fail, couldn't-verify, works-so-far, pass, or
   none when nothing ran), `exit_code`, `duration`, `notes`, and `blocks`: one entry per code
   block with `index`, `start_line`, `end_line`, `lang`, `info`, `headings`,
   `in_prose`,
@@ -869,11 +869,14 @@ command, but that the README above links to as a release file named after it
 click. A link to the releases page alone doesn't count: most are a badge or a
 changelog.
 
-Three more kinds of missing tool are `couldn't-verify` (Dec 24):
+More kinds of missing things are `couldn't-verify` (Dec 24):
 
 - `another product`, or `needs Docker`: what the README adds to, which its reader
   has already (`claude`, `codex`, `ollama`, `kubectl`, `vim`, `docker` inside a
   Makefile, ...; the list is in `needs.py`).
+- `needs your file`, also when only the error shows it: a data file by its name
+  (`scan.vcf`), or a path in the reader's home folder, that no command above makes. A script or a
+  settings file may be a part of the project that is missing, so it stays unclear.
 - `another Python version`: `python3.10 -m venv x` says itself what it needs.
 - `installed further down`: the project's own command, in a README that shows what
   it does before `## Installation`. So is `python main.py` that misses a module, if
@@ -900,7 +903,9 @@ each `fail` says whether its error shows what's wrong with the README:
   clash, a file that isn't in the repo's folder but in another one, code too
   old for this Python, a missing system library, a dead link, a download
   address that has moved, a GitHub repository that a stranger can't clone, because it's gone
-  or private (GitHub asks for a login, does so again, and serves a public one in between), an option the tool doesn't have, a lockfile that is out
+  or private (GitHub asks for a login, does so again, and serves a public one in between), an option the tool doesn't have, a command that the installed package calls
+  something else (`my_demo` for `my-demo`), a crash that is a mistake in the project's own code (a name that isn't
+  defined), a command that a missing backslash cuts in two, a lockfile that is out
   of date, a well-known tool the README doesn't install. Not a build that stops for want of a
   program that the README's text says is needed. Not under a heading for contributors, unless the
   command installs the published package itself. A missing npm script or `python -m`
@@ -955,6 +960,15 @@ project's own command: `demo run` under "Running tests" may be what the project 
 for. The same goes for a step that only sets a value of the reader's own (`export API_KEY=your-key`,
 also after an install in the same block): there is nothing to check, and a command that needs the key is a
 step that couldn't be verified itself. The terminal summary ends with `README: <verdict>` if any block has one.
+
+**Works as far as unrot can check** (`works-so-far` in the JSON; decided Dec 26). When a step
+for users that installs or uses something passed, all of those steps were tried, and
+the only ones that couldn't be verified lack what nobody but the reader has (a key or an account,
+a value to fill in, a file of their own, Docker, a GPU, a display, another product, an answer
+to a question), more tries wouldn't tell more. That is its own verdict, between `pass` and
+`couldn't-verify`, with a note that lists those lines and what each of them needs. Any other
+reason (an unclear error, a step that may depend on another) keeps the README at
+`couldn't-verify`: something there went wrong, and it may be the README's mistake.
 
 Decided: after the first failure, stop and mark later blocks `not reached`.
 A real new user stops there too, and later blocks almost always depend on
