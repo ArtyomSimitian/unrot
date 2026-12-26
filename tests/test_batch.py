@@ -432,6 +432,30 @@ def test_a_list_from_before_needs_no_search(batch, tmp_path, monkeypatch) -> Non
         batch.Study(tmp_path / "more", count=501).select()  # too short for that
 
 
+def test_repos_that_an_earlier_run_did_not_look_at(batch, tmp_path) -> None:
+    earlier = tmp_path / "earlier"
+    (earlier / "repos" / "o__Seen").mkdir(parents=True)
+    repos = [{"repo": name, "stars": 1, "description": text, "topics": []} for name, text in [
+        ("o/seen", ""), ("o/out", ""), ("o/odd", "a port scanner"), *((f"o/r{i}", "") for i in range(9))]]
+    batch.write(earlier / "candidates.json", {"selected": "today", "repos": repos})
+    lists = tmp_path / "lists"
+    lists.mkdir()
+    (lists / "left_out.txt").write_text("o/out  # why\n")
+
+    def picked(name: str) -> list[str]:
+        s = batch.Study(tmp_path / name, count=2, lists=(lists,), not_in=earlier)
+        s.select()
+        return [r["repo"] for r in s.repos]
+    first = picked("a")
+    assert len(first) == 6 and set(first) <= {f"o/r{i}" for i in range(9)} and first != sorted(first)
+    assert picked("b") == first
+    # Frozen, as for the study.
+    (earlier / "repos" / first[0].replace("/", "__")).mkdir()
+    assert picked("a") == first
+    with pytest.raises(SystemExit, match="no candidates"):
+        batch.Study(tmp_path / "c", count=2, lists=(), not_in=tmp_path).select()
+
+
 def test_the_search_waits_when_github_says_so(batch, tmp_path, monkeypatch) -> None:
     waited = []
     monkeypatch.setattr(batch.Study, "pause", lambda self, seconds: waited.append(seconds))
