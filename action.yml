@@ -14,7 +14,7 @@ inputs:
     description: Markdown file to run, relative to `path` (default README.md).
     default: ""
   block-timeout:
-    description: Seconds one block may run (default 600).
+    description: Seconds one block may run (default 600, or longer while it is still installing something).
     default: ""
   total-timeout:
     description: Seconds the whole README may run (default 1800).

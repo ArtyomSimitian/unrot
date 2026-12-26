@@ -442,7 +442,14 @@ How a block runs (accepted Dec 21, revised after the second audit):
 6. Output is stdout and stderr merged; the last 64 KB of each block is
    kept, and a background process can't fill the host's memory.
 7. Timeout per block (default 10 min) and per README (default 30 min),
-   counted from when the container is up. On timeout the block is
+   counted from when the container is up. Since Dec 25, a block that is still
+   installing something at its limit goes on, within the README's: many big
+   packages take longer than 10 min, and that isn't the README's mistake. unrot
+   looks at the processes in the container (`pip install`, `conda create`,
+   `npm ci`, `uv run` before it starts the program, ...), at the limit and then
+   every 30 s. Once none of them runs, what is left of the block has 10 min.
+   The wait for a server (3.3) is prolonged in the same way. With
+   `--block-timeout`, the limit is exactly what the user set. On timeout the block is
    interrupted and the run stops. If a block runs `exit`, the shell dies;
    that block fails with `shell exited` and the run stops.
 8. Planning has a limit of its own, 60 s (a real README takes well under

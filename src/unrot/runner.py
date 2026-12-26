@@ -41,7 +41,7 @@ from unrot.answer import called_off, press_enter
 from unrot.checkout import Checkout
 from unrot.image import check_name, default_tag
 from unrot.script import Scanner, statements
-from unrot.usage import IMPORT_TIMEOUT, Import, import_command, read_import
+from unrot.usage import IMPORT_TIMEOUT, Import, import_command, installs, read_import
 
 BLOCK_DIR = "/tmp/unrot"
 TEMPLATE_DIR = "/opt/unrot/repo"  # clean copy of the repo under test; never modified
@@ -62,6 +62,7 @@ SETTLE = 10.0  # seconds a guessed one must stay up: `./start.sh` may start a se
 # same new port open all that time, which answers HTTP, is a server the plan didn't see.
 HOLDS = 30.0
 _POLL = 10.0
+LOOK_AGAIN = 30.0  # seconds between looks at whether a block past its limit still installs something
 _MAX_NEEDS = 50  # paths of one block that enter_clone() looks for
 _SERVER_LOG_LINES = 20
 _RUN_GRACE = 10.0  # seconds an interrupted `docker run -d` gets to name its container
@@ -859,11 +860,16 @@ class ShellSession:
 
     # -- running blocks --------------------------------------------------
 
-    def run(self, text: str, timeout: float = 600) -> BlockResult:
-        return self._with_memory(self._run(text, timeout))
+    def run(self, text: str, timeout: float = 600, install_timeout: float | None = None) -> BlockResult:
+        """Run a block. If it still installs something after `timeout`
+        seconds, it goes on, for up to `install_timeout` in all. Once nothing
+        is being installed, what is left of it gets `timeout` seconds."""
+        return self._with_memory(self._run(text, timeout, install_timeout))
 
-    def _run(self, text: str, timeout: float) -> BlockResult:
+    def _run(self, text: str, timeout: float, install_timeout: float | None) -> BlockResult:
         timeout = _check_seconds("timeout", timeout)
+        if install_timeout is not None:
+            install_timeout = _check_seconds("install_timeout", install_timeout)
         if self._dead or self.container_id is None:
             raise RuntimeError("session is not running")
         self._count += 1
@@ -896,7 +902,9 @@ class ShellSession:
         try:
             rc, out, truncated, ended = self._control(
                 _RUN_BLOCK.format(path=path, options="-o pipefail" if downloader else ""),
-                timeout=max(0.1, timeout - (time.monotonic() - start)),
+                timeout=_Limit(max(0.1, timeout - (time.monotonic() - start)),
+                               start + install_timeout if install_timeout is not None else None,
+                               lambda: self._installing(before)),
                 status='"$__unrot_rc $__unrot_line/$__unrot_pipe"',
                 serving=lambda: self._web_server(before),
             )
@@ -942,6 +950,15 @@ class ShellSession:
         if rc == "0 " and (dead := _dead_download(text, out)) is not None:
             rc = f"1 {dead}"
         return replace(_result(rc, text, errors, output, duration), truncated=truncated)
+
+    def _installing(self, before: _Before) -> bool:
+        """Whether something that started since is an install that still runs."""
+        try:
+            told = self._docker("exec", "-u", "root", self.container_id or "", "sh", "-c", _COMMANDS,
+                                timeout=30)
+        except SessionError:
+            return False
+        return _installs_now(told, before.pids)
 
     def _new_ports(self, before: _Before) -> set[int]:
         """The ports that are open now and weren't before the block, which is
@@ -1085,7 +1102,8 @@ class ShellSession:
                 or bool(set(re.findall(r"[\w.:+-]+", command)) & (functions - _CONDA | aliases)))
 
     def run_server(self, text: str, server_line: int, timeout: float = 600,
-                   wait: float = SERVER_WAIT, guessed: bool = False) -> BlockResult:
+                   wait: float = SERVER_WAIT, guessed: bool = False,
+                   install_timeout: float | None = None) -> BlockResult:
         """Run a block whose last command, from 0-based script line
         `server_line` on, starts a dev server. The lines before it run as
         usual; the server runs in the background in this same shell (so it
@@ -1100,12 +1118,15 @@ class ShellSession:
         exits 0 without listening is then an ordinary block that finished,
         and one that does neither has the block's whole timeout.
 
+        `install_timeout` is as for run(), for the server too: `uv run app`
+        installs first.
+
         The server keeps running for later blocks (`curl localhost:8000`)
         and dies with the container."""
-        return self._with_memory(self._run_server(text, server_line, timeout, wait, guessed))
+        return self._with_memory(self._run_server(text, server_line, timeout, wait, guessed, install_timeout))
 
     def _run_server(self, text: str, server_line: int, timeout: float, wait: float,
-                    guessed: bool) -> BlockResult:
+                    guessed: bool, install_timeout: float | None) -> BlockResult:
         timeout = _check_seconds("timeout", timeout)
         wait = _check_seconds("wait", wait)
         if self._dead or self.container_id is None:
@@ -1126,12 +1147,16 @@ class ShellSession:
         # can't hold the control shell's pipe open or read its input.
         lines.append(f"}} >{log} 2>&1 </dev/null {OUT_FD}>&- & "
                      r"__unrot_bg=$!; \builtin export -n __unrot_bg")
-        result = self._run("\n".join(lines) + "\n", timeout=timeout)
+        result = self._run("\n".join(lines) + "\n", timeout, install_timeout)
         if not result.ok:
             return result
-        allowed = max(0.0, start + timeout - time.monotonic())
+        last = start + install_timeout if install_timeout is not None else None
+        now = time.monotonic()
+        allowed = max(0.0, start + timeout - now)
+        if not allowed and last is not None:  # the lines before it took longer, as they installed something
+            allowed = max(0.0, min(timeout, last - now))
         try:
-            port, code, error = self._await_server(allowed if guessed else min(wait, allowed), guessed)
+            port, code, error = self._await_server(allowed if guessed else min(wait, allowed), guessed, last)
             if port is not None:
                 return replace(result, port=port, duration=time.monotonic() - start)
             if error is None or code is None:
@@ -1165,8 +1190,10 @@ class ShellSession:
         errors = _bash_errors(self._path, raw)
         return replace(_result("0", text, errors, output, duration), truncated=truncated)
 
-    def _await_server(self, allowed: float, guessed: bool) -> tuple[int | None, int | None, str | None]:
+    def _await_server(self, allowed: float, guessed: bool, last: float | None,
+                      ) -> tuple[int | None, int | None, str | None]:
         """Wait for the server just launched: (port, exit code, error).
+        Until `last`, if it is still installing something.
 
         A port counts once it is seen on two polls in a row with the server
         up both times: some servers bind their port and then crash while
@@ -1177,7 +1204,7 @@ class ShellSession:
         up for SETTLE seconds."""
         before = _before(self._ask(r"""\builtin printf '%s\n' "$__unrot_before" """)[1])
         own: dict[int, bool] = {}
-        until = time.monotonic() + allowed
+        limit = _Limit(allowed, last, lambda: self._installing(before))
         seen: set[int] = set()
         since: float | None = None  # when the first port was seen
         while True:
@@ -1205,12 +1232,15 @@ class ShellSession:
                 return None, code, f"exited with {code} {when}"
             if new and since is None:
                 since = time.monotonic()
+            if not new and limit.due():
+                limit.look()
             settled = not guessed or (since is not None and time.monotonic() - since >= SETTLE)
-            if new & seen and (settled or time.monotonic() >= until):
+            if new & seen and (settled or limit.left() <= 0):
                 return min(new & seen), 0, None
-            if time.monotonic() >= until and (seen or not new):  # a port just seen gets its second poll
+            if limit.left() <= 0 and (seen or not new):  # a port just seen gets its second poll
                 # Killed by unrot, so it has no exit code of its own.
-                return None, None if guessed else 1, f"never listened on a port within {round(allowed, 1):g}s"
+                error = f"never listened on a port within {round(limit.seconds, 1):g}s"
+                return None, None if guessed else 1, error
             seen = new
             time.sleep(0.25)
 
@@ -1249,7 +1279,7 @@ class ShellSession:
 
     # -- plumbing --------------------------------------------------------
 
-    def _control(self, command: str, timeout: float, status: str = '"$?"',
+    def _control(self, command: str, timeout: float | _Limit, status: str = '"$?"',
                  serving: Callable[[], bool] | None = None) -> tuple[str | None, bytes, bool, bool]:
         """Send a command, then a sentinel line carrying `status`, and wait.
 
@@ -1265,7 +1295,7 @@ class ShellSession:
         self._send(f"{command}\n\\builtin printf '\\n%s %s\\n' {marker.decode()} {status} >&{OUT_FD}")
         sentinel = re.compile(b"\n" + re.escape(marker) + rb" ([^\n]*)\n")
 
-        deadline = time.monotonic() + timeout
+        limit = timeout if isinstance(timeout, _Limit) else _Limit(timeout)
         next_poll = time.monotonic() + _POLL
         scan_at = 0  # absolute stream position to search from
         with self._cond:
@@ -1289,7 +1319,14 @@ class ShellSession:
                 # block may have made its status text long.
                 begun = buf.rfind(b"\n" + marker, max(0, scan_at - self._base))
                 scan_at = self._base + (begun if begun != -1 else max(0, len(buf) - len(marker) - 1))
-                remaining = deadline - time.monotonic()
+                if limit.due():
+                    self._cond.release()
+                    try:
+                        limit.look()
+                    finally:
+                        self._cond.acquire()
+                    continue
+                remaining = limit.left()
                 if remaining <= 0:
                     return None, self._take_all_locked(), self._dropped, False
                 if self._proc is not None and self._proc.poll() is not None:
@@ -1652,6 +1689,67 @@ def _listeners(proc_net_tcp: bytes) -> dict[int, set[str]]:
 
 def _listen_ports(proc_net_tcp: bytes) -> set[int]:
     return set(_listeners(proc_net_tcp))
+
+
+# Each process's stat and command line, the latter after a tab.
+_COMMANDS = r"""for p in /proc/[0-9]*; do
+  { read -r s <"$p/stat" && printf '%s\t' "$s" && tr '\0\n' '  ' <"$p/cmdline"; echo; } 2>/dev/null
+done; :"""
+_INTERPRETER = re.compile(r"(?:python[\d.]*|node|ruby|perl|(?:ba|da)?sh)$")
+# These install first, in their own process, and then start another.
+_INSTALLS_FIRST = re.compile(r"(?:uv (?:run|tool (?:run|uvx))|uvx|npx|npm exec)\b")
+
+
+def _installs_now(told: str, before: Collection[int]) -> bool:
+    """From _COMMANDS: whether a process that wasn't there before installs something."""
+    found = re.findall(r"(?m)^(\d+) \(.*?\) \S (\d+) [^\t\n]*\t(.*)$", told)
+    parents = {parent for _, parent, _ in found}
+    for pid, _, command in found:
+        words = command.split()
+        if not words or int(pid) in before:
+            continue
+        # `/usr/bin/python3 /usr/bin/pip install x` is `pip install x`.
+        if (len(words) > 1 and _INTERPRETER.match(words[0].rsplit("/", 1)[-1])
+                and not words[1].startswith("-") and words[1].rsplit("/", 1)[-1] != "setup.py"):
+            del words[0]
+        words[0] = words[0].rsplit("/", 1)[-1]
+        # One command, though it may have others in its arguments.
+        line = re.sub(r"[;|&]", " ", " ".join(words))
+        if installs(line) or pid not in parents and _INSTALLS_FIRST.match(line):
+            return True
+    return False
+
+
+class _Limit:
+    """`seconds` from now on, or until `last` for as long as it takes to
+    install something."""
+
+    def __init__(self, seconds: float, last: float | None = None,
+                 installing: Callable[[], bool] = lambda: False) -> None:
+        self._start = time.monotonic()
+        self._allowed, self._last, self._installing = seconds, last, installing
+        self._until = self._look = self._start + seconds
+
+    def left(self) -> float:
+        return self._until - time.monotonic()
+
+    @property
+    def seconds(self) -> float:
+        """How long it is by now."""
+        return self._until - self._start
+
+    def due(self) -> bool:
+        """Whether it's time for look(), which can take a moment."""
+        return self._last is not None and self._look <= time.monotonic() < self._last
+
+    def look(self) -> None:
+        now = time.monotonic()
+        self._look = now + LOOK_AGAIN
+        if self._installing():
+            assert self._last is not None
+            self._until = min(now + self._allowed, self._last)
+        elif now >= self._until:
+            self._last = None  # the time is up
 
 
 def _holders(told: str) -> tuple[dict[int, int], dict[str, set[int]]]:

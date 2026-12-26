@@ -822,6 +822,7 @@ class FakeShell:
 
     results: list[BlockResult] = []
     calls: list[tuple[object, ...]] = []
+    limits: list[tuple[float, float | None]] = []
     imported: Import | None = None
     answers: list[BlockResult] = []
 
@@ -856,15 +857,18 @@ class FakeShell:
     def leave_project(self) -> None:
         self.calls.append(("leave_project",))
 
-    def run(self, text: str, timeout: float) -> BlockResult:
+    def run(self, text: str, timeout: float, install_timeout: float | None) -> BlockResult:
         self.calls.append(("run", text))
+        self.limits.append((timeout, install_timeout))
         return self.results.pop(0)
 
     def try_import(self, names: set[str]) -> Import | None:
         return self.imported
 
-    def run_server(self, text: str, server_line: int, timeout: float, guessed: bool) -> BlockResult:
+    def run_server(self, text: str, server_line: int, timeout: float, guessed: bool,
+                   install_timeout: float | None) -> BlockResult:
         self.calls.append(("run_server", text, server_line, guessed))
+        self.limits.append((timeout, install_timeout))
         return self.results.pop(0)
 
 
@@ -886,6 +890,27 @@ def fake_run(tmp_path, monkeypatch, capsys):
 
 
 OK = BlockResult(0, "fine\n", None, 0.1)
+
+
+@pytest.mark.parametrize("flags, block, install", [
+    ((), 600, 1800),
+    (("--total-timeout", "900"), 600, 900),
+    (("--total-timeout", "60"), 60, 60),
+    (("--block-timeout", "600"), 600, None),  # whoever sets it means it, also if it's the default
+    (("--block-timeout", "5", "--total-timeout", "60"), 5, None),
+])
+def test_only_the_default_limit_of_a_block_waits_for_installs(
+        tmp_path, monkeypatch, flags, block, install) -> None:
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    FakeShell.results, FakeShell.calls, FakeShell.limits = [OK, dataclasses.replace(OK, port=8000)], [], []
+    repo = _make_repo(tmp_path)
+    _write(repo, "```sh\npip install demo\n```\n\n```sh\npython -m http.server\n```\n")
+    assert main(["run", str(repo), *flags]) == EXIT_PASS
+    assert [c[0] for c in FakeShell.calls if c[0] in ("run", "run_server")] == ["run", "run_server"]
+    for timeout, install_timeout in FakeShell.limits:
+        assert timeout == pytest.approx(block, abs=5)
+        assert install_timeout == (install if install is None else pytest.approx(install, abs=5))
 
 
 def test_run_goes_on_after_a_block_that_needs_a_key(fake_run) -> None:
@@ -1105,7 +1130,7 @@ def test_nothing_runs_once_the_container_is_out_of_memory(tmp_path, monkeypatch,
         def __enter__(self):
             return self
         def __exit__(self, *exc) -> None: ...
-        def run(self, script: str, timeout: float) -> BlockResult:
+        def run(self, script: str, timeout: float, install_timeout: float | None) -> BlockResult:
             ran.append(script)
             return BlockResult(128, "", None, 0.1, shell_exited=True, out_of_memory=True)
     monkeypatch.setattr(cli, "ShellSession", Shell)

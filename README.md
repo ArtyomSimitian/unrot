@@ -64,7 +64,8 @@ steps after it.
 The exit code is 0 if nothing failed (even if some of it couldn't be verified),
 1 if the README is broken, and 2 if unrot itself couldn't do the job. `--json` prints everything for a script to read, and
 `unrot run --help` lists the limits you can change: by default 10 minutes per
-block, 30 minutes in total and 8 GB of memory.
+block (longer while it is still installing something), 30 minutes in total and 8 GB of
+memory.
 
 A folder is copied as it is, files that git ignores included. To see what a new
 user gets, run unrot on a clean clone or on `owner/repo`.
@@ -95,7 +96,7 @@ jobs:
         # with:
         #   path: .             # repo folder, relative to the workspace
         #   file: docs/INSTALL.md  # relative to path; default README.md
-        #   block-timeout: 600  # seconds per block
+        #   block-timeout: 600  # seconds per block, installs included; default 600, longer while it installs
         #   total-timeout: 1800 # seconds per README
 ```
 
