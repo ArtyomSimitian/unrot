@@ -54,6 +54,17 @@ def _what(output: str, command: str = "x", **kw) -> str | None:
      + "│    - other\n" * 20 + "npm notice\nnpm notice New major version of npm available!",
      "what it installs isn't there under that name"),
     ("no such option: --group", "no such option or command"),
+    ("error: too many arguments. Expected 0 arguments but got 3: a, b, c.", "no such option or command"),
+    ("error: The lockfile at `uv.lock` needs to be updated, but `--locked` was provided.\n"
+     "  cause: Provided extras for `x==1` differ; added: `a`\n\nhint: To update the lockfile, run `uv lock`.",
+     "its lockfile is out of date"),
+    ("npm error code EUSAGE\nnpm error\nnpm error `npm ci` can only install packages when your package.json "
+     "and package-lock.json or npm-shrinkwrap.json are in sync.", "its lockfile is out of date"),
+    ("Traceback (most recent call last):\n  File \"x.py\", line 1, in <module>\n"
+     "TypeError: Descriptors cannot be created directly.\nIf this call came from a _pb2.py file, your "
+     "generated code is out of date", "the installed versions don't fit together"),
+    ("error: subprocess-exited-with-error\n\n× pip subprocess to install build dependencies did not run "
+     "successfully.\n│ exit code: 1\n╰─> See above for output.", "a package doesn't build"),
     ("Error: File not found in model 'o/m'.\nURL: https://huggingface.co/o/m/resolve/main/a", "dead link"),
     ("sh: 1: Redirecting...: not found",
      "its download address has moved, and the command doesn't follow it"),
@@ -378,3 +389,23 @@ def test_a_printed_error_excuses_no_later_failure() -> None:
     r = _build(_sh("cat a | wc", "pip install nope"), bad,
                BlockResult(1, "ERROR: No matching distribution found for nope", 1, 0.1))
     assert [b.status for b in r.blocks] == ["couldn't-verify", "fail"]
+
+
+@pytest.mark.parametrize(("above", "below", "error", "reason"), [
+    ("", "uv sync", "ModuleNotFoundError: No module named 'dotenv'", "installed further down"),
+    ("", "pip install -r requirements.txt", "ModuleNotFoundError: No module named 'dotenv'",
+     "installed further down"),
+    ("", "pip install other", "ModuleNotFoundError: No module named 'dotenv'", "exit code"),
+    ("pip install .", "uv sync", "ModuleNotFoundError: No module named 'dotenv'", "exit code"),
+    ("pip install demo", "uv sync", "ModuleNotFoundError: No module named 'dotenv'", "exit code"),
+    # It is there, but in a version that doesn't fit.
+    ("", "uv sync", "ImportError: cannot import name 'x' from 'y'", "exit code"),
+])
+def test_usage_shown_above_the_setup_of_the_repo(above: str, below: str, error: str, reason: str) -> None:
+    md = f"# Demo\n\n{above and f'Run `{above}`.'}\n\n```sh\npython main.py\n```\n\n```sh\n{below}\n```\n"
+    steps = prepare_all(parse(md), md)
+    at = next(i for i, s in enumerate(steps) if "main.py" in s.block.text)
+    trace = f"Traceback (most recent call last):\n  File \"main.py\", line 1\n{error}\n"
+    failed = BlockResult(1, trace, 1, 0.1)
+    r = report.build("README.md", steps, {steps[at].block.index: failed}, markdown=md, own={"demo"})
+    assert r.blocks[at].reason == reason

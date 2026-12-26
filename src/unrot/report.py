@@ -19,9 +19,9 @@ from typing import Any
 from unrot.annotate import shorten
 from unrot.check import Mismatch, is_installer
 from unrot.checkout import wants_branch
-from unrot.evidence import (BUILD, CLEAR, CONFLICT, PACKAGE, TOOL, UNCLEAR, WRONG_FOLDER, Kind, bad_line,
-                            clear_error, left_to_reader, may_come_from, needs_python, not_pythons,
-                            wants_other_python)
+from unrot.evidence import (BUILD, CLEAR, CONFLICT, IMPORT, PACKAGE, TOOL, UNCLEAR, WRONG_FOLDER, Kind,
+                            bad_line, clear_error, left_to_reader, may_come_from, needs_python,
+                            not_pythons, wants_other_python)
 from unrot.installs import for_contributors
 from unrot.needs import PYTHON_VERSION, assumed_product, missing_need
 from unrot.runner import BlockResult, unhandled
@@ -350,6 +350,10 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
             if python is not None and _other_python(kind, result) and wants_other_python(markdown, python):
                 b = replace(b, status=COULDNT_VERIFY, reason=PYTHON_VERSION,
                             detail=f"{PYTHON_VERSION} ({b.detail})")
+            if (kind is IMPORT and "No module named" in "\n".join(screen_lines(result.output)[-TAIL_LINES:])
+                    and not _installs(s, b) and _repo_installed_later(b, markdown, own)):
+                b = replace(b, status=COULDNT_VERIFY, reason=SHOWN_FIRST,
+                            detail=f"{SHOWN_FIRST} ({b.detail})")
             if partial and wants_branch(_failed_command(s, b), result.output):
                 b = replace(b, status=COULDNT_VERIFY, reason=PARTIAL, detail=f"{PARTIAL} ({b.detail})")
         if b.status == COULDNT_VERIFY:
@@ -486,6 +490,23 @@ def own_installed_later(step: Step, markdown: str, own: Collection[str]) -> Coll
     step in the wrong place."""
     after = "\n".join(re.split(r"\r\n?|\n", markdown)[step.block.end_line:])
     return own if any(installs(name, after) for name in own) or installs_repo(after) else ()
+
+
+def _repo_installed_later(b: BlockReport, markdown: str, own: Collection[str]) -> bool:
+    """Whether the README sets up the repo or its package only below the line
+    that failed: `python main.py` under "Usage", then `uv sync`."""
+    lines = re.split(r"\r\n?|\n", markdown)
+    above, below = ("\n".join(part) for part in (lines[:b.line or b.start_line], lines[b.end_line:]))
+    return _sets_up_repo(below) and not (_sets_up_repo(above) or any(installs(name, above) for name in own))
+
+
+_SETS_UP_REPO = re.compile(
+    r"\b(?:uv sync|(?:poetry|pdm|pipenv) install)(?![\w-])"
+    r"|\b(?:pip3?|uv pip) install\b[^\n;&|]*\s(?:-r|--requirement)[ =]")
+
+
+def _sets_up_repo(text: str) -> bool:
+    return installs_repo(text) or _SETS_UP_REPO.search(text) is not None
 
 
 # What a command that ran too early would have made isn't there.
