@@ -119,6 +119,10 @@ def test_missing_tool_named_by_something_else(output: str) -> None:
     assert missing_tool(output, 2, 1) is None  # then it isn't why line 2 failed
 
 
+def test_a_web_page_piped_into_the_shell_is_no_tool() -> None:
+    assert missing_tool("sh: 1: Redirecting...: not found\n", 1, 127) is None
+
+
 def test_missing_tool_under_sudo() -> None:
     # sudo exits 1, so the message has to be the end of the story.
     assert missing_tool("hi\nsudo: docker: command not found\n", 2, 1) == "docker"

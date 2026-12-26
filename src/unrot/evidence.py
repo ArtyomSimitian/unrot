@@ -59,6 +59,8 @@ WRONG_FOLDER = _kind("wrong folder after its own `git clone`")
 OLD_PYTHON = _kind("needs another Python version, which the README doesn't say", _PYTHON)
 LIBRARY = _kind("a system library is missing", _PYTHON, _PACKAGES, _SETUP)
 LINK = _kind("dead link")
+MOVED = _kind("its download address has moved, and the command doesn't follow it")
+MISNAMED = _kind("what it installs isn't there under that name")
 OPTION = _kind("no such option or command", _PYTHON, _VENV, _PACKAGES, _SETUP)
 TOOL = _kind("the README doesn't install it", _SETUP)
 
@@ -76,7 +78,8 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".j
     (BUILD, (
         r"^\W*(?:ERROR|error): Failed (?:to build|building)\b",
         r"^\W*(?:ERROR|error): (?:failed-wheel-build-for-install|metadata-generation-failed)$",
-        r"^\W*Failed to build `[^`\n]+`$",
+        r"^\W*Failed to build `[^`\n]+`$|^hint: Build failures usually indicate a problem with the package",
+        r"^pip\._vendor\.[\w.]+\.BackendUnavailable: ",
     )),
     (IMPORT, (r"^ImportError: cannot import name ", r"^ModuleNotFoundError: No module named ")),
     (CLASH, (
@@ -84,15 +87,20 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".j
         r"^TypeError: [\w.<>]+\(\) got an unexpected keyword argument ",
     )),
     (OLD_PYTHON, (r"^ERROR: Package '[^'\n]+' requires a different Python: ",)),
-    (LIBRARY, (r"^(?:ImportError|OSError): lib[^\s:]+\.so[.\d]*: cannot open shared object file",)),
+    (LIBRARY, (r"^(?:ImportError|OSError): lib[^\s:]+\.so[.\d]*: cannot open shared object file"
+               r"|^OSError: \w+ library not found$",)),
     (LINK, (
         r"^curl: \(22\) [^\n]* 404$|^\S* ?[\d: -]*ERROR 404: Not Found\.$",
         r"^ERROR: HTTP error 404 while getting ",
         r"^fatal: Remote branch [^\n]+ not found in upstream origin$",
+        r"^Error: File not found in (?:model|dataset|space) '",
     )),
+    (MOVED, (r"^(?:ba|da)?sh: (?:line )?1: Redirecting\b[^\n]*: (?:command )?not found$",)),
+    (MISNAMED, (r"^package \S+ is not a main package$",)),
     (OPTION, (
         r"^[\w. -]+: error: unrecognized arguments: ",
         r"^Error: No such (?:option|command)\b|^error: (?:unexpected argument|unrecognized subcommand) '",
+        r"^no such option: -|^Error: Got unexpected extra argument",
     )),
 ))
 # A bad connection looks like a package that doesn't exist.
@@ -102,6 +110,9 @@ _NETWORK = re.compile(
 # A build that wants NVIDIA's compiler, or a clone inside pip that went wrong.
 _NOT_THE_PACKAGE = re.compile(r"\bCUDA_HOME\b|\bnvcc\b|\bnvidia-smi\b"
                               r"|\bgit (?:clone|fetch|submodule)\b[^\n]* did not run")
+# pip and npm mention their own new version, before or after the error.
+_NEWS = re.compile(r"^(?:\[notice\]|npm notice\b)")
+_NO_SKILL = re.compile(r"^\W*(?:\[\w+\] )?No matching skills found for: ", re.MULTILINE)
 _MODULE = re.compile(r"^ModuleNotFoundError: No module named ['\"]([\w.]+)", re.MULTILINE)
 # "Please install pytorch manually": it knows that the README leaves it to the reader.
 _TOLD = re.compile(r"\b(?:please|you (?:need|have) to) (?:\w+ )?install\b", re.IGNORECASE)
@@ -134,10 +145,14 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
     near = "\n".join(output[-_NEAR_END:])
     if _NETWORK.search(near):
         return None
-    text = "\n".join(line for line in error_lines(output) if "[notice]" not in line)
+    text = "\n".join(error_lines([line for line in output if not _NEWS.match(line)]))
     if _CLONE.search(above) and _NOT_THERE.search("\n".join(output[-3:] if not text else [text])):
         return WRONG_FOLDER  # the block says itself where the reader is
     kind = next((kind for kind, pattern in _KINDS if pattern.search(text)), None)
+    if kind is None and _NO_SKILL.search(near):
+        return MISNAMED  # followed by the ones that there are
+    if kind is BUILD and "--no-build-isolation" in command:
+        return None  # it needs what the README has the reader install first
     if kind is BUILD and _NOT_THE_PACKAGE.search(near):
         return None
     if kind is PACKAGE and len(_ONLY_PYTHON.findall(text)) == len(_APT.findall(text)) > 0:
@@ -169,9 +184,11 @@ def left_to_reader(tool: str, readme: str) -> bool:
 # -- what a command that wasn't run would have done -----------------------------------
 
 _INSTALLERS = {"pip", "pip3", "pipx", "uv", "conda", "mamba", "micromamba", "apt", "apt-get", "npm", "yarn",
-               "pnpm", "bun", "cargo", "go", "gem", "poetry", "pdm", "pipenv", "brew", "snap", "dpkg"}
+               "pnpm", "bun", "cargo", "go", "gem", "poetry", "pdm", "pipenv", "brew", "dpkg"}
 _INSTALLS = {"install", "add", "sync", "i", "ci", "update", "upgrade", "create", "get", "-i"}
 _CONDA = {"conda", "mamba", "micromamba"}
+# What these install is for one app or assistant; later commands don't see it.
+_APART = {"snap", "flatpak", "gh", "claude", "codex", "gemini"}
 _SETS_UP = re.compile(r"(?:^|[-_./:])(?:set-?up|install(?:er)?|init|bootstrap|configure|deps|dependencies"
                       r"|build|sync|update|upgrade|activate|env)(?=$|[-_./:])", re.IGNORECASE)
 _OLD_PYTHON = re.compile(r"python[23]?\.\d+$|python2$|pyenv$")
@@ -190,6 +207,11 @@ def effects(script: str) -> frozenset[str]:
     return frozenset(found)
 
 
+def _other_version(arg: str) -> bool:
+    """`--python=3.10`, `python=3.8`; `--python=python3` is the one that is there."""
+    return re.match(r"(?:--)?python=(?!python3?$)", arg) is not None or arg == "--python"
+
+
 def _effects(c: Simple) -> set[str]:
     name, args = c.name.rsplit("/", 1)[-1], c.args()
     if name in ("python", "python3") and args[:1] == ["-m"]:
@@ -200,7 +222,7 @@ def _effects(c: Simple) -> set[str]:
     if any("sources.list" in path or "/apt/" in path for path in c.writes):
         found.add(_SOURCES)
     if (_OLD_PYTHON.match(name) or args[:1] == ["python"]
-            or any(a.startswith(("--python", "python=")) for a in args)):
+            or any(map(_other_version, args))):
         found |= {_PYTHON, _VENV}
     if name in ("virtualenv",) or (name, *args[:1]) == ("uv", "venv"):
         found.add(_VENV)
@@ -215,7 +237,7 @@ def _effects(c: Simple) -> set[str]:
             found.add(_PACKAGES)
     elif name in ("source", "."):
         found |= {_VENV} if any("activate" in a for a in args) else {_SETUP}
-    elif name in ("docker", "docker-compose", "podman", "export", "echo"):
+    elif name in ("docker", "docker-compose", "podman", "export", "echo", *_APART):
         pass
     elif (name in ("sh", "bash", "zsh", "make", "just", "eval") or name.endswith(".sh")
           or _SETS_UP.search(c.name) or any(_SETS_UP.search(a) for a in args[:2])):

@@ -148,6 +148,8 @@ def missing_tool(output: str, failed_line: int | None, exit_code: int | None) ->
     last = None  # what comes later is nearer the failure
     for m in _NOT_FOUND.finditer(output):
         tool = m["a"] or m["b"] or m["c"] or m["d"]
+        if tool.endswith("..."):
+            continue  # "Redirecting...": a web page's text, piped into the shell
         if m["file"] and m["file"].startswith(f"{BLOCK_DIR}/") and failed_line is not None:
             if int(m["line"]) == failed_line:
                 return tool

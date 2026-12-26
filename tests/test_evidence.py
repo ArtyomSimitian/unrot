@@ -41,6 +41,26 @@ def _what(output: str, command: str = "x", **kw) -> str | None:
     ("demo: error: unrecognized arguments: --fast", "no such option or command"),
     ("ImportError: libGL.so.1: cannot open shared object file: No such file or directory",
      "a system library is missing"),
+    ("OSError: PortAudio library not found", "a system library is missing"),
+    ("  error: `cargo rustc --lib` failed with code 101\n\nhint: `tok` (v0.1) was included because `x` "
+     "depends on `tok`\nhint: Build failures usually indicate a problem with the package or the build "
+     "environment", "a package doesn't build"),
+    ("Traceback (most recent call last):\n  File \"x.py\", line 1, in <module>\n    raise X(\n"
+     "pip._vendor.pyproject_hooks._impl.BackendUnavailable: Cannot import 'setuptools.build_meta'",
+     "a package doesn't build"),
+    ("package github.com/o/r/v4 is not a main package", "what it installs isn't there under that name"),
+    ("■  [SKILLS_NO_MATCHING_SKILLS] No matching skills found for: demo\n│\n│  Available skills:\n"
+     + "│    - other\n" * 20 + "npm notice\nnpm notice New major version of npm available!",
+     "what it installs isn't there under that name"),
+    ("no such option: --group", "no such option or command"),
+    ("Error: File not found in model 'o/m'.\nURL: https://huggingface.co/o/m/resolve/main/a", "dead link"),
+    ("sh: 1: Redirecting...: not found",
+     "its download address has moved, and the command doesn't follow it"),
+    # A script around pip: what pip printed above the traceback is the error.
+    ("ERROR: Package 'x' requires a different Python: 3.10.2 not in '>=3.11'\n"
+     "Traceback (most recent call last):\n  File \"build.py\", line 9, in <module>\n    subprocess.run(\n"
+     "subprocess.CalledProcessError: Command '['pip3', 'install', 'x']' returned non-zero exit status 1.",
+     "needs another Python version, which the README doesn't say"),
 ])
 def test_clear_errors(output, what) -> None:
     assert _what(output) == what
@@ -59,6 +79,12 @@ def test_clear_errors(output, what) -> None:
 ])
 def test_errors_that_can_be_anything(output) -> None:
     assert _what(output) is None
+
+
+def test_a_build_that_uses_what_is_installed_is_unclear() -> None:
+    error = "ERROR: Failed to build 'demo'"
+    assert _what(error, "pip install demo") == "a package doesn't build"
+    assert _what(error, "pip install demo --no-build-isolation") is None
 
 
 def test_missing_module() -> None:
@@ -87,6 +113,9 @@ def test_wrong_folder_after_its_own_clone() -> None:
     ("curl -fsSL https://x.io/install.sh | sh", {"a setup script"}),
     ("python3 -m venv .venv", {"virtual environment"}),
     ("source .venv/bin/activate", {"virtual environment"}),
+    # The Python that is there, and apps that nothing else sees.
+    ("snap install x", set()), ("flatpak install x", set()), ("gh skill install o/r", set()),
+    ("claude plugin install x", set()),
     ("python3.10 -m pip install x", {"python version", "virtual environment"}),
     ("conda activate x", {"python version", "virtual environment", "packages"}),
 ])
@@ -124,6 +153,19 @@ def test_the_table_says_how_sure_it_is(capsys) -> None:
         report.print_table(report.build("README.md", steps, {0: BlockResult(1, output, 1, 0.1)}, strict=True))
         out = capsys.readouterr().out
         assert shown in out and ("read the output to tell" in out) is (shown == "[unclear]")
+
+
+def test_a_named_virtualenv_python_is_not_another_version() -> None:
+    assert effects("virtualenv venv --python=python3") == {"virtual environment"}
+    assert effects("virtualenv venv --python=python3.8") >= {"python version"}
+
+
+def test_the_published_package_is_for_users_under_any_heading() -> None:
+    md = "## Development\n\n```sh\npip install demo\n```\n"
+    steps = prepare_all(parse(md), md)
+    failed = {0: BlockResult(1, "ERROR: No matching distribution found for old", 1, 0.1)}
+    assert report.build("README.md", steps, failed, markdown=md, own={"demo"}).blocks[0].status == "fail"
+    assert report.build("README.md", steps, failed, markdown=md, own={"x"}).blocks[0].status != "fail"
 
 
 def test_contributor_steps_and_time_limits_are_never_clear() -> None:
