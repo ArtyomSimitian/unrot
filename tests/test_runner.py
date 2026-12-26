@@ -1551,6 +1551,13 @@ def test_stopping_a_server_leaves_what_runs_beside_it(shell: ShellSession, quick
     assert r.output == "up\ndown\n"
 
 
+def test_a_loop_that_never_ends_leaves_a_shell_for_the_next(shell: ShellSession) -> None:
+    for loop in ("sleep 0.3", "date; sleep 1", ":") * 2:
+        r = shell.run(f"export A=1\nwhile true; do {loop}; done\n", timeout=2.6)
+        assert (r.timed_out, r.went_on) == (True, True), (loop, r)
+        assert shell.run("echo here\n").output == "here\n"
+
+
 def test_a_block_that_never_ends_leaves_a_shell_for_the_next(shell: ShellSession) -> None:
     assert shell.run("export A=1; cd /tmp; sleep 987 &\n").ok
     r = shell.run("export B=2\npython3 -c 'while True: pass'\ntouch /tmp/after\n", timeout=3)

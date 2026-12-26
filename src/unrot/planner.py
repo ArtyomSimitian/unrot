@@ -295,48 +295,47 @@ def _without_alternatives(steps: list[Step], exists: Exists | None) -> list[Step
     return [_leave_out(s, left_out[i]) if i in left_out and not s.forced else s for i, s in enumerate(steps)]
 
 
-_UNINSTALL = re.compile(r"(?:sudo )?(?:(?:python[\d.]* -m |uv )?pip3?|pipx|uv tool) uninstall(?!\S)")
+_UNINSTALL = re.compile(
+    r"(?:sudo )?(?:(?:python[\d.]* -m |uv )?pip3?|pipx|uv tool) uninstall(?P<what>(?:\s+[^\s&|;<>()]+)+)")
 
 
 def _without_uninstalls(steps: list[Step]) -> list[Step]:
     """"Uninstall: `pip uninstall demo`", above steps that run `demo`: nobody
     does that in the order of the README, unless they install it again."""
     out = list(steps)
+    if not any("uninstall" in (s.script or "") for s in steps):
+        return out
+    runs = [[c for _, commands in commands_by_line(split_lines(s.script or "")) for c in commands]
+            for s in steps]
     for i, s in enumerate(steps):
         lines = [ln.strip() for ln in (s.script or "").replace("\\\n", " ").split("\n")]
-        lines = [re.sub(r"\s#.*", "", ln) for ln in lines if ln and not ln.startswith("#")]
-        if s.forced or not lines or not all(map(_UNINSTALL.match, lines)):
+        lines = [re.sub(r"\s+#.*", "", ln) for ln in lines if ln and not ln.startswith("#")]
+        if s.forced or not lines or not all(map(_UNINSTALL.fullmatch, lines)):
             continue
-        names = {_plain(w) for ln in lines for w in ln[_end(ln):].split() if w[0].isalnum()}
-        if _runs_next(names, [t.script or "" for t in steps[i + 1:]]):
+        names = {_plain(w) for ln in lines if (m := _UNINSTALL.fullmatch(ln))
+                 for w in m["what"].split() if w[0].isalnum()}
+        if _runs_next(names, (c for commands in runs[i + 1:] for c in commands)):
             out[i] = Step(s.block, None, (), "uninstalls what later steps use")
     return out
-
-
-def _end(line: str) -> int:
-    m = _UNINSTALL.match(line)
-    return m.end() if m else 0
 
 
 def _plain(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def _runs_next(names: Collection[str], scripts: list[str]) -> bool:
-    """Whether these scripts run one of the programs before they install it."""
-    for script in scripts:
-        for _, commands in commands_by_line(split_lines(script)):
-            for c in commands:
-                words = [c.name, *c.args()]
-                if words[:2] in (["uv", "run"], ["poetry", "run"]):
-                    words = words[2:]
-                if words[:1] and words[0] in ("python", "python3") and words[1:2] == ["-m"]:
-                    words = words[2:]
-                if words and _plain(words[0]) in names:
-                    return True
-                if {"install", "add"} & {*words[:4]} and any(
-                        _plain(re.split(r"[\[<>=~!@]", w)[0]) in names for w in words):
-                    return False
+def _runs_next(names: Collection[str], commands: Iterator[Simple]) -> bool:
+    """Whether one of the programs is run before it's installed."""
+    for c in commands:
+        words = [c.name, *c.args()]
+        if words[:2] in (["uv", "run"], ["poetry", "run"]):
+            words = words[2:]
+        if words[:1] and words[0] in ("python", "python3") and words[1:2] == ["-m"]:
+            words = words[2:]
+        if words and _plain(words[0]) in names:
+            return True
+        if {"install", "add"} & {*words[:4]} and any(
+                _plain(re.split(r"[\[<>=~!@]", w)[0]) in names for w in words):
+            return False
     return False
 
 

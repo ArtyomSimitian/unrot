@@ -107,6 +107,15 @@ _ASK_HTTP = (
     "for a in 127.0.0.1 ::1; do ("
     "  exec 3<>/dev/tcp/$a/$1 && printf 'GET / HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 &&"
     "  timeout 5 head -c 5 <&3) 2>/dev/null; done; :")
+# The shell $1 and the programs it runs, except for these: what earlier blocks left running.
+_PAUSE = r"""
+old=$1; shift
+kill -STOP "$old" || exit
+for c in $(cat "/proc/$old/task/$old/children" 2>/dev/null); do
+  case " $* " in *" $c "*) ;; *) kill -STOP "$c" 2>/dev/null ;; esac
+done
+:
+"""
 # The environment is what _note_the_last wrote down. Without that, the running
 # command's, as the shell's own file has only what it started with. The
 # shell's variables that aren't exported are lost.
@@ -123,7 +132,9 @@ for s in /proc/[0-9]*/stat; do
   pid=${s//[!0-9]/}
   (( pid < newest )) || child=/proc/$pid newest=$pid
 done
-mapfile -d '' -t vars <"$child/environ" && exec env -i "${vars[@]}" bash --noprofile --norc
+mapfile -d '' -t vars <"$child/environ"
+(( ${#vars[@]} )) || mapfile -d '' -t vars <"/proc/$1/environ"  # that one has just ended
+exec env -i "${vars[@]}" bash --noprofile --norc
 """
 # Only a 401 makes git say this, not GitHub's rate limit (403, 429) or a bad day (5xx).
 _WANTS_LOGIN = re.compile(r"^fatal: could not read Username for 'https://github\.com'", re.MULTILINE)
@@ -1140,8 +1151,9 @@ class ShellSession:
         self._serves = None
         kill = ("exec", "-u", "root", self.container_id or "", "sh", "-c")
         try:
-            # Or it runs what comes after the command, if that ends now.
-            self._docker(*kill, 'kill -STOP "$1"', "sh", old, timeout=30)
+            # Or it runs what comes after the command, if that ends now. That one
+            # waits too: the new shell reads from it where it stood.
+            self._docker(*kill, _PAUSE, "sh", old, *map(str, before.pids), timeout=30)
             if self._new_terminal(at_last) is None:
                 return False
             pids = _below(int(old), self._processes()[0], before.pids)[1:]

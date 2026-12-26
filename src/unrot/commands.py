@@ -189,7 +189,7 @@ _COMMENT = re.compile(r"(?:^|(?<=\s))#.*", re.MULTILINE)
 # `demo format <path> [<path> ...]`
 _REPEATS = re.compile(r"[ \t]\[<[\w .-]{1,40}>[ ]?(?:\.\.\.)?\](?=\s|$)")
 # `demo your_script.py [script arguments...]`
-_MORE = re.compile(r"\s\[[^\]\n]*\.\.\.\]\s*$")
+_MORE = re.compile(r"\s\[[^\[\]\n]*\.\.\.\]\s*$")
 # "path/to/your/config.yml [options]": a command to fill in and run.
 _FILL_IN = re.compile(r"path/to/|(?<![a-z])your(?![a-z])", re.IGNORECASE)
 

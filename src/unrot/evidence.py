@@ -104,7 +104,7 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".j
     (LIBRARY, (r"^(?:ImportError|OSError): lib[^\s:]+\.so[.\d]*: cannot open shared object file"
                r"|^OSError: \w+ library not found$",)),
     # GitHub asks who you are for a repository that you can't see, whether it's gone or private.
-    (NO_REPO, (r"^\s*(?:\S+ )?fatal: could not read Username for 'https://github\.com'",)),
+    (NO_REPO, (r"^[ \t]*(?:\S+ )?fatal: could not read Username for 'https://github\.com'",)),
     (LINK, (
         r"^curl: \(22\) [^\n]* 404$|^\S* ?[\d: -]*ERROR 404: Not Found\.$",
         r"^ERROR: HTTP error 404 while getting ",
@@ -223,22 +223,23 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
 
 _SAMPLE_OWNER = re.compile(
     r"https://github\.com/(?:(?:your|my|some|the|git|github)?[-_]?"
-    r"(?:user(?:[-_]?(?:name|id))?|name|org|organi[sz]ation|account|company|team|owner)|you|me|example|foo|acme|x+)/"
-    , re.IGNORECASE)
+    r"(?:user(?:[-_]?(?:name|id))?|name|org|organi[sz]ation|account|company|team|owner)|you|me|foo|acme|x+"
+    r"|(?:[\w.]+[-_])*(?:example|user[-_]?name|someone|owner|user[-_]or[-_]org)(?:[-_][\w.]+)*)/",
+    re.IGNORECASE)
 # The README has its reader log in, so it says that not everyone can see everything.
 _LOGS_IN = re.compile(
     r"\bgh auth (?:login|setup-git)\b|\bcredential\.helper\b|\bprivate (?:beta|repo\w*)\b", re.IGNORECASE)
 # What a build looked for and didn't find: a program, or one's settings ("gdal-config").
 _BUILD_LACKS = re.compile(
     r"No such file or directory: '(?P<run>[A-Za-z][\w+-]*?)(?:-config)?'"
-    r"|^\s*(?:/bin/)?sh: (?:line )?\d+: (?P<sh>[A-Za-z][\w.+-]*?)(?:-config)?: not found", re.MULTILINE)
+    r"|^[ \t]*(?:/bin/)?sh: (?:line )?\d+: (?P<sh>[A-Za-z][\w.+-]*?)(?:-config)?: not found", re.MULTILINE)
 
 
 _NEEDS_WORD = re.compile(
     r"\b(?:requires?|requirements?|prerequisites?|dependenc(?:y|ies)|needs?|uses)\b", re.IGNORECASE)
 
 
-_LOGIN = r"^\s*(?:\S+ )?fatal: could not read Username for 'https://github\.com'"
+_LOGIN = r"^[ \t]*(?:\S+ )?fatal: could not read Username for 'https://github\.com'"
 _GITHUB = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+")
 
 
@@ -357,17 +358,33 @@ def pip_does_it_too(line: str, lead_in: str) -> bool:
             and _NOT_PIP.search(sentence) is None)
 
 
+def _pip_install_of(name: str) -> re.Pattern[str]:
+    package = re.sub(r"[-_.]+", "[-_.]", name)
+    return re.compile(
+        rf"(?<!uv )\bpip3? install(?:[ ]+[^\s`]+){{0,20}}?[ ]+[\"']?{package}(?![\w-]|\.\w)", re.IGNORECASE)
+
+
 def pip_installs(name: str, readme: str) -> bool:
     """Whether the README shows a `pip install` of this package, anywhere."""
-    package = re.sub(r"[-_.]+", "[-_.]", name)
-    return re.search(
-        rf"(?<!uv )\bpip3? install(?:[ ]+[^\s`]+){{0,20}}?[ ]+[\"']?{package}(?![\w-]|\.\w)",
-        readme, re.IGNORECASE) is not None
+    return _pip_install_of(name).search(readme) is not None
+
+
+_UNPUBLISHED = re.compile(
+    r"\bnot (?:yet )?(?:published|(?:available )?on PyPI)\b|\bcoming soon\b"
+    r"|\bonce (?:it's |it is |the package is )?(?:published|released)\b", re.IGNORECASE)
 
 
 def pip_works(readme: str, own: Collection[str]) -> bool:
-    """Whether the README shows how to install its own package with plain pip."""
-    return any(pip_installs(name, readme) for name in own)
+    """Whether the README shows how to install its own package with plain pip,
+    and doesn't say in the line or right above the block that it isn't there yet."""
+    return any(_UNPUBLISHED.search("\n".join([_line(readme, m.start()), *_above(readme, m.start())])) is None
+               for name in own for m in _pip_install_of(name).finditer(readme))
+
+
+def _above(text: str, at: int) -> list[str]:
+    """The last line of text before this place, past the start of its block."""
+    lines = text[max(0, at - 400):at].split("\n")[:-1]
+    return [ln for ln in lines if ln.strip() and not ln.startswith("```")][-1:]
 
 
 _TO_JQ = re.compile(r"(?<!\|)\|\s*jq\b[^|<>&;)`]*$")

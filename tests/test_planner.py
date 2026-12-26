@@ -658,6 +658,7 @@ def test_a_block_left_out_by_hand_gives_way_to_the_other_way_to_install() -> Non
     ("pip uninstall my-demo", "pip install 'my-demo>=2'\nmy-demo run", False),
     ("pip uninstall old-demo  # then use my-demo", "my-demo run", False),
     ("pip uninstall my-demo", "npm run my-demo", False),
+    ("pip uninstall -y my-demo && pip install 'my-demo[full]'", "my-demo run", False),
     ("pip uninstall my-demo", "pip uninstall other \\\n  my-demo", False),
 ])
 def test_an_uninstall_above_the_steps_that_use_it(remove: str, later: str, skipped: bool) -> None:

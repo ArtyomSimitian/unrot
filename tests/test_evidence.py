@@ -9,7 +9,8 @@ from tests.timing import cpu_limit
 from unrot import report
 from unrot.check import Mismatch
 from unrot.evidence import (BUILD, NO_REPO, Kind, bad_line, clear_error, effects, left_to_reader,
-                            needs_python, only_formats, pip_does_it_too, pip_installs, wants_login,
+                            needs_python, only_formats, pip_does_it_too, pip_installs,
+                            pip_works, wants_login,
                             wants_other_python)
 from unrot.parser import parse
 from unrot.planner import prepare_all
@@ -515,6 +516,9 @@ def test_a_tool_is_no_must_if_pip_installs_the_same(command: str, elsewhere: str
     ("git clone https://github.com/myorg/demo.git", None),
     ("git clone https://github.com/GIT_USER_ID/demo.git", None),
     ("git clone https://github.com/handsome-examples/demo.git", NO_REPO),
+    ("git clone https://github.com/example-org/demo.git", None),
+    ("git clone https://github.com/username_here/demo.git", None),
+    ("git clone https://github.com/user-or-org/demo.git", None),
 ])
 def test_a_repository_that_a_stranger_cannot_get(command: str, kind: Kind | None) -> None:
     error = ["Cloning into 'demo'...",
@@ -650,3 +654,21 @@ def test_patterns_are_fast_on_a_long_line() -> None:
             clear_error([f"No such file or directory: '{text * 20}'", "ERROR: Failed to build 'x'"],
                         "pip install x", readme=text * 8000)
             sets_up_repo(text * 8000)
+
+
+@pytest.mark.parametrize(("readme", "works"), [
+    ("```sh\npip install my-demo\n```", True),
+    ("Not published yet.\n\n## Install\n\nRun:\n\n```sh\npip install my-demo\n```", True),
+    ("PyPI (not published yet): `pip install my_demo`", False),
+    ("You can use pip once it's published:\n\n```sh\npip install my-demo\n```", False),
+    ("Soon: `uv pip install my-demo`", False),
+])
+def test_plain_pip_works_once_there_is_a_package(readme: str, works: bool) -> None:
+    assert pip_works(readme, {"my-demo"}) is works
+
+
+def test_blank_output_is_read_fast() -> None:
+    with cpu_limit(10):
+        assert wants_login("\n" * 60_000, "git clone x") is None
+        clear_error(["\n" * 60_000, "ERROR: Failed to build 'demo' when getting requirements"],
+                    "pip install x", readme="Requires R.")
