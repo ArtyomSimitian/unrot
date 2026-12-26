@@ -685,7 +685,7 @@ class ShellSession:
             return False
         try:
             self._docker("exec", self.container_id, "sh", "-c",
-                         f"({command}) && command -v {tool} >/dev/null", timeout=300)
+                         f"umask 022; ({command}) && command -v {tool} >/dev/null", timeout=300)
         except SessionError:  # a bad connection, or an image without pip
             return False
         return True

@@ -1191,6 +1191,7 @@ def test_sections_for_contributors(headings: tuple[str, ...], expected: bool) ->
     ("## Installation\n\nTo develop your app:", "demo dev", False),
     ("## Testing", "uv sync\nuv run pytest -q", True),
     ("## Test coverage", "tox", True),
+    ("## Test", "virtualenv env\npip install -e .[dev]", True),
     ("## Testing", "demo test site.yml", False),  # what the project does
     ("## Usage", "pytest --demo", False),
 ])
@@ -1224,3 +1225,14 @@ def test_or_written_as_a_heading() -> None:
     md = "# X\n\n## Install\n\n" + _sh("pip install demo") + "\n# or\n\n" + _sh("pipx install demo")
     assert _runs(md + "\n## Usage\n\n" + _sh("demo --version")) == [True, False, True]
     assert parse(md)[1].headings == ("X", "Install")
+
+
+@pytest.mark.parametrize(("between", "second", "expected"), [
+    ("From a source checkout:", "uv sync --all-extras", [True, False]),
+    ("Or work from a clone of this repo:", "uv sync", [True, False]),
+    ("Set up the example project:", "uv sync", [True, True]),
+    ("Or from a clone:", "uv sync\nmake assets", [True, True]),
+])
+def test_a_checkout_is_another_way_to_install(between: str, second: str, expected: list[bool]) -> None:
+    md = f"# X\n\n## Install\n\n{_sh('pip install my-demo')}\n{between}\n\n{_sh(second)}"
+    assert _runs(md) == expected
