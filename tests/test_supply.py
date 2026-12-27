@@ -98,3 +98,17 @@ def test_a_tool_that_only_the_text_mentions_is_installed_too(
     line = script.count("\n") + 1
     result = BlockResult(127, NO_UV.replace("line 1", f"line {line}"), line, 0.1)
     assert _lacks(steps[0], steps, result, md, set()) == found
+
+
+@pytest.mark.docker
+def test_the_python_that_the_readme_asks_for(base_image: str, tmp_path: Path,
+                                             capsys: pytest.CaptureFixture[str]) -> None:
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "demo"\nrequires-python = ">=3.13"\n')
+    (tmp_path / "README.md").write_text(
+        "# Demo\n\nRequires Python 3.13 or newer.\n\n```sh\npython3 --version\npip --version\n"
+        "pip install pyfiglet && pyfiglet hi\npython3.13 -m venv x\n"
+        "python -c 'import sys; assert sys.version_info >= (3, 13)'\n```\n")
+    assert main(["run", str(tmp_path), "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["verdict"] == "pass"
+    assert any("Python 3.13" in note for note in result["notes"])

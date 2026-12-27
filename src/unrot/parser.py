@@ -346,26 +346,33 @@ def _spans(content: str, codes: list[Token]) -> Iterator[int]:
             yield at
 
 
-def inline_code(text: str) -> list[InlineCode]:
+def inline_code(text: str, tables: bool = False) -> list[InlineCode]:
     """Every code span in a paragraph (also in lists and quotes; not in
-    tables, headings, code blocks or HTML), in order."""
+    headings, code blocks or HTML), or in the cells of `tables`, where the
+    text around it is the whole row, in order."""
     tokens = _md.parse(text.removeprefix("\ufeff"))
     out: list[InlineCode] = []
     headings: list[tuple[int, str]] = []
+    row, says = 0, ""
     for i, tok in enumerate(tokens):
+        if tok.type == "tr_open" and tok.map is not None:
+            row = tok.map[0]
+            end = next((j for j in range(i, len(tokens)) if tokens[j].type == "tr_close"), i)
+            says = " | ".join(t.content for t in tokens[i:end] if t.type == "inline") if tables else ""
         if tok.type == "heading_open" and tok.level == 0:
             level = int(tok.tag[1])
             while headings and headings[-1][0] >= level:
                 headings.pop()
             headings.append((level, _plain_text(tokens[i + 1])))
-        elif tok.type == "paragraph_open" and tok.map is not None:
+        elif tok.type == "td_open" if tables else tok.type == "paragraph_open" and tok.map is not None:
             paragraph = tokens[i + 1]
+            first = row if tables or tok.map is None else tok.map[0]
             path = [(n, h) for n, h in headings if h]
             pos = newlines = 0
             codes = [c for c in paragraph.children or [] if c.type == "code_inline"]
             for code, start in zip(codes, _spans(paragraph.content, codes), strict=True):
                 newlines += paragraph.content.count("\n", pos, start)
-                out.append(InlineCode(code.content.strip(), tok.map[0] + 1 + newlines, paragraph.content,
+                out.append(InlineCode(code.content.strip(), first + 1 + newlines, says or paragraph.content,
                                       tuple(h for _, h in path), tuple(n for n, _ in path)))
                 pos = start
     return out

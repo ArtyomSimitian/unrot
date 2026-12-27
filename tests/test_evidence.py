@@ -10,7 +10,7 @@ from unrot import report
 from unrot.check import Mismatch
 from unrot.evidence import (BUILD, NO_REPO, Kind, bad_line, clear_error, effects, left_to_reader,
                             may_come_from, misnames, needs_python, only_formats, pip_does_it_too,
-                            pip_installs, pip_works, wants_login,
+                            pip_installs, pip_works, python_for, wants_login,
                             wants_other_python)
 from unrot.parser import parse
 from unrot.planner import prepare_all
@@ -854,3 +854,13 @@ def test_an_installed_module_that_refuses_to_be_imported() -> None:
 ])
 def test_misnamed_commands(command: str, has: tuple[str, ...], wrong: bool) -> None:
     assert misnames(command, has) is wrong
+
+
+@pytest.mark.parametrize(("readme", "requires", "minor"), [
+    ("Requires Python 3.13 or newer.", ">=3.13", 13), ("Python 3.14+", ">=3.14", 14),
+    ("Python 3.9 to 3.11", ">=3.9,<3.12", 11), ("Requires Python 3.13+.", ">=3.10", None),
+    ("Requires Python 3.13+.", "", None), ("Runs anywhere.", ">=3.13", None),
+    ("Python 3.10+", ">=3.10", None),
+])
+def test_the_python_that_a_reader_gets_first(readme: str, requires: str, minor: int | None) -> None:
+    assert python_for(readme, requires, 12) == minor

@@ -39,10 +39,10 @@ from typing import IO, NamedTuple, Self
 
 from unrot.answer import called_off, press_enter
 from unrot.checkout import Checkout
-from unrot.image import check_name, default_tag
+from unrot.image import IMAGE_PYTHON, check_name, default_tag
 from unrot.script import Scanner, statements
 from unrot.shown import ShownFile
-from unrot.supply import install_command
+from unrot.supply import install_command, python_command
 from unrot.usage import (IMPORT_TIMEOUT, Import, commands_command, import_command, installs, read_commands,
                          read_import)
 
@@ -555,6 +555,7 @@ class ShellSession:
         self._dropped = False
         self._eof = False
         self._error_pattern: re.Pattern[bytes] | None = None
+        self._python = IMAGE_PYTHON
         self._awaited: bytes | None = None  # how the sentinel line starts that _control waits for
         self._dropped_errors: list[tuple[int, bytes]] = []
         self._count = 0
@@ -713,6 +714,20 @@ class ShellSession:
                          f"umask 022; ({command}) && command -v {tool} >/dev/null", timeout=300)
         except SessionError:  # a bad connection, or an image without pip
             return False
+        return True
+
+    def use_python(self, minor: int) -> bool:
+        """Before the first block: give the container the Python that the
+        README asks for; whether that worked."""
+        if self._dead or self.container_id is None:
+            raise RuntimeError("session is not running")
+        try:
+            # Its own time limit is inside: past ours, it would go on by itself.
+            self._docker("exec", self.container_id, "timeout", "-k", "5", "280", "sh", "-c",
+                         f"umask 022; {python_command(minor)}", timeout=300)
+        except SessionError:  # no such version, or a bad connection
+            return False
+        self._python = minor
         return True
 
     def _copy_in(self, src: Path, dest: str, timeout: float = 600) -> None:
@@ -885,7 +900,7 @@ class ShellSession:
         self._go(rf"if [[ $PWD == {shlex.quote(self._repo_folder())} || ! -e pyproject.toml ]]; then "
                  rf"\builtin command mkdir -p {project} && \builtin cd -- {project} && "
                  r"""{ [[ -e pyproject.toml ]] || \builtin printf '%s\n' '[project]' """
-                 r"""'name = "my-project"' 'version = "0.1.0"' 'requires-python = ">=3.12"' """
+                 rf"""'name = "my-project"' 'version = "0.1.0"' 'requires-python = ">=3.{self._python}"' """
                  r"""'dependencies = []' >pyproject.toml; }; """
                  "fi 2>/dev/null")
 

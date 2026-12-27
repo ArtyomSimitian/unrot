@@ -335,8 +335,9 @@ READMEs:
 - **An install command in prose** runs only if no code block installs
   anything (a file tree, a config file or a block for another OS doesn't count), and only a plain install, not an optional extra. Of several, the
   project's own package is preferred (named in the title, else the one the
-  README mentions most). None is run if the project itself
-  is for another OS. It is a step of its own, `install command in prose`
+  README mentions most). One for the project itself also runs from a table's
+  cell, or if the only "install" in a block is its own command's (`demo install x`)
+  or a `docker run`. None is run if the project itself is for another OS. It is a step of its own, `install command in prose`
   (`in_prose` in the JSON, with the first free `index`). The README gets
   the "not copy-pasteable" note even if it has no code blocks.
 - **Contributor sections still run.** The JSON has each block's headings, so
@@ -990,6 +991,11 @@ contributors. With the pip way a new user has the package, and what else needs u
 broken. It doesn't excuse a program that does part of the work, like ffmpeg or cmake. `jq` at the
 end of a pipe only makes the output nicer to read, so it is never to blame. A step for contributors is
 about that step only: a later one that runs the tool is judged as if it weren't there.
+
+**The Python version.** If the README says that it isn't for the image's Python
+("Requires Python 3.13 or newer") and the `requires-python` in its `pyproject.toml`
+says the same, a reader gets that Python first. So does unrot, before the first
+block: the nearest version that both allow. A note in the report says so.
 
 ## 5. The "brand-new user" environment
 

@@ -1566,7 +1566,7 @@ def _own_name(parsed: list[list[_Command]], parts: list[str],
               all_headings: list[tuple[str, ...]]) -> str | None:
     """The package this README is about, if it installs it by name: the one
     that is in the title or has the name of a repo it clones."""
-    title = _slug(all_headings[0][0]).replace("-", "") if all_headings and all_headings[0] else ""
+    title = slug(all_headings[0][0]).replace("-", "") if all_headings and all_headings[0] else ""
     repos = {_name(r) for cmds in parsed for r in _clones(cmds)}
     installs = [i for cmds, part in zip(parsed, parts, strict=True) if not part
                 for c in cmds for words in c.parts if (i := parse_install(words)) and i.origin != "source"]
@@ -1894,10 +1894,12 @@ _NOTEBOOK = re.compile(r"\s*(?:[!%$]|pip3? |python3? -m pip )")  # also a mistag
 _PYTHONS = {"python", "py", "python3", "ipython", "pycon"}
 
 
-def install_in_blocks(blocks: list[Block]) -> bool:
+def install_in_blocks(blocks: list[Block], own: str = "") -> bool:
     """Whether any code block for this OS shows how to install something,
     run or not. A file of its own (YAML, a Dockerfile) or a tree of files
-    doesn't, and Python does only in a notebook's `!pip install`."""
+    doesn't, and Python does only in a notebook's `!pip install`. With the
+    name of the project: other than what its own command installs
+    (`demo install x`), and a container it starts."""
     for block in blocks:
         lang = language(block.info)
         if lang in _FILES or for_other_os(block):
@@ -1909,6 +1911,8 @@ def install_in_blocks(blocks: list[Block]) -> bool:
             if len(text) > _MAX_COMMAND or text.startswith(("#", "//", "├", "└", "│", "|")):
                 continue
             words = text.split(maxsplit=5)[:5]
+            if own and words and (_name(words[0]) == own or words[:2] == ["docker", "run"]):
+                continue
             if words == ["setup.py"] or words[:2] == ["setup.py", "#"]:
                 continue  # in a list of files
             if not _INSTALLS.isdisjoint(words) or any(
@@ -1923,7 +1927,7 @@ def install_in_blocks(blocks: list[Block]) -> bool:
 _INSTALL_WORD = re.compile(r"\s(?:install|add|get|i)\s")
 
 
-def _slug(text: str) -> str:
+def slug(text: str) -> str:
     """Prose as a package name would be written: "Silero VAD" -> "silero-vad"."""
     return _name(re.sub(r"[^\w.-]+", "-", text))
 
@@ -1942,13 +1946,18 @@ def _under_other_os(headings: tuple[str, ...]) -> bool:
 _ENTRY = re.compile(r"\s*(?:[-*+|]|\d+[.)])\s*[*_]*\[[^\]]{1,100}\]\(https?:")
 
 
-def install_in_prose(codes: list[InlineCode], markdown: str) -> InlineCode | None:
+_NOT_FOR_US = re.compile(r"\b(?:not|never|instead of|coming soon|planned)\b|n't\b", re.IGNORECASE)
+_OTHER_WAYS = {"conda", "mamba", "micromamba", "pixi", "brew", "nix"}
+
+
+def install_in_prose(codes: list[InlineCode], markdown: str, only_own: bool = False) -> InlineCode | None:
     """The install command to run when no code block has one: a plain one
     for a package its paragraph is about. Of several, the project's own
     first: the one named in the title, else the name the README uses most;
     and a tool the image has before one it lacks."""
     found: list[tuple[bool, bool, int, int, InlineCode]] = []
-    title = _slug(first_heading(markdown)).replace("-", "")
+    name = slug(first_heading(markdown))
+    title = name.replace("-", "")
     text = markdown.lower()
     lines = split_lines(markdown)
     is_list = sum(_ENTRY.match(line) is not None for line in lines) >= 20
@@ -1963,12 +1972,18 @@ def install_in_prose(codes: list[InlineCode], markdown: str) -> InlineCode | Non
             continue
         packages = sorted(install.packages)[:20]  # each is looked for in the whole README
         own = any(p.replace("-", "") in title for p in packages)
-        about = _slug(code.prose.replace(code.text, ""))
+        if only_own and (install.tool in _OTHER_WAYS or not any(
+                (name + "-").startswith(p + "-") for p in packages) or _NOT_FOR_US.search(code.prose)
+                or _OTHER_OS.search(code.prose) and "linux" not in code.prose.lower()
+                or re.search(r"[=<~]=|<", code.text)):
+            continue
+        about = slug(code.prose.replace(code.text, ""))
         mentions = max(text.count(p) for p in packages)
         if not own and mentions < 5 and (not any(p in about for p in packages)
                                          or (is_list and _ENTRY.match(lines[code.line - 1]))):
             continue  # a dependency, a tip or another project, not "Black can be installed by running ..."
-        found.append((not own, install.tool not in IN_IMAGE, -mentions, i, code))
+        second = install.tool != "pip" if only_own else install.tool not in IN_IMAGE
+        found.append((not own, second, -mentions, i, code))
     return min(found, key=lambda f: f[:4])[4] if found else None
 
 
