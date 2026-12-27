@@ -130,7 +130,9 @@ def test_image_has_node_go_and_rust(shell: ShellSession) -> None:
     assert node.startswith("v26.") and npm[0].isdigit()
     assert go.startswith("go version go1.27.")
     assert rustc.startswith("rustc 1.100.") and cargo.startswith("cargo 1.100.")
-    script = r"""mkdir -p /tmp/smoke && cd /tmp/smoke
+    # npm tells of its own newer version on some runs.
+    script = r"""export npm_config_update_notifier=false
+mkdir -p /tmp/smoke && cd /tmp/smoke
 mkdir js && (cd js && npm init -y >/dev/null && test -f package.json && echo npm-ok)
 # `npm install -g` works without sudo, as with nvm
 test -w "$(npm root -g)" && echo npm-global-ok
