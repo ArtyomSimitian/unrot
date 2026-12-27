@@ -1197,6 +1197,9 @@ def ai_lines(ai: Look, rel: str) -> list[str]:
         return [f"{by}no answer: {short(ai.note, 500)}"]
     unseen = [] if ai.saw_files else [
         "Claude saw only the README and the output, not your files: this folder isn't a git repository."]
+    if not ai.saw_output:
+        unseen.append("Claude didn't see what the commands printed: the .env files here hold more values "
+                      "than unrot can blank.")
     if ai.status != PROBLEM:
         return [f"{by}found no command that fails. That doesn't prove they all work, so the README stays "
                 f"{COULDNT_VERIFY}.", *unseen]

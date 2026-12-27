@@ -2,12 +2,13 @@
 
 import os
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
 
 from unrot import files
-from unrot.files import ProjectFiles, holds_secrets, redact
+from unrot.files import ProjectFiles, holds_secrets, private_values, redact
 
 
 def git(root: Path, *args: str) -> None:
@@ -109,7 +110,10 @@ def test_a_pipe_does_not_hang(repo: Path) -> None:
     "prod.env", ".env-prod", ".env.example.local", "terraform.tfstate.backup", "prod.tfvars", "AuthKey.p8",
     "server.pem.bak", "id_ed25519_sk", "google-credentials.json", ".env/prod", "secrets/prod.yaml",
     ".docker/config.json", "example.com.pem", "sample.tfstate", ".env~", "id_rsa_work",
-    "secrets.enc.yaml", "wp-config.php"])
+    "secrets.enc.yaml", "wp-config.php", "prod.env.bak", "dev.env.old", "credentials.csv", "auth.json",
+    ".codex/auth.json",
+    ".s3cfg", "rclone.conf", ".config/gh/hosts.yml", ".azure/accessTokens.json", "application-secrets.yml",
+    "my-secrets.yaml", "id_rsa.txt", "server.key.txt"])
 def test_files_that_hold_secrets(repo: Path, name: str) -> None:
     track(repo, name, "hunter2")
     project = ProjectFiles(repo)
@@ -122,7 +126,9 @@ def test_files_that_hold_secrets(repo: Path, name: str) -> None:
     ".env.example", "example.env", "env.py", ".env.ts", "src/secrets.py", "secrets/store.py",
     "credentials.py",
     "docs/keys.md",
-    "server.pem.sample", ".docker/Dockerfile", "tokens.json", "id_token.py"])
+    "server.pem.sample", ".docker/Dockerfile", "tokens.json", "id_token.py", "auth.py",
+    "locales/en/auth.json",
+    ".github/workflows/scan-secrets.yml", "hosts.yml", ".azure/pipelines/build.yml", "nosecrets.txt"])
 def test_files_that_do_not(name: str) -> None:
     assert not holds_secrets(name)
 
@@ -161,9 +167,107 @@ def test_passwords_and_more_tokens(text: str) -> None:
     assert "hunter2" not in redact(text)
 
 
-@pytest.mark.parametrize("text", ["http://localhost:80/a@b", "git@github.com:me/x", "https://{user}:{pw}@host"])
+AWS = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYFAKEFAKE12"
+BASIC = "eC1hY2Nlc3MtdG9rZW46ZmFrZQ=="
+
+
+@pytest.mark.parametrize("text, secret", [
+    (f"aws_secret_access_key = {AWS}", AWS), (f'"SecretAccessKey": "{AWS}"', AWS),
+    (f"export AWS_SECRET_ACCESS_KEY={AWS}", AWS), (f"aws configure set aws_secret_access_key {AWS}", AWS),
+    (f"Authorization: Basic {BASIC}", BASIC), (f"extraheader = AUTHORIZATION: basic {BASIC}", BASIC),
+    (f'("Authorization", "Basic {BASIC}")', BASIC), ("AUTHORIZATION: BEARER " + "aB3d" * 10, "aB3d"),
+    ("AccountName=x;AccountKey=" + "aB3d" * 21 + "ab==;Endpoint=y", "aB3d"),
+    ("ya29.a0" + "aB3d" * 8, "aB3d"), ("1//0g" + "aB3d" * 8, "aB3d"),
+    ("//r.example/:_authToken=not-a-real-token-1", "real-token"),
+    ('"//r.example/:_authToken": "p%w!d:aB3d,x"', "aB3d"),
+    ("https://" + "0123456789abcdef" * 2 + "@github.com/x", "0123"),
+    ("postgres://u:p4ss@w0rd@db/x", "w0rd"), ("postgres://u:p4ss/w0rd@db/x", "w0rd"),
+    ("postgres://u:p4ss/w0@rd@db/x", "rd")])
+def test_keys_told_by_the_name_in_front(text: str, secret: str) -> None:
+    assert secret not in redact(text)
+
+
+@pytest.mark.parametrize("text", [
+    "http://localhost:80/a@b", "git@github.com:me/x", "https://{user}:{pw}@host", "http://host:port/a@b",
+    "http://[::1]:80/a@b", "https://cdn.example.com:x/react@18", "https://my-organisation-name@dev.azure.com/x",
+    "https://$TOKEN@github.com/x", "https://${USER}:${PASS}@host/x", "https://example.com/1//0/a@b",
+    "http://a:b,http://c/d@e"])
 def test_addresses_stay(text: str) -> None:
     assert redact(text) == text
+
+
+@pytest.mark.parametrize("value", [
+    "os.environ['AWS_SECRET_ACCESS_KEY']", 'os.environ.get("A_LONG_NAME_OF_A_VARIABLE")',
+    "${AWS_SECRET_ACCESS_KEY}", "$AWS_SECRET_ACCESS_KEY", "<your-key>", "process.env.SOME_TOKEN",
+    '"${{ secrets.SOME_TOKEN }}"', "getTheTokenFromTheKeychain()", "%(key)s"])
+@pytest.mark.parametrize("name", [
+    "aws_secret_access_key = ", "AccountKey=", "//r.example/:_authToken=", "Authorization: Basic ",
+    "Authorization: Bearer "])
+def test_code_and_placeholders_stay(name: str, value: str) -> None:
+    assert redact(name + value) == name + value
+
+
+@pytest.mark.parametrize("text", [
+    "Authorization: Basic authentication", "Basic internationalization", "the bearer of this",
+    "secret access key of your account", "the _authToken setting"])
+def test_ordinary_words_stay(text: str) -> None:
+    assert redact(text) == text
+
+
+@pytest.mark.parametrize("piece", [
+    "a", " ", "://a:", "://a:b/c", "://a:b@", "://a1", "a1.", "bearer ",
+    "authorization: basic a", "_authToken=a", "secret_access_key ", "AccountKey=aB3d", "ya29.", "1//0a"])
+def test_a_hostile_text_takes_no_time(piece: str) -> None:
+    text = "x://a:b/" + piece * (1_000_000 // len(piece))
+    start = time.process_time()
+    redact(text)
+    assert time.process_time() - start < 5
+
+
+def test_values_of_settings(tmp_path: Path) -> None:
+    (tmp_path / ".env").write_text(
+        "DB_PASSWORD=correcthorsebatterystaple\nPIN_TOKEN=4929123412341234\nC=tab-secret-9\t# note\n"
+        "REALM=correcthorse\nID=4929123412341235\nPG_PASSWORD=postgres\nPW_KEY=short\n")
+    assert private_values(tmp_path) == ["correcthorsebatterystaple", "4929123412341234", "tab-secret-9"]
+
+
+@pytest.mark.parametrize("line", [
+    "TOKENIZER=sentencepiece", "KEYCLOAK_REALM=companyname", "KEYBOARD=nordiclayout",
+    "DB_PASSWORD=wordpress"])
+def test_words_that_are_no_secret(tmp_path: Path, line: str) -> None:
+    (tmp_path / ".env").write_text(line)
+    assert private_values(tmp_path) == []
+
+
+@pytest.mark.parametrize("name", [
+    "PASSWORD", "DB_PASSWORD", "PGPASSWORD", "db.password", "API_KEY", "APIKEY", "SMTP_PASS", "TOKEN_OLD"])
+def test_a_password_of_letters(tmp_path: Path, name: str) -> None:
+    (tmp_path / ".env").write_text(f"{name}=correcthorsebattery")
+    assert private_values(tmp_path) == ["correcthorsebattery"]
+
+
+@pytest.mark.parametrize("layout", [
+    "AWS Secret Access Key [None]: {}", "aws-secret-access-key: {}", "<SecretAccessKey>{}</SecretAccessKey>",
+    "--secret-access-key {}", "| AWS_SECRET_ACCESS_KEY | {} |", "`AWS_SECRET_ACCESS_KEY`: `{}`",
+    "os.environ['AWS_SECRET_ACCESS_KEY'] = '{}'", "Authorization: Bearer {}(expired)"])
+def test_more_layouts(layout: str) -> None:
+    assert "aB3d" not in redact(layout.format("aB3d" * 10))
+
+
+def test_a_private_field_in_code_stays() -> None:
+    code = "private _authToken: string | null = null;\nthis._authToken = response.token\n"
+    assert redact(code) == code
+
+
+def test_too_many_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / ".env").write_text("".join(f"A=value-{n:04}\n" for n in range(files.MAX_VALUES)))
+    values = private_values(tmp_path)
+    assert values is not None and len(values) == files.MAX_VALUES
+    (tmp_path / "b.env").write_text("A=one-more-value\n")
+    assert private_values(tmp_path) is None
+    (tmp_path / "b.env").unlink()
+    monkeypatch.setattr(files, "MAX_SETTINGS", 1000)
+    assert private_values(tmp_path) is None
 
 
 @pytest.mark.parametrize("before", ["", "\\n", "x_", "%3D", "token="])

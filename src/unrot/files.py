@@ -26,17 +26,20 @@ SEARCH_SECONDS = 10.0
 
 # Paths that usually hold secrets. Git may track them by mistake.
 _SECRET = re.compile(
+    r"(?:\.composer/|\.codex/)?auth\.json|"  # elsewhere it may well be a translation
     r"(?:.*/)?(?:"
     r"(?:\.ssh|\.aws|\.gnupg|\.kube|\.env)/.*|\.docker/config\.json"
     r"|secrets?/[^/]*\.(?:json|ya?ml|toml|ini|txt)"
-    r"|\.env(?:[-_.](?!(?:py|[jt]s)$)[^/]*)?|[^/]*\.env|\.envrc|\.dev\.vars"
+    r"|\.env(?:[-_.](?!(?:py|[jt]s)$)[^/]*)?|[^/]*\.env(?:\.(?:bak|backup|old))?|\.envrc|\.dev\.vars"
     r"|\.env~|\.netrc|_netrc|\.pgpass|\.npmrc|\.pypirc|\.git-credentials|\.htpasswd|\.dockercfg|\.vault-token"
-    r"|id_(?:rsa|dsa|ecdsa|ed25519)(?:_[\w-]+)?(?:\.bak|\.old)?|kubeconfig|secring\.gpg"
-    r"|[^/]*credentials(?:\.(?:json|ya?ml|toml|ini|txt))?"
+    r"|id_(?:rsa|dsa|ecdsa|ed25519)(?:_[\w-]+)?(?:\.(?:bak|old|txt))?|kubeconfig|secring\.gpg"
+    r"|[^/]*credentials(?:\.(?:json|ya?ml|toml|ini|txt|csv))?"
     r"|(?:service[-_]?account|client[-_]?secret)[^/]*\.json"
-    r"|secrets?(?:\.enc)?\.(?:json|ya?ml|toml|ini|txt)(?:\.bak)?"
+    # Not a workflow such as scan-secrets.yml.
+    r"|(?:(?<!\.github/workflows/)[^/]*[-_.])?secrets?(?:\.enc)?\.(?:json|ya?ml|toml|ini|txt)(?:\.bak)?"
+    r"|\.s3cfg|rclone\.conf|\.config/gh/hosts\.yml|\.azure/accessTokens\.json"
     r"|\.terraformrc|\.yarnrc\.yml|\.m2/settings\.xml|wp-config\.php|local_settings\.py"
-    r"|[^/]*\.(?:pem|key|p8|p12|pfx|jks|keystore|kdbx|ppk|tfvars|tfstate)(?:\.(?:json|bak|backup|old))?)",
+    r"|[^/]*\.(?:pem|key|p8|p12|pfx|jks|keystore|kdbx|ppk|tfvars|tfstate)(?:\.(?:json|bak|backup|old|txt))?)",
     re.IGNORECASE)
 _EXAMPLE = re.compile(
     r"(?:example|sample|template)\.env|.*[._-](?:example|sample|template|dist)", re.IGNORECASE)
@@ -57,10 +60,30 @@ _KEYS = re.compile(
     r"|AGE-SECRET-KEY-1[A-Z0-9]{40,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|GOCSPX-[A-Za-z0-9_-]{20,}"
     r"|hooks\.slack\.com/services/[A-Za-z0-9/]{20,}"
     r"|(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}+\.eyJ[A-Za-z0-9_-]{8,}+\.[A-Za-z0-9_-]{8,}"  # a JWT
-    r"|(?<=://)[^\s/:@\"'<>{}$]{0,100}:[^\s/@\"'<>{}$]{1,200}(?=@)"  # user:password@host
-    r"|(?<=[Bb]earer )[A-Za-z0-9._~+/=-]{20,}"
+    r"|(?<=://)[^\s/:@\"'<>{}$]{0,100}:[^\s/\"'<>{}$]{1,200}(?=@)"  # user:password@host
+    # With a / in the password. Not http://localhost:80/a@b, http://host:port/a@b or http://[::1]:80/a@b;
+    # a user name with a dot is more likely a host.
+    r"|(?<=://)[^\s/:@.\[\"'<>{}$]{0,100}:(?!(?:[0-9]{1,5}|(?i:port))\b)"
+    r"[^\s/@\"'<>{}$]{1,200}/(?!/)[^\s\"'<>{}$]{0,200}(?=@)"
+    # A token as the only user name; without a digit it may well be a name.
+    r"|(?<=://)(?=[A-Za-z_.~%-]*+[0-9])[A-Za-z0-9_.~%-]{20,}+(?=@)"
+    r"|(?<![A-Za-z0-9])ya29\.[A-Za-z0-9._-]{20,}|(?<![A-Za-z0-9:/])1//0[A-Za-z0-9_-]{25,}"  # Google
     r"|(?:(?<![A-Za-z0-9_-])|(?<=\\[nrt])|(?<=%[0-9A-F]{2}))sk-[A-Za-z0-9_-]{20,}"
     r"|(?<![A-Z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Z0-9])")
+
+# Keys that have no form of their own, told by the name in front, which stays.
+_IS = r"[\"'\\]{0,2}[ \t]{0,20}(?:=>|[:=])[ \t]{0,20}[\"'\\]{0,2}"
+_NAMED = re.compile(
+    r"((?i:secret[ _-]?access[ _-]?key|aws[ _-]?secret[ _-]?key)(?:[ \t]?\[None\])?[^A-Za-z0-9/+\n]{1,20})"
+    r"[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+])"
+    rf"|((?i:account_?key){_IS})[A-Za-z0-9+/]{{40,}}+={{0,2}}"
+    # Not `Authorization: Basic authentication`, which is only lower case.
+    rf"|((?i:authorization(?:{_IS}|[\"'],[ \t]?[\"'])basic)(?:[ \t]{{1,20}}|%20))"
+    r"(?=[A-Za-z]?[a-z]*+[A-Z0-9+/=])[A-Za-z0-9+/_-]{12,}+={0,2}(?!\()"
+    r"|((?i:bearer)(?:[ \t]{1,20}|%20))(?!process\.env)(?:(?=[A-Za-z._~+/=-]*+[0-9])[A-Za-z0-9._~+/=-]{20,}+"
+    r"|[A-Za-z._~+/=-]{20,}+(?![0-9(]))"
+    # Of any form, but not code that gets it from elsewhere.
+    rf"|((?<=:)_authToken{_IS})(?!process\.env)[^\s\"'`\\(){{}}\[\]<>$]{{8,}}+(?![(\[])")
 
 
 REMOVED = "[key removed by unrot]"
@@ -69,23 +92,34 @@ REMOVED = "[key removed by unrot]"
 def redact(text: str) -> str:
     """The text without anything that has the form of a key. Line breaks stay,
     so line numbers still fit."""
-    return _KEYS.sub(lambda m: REMOVED + "\n" * m[0].count("\n"), text)
+    text = _KEYS.sub(lambda m: REMOVED + "\n" * m[0].count("\n"), text)
+    return _NAMED.sub(lambda m: m[m.lastindex or 0] + REMOVED, text)
 
 
 def holds_secrets(name: str) -> bool:
     return bool(_SECRET.fullmatch(name)) and not _EXAMPLE.fullmatch(PurePosixPath(name).name)
 
 
-_SETTING = re.compile(r"\s*(?:export\s+)?[A-Za-z_][\w.]*\s*=\s*(.+)")
-_SETTINGS_FILE = re.compile(r"\.env(?:[-_.].*)?|.*\.env|\.envrc|\.dev\.vars", re.IGNORECASE)
+_SETTING = re.compile(r"\s*(?:export\s+)?([A-Za-z_][\w.]*)\s*=\s*(.+)")
+_SECRET_NAME = re.compile(r"(?:^|[_.]|DB|PG)"
+                          r"(?:PASS(?:WORD|WD|PHRASE)?|SECRET|TOKEN|(?:API|SECRET|ACCESS)?KEY)(?:[_.]|$)",
+                          re.IGNORECASE)
+# Set as a password in many examples, but words of ordinary output.
+_COMMON = {"password", "postgres", "changeme", "changeit", "wordpress", "minioadmin", "keycloak",
+           "production", "development", "localhost"}
+_SETTINGS_FILE = re.compile(r"\.env(?:[-_.].*)?|.*\.env(?:\.(?:bak|backup|old))?|\.envrc|\.dev\.vars",
+                            re.IGNORECASE)
 _BIG_FOLDERS = {".git", "node_modules", ".venv", "venv"}
+MAX_VALUES = 2000  # each is looked for in all output, which takes time
+MAX_SETTINGS = 5 * MAX_FILE  # characters of all `.env` files
 
 
-def private_values(root: Path) -> list[str]:
+def private_values(root: Path) -> list[str] | None:
     """What the `.env` files of a folder set, tracked or not, longest first.
     A local folder is copied into the container as it is, so a command can
-    print them."""
+    print them. None if there is too much to look for."""
     found: set[str] = set()
+    left = MAX_SETTINGS
     for seen, (folder, folders, names) in enumerate(os.walk(root)):
         if seen > 2000:
             break
@@ -95,14 +129,23 @@ def private_values(root: Path) -> list[str]:
             if not _SETTINGS_FILE.fullmatch(name) or _EXAMPLE.fullmatch(name) or not os.path.isfile(path):
                 continue
             with contextlib.suppress(OSError), open(path, encoding="utf-8", errors="replace") as f:
-                for line in f.read(MAX_FILE).split("\n"):
+                text = f.read(left + 1)
+                left -= len(text)
+                if left < 0:
+                    return None
+                for line in text.split("\n"):
                     if m := _SETTING.match(line):
-                        value = m[1].strip()
+                        value = m[2].strip()
                         quoted = re.match(r"""(["'])(.*?)\1""", value)
-                        value = quoted[2] if quoted else value.split(" #")[0].strip()
-                        # A short one, a number or a plain word such as "production" stands everywhere.
-                        if len(value) >= 8 and not value.isalpha() and not value.isdigit():
+                        value = quoted[2] if quoted else re.split(r"\s#", value, maxsplit=1)[0].strip()
+                        # A short one stands everywhere. So does a number or a plain word such as
+                        # "production", unless its name says that it is a secret.
+                        plain = value.isalpha() or value.isdigit()
+                        if len(value) >= 8 and (not plain or _SECRET_NAME.search(m[1])
+                                                and value.lower() not in _COMMON):
                             found.add(value)
+                            if len(found) > MAX_VALUES:
+                                return None
     return sorted(found, key=len, reverse=True)
 
 

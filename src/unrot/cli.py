@@ -498,6 +498,7 @@ def _run(args: argparse.Namespace) -> int:
         runnable = [s for s in steps if s.script is not None]
         inside = _clones_the_original(checkout, steps)
         annotated = _annotation_path(checkout, rel)
+        linked = str(rel) if _is_link(checkout.path, args.file, rel) else None
         rel = Path(_clean(str(rel)))  # from here on only printed
         own = _package_names(checkout)
         python = IMAGE_PYTHON if args.image is None else None
@@ -536,7 +537,7 @@ def _run(args: argparse.Namespace) -> int:
                       "commands printed, file names and the project files it opens to Anthropic ...",
                       file=sys.stderr)
                 r.ai = look(claude, args.ai_limit or DEFAULT_LIMIT, markdown, r.blocks, steps, checkout.path,
-                            cloned=target.kind == "github")
+                            cloned=target.kind == "github", linked=linked)
             elif claude is not None:
                 r.ai = Look(NOT_ASKED, note=_NOT_ASKED.get(r.verdict, "unrot's own rules had an answer"))
             r.target, r.duration = target, time.monotonic() - started
@@ -962,6 +963,15 @@ def _nearest_file(root: Path, name: str) -> str | None:
              for p in _entries(folder) if p.suffix.lower() in (".md", ".markdown")}
     same = [path for path, file in found.items() if file.lower() == Path(name).name.lower()]
     return next(iter(same), None) or _nearest(name, list(found))
+
+
+def _is_link(root: Path, name: str | None, rel: Path) -> bool:
+    """Whether _find_readme() followed a link to get to this file."""
+    root = root.resolve()
+    if name is not None:
+        return os.path.normpath(root / name) != str(root / rel)
+    entries = [e for e in root.iterdir() if e.name.lower() in _README_NAMES]
+    return root / rel not in entries and any(os.path.realpath(e) == str(root / rel) for e in entries)
 
 
 _MAX_PATH = 4096  # Linux's; resolving a path takes quadratic time

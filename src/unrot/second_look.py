@@ -19,7 +19,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from unrot.files import REMOVED, ProjectFiles, private_values, redact
+from unrot.files import REMOVED, ProjectFiles, holds_secrets, private_values, redact
 from unrot.planner import Step
 from unrot.script import from_prompts, split_lines, statements
 
@@ -128,6 +128,7 @@ class Look:
     note: str = ""
     """For `no answer` and `not asked`: why."""
     saw_files: bool = True
+    saw_output: bool = True
     """Whether the project is a git repository, so that Claude could open files."""
 
 
@@ -167,10 +168,11 @@ def connect(key: str) -> Anthropic:
 
 
 def look(client: Anthropic, limit: float, markdown: str, blocks: list[BlockReport], steps: list[Step],
-         root: Path, cloned: bool = False) -> Look:
+         root: Path, cloned: bool = False, linked: str | None = None) -> Look:
     """Ask Claude. `cloned`: the folder is a fresh clone, with nothing of the
-    user's own in it. Never raises for what goes wrong on the way: the rules'
-    answer stands without this one."""
+    user's own in it. `linked`: the file, if the README is a link to it. Never
+    raises for what goes wrong on the way: the rules' answer stands without
+    this one."""
     import anthropic
 
     from unrot.report import screen_lines
@@ -180,12 +182,19 @@ def look(client: Anthropic, limit: float, markdown: str, blocks: list[BlockRepor
     # As a terminal shows it: a quote of it has no color codes.
     outputs = ["\n".join(screen_lines(b.output or "")) for b in blocks]
     try:
-        private = [] if cloned else private_values(root)
-        outputs = [_blank(text, private) for text in outputs]
         talk.files = files = ProjectFiles(root)
+        # A pull request can turn the README into a link to a private file.
+        # Without git there is no list to go by, and then unrot sends any README.
+        if linked is not None and not cloned and (
+                linked not in files.names if files.names else holds_secrets(linked)):
+            raise _NoAnswer(f"the README is a link to {linked}, which git doesn't track, or which may hold "
+                            "secrets, so nothing was sent")
+        private = [] if cloned else private_values(root)
+        # Too many private values to look for: better no output than one with them in it.
+        outputs = ["" if private is None else _blank(text, private) for text in outputs]
         answer = talk.run(_question(markdown, blocks, outputs, private))
         return replace(_checked(answer, markdown, blocks, outputs, steps, files), cost=talk.cost,
-                       saw_files=bool(files.names))
+                       saw_files=bool(files.names), saw_output=private is not None)
     except _NoAnswer as e:
         return Look(NO_ANSWER, talk.cost, note=str(e))
     except anthropic.AuthenticationError:
@@ -323,6 +332,7 @@ class _Talk:
         return min(TIMEOUT, left)
 
     def _use(self, name: str, given: object) -> dict[str, Any]:
+        self._time()  # one reply can hold many calls
         tools: dict[str, tuple[Callable[..., str], dict[str, type]]] = {
             "list_files": (self.files.list, {"folder": str}),
             "read_file": (self.files.read, {"path": str, "first_line": int}),
@@ -346,12 +356,14 @@ def _price(usage: Usage) -> float:
             + (usage.cache_read_input_tokens or 0) * _CACHE_READ + usage.output_tokens * _OUTPUT)
 
 
-def _question(markdown: str, blocks: list[BlockReport], outputs: list[str], private: list[str]) -> str:
+def _question(markdown: str, blocks: list[BlockReport], outputs: list[str],
+              private: list[str] | None) -> str:
     readme = "\n".join(f"{n}: {line}" for n, line in enumerate(redact(markdown).split("\n"), 1))
     did = "\n\n".join(
         f"Lines {b.start_line}-{b.end_line}: {b.status}, "
         # The detail quotes the line too, but cut, and half a key has no form to tell it by.
-        + _blank(f"{b.reason}: {b.bad_line}" if b.bad_line else b.detail, private)
+        + ("output not shown" if private is None else
+           _blank(f"{b.reason}: {b.bad_line}" if b.bad_line else b.detail, private))
         + (" (for contributors)" if b.for_contributors else "")
         + (f"\nOutput:\n{output[-OUTPUT_TAIL:]}" if output else "")
         for b, output in zip(blocks, outputs, strict=True))
