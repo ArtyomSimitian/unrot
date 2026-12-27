@@ -1026,3 +1026,9 @@ def test_blocks_that_say_the_same_share_a_row(capsys) -> None:
     out = capsys.readouterr().out
     assert out.count("\nREADME.md:") == 6 and "9 skip" in out
     assert "not shell (just); the same for the next 5 blocks\n" in out
+
+
+def test_a_long_language_name_does_not_pad_every_row(capsys: pytest.CaptureFixture[str]) -> None:
+    md = f"```{'x' * 5000}\na\n```\n" + "```sh\nls\n```\n" * 50
+    report.print_plan("README.md", prepare_all(parse(md), md), True)
+    assert len(capsys.readouterr().out) < 10_000

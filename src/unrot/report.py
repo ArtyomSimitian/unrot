@@ -1001,6 +1001,8 @@ def _grouped(rows: list[tuple[str, str, str, str]]) -> list[tuple[str, str, str,
 
 def _print_rows(header: tuple[str, str, str, str], rows: list[tuple[str, str, str, str]]) -> None:
     rows = _grouped(rows)
+    # One endless language name would pad every row of the table.
+    rows = [(r[0], r[1] if len(r[1]) <= 40 else r[1][:37] + "...", r[2], r[3]) for r in rows]
     widths = [max(len(r[i]) for r in [header, *rows]) for i in range(3)]
     for row in [header, *rows]:
         print(f"{row[0]:<{widths[0]}}  {row[1]:<{widths[1]}}  {row[2]:<{widths[2]}}  {row[3]}")
