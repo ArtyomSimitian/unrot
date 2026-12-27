@@ -916,15 +916,20 @@ class ShellSession:
     def reach(self, tool: str) -> bool:
         """Put a program on the PATH that the README built (`go build`, `make`)
         in the folder where the shell is; whether it is there. Not one that the repo
-        brings: a reader sees that in its folder, and types `./demo`."""
+        brings: a reader sees that in its folder, and types `./demo`. Never in
+        place of another program."""
         if self._dead or not re.fullmatch(r"[\w.-]+", tool):
             return False
-        places = " ".join(f"{p}{tool}" for p in _BUILT_IN)
+        places, link = " ".join(f"{p}{tool}" for p in _BUILT_IN), f"/usr/local/bin/{tool}"
+        repo = self._repo_folder()
+        original = f"{TEMPLATE_DIR}/${{PWD:{len(repo)}}}/$__unrot_f"  # git doesn't know every copy
         try:
             _, out = self._ask(
                 rf"for __unrot_f in {places}; do if [[ -f $__unrot_f && -x $__unrot_f ]] && "
-                r'! \builtin command git ls-files --error-unmatch "$__unrot_f" >/dev/null 2>&1; then '
-                rf'\builtin command sudo ln -s "$PWD/$__unrot_f" /usr/local/bin/{tool} && '
+                r'! \builtin command git ls-files --error-unmatch "$__unrot_f" >/dev/null 2>&1 && '
+                rf"! [[ $PWD/ == {shlex.quote(repo)}/* && -e {original} ]]; then "
+                rf"! \builtin type -- {tool} >/dev/null && [[ ! -e {link} && ! -L {link} ]] && "
+                rf'\builtin command sudo ln -s "$PWD/$__unrot_f" {link} && '
                 rf"\builtin type -- {tool} >/dev/null && \builtin printf 'found\n'; \builtin break; fi; done "
                 r"2>/dev/null; \builtin unset __unrot_f")
         except _ShellGone:
@@ -1164,14 +1169,19 @@ class ShellSession:
                  rf"\builtin cd -- {project} && {{ [[ -e {file} ]] || \builtin command {makes}; }}; "
                  "fi >/dev/null 2>&1")
 
-    def leave_project(self, below: bool = True) -> None:
-        """Back to the repo, for the parts of a README about working on it; if not
-        `below`, only from the project's own folder, not from one that was made there."""
-        self._go(rf"if [[ $PWD == {shlex.quote(self._project_folder())}{'*' * below} ]]; then "
+    def leave_project(self) -> None:
+        """Back to the repo, for the parts of a README about working on it."""
+        self._go(rf"if [[ $PWD == {shlex.quote(self._project_folder())}* ]]; then "
                  rf"\builtin cd -- {shlex.quote(self._repo_folder())}; fi 2>/dev/null")
 
-    def leave_project_for(self, needs: Collection[str]) -> None:
-        """The same if only the repo has one of the paths that the next block `needs`."""
+    def pick_project(self, uses: Collection[str], needs: Collection[str]) -> None:
+        """Go to the reader's project if that has one of the paths that the next block
+        `uses`, else back to the repo, or if only the repo has one of those that it
+        `needs`. Not from another folder, also not from one that was made in either."""
+        repo, project = shlex.quote(self._repo_folder()), shlex.quote(self._project_folder())
+        there = " || ".join(f"-e {project}/{shlex.quote(p)}" for p in list(uses)[:_MAX_NEEDS]) or "-n ''"
+        self._go(rf"if [[ $PWD == {repo} || $PWD == {project} ]]; then if [[ {there} ]]; then "
+                 rf"\builtin cd -- {project}; else \builtin cd -- {repo}; fi; fi 2>/dev/null")
         self._leave_if_only_there(self._project_folder(), needs)
 
     def commands_of(self, names: Collection[str]) -> tuple[str, ...]:

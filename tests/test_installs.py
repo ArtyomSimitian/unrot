@@ -504,13 +504,27 @@ def test_no_prose_install(md: str) -> None:
     "# My Tool\n\nRun `pip install demo`.\n\n```sh\ndemo run\n```\n",
     "# My Tool\n\n| with | run |\n| --- | --- |\n| pip | `pip install demo` |\n\n```sh\ndemo run\n```\n",
     "# Demo\n\nRun `pip install demo`.\n\n## Testing\n\n```sh\npip install -e '.[test]'\n```\n",
-    "# My Tool\n\n## Installation\n> pip install demo\n\n```sh\ndemo run\n```\n",
+    "# My Tool\n\n## Installation\n> pip install demo\n\n## Use\n\n```sh\ndemo run\n```\n",
     # What `uvx` runs isn't there for the next command.
     "# Demo\n\n```sh\nuvx --from demo x init\n```\n\nOr `pip install demo`:\n\n```sh\nx run\n```\n",
 ])
 def test_the_repos_own_package_in_prose(md: str) -> None:
     steps = prepare_all(parse(md), md, own={"demo"})
     assert [s.script for s in steps if s.in_prose] == ["pip install demo\n"]
+
+
+@pytest.mark.parametrize("above", [
+    "Not on PyPI yet. Once it is published:\n\n> pip install demo", "Do not run this:\n\n> pip install demo",
+    "## Roadmap\n\n- pip install demo", "## Installation\n\n- pip install demo",
+    "## Installation\n\nThe old way:\n\n> pip install demo", "## Installation\n\n> $ pip install demo",
+    "## Installation\n\n> pip install demo\n\nThis doesn't work yet.",
+    "## Installation on Windows\n\n> pip install demo",
+    "## Roadmap\n\n### Installation\n\n> pip install demo",
+    "## Installation\n\n> pip install demo\n\n## Other ways\n\nOr run pip install git+https://x.org/demo",
+])
+def test_a_quoted_install_that_a_reader_may_not_run(above: str) -> None:
+    md = f"# Demo\n\n{above}\n\n## Use\n\n```sh\ndemo run\n```\n"
+    assert [s.script for s in prepare_all(parse(md), md, own={"demo"})] == ["demo run\n"]
 
 
 @pytest.mark.parametrize("md", [
@@ -1290,6 +1304,7 @@ def test_sections_for_contributors(headings: tuple[str, ...], expected: bool) ->
     ("## Benchmarks", "git checkout main && pnpm run bench\npnpm run bench:compare", True),
     ("## Running the benchmarks", "python scripts/benchmark.py --quick", True),
     ("## Benchmarks", "python benches/bench_x.py", True), ("## Benchmarks", "python speed.py", False),
+    ("## Benchmarks", "python bench/a/b.py", True), ("## Benchmarks", "python workbench/a.py", False),
     ("## Usage", "python benchmark.py", False), ("## Tests", "python benchmark.py", False),
     ("## Release", "bump2version patch", True), ("## Release", "demo publish", False),
     ("## Releases", "wget https://x.org/releases/download/v1/demo.tar.gz\ntar xf demo.tar.gz", False),
@@ -1307,6 +1322,12 @@ def test_sections_for_contributors(headings: tuple[str, ...], expected: bool) ->
     ("## Install\n\nTo install Demo for your app:", "pip install acme", False),
     ("## Adding fixtures", "python -m pip install -e . -r test_requirements.txt\ndemo-record", True),
     ("## Adding fixtures", "pip install -r requirements.txt\ndemo-record", False),
+    ("## Building", "pip install -r tools/requirements-dev.txt\nnpm ci\nnpm run test:python", True),
+    ("## Pytest", "pip install -e .\npip install -r requirements-test.txt", True),
+    ("## Building", "pip install -r requirements-dev.txt\ndemo serve", False),
+    ("", "pip install -r requirements-dev.txt", False),
+    *((f"## {h}", "pip install -r requirements-dev.txt", False)
+      for h in ("How to use", "Tutorial", "Instalación", "安装")),
     ("## Installation", "pip install -r requirements-dev.txt", False),
 ])
 def test_blocks_for_contributors(above: str, code: str, expected: bool) -> None:
@@ -1330,6 +1351,7 @@ def test_what_releases_a_project_is_read_fast() -> None:
                      "pip install " + "dev" * 30_000, "pip install " + "test-" * 20_000):
             for above in ("## Release", "## Usage\n\nRun the tests:"):
                 block_for_contributors(parse(f"# Demo\n\n{above}\n\n{_sh(text)}")[0])
+        block_for_contributors(parse("# Demo\n\n## Benchmarks\n\n" + _sh("python " + "bench/" * 20_000))[0])
 
 
 def test_a_title_about_development_is_no_section() -> None:

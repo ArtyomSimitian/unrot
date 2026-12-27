@@ -104,9 +104,17 @@ def test_conda_installs_into_an_environment() -> None:
 def test_a_module_that_only_conda_installed(has: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(FakeShell, "conda_python", lambda self: 12)
     monkeypatch.setattr(FakeShell, "machine_imports", lambda self, module: False, raising=False)
-    monkeypatch.setattr(FakeShell, "conda_imports", lambda self, module: has and module == "x", raising=False)
-    _, ran = _run("demo", BlockResult(1, "ModuleNotFoundError: No module named 'x.y'\n", 1, 0.1))
-    assert (ran.result.python, ran.result.other_python) == (12, has)
+    monkeypatch.setattr(FakeShell, "conda_imports", lambda self, module: has and module in ("x", "x.y"),
+                        raising=False)
+
+    def other(*modules: str) -> bool:
+        errors = "\n".join(f"ModuleNotFoundError: No module named '{m}'" for m in modules)
+        _, ran = _run("demo", BlockResult(1, errors + "\n", 1, 0.1))
+        assert ran.result.python == 12
+        return ran.result.other_python
+    assert other("x.y") is other("x") is other("gone", "x") is other("x", "tomllib") is has
+    # It has x, but not that part of it. The last one is why it failed, and Python's own don't count.
+    assert not other("x.gone") and not other("x", "gone") and not other("tomllib")
 
 
 def test_nothing_runs_twice() -> None:
@@ -121,15 +129,10 @@ def test_a_question_after_a_missing_tool() -> None:
     assert shell.ran[-1] == "answer from 1" and ran.result.ok
 
 
-@pytest.mark.parametrize("then", [OK, BlockResult(1, "Error: x", 2, 0.1)])
-def test_a_question_that_ends_with_exit_code_0(then: BlockResult) -> None:
-    asks = BlockResult(0, "a\nProceed? [Y/n] ", None, 0.1)
-    shell, ran = _run("echo a\ndemo setup", asks, then)
-    assert shell.ran[-1] == "answer from 2" and ran.result is (then if then.ok else asks)
-
-
-def test_a_question_before_a_quiet_command_is_not_answered() -> None:
-    shell, ran = _run("demo setup\nmkdir x", BlockResult(0, "Proceed? [Y/n] ", None, 0.1))
+@pytest.mark.parametrize("script", ["demo setup", "yes | demo setup", "demo setup\nmkdir x"])
+def test_a_command_that_exits_0_at_its_question_runs_only_once(script: str) -> None:
+    # It may have taken the default already: a second time could undo that.
+    shell, ran = _run(script, BlockResult(0, "Proceed? [Y/n] ", None, 0.1))
     assert len(shell.ran) == 1 and not ran.result.answered
 
 

@@ -170,6 +170,21 @@ def test_the_version_in_the_conda_environment_counts() -> None:
     assert status(10)[0] == "fail"
 
 
+@pytest.mark.parametrize(("made", "status"), [
+    ("conda create -n x python=3.9", "fail"), ("conda create -n x 'python==3.9.1' y", "fail"),
+    ("conda create -n x python", "couldn't-verify"), ("conda create -n x python=3.10", "couldn't-verify"),
+    ("echo python=3.9", "couldn't-verify")])
+def test_a_version_that_the_readme_chose_itself(made: str, status: str) -> None:
+    error = "ERROR: Ignored the following versions that require a different python version: 1.0 " \
+            "Requires-Python >=3.10\nERROR: Could not find a version that satisfies the requirement x " \
+            "(from versions: none)\nERROR: No matching distribution found for x"
+    md = f"Requires Python 3.10 or newer.\n\n```sh\n{made}\nconda activate x\npip install x\n```\n"
+    steps = prepare_all(parse(md), md)
+    result = replace(_result(1, error), python=9, failed_line=3)
+    [b] = report.build("README.md", steps, {0: result}, markdown=md, python=12).blocks
+    assert b.status == status and (status == "fail") == (b.reason != "another Python version")
+
+
 def test_a_module_from_before_the_conda_environment() -> None:
     error = "Traceback (most recent call last):\n  File \"<string>\", line 1, in <module>\n" \
             "ModuleNotFoundError: No module named 'part'"

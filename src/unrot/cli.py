@@ -41,11 +41,12 @@ from unrot.check import Mismatch, compare, compare_help, only_asks_help
 from unrot.evidence import NO_REPO, allows, pip_installs, python_for
 from unrot.needs import ONLY_THE_READER, missing_need
 from unrot.planner import COULDNT_VERIFY, Step, apt_without_update, prepare_all
-from unrot.rules import paths_here
+from unrot.rules import commands_by_line, paths_here
 from unrot.retry import BLOCK_TIMEOUT, Budget, Ran, from_failure, run_step
+from unrot.script import split_lines
 from unrot.second_look import (DEFAULT_LIMIT, KEY, MODEL_NAME, NO_ANSWER, NOT_ASKED, PROBLEM, AiError, Look,
                                connect, look, take_key)
-from unrot.usage import LACKING_TIMEOUT, lacking_note, wanted_imports
+from unrot.usage import LACKING_TIMEOUT, Wanted, lacking_note, wanted_imports
 from unrot.verdict import SHOWN_FIRST, WORKS_SO_FAR, uses_repo
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
@@ -571,6 +572,7 @@ def _run(args: argparse.Namespace) -> int:
         linked = str(rel) if _is_link(checkout.path, args.file, rel) else None
         rel = Path(_clean(str(rel)))  # from here on only printed
         own = _package_names(checkout)
+        ours, has_go = published(checkout.path), _go_programs(checkout.path)
         python = IMAGE_PYTHON if args.image is None else None
         # In another repo's clone, a missing branch is the README's mistake.
         partial = checkout.partial and not any(
@@ -586,7 +588,7 @@ def _run(args: argparse.Namespace) -> int:
                    left: Callable[[], float] = lambda: 0) -> int:
             with _judging():
                 r = report.build(rel, steps, results, out_of_time, args.total_timeout, mismatches, markdown,
-                                 own, python, args.strict, partial, lacking)
+                                 own, python, args.strict, partial, lacking, ours.programs)
             if shell is not None and (tools := report.tools_for_your_files(steps, markdown)):
                 report.without_tools(r, tools, shell.lacks(tools.values()))
             if shell is not None and r.only_installs:
@@ -598,7 +600,8 @@ def _run(args: argparse.Namespace) -> int:
             # For another Python, pip may have brought an old release.
             if shell is not None and left() > 0 and r.verdict in ("pass", WORKS_SO_FAR) and (
                     python is None or allows(_requires_python(checkout), python)):
-                with _judging():
+                wanted: list[Wanted] = []
+                with contextlib.suppress(UnrotError), _judging():  # only a note
                     wanted = wanted_imports([s.block for s in steps if s.script is None
                                              and not block_for_contributors(s.block)], markdown)
                 if wanted:
@@ -672,12 +675,15 @@ def _run(args: argparse.Namespace) -> int:
             def judged(results: dict[int, BlockResult]) -> dict[int, report.BlockReport]:
                 with _judging():
                     r = report.build(rel, steps, results, mismatches=mismatches, markdown=markdown, own=own,
-                                     python=python, strict=args.strict, partial=partial, lacking=lacking)
+                                     python=python, strict=args.strict, partial=partial, lacking=lacking,
+                                     programs=ours.programs)
                 return {b.index: b for b in r.blocks}
 
             in_project: str | None = None  # the tool whose project of the reader's the shell went to
             in_files = False
-            ours, has_go = published(checkout.path), _go_programs(checkout.path)
+            has = _repo_files(checkout.path)
+            back_for_repo = False  # a step after that worked on the repo
+            made: set[str] = set()  # the files that the README wrote since then
             at_root = False  # a block used what is in the repo's top folder
             # Blocks that call a tool that isn't there yet, and from which script line on, if not all.
             too_early: list[tuple[str, Step, int]] = []
@@ -706,19 +712,23 @@ def _run(args: argparse.Namespace) -> int:
                     # `uv add x` is for the reader's project, and uv refuses it in x's own repo.
                     shell.enter_project()
                     in_project = "uv"
-                elif (tool := _readers_tool(step, ours, own, has_go, first=not results)) is not None:
+                elif (tool := _readers_tool(step, ours, own, has_go, has, first=not results)) is not None:
                     # npm and Go take the repo for the project that gets it, too.
                     shell.enter_project_of(tool)
-                    in_project = in_project or tool
+                    in_project, back_for_repo = in_project or tool, False
                 elif in_project and said_for_contributors(step.block) or (
                         in_project == "uv" and _in_a_folder_of(checkout, step, steps)):
                     shell.leave_project()
                     in_project = None
-                elif in_project not in (None, "uv") and not step.files:
-                    if _BY_FOLDER.search(_before_cd(step)):
-                        shell.leave_project(below=False)
-                    else:
-                        shell.leave_project_for(_needs(step))
+                elif in_project not in (None, "uv") and not (step.files and back_for_repo):
+                    for_repo = _for_repo(step, has)
+                    runs_it = for_a_project_of(step.script or "", ours, own, has_go) is not None
+                    uses = _uses_project(step, made, for_repo or back_for_repo, runs_it)
+                    shell.pick_project(uses, [p for p in _needs(step)
+                                              if p.removeprefix("./") not in _shown(step)])
+                    back_for_repo = back_for_repo or for_repo and made.isdisjoint(uses)
+                if in_project not in (None, "uv"):
+                    made |= _shown(step) | _writes(step)
                 if step.files:
                     in_files = not in_repo
                     shell.write_files(step.files, outside=not in_repo, needs=_needs(step))
@@ -738,7 +748,8 @@ def _run(args: argparse.Namespace) -> int:
                 with _judging():
                     so_far = report.build(
                         rel, steps, results, mismatches=mismatches, markdown=markdown, own=own,
-                        python=python, strict=args.strict, partial=partial, lacking=lacking)
+                        python=python, strict=args.strict, partial=partial, lacking=lacking,
+                        programs=ours.programs)
                 b = next(b for b in so_far.blocks if b.index == step.block.index)
                 b = b.supplied or b
                 if (b.status != COULDNT_VERIFY or result.shell_exited
@@ -833,28 +844,82 @@ _AT_ROOT = re.compile(
     r"(?:^|\s)\.{1,2}/|\s\.(?=\s|$)|^\s*(?:(?:cargo|go) (?:build|run|test)|pytest|tox)\b", re.MULTILINE)
 
 
+# At the start of a command, after what it sets.
+_CALLS = r"(?:^|&&|;)[ \t]*(?:\w+=\S*[ \t]+)*"
 # What works with the project in the folder where it is typed: with the repo's, for all we know.
 _BY_FOLDER = re.compile(
-    r"^[ \t]*(?:(?:npm|yarn|pnpm|bun)(?:[ \t]+(?:run|ci|start|test|build|dev|serve)\b"
+    _CALLS + r"(?:(?:npm|yarn|pnpm|bun)(?:[ \t]+(?:run|ci|start|test|build|dev|serve|lint|link)\b"
     r"|(?:[ \t]+(?:install|i))?(?:[ \t]+-\S+)*[ \t]*(?:$|&&|;|#))"
     r"|(?:make|just|task|tox|nox|pytest|flask|uvicorn|gunicorn|streamlit|alembic|docker-compose"
-    r"|docker (?:compose|build)|pre-commit|poetry|pdm|hatch|uv (?:run|sync)"
-    r"|(?:cargo|go) (?:build|run|test|bench|check))(?=\s|$))",
+    r"|docker (?:compose|build)|pre-commit|poetry|pdm|hatch|uv (?:run|sync)|maturin"
+    r"|(?:cargo|go) (?:build|run|test|bench|check)|cargo (?:clippy|fmt|install --path)"
+    r"|go (?:vet|generate|install \.\S*))(?=\s|$))",
+    re.MULTILINE)
+# What adds to the project there, or tidies up what was added, and the file that this goes into.
+_ADDS = {"package.json": re.compile(_CALLS + r"(?:npm|yarn|pnpm|bun) (?:i|install|add) +[^\s#&;]",
+                                    re.MULTILINE),
+         "go.mod": re.compile(_CALLS + r"go (?:get|mod tidy)\b", re.MULTILINE),
+         "Cargo.toml": re.compile(_CALLS + r"cargo add\b", re.MULTILINE)}
+_RUNS_ADDED = re.compile(
+    _CALLS + r"(?:npx|bunx|pnpx|yarn|(?:npm|pnpm) exec|bun x)(?: -\S+)* (@?[A-Za-z][\w./-]*)", re.MULTILINE)
+_INLINE_NODE = re.compile(_CALLS + r"node (?:-(?:e|p|-eval|-print|-input-type\S*)\b|<<)", re.MULTILINE)
+# Of the code there as a whole: `go run .`, `cargo run --release`, not `cargo run --example x`.
+_BUILDS_ALL = re.compile(
+    _CALLS + r"(?:go (?:run|build)(?: -o [^\s-]\S*| -\S+)*(?: \.)?[ \t]*(?:$|&&|;|#)"
+    r"|cargo (?:run|build|check)\b(?![^\n]* (?:-p|--(?:package|example|bin|manifest-path|workspace))\b))",
     re.MULTILINE)
 
 
 def _before_cd(step: Step) -> str:
     """The commands of a step for the folder it starts in."""
-    return re.split(r"^\s*(?:cd|pushd)\s", step.script or "", maxsplit=1, flags=re.MULTILINE)[0]
+    return re.split(r"(?:^|&&|;)\s*(?:cd|pushd)\s", step.script or "", maxsplit=1, flags=re.MULTILINE)[0]
+
+
+def _shown(step: Step) -> set[str]:
+    return {f.name.removeprefix("./") for f in step.files if not f.is_env}
+
+
+def _writes(step: Step) -> set[str]:
+    """The files that a step's commands write to: `cat > main.go <<EOF`."""
+    return {p.removeprefix("./") for _, line in commands_by_line(split_lines(_before_cd(step)))
+            for c in line for p in c.writes if not p.startswith(("/", "~", "$"))}
+
+
+def _for_repo(step: Step, has: Callable[[str], bool]) -> bool:
+    """Whether a step, or one line of it, works on the project in its folder, names what
+    the repo `has`, or adds to projects in two languages: no new one is both."""
+    shown = _shown(step)
+    return (not shown and _BY_FOLDER.search(_before_cd(step)) is not None
+            or any(has(p) for p in _needs(step) if p.removeprefix("./") not in shown)
+            or sum(adds.search(step.script or "") is not None for adds in _ADDS.values()) > 1)
+
+
+def _uses_project(step: Step, made: set[str], for_repo: bool, runs_it: bool) -> list[str]:
+    """What a step uses if it is for the project of the reader's that an earlier one added
+    the package to: that has one of these, then. `made`: what the README wrote since. If
+    this step or an earlier one is `for_repo`, only a file that it names or builds counts."""
+    script = _before_cd(step)
+    uses = [p for p in (p.removeprefix("./") for p in _needs(step)) if p in made or p not in {
+        *_ADDS, "src/main.rs"}]
+    uses += [p for p in made if re.search(rf"(?<![\w./-])(?:\./)?{re.escape(p)}(?![\w/-])", script)]
+    if _BUILDS_ALL.search(script):
+        uses += [p for p in made if p.endswith((".go", ".rs"))]
+    if for_repo:
+        return uses
+    uses += [f"node_modules/{p}{name}" for name in _RUNS_ADDED.findall(script) for p in ("", ".bin/")]
+    uses += ["node_modules"] if _INLINE_NODE.search(script) else []
+    uses += [file for file, adds in _ADDS.items() if adds.search(script)]
+    return uses + ([*_ADDS] if runs_it or _shown(step) or _writes(step) else [])
 
 
 def _readers_tool(step: Step, ours: Published, own: set[str], has_go: Callable[[str], bool],
-                  first: bool) -> str | None:
+                  has: Callable[[str], bool], first: bool) -> str | None:
     """"npm", "go" or "cargo" if a step adds the repo's package to a project of
     the reader's, or is the `first` and runs it as published: a later `npx x` may be
-    meant to run what they built, or to find what an earlier step made."""
+    meant to run what they built, or to find what an earlier step made. Not if
+    another line of it needs the repo: "or from source: npm run build"."""
     found = for_a_project_of(step.script or "", ours, own, has_go)
-    if found is None or said_for_contributors(step.block) or found[1] and not first:
+    if found is None or said_for_contributors(step.block) or found[1] and not first or _for_repo(step, has):
         return None
     return found[0]
 

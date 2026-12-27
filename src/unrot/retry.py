@@ -16,8 +16,8 @@ from unrot import report
 from unrot.check import is_installer
 from unrot.evidence import bad_line, missing_extra, unknown_option, wants_login
 from unrot.installs import installs_into_active, own_programs
-from unrot.needs import (PROMPT, command_from, commands_in, last_to_print, missing_need,
-                         needs_first_shell, only_reads, open_question, prepares, starts)
+from unrot.needs import (PROMPT, command_from, commands_in, missing_need, needs_first_shell, only_reads,
+                         prepares, starts)
 from unrot.planner import Step
 from unrot.published import Published
 from unrot.rules import Simple, commands_by_line
@@ -152,15 +152,6 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
             break
         result = _again(shell, step, rest, budget, result)
         since = step.readme_line(rest[1] + 1)
-    script, last = step.script or "", last_to_print(step.script or "")
-    if (result.ok and not result.answered and result.port is None and step.server_line is None
-            and budget.left() > 0
-            and open_question(report.screen_lines(result.output), result.output.endswith("\n"))
-            and statements(script)[-1][0] <= last):  # else what comes after it ran already
-        print("unrot: it ends with a question; again, with Enter for the defaults ...", file=sys.stderr)
-        answered = shell.answer(script, last + 1, budget.step()[0])
-        if answered is not None and answered.ok:
-            result = answered
     if asked is not None and not result.timed_out and not result.shell_exited:
         if result.ok:
             result = replace(result, answered=True)
@@ -190,9 +181,11 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
     if not result.ok and not result.shell_exited and not result.timed_out:
         with budget.paused():
             result = replace(result, python=shell.conda_python())
-            if result.python is not None and (m := _NO_MODULE.search(result.output)):
-                result = replace(result, other_python=shell.machine_imports(m[1])
-                                 or shell.conda_imports(m[1]))
+            if result.python is not None and (modules := [
+                    name for name in _NO_MODULE.findall(result.output)
+                    if name.split(".")[0] not in sys.stdlib_module_names]):
+                result = replace(result, other_python=shell.machine_imports(modules[-1])
+                                 or shell.conda_imports(modules[-1]))
     # Not one that failed all the same: apt has no such package, say.
     got_to = result.failed_line or result.at_line or 0
     if as_root and not got_to and result.exit_code is not None and not result.shell_exited:
@@ -201,7 +194,8 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
     return Ran(result, lacked, worked, since)
 
 
-_NO_MODULE = re.compile(r"\bNo module named ['\"]?([A-Za-z_]\w*)")
+# The last one counts, and not Python's own modules: after `import tomllib` fails, many try `tomli`.
+_NO_MODULE = re.compile(r"\bNo module named ['\"]?([A-Za-z_]\w*(?:\.\w+)*)")
 _NEEDS_ROOT = re.compile(
     r"^E: [^\n]*\bare you root\?$|^E: [^\n]*\(13: Permission denied\)$"
     r"|^dpkg: error: requested operation requires superuser privilege$", re.MULTILINE)

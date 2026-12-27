@@ -1265,11 +1265,14 @@ def test_a_project_of_the_readers_own_for_other_tools(base_image: str, tmp_path)
             shell.enter_project_of(tool)
             made = shell.run(f"pwd; test -s {file} && echo made\n").output
             assert made == "/home/ubuntu/my-project\nmade\n"
-            shell.leave_project_for(["gone", file])
-            assert shell.run("pwd\n").output == "/home/ubuntu/my-project\n"
-            shell.leave_project_for(["sub"])
-            assert shell.run("pwd; mkdir /tmp/x; cd /tmp/x\n").output == "/home/ubuntu/demo\n"
-            shell.enter_project_of(tool)  # the README's own folder
+            for uses, needs, there in (["gone", file], [file], True), ([file], ["sub"], False), (
+                    [file], [], True), (["sub"], [], False), ([file], [], True), ([], [], False):
+                shell.pick_project(uses, needs)
+                at = f"/home/ubuntu/{'my-project' if there else 'demo'}\n"
+                assert shell.run("pwd\n").output == at, (uses, needs)
+            assert shell.run("mkdir /tmp/x; cd /tmp/x\n").ok
+            shell.pick_project([file], [])  # the README's own folder
+            shell.enter_project_of(tool)
             assert shell.run("pwd\n").output == "/tmp/x\n"
 
 
@@ -1280,6 +1283,15 @@ def test_a_program_that_the_readme_built(base_image: str, tmp_path) -> None:
         assert shell.reach("made") and shell.run("cd /tmp; made\n").output == "hi\n"
         shell.run("cd ~/demo\n")
         assert not shell.reach("ours") and not shell.reach("gone") and not shell.reach("x;y")
+        shell.run("cp bin/made bin/ls; cp bin/made bin/gone2; sudo ln -s /nope /usr/local/bin/gone2\n")
+        assert not shell.reach("ls") and not shell.reach("gone2")  # something has that name
+    (tmp_path / "own").mkdir()
+    repo = _repo(tmp_path / "own")
+    (repo.path / "ours").write_text("#!/bin/sh\n")
+    (repo.path / "ours").chmod(0o755)
+    with ShellSession(base_image, checkout=repo) as shell:  # a copy without git
+        shell.run("rm -rf .git; cp ours made\n")
+        assert shell.reach("made") and not shell.reach("ours")
 
 
 @pytest.fixture

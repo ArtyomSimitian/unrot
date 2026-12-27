@@ -171,7 +171,8 @@ class Lacking:
     package: str
     version: str
     source: str
-    """Where the README got the package from: "a release", "Git" or "a folder"."""
+    """Where the README got the package from: "a release", "conda", "Git", "a download", "a folder", or
+    "" if that isn't known."""
 
 
 _PYTHON_LANGS = {"python", "py", "python3", "py3", "pycon", "ipython", "python-repl"}
@@ -181,7 +182,7 @@ _NOT_NOW = re.compile(
     r"\b(?:migrat\w+|upgrading|change ?log|release notes|what's new|breaking changes?|deprecat\w+|legacy"
     r"|obsolete|removed|renamed|no longer|old|older|before|previous(?:ly)?|prior to|instead of|planned"
     r"|roadmap|coming soon|upcoming|unreleased|not yet|in the future|proposed|wrong|incorrect"
-    r"|not (?:\w+ ){1,5}yet|next (?:\w+ )?(?:release|version)|v?\d+(?:\.\d+)*\.x"
+    r"|not (?:\w+ ){1,5}yet|next (?:\w+ )?(?:release|version)|(?<![\d.])v?\d+(?:\.\d+){0,3}\.x"
     r"|(?<!\bis )(?<!\bare )(?<!\bbe )used to (?:be|work)"
     r"|(?:doesn['’]t|don['’]t|does not|do not|won['’]t|will not) (?:work|exist)|will fail)\b"
     r"|❌|[<≤]=? ?v?\d+\.\d",
@@ -273,19 +274,35 @@ def _comes_otherwise(w: Wanted, readme: str) -> bool:
 # does have, in an `if` or a `try` say, depends on something else. So may one
 # from a star import or a `__getattr__` that can't be followed.
 _WANTED_SCRIPT = r'''
-import ast, functools, importlib.util, os, re, sys
+import ast, functools, importlib.util, json, os, re, sys
 from importlib import metadata
 def same(name): return re.sub(r"[-_.]+", "-", name).lower()
 def say(*what):
     os.write(1, ("\n" + "\t".join(("unrot-lacks", *what)) + "\n").encode("utf-8", "replace"))
 @functools.lru_cache(None)
-def code(module):
+def source(module):
     file = getattr(sys.modules.get(module), "__file__", None) or ""
-    if not file.endswith(".py"): return "", []
-    with open(file, encoding="utf-8") as f: text = f.read()
-    return text, [*ast.walk(ast.parse(text))]
+    if not file.endswith(".py"): return None
+    with open(file, encoding="utf-8") as f: return f.read()
+@functools.lru_cache(None)
+def code(module):
+    text = source(module)
+    return [] if text is None else [*ast.walk(ast.parse(text))]
+def makes_names(module):
+    # `globals()[name] = x`, or `setattr(sys.modules[...], name, x)` from anywhere in the package.
+    top = module.split(".")[0]
+    for text in [source(m) or "" for m in [*sys.modules] if m.split(".")[0] == top]:
+        ways = ["sys.modules[", *(v + "," for v in re.findall(r"\b(\w+) ?= ?sys\.modules\[", text))]
+        if any("setattr(" + way in text for way in ways): return True
+    nodes = code(module)
+    # In these two it only keeps or lists what `__getattr__` gives.
+    inner = {id(n) for f in nodes if getattr(f, "name", "") in ("__getattr__", "__dir__")
+             for n in ast.walk(f)}
+    return any(isinstance(n, ast.Call) and not n.args and getattr(n.func, "id", "") in ("globals", "vars")
+               and id(n) not in inner for n in nodes)
 def has(module, name, seen):
-    nodes = code(module)[1]
+    if makes_names(module): return True
+    nodes = code(module)
     names = {getattr(n, k, None) for n in nodes for k in ("name", "asname", "id")}
     lazy = any(getattr(n, "name", "") == "__getattr__" for n in nodes if not isinstance(n, ast.alias))
     if name in names or "__getattr__" in names and not lazy: return True
@@ -297,13 +314,21 @@ def has(module, name, seen):
         if not isinstance(n, ast.ImportFrom) or n.names[0].name != "*": continue
         star = importlib.util.resolve_name("." * n.level + (n.module or ""), sys.modules[module].__package__)
         if star in seen: continue
-        if not code(star)[1]: return True
+        if not code(star): return True
         # What it has now, but doesn't give away, isn't there for anyone.
         if name not in vars(sys.modules[star]) and has(star, name, seen): return True
     return False
 def shared(module):
     return re.search(r"\b(?:extend_path|declare_namespace)\b"
-                     r"|\b__path__(?:\s*\+?=[^=]|\.(?:append|extend|insert)\b)", code(module)[0])
+                     r"|\b__path__(?:\s*\+?=[^=]|\.(?:append|extend|insert)\b)", source(module) or "")
+def origin(found):
+    by, url = ((found.read_text(f) or "").strip() for f in ("INSTALLER", "direct_url.json"))
+    if by == "conda": return by  # its direct_url.json is from where the package was built
+    if not url: return "a release" if by in ("pip", "uv") else ""
+    try: url = {**json.loads(url)}
+    except (ValueError, TypeError): return ""
+    return ("Git" if "vcs_info" in url else "a folder" if "dir_info" in url else
+            "a download" if str(url.get("url")).startswith(("http:", "https:")) else "")
 own = {}
 for name in sys.argv[1].split(","):
     try: found = metadata.distribution(name)
@@ -313,10 +338,8 @@ for name in sys.argv[1].split(","):
     tops = {t for t in tops if t.isidentifier() and t[0] != "_"}
     named = same(name).replace("-", "_")
     if not tops or not importlib.util.find_spec(named): tops.add(named)
-    url = found.read_text("direct_url.json") or ""
-    source = "Git" if "vcs_info" in url else "a folder" if "file:" in url else "a release"
     for top in tops - {"tests", "test", "docs", "examples", "src"}:
-        own.setdefault(top, (found.metadata["Name"], found.version, source))
+        own.setdefault(top, (found.metadata["Name"], found.version, origin(found)))
 for want in sys.argv[2:]:
     module, _, name = want.partition(":")
     top = module.split(".")[0]
@@ -369,4 +392,5 @@ def lacking_note(lacking: list[Lacking]) -> str:
         said = "the Python examples import " + ", ".join(
             f"{w} (line {x.wanted.line})" for w, x in zip(what[:3], lacking, strict=False))
         said += f" and {more} more" if more > 0 else ""
-    return f"{said}, which the installed {first.package} {first.version} (from {first.source}) doesn't have"
+    source = f" (from {first.source})" if first.source else ""
+    return f"{said}, which the installed {first.package} {first.version}{source} doesn't have"

@@ -1322,7 +1322,8 @@ _OWN_TASKS = re.compile(
 _ITS_BENCHMARKS = re.compile(
     r"(?:npm|yarn|pnpm|bun) (?:run )?bench(?:marks?)?(?![\w-])"
     r"|(?:(?:uv|poetry|hatch|pdm) run )?(?:(?:\S*python[\d.]*|bash|sh|node) )?"
-    r"(?:\./)?(?:[\w.-]+/)*bench(?:es|marks?|marking)?(?:[/_-][\w./-]*)?\.(?:py|sh|m?js)(?![\w.])"
+    r"(?:\./)?(?=(?:[\w.-]+/)*bench(?:es|marks?|marking)?(?:[/_-]|\.(?:py|sh|m?js)(?![\w.])))"
+    r"[\w./-]*\.(?:py|sh|m?js)(?![\w./-])"
     r"|git (?:checkout|switch) \S+$")
 _TASK_TITLE = re.compile(r"\b(?:tests?|testing|cargo|make|just|task|ci|bench\w*)\b", re.IGNORECASE)
 
@@ -1499,14 +1500,27 @@ _FOR_ITS_TESTS = re.compile(
 
 
 def _for_its_tests(block: Block) -> bool:
-    """A block that installs what the project's tests need, in a section that
-    isn't about installing."""
-    return not any(map(_TO_SET_UP.search, block.headings[1:])) and any(
-        map(_FOR_ITS_TESTS.match, _pieces(block)[0]))
+    """A block that installs what the project's tests need and does nothing for users,
+    in a section that isn't about installing or using it."""
+    levels = zip(block.headings, block.heading_levels, strict=True)
+    sections = [h for i, (h, level) in enumerate(levels) if i or level > 1]
+    if not sections or any(_TO_SET_UP.search(h) or _NOT_ENGLISH.search(h) for h in sections):
+        return False
+    commands, _ = _pieces(block)
+    return any(map(_FOR_ITS_TESTS.match, commands)) and (
+        _ITS_FIXTURES.match(sections[-1]) is not None
+        or all(_FOR_ITS_TESTS.match(c) or _READIES.match(c) or _FROM_HERE.match(c) or _TESTS_IT.match(c)
+               or _ITS_SCRIPT.match(c) or _OWN_TASKS.match(c) or _LINTS.match(c) or _NODE_TASK.match(c)
+               for c in commands))
 
 
 _TO_SET_UP = re.compile(
-    r"\b(?:install\w*|set ?up|setting up|get(?:ting)? started|quick ?start|usage|run\w*)\b", re.IGNORECASE)
+    r"\b(?:instal\w*|set ?up|setting up|get(?:ting)? started|quick ?start|usage|us(?:e|ing)|uso|tutorials?"
+    r"|run\w*)\b", re.IGNORECASE)
+_NOT_ENGLISH = re.compile(r"[^\W\d_a-zA-Z]")  # it may say "Installation", too
+_ITS_FIXTURES = re.compile(r"\W*(?:add|record|captur|updat)ing (?:\w+ )?fixtures\W*$", re.IGNORECASE)
+_FROM_HERE = re.compile(r"(?:\S*python[\d.]* -m |uv )?pip3? install (?:(?:-e|--editable) )\S+$")
+_NODE_TASK = re.compile(r"(?:npm|yarn|pnpm|bun) (?:run )?(?:re)?(?:generate|test|lint)(?::[\w:-]+)?$")
 _ENVIRONMENTS = (("venv",), ("virtualenv",), ("uv", "venv"), ("conda", "create"))
 _CONDA_VALUES = {"-n", "--name", "-p", "--prefix", "-c", "--channel"}
 

@@ -214,11 +214,16 @@ def _need(output: str) -> str | None:
     ("secret", TRACE + "pydantic_core.ValidationError: 1 validation error for Settings\nclient_id\n"
                "  Field required [type=missing, input_value={}, input_type=dict]"),
     ("secret", "Missing required configuration: host, password"),
+    ("secret", "config error: Missing required configuration: base url, password.\nSet them via flags"),
     ("secret", "Set one of these: DEMO_API_KEY, OTHER_API_KEY"),
     ("prompt", "1. here\n2. there\nProvider [1]:"), ("prompt", "Provider [1]:\nAborted!"),
+    ("prompt", "  [1] a (x)\n  [2] b\nWhich? (numbers, or\n'all') [1]: \nAborted - nothing written."),
     ("prompt", "Choose setup [local, cloud] (local): Setup cancelled."),
+    ("prompt", "Choose setup [local/cloud] (local): aborted"),
     ("placeholder", "curl: (6) Could not resolve host: git.example.com"),
-    ("placeholder", "OSError: Failed to resolve 'demo.invalid' ([Errno -2] Name or service not known)"),
+    ("placeholder", "curl: (6) Could not resolve host: demo.invalid"),
+    ("placeholder", "ConnectError: could not reach https://demo.example"),
+    ("another product", "Error: keyring_backend is fail_keyring_backend"),
     ("another product", TRACE + "keyring.errors.NoKeyringError: No recommended backend was available. "
                         "Install a recommended 3rd party backend package; or, install keyrings.alt"),
 ])
@@ -346,6 +351,15 @@ def test_an_error_that_names_the_need(need: str, output: str) -> None:
     "Missing required configuration: host, port",
     "Checks (3):", "Results [demo]:", "src/x.py [12]:", "Errors [1]:",  # no questions
     "Could not resolve host: api.testing.dev",
+    TRACE + "ImportError: cannot import name 'x'\nSync (demo): aborted",
+    TRACE + "ImportError: cannot import name 'x'\n1. a\n2. b\nPending jobs [2]:",
+    "error: no such option --x\n1. a\n2. b\nPending jobs [2]:", "1. a\n2. b\nPending jobs [3]:",
+    "1. a\n2. b jobs [2]:",
+    "Migration (0001_initial): aborted", "Syncing [a, b] (c): aborted", "Provider [1]:",
+    'Could not resolve "./button.test"', 'Could not resolve "./settings.example"',
+    "error: unable to resolve reference app.settings.example",
+    "Missing required configuration: port, token_ttl, password hashing scheme",
+    "Missing required configuration: max-token",
 ])
 def test_an_error_that_stays_a_failure(output: str) -> None:
     assert _need(output + "\n") is None
@@ -432,6 +446,14 @@ def test_it_is_the_readers_if_the_readme_speaks_of_it(reason: str, says: str, pr
     ("unclear error", "It has `demo-serve` too.", "demo-serve"), ("unclear error", "Run `dem` first.", "dem"),
     ("unclear error", "It needs a module of yours.", "module"),
     ("another product", "You need `module`.", "module"),
+    # A link's text has to be its name alone, and an image is only a picture.
+    ("another product", "Built with [`other`](https://x.org).", "other"),
+    ("unclear error", "Built with the [Other SDK](https://x.org).", "other"),
+    ("unclear error", "See the [other docs][o].\n\n[o]: https://x.org", "other"),
+    ("unclear error", "![other](https://x.org/other.svg)", "other"),
+    ("unclear error", "[![other](https://x.org/a.svg)](https://x.org/a/demo/actions)", "other"),
+    ("another product", "[![Other](https://x.org/a.svg)](https://x.org/a/other)", "other"),
+    ("unclear error", "Read it with [`pydoc`](https://docs.python.org/3/library/pydoc.html).", "pydoc"),
 ])
 def test_a_command_that_the_readme_tells_the_reader_to_have(reason: str, says: str, program: str) -> None:
     md = f"{says}\n\n```sh\npip install demo\n```\n\n```sh\n{program} start\n```\n"
@@ -439,6 +461,21 @@ def test_a_command_that_the_readme_tells_the_reader_to_have(reason: str, says: s
                1: BlockResult(127, f"/tmp/x.sh: line 1: {program}: command not found\n", 1, 0.1)}
     b = report.build("README.md", prepare_all(parse(md), md), results, markdown=md, own={"demo"}).blocks[1]
     assert (b.status, b.reason) == ("couldn't-verify", reason)
+
+
+@pytest.mark.parametrize(("program", "reason"), [
+    ("dq", "unclear error"), ("dq-serve", "unclear error"), ("d_q", "unclear error"), ("nb", "unclear error"),
+    ("dqx", "another product"),
+])
+def test_a_command_that_the_repos_own_files_name(program: str, reason: str) -> None:
+    md = f"See the [{program}](https://x.org).\n\n```sh\npip install .\n```\n\n```sh\n{program} --help\n```\n"
+    results = {0: BlockResult(0, "", None, 1.0),
+               1: BlockResult(127, f"/tmp/x.sh: line 1: {program}: command not found\n", 1, 0.1)}
+    b = report.build("README.md", prepare_all(parse(md), md), results, markdown=md, own={"demo-kit"},
+                     programs={"dq", "d-q", "nb"}).blocks[1]
+    assert (b.status, b.reason) == ("couldn't-verify", reason)
+    if program == "nb":
+        assert "doesn't install: nb" in b.detail
 
 
 @pytest.mark.parametrize(("above", "path", "made"), [
@@ -490,11 +527,26 @@ def test_tests_that_all_need_the_same_thing() -> None:
     ("Proceed (Y/n)? \n  Successfully uninstalled x\n", False), ("Steps:\n 1. a\n 2. b\nMore:\n", False),
     ("Use arrow keys to move.\nStarted on port 80\n", False), ("Requires: a\nRequired-by: ", False),
     ("Cancelled.\n", False), ("", False), ("Usage: demo [y/n] FILE\n", False),
+    ("1. a\n2. b\nProvider [1]: ", True), ("1. a\n2. b\n[100%]", False), ("1. a\n2. b\n[####]", False),
+    ("1. a\n2. b\nDone:", False), ("1. a\n2. b\nWant more?", False),
+    ("Options:\n  --color [yes|no]", False), ("Options:\n  -y  confirm [y/n]", False),
+    ("Keys:\n  Use arrow keys to scroll, q to quit", False),
 ])
 def test_a_question_that_nobody_answered(output: str, asks: bool) -> None:
     b = _block("```sh\ndemo init\n```\n", BlockResult(0, output, None, 0.1))
     assert (b.status, b.reason, b.line) == (
         ("couldn't-verify", "prompt", 2) if asks else ("pass", None, None))
+
+
+@pytest.mark.parametrize(("command", "answered"), [
+    ("yes | demo", True), ("echo y | demo rm x", True), ("(echo y; echo n) | demo", True),
+    ("demo <<< y", True), ("demo <answers", True), ("demo <<EOF\ny\nEOF", True),
+    ("demo", False), ("demo | tee log", False), ("curl x.dev/a | sh", False), ("bash <(curl x.dev/a)", False),
+    ("yes | other\ndemo", False),
+])
+def test_a_command_that_gets_its_answer(command: str, answered: bool) -> None:
+    b = _block(f"```sh\n{command}\n```\n", BlockResult(0, "Reset? [y/N] ", None, 0.1))
+    assert b.status == ("pass" if answered else "couldn't-verify")
 
 
 def _block(md: str, result: BlockResult) -> report.BlockReport:

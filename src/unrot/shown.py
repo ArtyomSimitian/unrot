@@ -211,6 +211,14 @@ def is_whole(name: str, text: str) -> bool:
     return True
 
 
+def _is_other_file(name: str, text: str) -> bool:
+    """Whether Python code right above a command can't be the file `name` that it needs:
+    settings, unless that is a settings file, or not what Django's manage.py has."""
+    if name == "manage.py":
+        return not re.search(r"\bexecute_from_command_line\b|\bsys\.argv\b|\bManager\(", text)
+    return not re.search(r"(?:conf|config|settings)\.py$", name) and _only_sets_values(text)
+
+
 def _only_sets_values(text: str) -> bool:
     """Whether Python code does nothing when it runs: lines for a settings file."""
     try:
@@ -301,8 +309,8 @@ class ShownFiles:
                       for b in before[bisect_right(before, last.end_line, key=lambda b: b.start_line):])
         if between or not (says or last.text.count("\n") >= 3):
             return None
-        if not says and ext == "py" and (name == "manage.py" or _only_sets_values(last.text)):
-            return None  # Django makes its manage.py itself, and settings aren't the program to run
+        if not says and ext == "py" and _is_other_file(name, last.text):
+            return None
         if says:
             self._told[last.index] = name
         return self._shown(name, last, guessed=not says, said=says)

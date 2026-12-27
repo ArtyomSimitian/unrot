@@ -15,7 +15,7 @@ Pure functions only; report.py wires them in.
 from __future__ import annotations
 
 import re
-from itertools import takewhile
+from itertools import pairwise, takewhile
 from textwrap import dedent
 
 from unrot.rules import (DOCKER, EDITOR, GPU, PLACEHOLDER, SECRET, YOUR_FILE, Simple, commands_by_line,
@@ -266,6 +266,14 @@ def makes_environment(commands: str) -> bool:
     return _MAKES_ENV.search(commands) is not None
 
 
+def chooses_python(commands: str, minor: int) -> bool:
+    """Whether a README's commands make a conda environment with Python
+    3.`minor`: `conda create -n x python=3.9`."""
+    return any(_MAKES_ENV.match(f"{c.name} {' '.join(c.args()[:2])}") is not None
+               and any(re.match(rf"python==?3\.{minor}(?!\d)", arg) for arg in c.args())
+               for _, line in commands_by_line(split_lines(commands)) for c in line)
+
+
 def in_new_folder(commands: str) -> bool:
     """Whether the README has the reader make a folder (`mkdir x`, `demo init
     x`) and go there: then it has to say how to set up a project or a Git
@@ -341,8 +349,9 @@ _NO_COMMAND = r"FileNotFoundError: \[Errno 2\] [^\n]*:"
 # Not 172.16.0.0/12, where Docker has its containers.
 _THEIR_NETWORK = r"(?:192\.168|10\.\d{1,3})(?:\.\d{1,3}){2}\b"
 
-# "example.com" itself is there, and so is "www.example.com".
-_EXAMPLE_HOST = (r"(?<![\w.-])(?!www\.)(?:[a-z0-9-]+\.)+(?:example\.(?:com|org|net|edu)|example|invalid|test)"
+# "example.com" itself is there, and so is "www.example.com". A file may be called "x.example".
+_EXAMPLE_HOST = (r"(?:(?<![\w.-])(?!www\.)(?:[a-z0-9-]+\.)+example\.(?:com|org|net|edu)"
+                 r"|(?:(?<=://)|(?<= host: )|(?<= hostname ))(?:[a-z0-9-]+\.)+(?:example|invalid))"
                  r"(?![\w-]|\.\w)")
 _NO_SUCH_HOST = (r"(?i:\bname or service not known\b|\bNameResolutionError\b|\bcould not (?:resolve|reach)\b"
                  r"|\bunable to resolve\b|\bfailed to resolve\b|\bname lookup failed\b|\bgetaddrinfo\b)")
@@ -350,7 +359,8 @@ _NO_SUCH_HOST = (r"(?i:\bname or service not known\b|\bNameResolutionError\b|\bc
 # conda's, for `activate x`, and for `install -n x` and `run -n x`; mamba's.
 _NO_SUCH_ENV = (r"^(?:EnvironmentNameNotFound: |EnvironmentLocationNotFound: "
                 r"|critical libmamba Cannot activate, prefix does not exist at: )")
-_MAKES_ENV = re.compile(r"\b(?:conda|(?:micro)?mamba) (?:env )?create\b")
+_MAKES_ENV = re.compile(
+    r"\b(?:conda|(?:micro)?mamba) (?:env (?:create|update)|create)\b|\bconda-lock install\b")
 _NO_LATER_ERROR = r"(?![\s\S]*\n\W*(?i:error|fatal)\b(?![^\n]*(?i:terminal|interactive|tty)))"
 
 _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
@@ -370,7 +380,7 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
         (PRODUCT, (
             # Python's keyring, with no program such as GNOME Keyring to keep the secrets.
             r"\bNo recommended backend was available\. Install a recommended 3rd party backend package\b",
-            r"\bFailed to access the system keyring\b",)),
+            r"\bFailed to access the system keyring\b|\bkeyring_backend is fail_keyring_backend\b",)),
         (DOCKER, (
             r"(?i:\bcannot connect to the docker daemon\b|\bdocker daemon is not running\b"
             r"|\b(?:could not|couldn't|failed to|unable to) start (?:the )?docker daemon\b)",
@@ -412,7 +422,8 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
             rf"(?! (?:argument|option|parameter))|\b{_KEY_WORDS} required\b)",
             r"(?i:\w*(?:api_?key|client_(?:id|secret)|access_token)\n\s+Field required)",  # pydantic settings
             rf"(?i:\bno authentication found\b|\bnot authenticated\b){_NO_LATER_ERROR}",
-            r"(?i:\bmissing required (?:configuration|settings?):[^\n]*\b(?:password|token|api[ _]key)\b)",
+            r"(?i:\bmissing required (?:configuration|settings?):(?:[^\n]*,)? *"
+            r"(?:password|token|api[ _]key) *(?:,|\.?$))",
             rf"(?i:\bset one of (?:these|the following)\b)[^\n]*{_KEY}",
             r"(?i:\bmissing credentials\b|\bunable to locate credentials\b"
             r"|\bcredentials (?:were |are )?not (?:found|configured|set)\b"
@@ -461,10 +472,6 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
             # The prompt has no line end: `Name: Aborted!` (click), `Do you
             # want to continue? [Y/n] Abort.` (apt, if told to ask). A lone `Aborted!` can be anything.
             r"\S.*[\])?:]\s*Abort(?:ed)?[.!]$",
-            # A default or the choices, and no answer: "Provider [1]:", "Setup (local): Setup cancelled."
-            r"^(?![^\n]*(?i:error|fail|not found|usage))[^\n/]*[\w)\]] ?[?:]? ?"
-            r"(?:\[\d+\] ?:(?:\s*(?:\w+ )?(?i:cancell?ed|aborted)\b[^\n]{0,40})?"
-            r"|\([^)\n]{1,60}\) ?:\s*(?:\w+ )?(?i:cancell?ed|aborted)\b[^\n]{0,40})\s*\Z",
             r"\S.*\]:\s*Error making certificate request$",  # openssl req
             r"(?i:\b(?:requires?|needs?) (?:an interactive|a) terminal\b"
             r"|\binteractive (?:session|terminal) (?:is )?required\b|\bcan only be used in a terminal\b"
@@ -537,11 +544,15 @@ _UNITTEST_COUNT = re.compile(r"(?<!expected )(?:failures|errors|unexpected succe
 
 
 # "Proceed with install? [Y/n]"
-_YES_OR_NO = re.compile(r"[\[(]y(?:es)?\s?[/|]\s?no?[\])]\W*$", re.IGNORECASE)
+_YES_OR_NO = re.compile(r"[\[(]y(?:es)?\s?/\s?no?[\])]\W*$", re.IGNORECASE)
+_OF_HELP = re.compile(r"\s*(?:-|usage\b)", re.IGNORECASE)
 _NUMBERED = re.compile(r"\W{0,4}\d{1,2}[.)]\s+\S")
-_WAITS = re.compile(r"[?:>\]]\s*$")
+# What comes after a numbered menu: "? ", "Choice (0-3): ", "Provider [1]: ", but not "[100%]" or "Done:".
+_WAITS = re.compile(r"^\W{0,3}[?:>]\s*$|\(\d+-\d+\)\W*$|\[\d+\] ?[?:>]\s*$"
+                    r"|\b(?:choice|choose|select|pick|enter|option)\b.*[?:>\]]\s*$", re.IGNORECASE)
 _ARROWS = re.compile(r"\buse (?:the )?arrow(?:s to move\b|[- ]?keys\b)"
                      r"|\u2191\s?/?\u2193 (?:to )?navigate\b", re.IGNORECASE)
+_POINTS = re.compile(r"\s*[?>\u276f\u25cb\u25c9\u25ef\u25cf]\s")  # a menu's question, or an entry
 # What a menu shows below its hint: its entries. And what Node.js says on the way out.
 _ENTRY = re.compile(r"\s*[\u276f\u25cb\u25c9\u25ef\u25cf>*]|\s{2,}|\(node:\d+\) |\(Use `node --")
 _FORCE_CLOSED = "User force closed the prompt"  # what @inquirer/core says if there is no more input
@@ -561,6 +572,18 @@ def last_to_print(script: str) -> int:
                 found[-1][0] if found else 0)
 
 
+# What sends a program its input: not `curl x | sh`, and not `demo | tee log`.
+_FEEDS_NOTHING, _READS_ON = {"curl", "wget"}, {"tee", "cat", "head", "tail", "grep", "less"}
+_REDIRECTED = re.compile(r"<(?!\()|\)\s*\|(?!\|)")  # `demo <file`, `(echo y; echo n) | demo`
+
+
+def gets_input(command: str) -> bool:
+    """Whether a command's program has its answers: `yes | demo`, `demo <<< y`, `demo <file`."""
+    commands = [c for _, found in commands_by_line(split_lines(command)) for c in found]
+    return _REDIRECTED.search(command) is not None or any(
+        a.piped and a.name not in _FEEDS_NOTHING and b.name not in _READS_ON for a, b in pairwise(commands))
+
+
 def open_question(output: list[str], line_end: bool) -> bool:
     """Whether the output (as screen lines) of a block that exits 0 ends with a question that
     nobody answered: the program had no input, and just left. `line_end`: whether the output
@@ -572,10 +595,10 @@ def open_question(output: list[str], line_end: bool) -> bool:
         lines.pop()
     if not lines:
         return False
-    if _YES_OR_NO.search(lines[-1][-200:]):
+    if _YES_OR_NO.search(lines[-1][-200:]) and not _OF_HELP.match(lines[-1]):
         return True
     hint = next((i for i in reversed(range(len(lines))) if _ARROWS.search(lines[i][:_LINE_CHARS])), None)
-    if hint is not None and all(map(_ENTRY.match, lines[hint + 1:])):
+    if hint is not None and any(map(_POINTS.match, lines)) and all(map(_ENTRY.match, lines[hint + 1:])):
         return True
     return ((gave_up or not line_end) and _WAITS.search(lines[-1][-200:]) is not None
             and sum(_NUMBERED.match(line) is not None for line in lines[:-1]) > 1)
@@ -736,7 +759,30 @@ def error_lines(lines: list[str]) -> list[str]:
     return lines[error:error + _LAST_LINES]
 
 
+# The choices with a default, and no answer: "Setup [local/cloud] (local): Setup cancelled."
+_NO_ANSWER = r"(?:\w+ )?(?i:cancell?ed|aborted)\b[^\n]{0,40}"
+_CHOICE_OF = re.compile(rf"\[([^\[\]\n]*)\] \(([^)\n]{{1,60}})\) ?:\s*{_NO_ANSWER}\s*\Z")
+# "Provider [1]:", below "1. here" and "2. there"
+_NUMBER_OF = re.compile(rf"\S \[(\d{{1,2}})\] ?:\s*(?:{_NO_ANSWER})?\s*\Z")
+_NUMBERS = re.compile(r"^\W{0,6}(\d{1,2})[.)\]] +\S", re.MULTILINE)
+_IT_FAILED = re.compile(r"^\W*(?:error|fatal|usage)\b|^[\w.]*(?:Error|Exception)\b",
+                        re.MULTILINE | re.IGNORECASE)
+
+
+def _asks(text: str) -> bool:
+    """Whether the output ends in a question with a default, below or beside its choices, and
+    not in the state of something: "Pending jobs [2]:", "Migration (0001): aborted"."""
+    if _IT_FAILED.search(text):
+        return False
+    if m := _CHOICE_OF.search(text):
+        return len(choices := re.split(r"[/,] ?", m[1])) > 1 and m[2] in choices
+    last = _NUMBER_OF.search(text)
+    numbers = _NUMBERS.findall(text[:text.rfind("\n", 0, last.start()) + 1]) if last else []
+    return last is not None and len(numbers) > 1 and last[1] in numbers
+
+
 def _named(text: str) -> str | None:
     lines = [line[:_LINE_CHARS] for line in text.split("\n")]
     text = "\n".join(line for line in lines if not _NOT_IT.search(line))
-    return next((need for need, pattern in _NEEDS if pattern.search(text)), None)
+    return next((need for need, pattern in _NEEDS if pattern.search(text)
+                 or need == PROMPT and _asks(text)), None)

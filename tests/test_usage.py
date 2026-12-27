@@ -150,6 +150,9 @@ def test_what_the_examples_import(readme: str, want: list[tuple[int, str, str]])
 
 
 def test_examples_built_to_be_slow() -> None:
+    version = f"1{'.1' * 20_000}\n\n```python\nimport demo\n```\n"
+    with cpu_limit(3):
+        assert len(wanted_imports(parse(version), version)) == 1
     blank = "```python\nimport demo" + "\n" * 49_000 + "x = 1\n```\n\n"
     names = "```python\nfrom demo import " + ", ".join(f"n{i}" for i in range(6000)) + "\n```\n"
     for md, found in ((blank * 4, 1), (names + "text " * 20_000, 200)):
@@ -175,10 +178,19 @@ def test_what_the_installed_package_lacks(tmp_path: Path) -> None:
         "demo/built_in.py": "from math import *\n",
         "demo/made.py": "from .helper import make\n__getattr__ = make()\n",
         "demo/helper.py": "def make():\n    def get(name): raise AttributeError(name)\n    return get\n",
+        "demo/loop.py": "for n in ('A', 'B'):\n    try: globals()[n] = __import__('no_such')\n"
+                        "    except ImportError: pass\n",
+        "demo/cache.py": "def __getattr__(name):\n    if name != 'late': raise AttributeError(name)\n"
+                         "    globals()[name] = 1\n    return 1\n",
+        "own/__init__.py": "import own.fill\n",
+        "own/fill.py": "import sys\nfor n in (): setattr(sys.modules['own'], n, 1)\n",
+        "own2/__init__.py": "import sys\nme = sys.modules[__name__]\nfor n in (): setattr(me, n, 1)\n",
+        "own3/__init__.py": "import sys\nold = sys.modules['sys']\nsetattr(type('X', (), {}), 'a', 1)\n",
         "demo/plugins/__init__.py": "__path__ = __import__('pkgutil').extend_path(__path__, __name__)\n",
         "space/part.py": "", "other/__init__.py": "",
         "demo_x-1.2.dist-info/METADATA": "Metadata-Version: 2.1\nName: Demo-X\nVersion: 1.2\n",
-        "demo_x-1.2.dist-info/RECORD": "demo/__init__.py,,\nspace/part.py,,\n",
+        "demo_x-1.2.dist-info/RECORD": "demo/__init__.py,,\nspace/part.py,,\nown/__init__.py,,\n"
+                                       "own2/__init__.py,,\nown3/__init__.py,,\n",
     }
     for name, text in files.items():
         (tmp_path / name).parent.mkdir(exist_ok=True, parents=True)
@@ -202,10 +214,19 @@ def test_what_the_installed_package_lacks(tmp_path: Path) -> None:
     assert not lacks("demo.star:Model", "demo.built_in:b", "demo.made:b", "demo.plugins.web:App",
                      "demo.plugins:web")
     assert len(lacks("demo.star:b", "demo.star:_hidden")) == 2
+    # Names that code makes, but not if it only keeps what `__getattr__` gives.
+    assert not lacks("demo.loop:A", "own:a", "own2:a") and len(lacks("demo.cache:b", "own3:a")) == 2
     [one] = lacks("demo:b")
-    assert (one.package, one.version, one.source) == ("Demo-X", "1.2", "a release")
-    (tmp_path / "demo_x-1.2.dist-info/direct_url.json").write_text('{"url": "file:///x", "dir_info": {}}')
-    assert lacks("demo:b")[0].source == "a folder"
+    assert (one.package, one.version, one.source) == ("Demo-X", "1.2", "")  # `setup.py install`, say
+    folder = '{"url": "file:///x", "dir_info": {}}'
+    for installer, url, source in (
+            ("pip", "", "a release"), ("uv", "", "a release"), ("other", "", ""), ("pip", folder, "a folder"),
+            ("conda", folder, "conda"), ("pip", '{"url": "file:///x.whl", "archive_info": {}}', ""),
+            ("pip", '{"url": "https://x.io/x.zip", "archive_info": {}}', "a download"), ("pip", "[]", ""),
+            ("uv", '{"url": "https://x.io/x", "vcs_info": {"vcs": "git"}}', "Git")):
+        (tmp_path / "demo_x-1.2.dist-info/INSTALLER").write_text(f"{installer}\n")
+        (tmp_path / "demo_x-1.2.dist-info/direct_url.json").write_text(url)
+        assert lacks("demo:b")[0].source == source, (installer, url)
 
 
 def test_the_note_about_what_is_lacking() -> None:
@@ -217,3 +238,4 @@ def test_the_note_about_what_is_lacking() -> None:
     assert note(Wanted(1, "demo", "a"), *more) == (
         "the Python examples import `a` from demo (line 1), `demo.x` (line 2), `b` from demo (line 3) "
         "and 1 more, which the installed demo 1.2 (from a release) doesn't have")
+    assert "demo 1.2 doesn't have" in lacking_note([Lacking(Wanted(1, "demo", "a"), "demo", "1.2", "")])

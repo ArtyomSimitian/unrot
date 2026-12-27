@@ -1,5 +1,5 @@
 """What a repo publishes for Node.js, Go and Rust, by its own package.json,
-go.mod and Cargo.toml files (docs/design.md, section 3.2). A stranger's files:
+go.mod and Cargo.toml files, and which commands it has (docs/design.md, section 3.2). A stranger's files:
 read, never run, and none through a link."""
 
 from __future__ import annotations
@@ -13,10 +13,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-MAX_BYTES = 5 * 1024 * 1024
-_MOST_FOLDERS, _MOST_FILES = 20_000, 2_000  # a study must not hang on one repo
+MAX_BYTES = 256 * 1024  # of one file: tomllib takes seconds for a few megabytes
+# A study must not hang on one repo, and no limit of the README's covers this.
+_MOST_FOLDERS, _MOST_FILES, _MOST_BYTES = 20_000, 200, 1024 * 1024
 # What others wrote, or what only a test needs.
 _NOT_ITS_OWN = {"node_modules", "vendor", "third_party", "testdata", "fixtures", "__fixtures__", "target"}
+_PYTHON = {"pyproject.toml", "setup.cfg", "setup.py"}
+# "demo = demo.cli:main", in a string or on a line of its own
+_ENTRY_POINT = re.compile(r"(?:^[ \t]*|['\"])([\w.-]+)[ \t]*=[ \t]*[\w.]+:\w", re.MULTILINE)
 _MODULE = re.compile(r"^module[ \t]+\"?([^\s\"]+)", re.MULTILINE)
 
 
@@ -28,6 +32,8 @@ class Published:
     """The Go modules, and the folder of each."""
     rust: Mapping[str, Collection[str]] = field(default_factory=dict)
     """The crates, and the programs that they name."""
+    programs: Collection[str] = frozenset()
+    """The commands of all that is in the repo, published or not, Python's too."""
 
 
 def published(root: Path) -> Published:
@@ -36,39 +42,62 @@ def published(root: Path) -> Published:
     node: dict[str, Collection[str]] = {}
     go: dict[str, str] = {}
     rust: dict[str, Collection[str]] = {}
-    folders = files = 0
+    programs: set[str] = set()
+    folders = files = size = 0
     for folder, below, names in os.walk(root):  # follows no links
         below[:] = sorted(d for d in below if d not in _NOT_ITS_OWN and not d.startswith("."))
         folders += 1
-        for name in sorted({"package.json", "go.mod", "Cargo.toml"} & {*names}):
-            files += 1
+        for name in sorted({"package.json", "go.mod", "Cargo.toml", *_PYTHON} & {*names}):
             path = Path(folder, name)
+            text = _text(path)
+            files, size = files + 1, size + len(text)
+            if files > _MOST_FILES or size > _MOST_BYTES:
+                return Published(node, go, rust, frozenset(programs))
             if name == "go.mod":
-                if m := _MODULE.search(_text(path)):
+                if m := _MODULE.search(text):
                     go.setdefault(m[1], path.parent.relative_to(root).as_posix())
+            elif name in _PYTHON:
+                programs |= _python_commands(name, text)
             elif name == "package.json":
-                it = read_settings(path)
-                if isinstance(own := it.get("name"), str) and it.get("private") is not True:
-                    node.setdefault(own.lower(), _commands(own, it.get("bin")))
+                it = _settings(name, text)
+                if isinstance(own := it.get("name"), str):
+                    has = _commands(own, it.get("bin"))
+                    programs.update(has)
+                    if it.get("private") is not True:
+                        node.setdefault(own.lower(), has)
             else:
-                it = read_settings(path)
+                it = _settings(name, text)
                 about = it.get("package")
-                if (isinstance(about, dict) and isinstance(own := about.get("name"), str)
-                        and about.get("publish") is not False):
+                if isinstance(about, dict) and isinstance(own := about.get("name"), str):
                     bins = it.get("bin")
                     bins = bins if isinstance(bins, list) else []
                     named = [b.get("name") for b in bins if isinstance(b, dict)]
-                    rust.setdefault(own.lower().replace("_", "-"),
-                                    tuple(n for n in (own, *named) if isinstance(n, str)))
-        if folders >= _MOST_FOLDERS or files >= _MOST_FILES:
+                    has = tuple(n for n in (own, *named) if isinstance(n, str))
+                    programs.update(has)
+                    if about.get("publish") is not False:
+                        rust.setdefault(own.lower().replace("_", "-"), has)
+        if folders >= _MOST_FOLDERS:
             break
-    return Published(node, go, rust)
+    return Published(node, go, rust, frozenset(programs))
 
 
 def _commands(name: str, bins: object) -> tuple[str, ...]:
     if isinstance(bins, dict):
         return tuple(k for k in bins if isinstance(k, str))
     return (name.rpartition("/")[2],) if isinstance(bins, str) else ()
+
+
+def _python_commands(name: str, text: str) -> set[str]:
+    """The commands of a Python package, by what one of its files says."""
+    if name != "pyproject.toml":
+        return {*_ENTRY_POINT.findall(text)} if "_scripts" in text else set()
+    it = _settings(name, text)
+    project, tool = it.get("project"), it.get("tool")
+    project = project if isinstance(project, dict) else {}
+    poetry = tool.get("poetry") if isinstance(tool, dict) else None
+    tables = (project.get("scripts"), project.get("gui-scripts"),
+              poetry.get("scripts") if isinstance(poetry, dict) else None)
+    return {name for table in tables if isinstance(table, dict) for name in table}
 
 
 def _text(file: Path) -> str:
@@ -83,9 +112,12 @@ def _text(file: Path) -> str:
 
 def read_settings(file: Path) -> dict[str, Any]:
     """What a TOML or JSON file says; {} if it isn't there, or not one to go by."""
+    return _settings(file.name, _text(file))
+
+
+def _settings(name: str, text: str) -> dict[str, Any]:
     try:
-        text = _text(file)
-        value = json.loads(text) if file.name.endswith(".json") else tomllib.loads(text)
+        value = json.loads(text) if name.endswith(".json") else tomllib.loads(text)
     except (ValueError, RecursionError):
         return {}
     return value if isinstance(value, dict) else {}
