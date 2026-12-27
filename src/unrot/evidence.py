@@ -82,9 +82,11 @@ MOVED = _kind("its download address has moved, and the command doesn't follow it
 MISNAMED = _kind("what it installs isn't there under that name")
 LOCKFILE = _kind("its lockfile is out of date", _FOLDER, _PACKAGES, _NODE, _SETUP)
 TEMPLATE = _kind("the template's own text was never filled in")
+BAD_URL = _kind("curl can't read the address")
 NOT_A_NAME = _kind("pip can't read what it should install")
 OPTION = _sure("no such option or command", _PYTHON, _VENV, _PACKAGES, _NODE, _SETUP)
 NO_OPTION = _sure(OPTION.what, *OPTION.causes)  # not a command, which a plugin or a setup may add
+VALUE = _kind("the option takes no such value", *OPTION.causes)
 SCRIPT = _kind("the project has no such script", _FOLDER, _SETUP)
 TOOL = _sure("the README doesn't install it", _SETUP, _LISTED)
 COMMAND = _sure("the installed package has no command of that name", _VENV, _PACKAGES, _NODE, _SETUP)
@@ -141,7 +143,11 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".j
         r"^Error: File not found in (?:model|dataset|space) '",
     )),
     (MOVED, (r"^(?:ba|da)?sh: (?:line )?1: Redirecting\b[^\n]*: (?:command )?not found$",)),
-    (MISNAMED, (r"^package \S+ is not a main package$",)),
+    (MISNAMED, (
+        r"^package \S+ is not a main package$",
+        r"^error: there is nothing to install in `[^`\n]+`, because it has no binaries$",
+    )),
+    (BAD_URL, (r"^curl: \(3\) URL rejected: Malformed input to a URL function$",)),  # a space in it
     (LOCKFILE, (
         r"^error: The lockfile at `[^`\n]+` needs to be updated, but `--(?:locked|frozen)` was provided",
         r"^npm (?:ERR!|error) `npm ci` can only install packages when your package\.json and "
@@ -156,6 +162,13 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".j
         r"^error: [^\n]+: too many arguments, expected \d+ arguments?, got \d+$",
         r"^error: too many arguments\. Expected \d+ arguments? but got \d+",
         r"^ERROR: unknown command \"",  # pip's
+    )),
+    (VALUE, (
+        # Only another case ("Fast" for "fast"): the choices themselves can depend on the machine.
+        r"^[\w. -]+: error: argument --?[A-Za-z][^\n:]*: invalid choice: '([^'\n]+)' \(choose from "
+        r"[^\n]*(?<![\w-])(?i:\1)(?![\w-])",
+        r"^(?:Error: |\u2502 )Invalid value for '--?[A-Za-z][^\n]*: '([^'\n]+)' is not one of "
+        r"[^\n]*(?<![\w-])(?i:\2)(?![\w-])",
     )),
     (NEEDS_OPTION, (
         r"^[\w. -]+: error: the following arguments are required: --?[A-Za-z]",
@@ -300,7 +313,9 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
             if _provided(m[1], readme, own, command) and not _is_empty(
                     m[1], _FRAME.findall(near), readme, own):
                 return None
-    if kind in (OPTION, NEEDS_OPTION, CUT) and re.search(r"\s\[-", _QUOTED.sub("", command)):
+    if kind is BAD_URL and "$" in command:
+        return None  # may be empty, or the reader's
+    if kind in (OPTION, VALUE, NEEDS_OPTION, CUT) and re.search(r"\s\[-", _QUOTED.sub("", command)):
         return None  # `demo tidy [--all]` only says what there is
     if kind is NEEDS_OPTION and any(
             _names_option(o, readme) for o in re.findall(
@@ -756,16 +771,24 @@ def may_come_from(kind: Kind, undone: Iterable[str], command: str = "",
     knows no such option, wouldn't after `demo build` or `demo init` either.
     `own`: the names of the project's own programs."""
     programs: set[str] = set()
-    if kind in (INSTALLED_IMPORT, INSTALLED_CLASH, OPTION, NO_OPTION, NEEDS_OPTION, CRASH, COMMAND):
+    if kind in (INSTALLED_IMPORT, INSTALLED_CLASH, OPTION, NO_OPTION, VALUE, NEEDS_OPTION, CRASH, COMMAND):
         programs = {c.name for _, line in commands_by_line([command]) for c in line if c.words}
         programs = {name for name in programs if not _RUNS_OTHERS.fullmatch(name.rsplit("/", 1)[-1])}
-    if kind is NO_OPTION and _runs_only(command, own):
-        # It is installed, and says itself what it knows. Only another version would know more.
-        return any(_PYTHON in effects(script, programs) or _ANOTHER_VERSION.search(script)
-                   for script in undone)
+    undone = [*undone]
+    if kind in (OPTION, NO_OPTION, VALUE, NEEDS_OPTION) and _runs_only(command, own):
+        # It is installed, and says itself what it knows. Only another version would know more,
+        # or for a command, a plugin, and for a value, the settings.
+        undone = [script for script in undone
+                  if _PYTHON in effects(script, programs) or _ANOTHER_VERSION.search(script)
+                  or (kind is not NO_OPTION and _ADDS_TO_IT.search(script))]
+        if kind is NO_OPTION or any(_PLUGIN.search(script) for script in undone):
+            return bool(undone)
     return any(kind.causes & effects(script, programs) for script in undone)
 
 
+_PLUGIN = re.compile(r"\b(?:plugin|extension)s?\b", re.IGNORECASE)
+_ADDS_TO_IT = re.compile(r"\b(?:install|add|plugins?|extensions?|init|setup|configure?|enable|export)\b"
+                         r"|\.(?:env|toml|ya?ml|json|ini|cfg)\b|^\s*[A-Z_]+=", re.IGNORECASE | re.MULTILINE)
 _ANOTHER_VERSION = re.compile(r"\s(?:-U|--upgrade|--pre|upgrade)(?=\s|$)|\binstall\b[^\n]*(?:[=<>]=|git\+)",
                               re.MULTILINE)
 
