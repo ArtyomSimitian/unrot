@@ -326,7 +326,7 @@ def test_empty_and_all_skipped_readmes(tmp_path, capsys) -> None:
     repo = _make_repo(tmp_path)
     _write(repo, "# Nothing here\n")
     assert main(["run", "--strict", str(repo)]) == EXIT_PASS
-    assert "README.md has no code blocks, so there is nothing to check." in capsys.readouterr().out
+    assert "README.md has no code blocks, so there is nothing to check. " in capsys.readouterr().out
     _write(repo, "```python\nx\n```\n")
     assert main(["run", "--strict", str(repo)]) == EXIT_PASS
     assert "Nothing was checked" in capsys.readouterr().out
@@ -630,6 +630,7 @@ def test_links_from_the_browser(args, ref, file, tmp_path, monkeypatch) -> None:
     ("https://gitlab.com/a/b", "can only download from GitHub"),
     ("C:\\proj", "no folder 'C:\\proj' here"),
     ("docs/README.md", "no file or folder 'docs/README.md' here"),
+    ("README.md", "no file 'README.md' here"),
     ("a/b/c", "no folder 'a/b/c' here"),
     ("a/b/tree", "no folder 'a/b/tree' here"),
     ("a/b/blob/main/x.md", "For the page on GitHub: unrot plan github.com/a/b/blob/main/x.md\n"),
@@ -1633,3 +1634,14 @@ def test_version(capsys) -> None:
         main(["--version"])
     assert e.value.code == 0
     assert capsys.readouterr().out == f"unrot {version('unrot')}\n"
+
+
+def test_the_home_folder_is_not_copied(tmp_path, monkeypatch, capsys) -> None:
+    (tmp_path / "README.md").write_text("```python\nx\n```\n")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert main(["run", str(tmp_path)]) == EXIT_ERROR
+    assert "your home folder" in capsys.readouterr().err
+    assert main(["plan", str(tmp_path)]) == EXIT_PASS  # copies nothing
+    (tmp_path / "project").mkdir()
+    (tmp_path / "project" / "README.md").write_text("```python\nx\n```\n")
+    assert main(["run", str(tmp_path / "project")]) == EXIT_PASS

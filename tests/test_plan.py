@@ -73,7 +73,8 @@ def test_says_when_the_shell_starts_in_the_home_folder(repo, capsys) -> None:
 def test_readme_without_blocks(repo, capsys) -> None:
     (repo / "README.md").write_text("# Demo\n")
     assert main(["plan", str(repo)]) == EXIT_PASS
-    assert capsys.readouterr().out == "README.md has no code blocks, so there is nothing to check.\n"
+    assert capsys.readouterr().out == "README.md has no code blocks, so there is nothing to check. " \
+        "unrot doesn't run commands that are inside a sentence.\n"
 
 
 def test_files_are_looked_up_in_the_repo_only(repo, tmp_path) -> None:

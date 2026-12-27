@@ -110,5 +110,5 @@ def test_a_slow_block_says_that_it_is_still_running(tmp_path, base_image, capsys
     monkeypatch.setattr(cli, "STILL_RUNNING", 0.5)
     assert _run(tmp_path, base_image, "```sh\nsleep 2\n```\n\n```sh\ntrue\n```\n") == EXIT_PASS
     out, err = capsys.readouterr()
-    assert "unrot: still running README.md:2 (0.5s) ...\n" in err and "still" not in out
+    assert "unrot: still running README.md:2 (0.5s, limit 600s) ...\n" in err and "still" not in out
     assert "still running README.md:6" not in err

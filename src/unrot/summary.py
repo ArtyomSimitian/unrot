@@ -39,16 +39,18 @@ def write(file: str, r: RunReport) -> None:
 
 
 def headline(file: str, r: RunReport) -> str:
-    name = _text(file)
-    if r.failed:
-        return f"❌ {name} is {'broken' if r.sure else 'probably broken, please check'}"
+    """The verdict first: a pull request can name the file as it likes."""
     unsure = sum(b.status == COULDNT_VERIFY for b in r.blocks)
-    return {
-        "pass": f"✅ {name} works",
-        WORKS_SO_FAR: f"✅ {name} works as far as unrot can check",
-        COULDNT_VERIFY: f"⚠️ {name}: nothing failed for certain, but unrot couldn't verify "
-                        f"{unsure} block{'s' * (unsure > 1)}",
-    }.get(r.verdict, f"⚠️ Nothing in {name} was checked")
+    if r.failed:
+        verdict = "❌ Broken" if r.sure else "❌ Probably broken, please check"
+    else:
+        verdict = {
+            "pass": "✅ Works",
+            WORKS_SO_FAR: "✅ Works as far as unrot can check",
+            COULDNT_VERIFY: "⚠️ Nothing failed for certain, but unrot couldn't verify "
+                            f"{unsure} block{'s' * (unsure > 1)}",
+        }.get(r.verdict, "⚠️ Nothing was checked")
+    return f"{verdict}: {_code(file)}"
 
 
 def markdown(file: str, r: RunReport) -> str:
@@ -65,8 +67,8 @@ def markdown(file: str, r: RunReport) -> str:
             out += ["An error like this can be the README's mistake or unrot's.", ""]
         if can_skip(r, b):
             out += [f"If the README is right, put `{SKIP_COMMENT}` above this code block.", ""]
-        if more := also_wrong(r):
-            out += [f"{more}.", ""]
+        if others := also_wrong(r):
+            out += ["Also went wrong, with one line of the output:", "", _fenced(others), ""]
     if r.blocks:
         out += ["| | Block | Result |", "|-|-|-|", *(_row(file, b, r) for b in r.blocks), ""]
     out += [f"- {_text(note)}" for note in all_notes(r)]

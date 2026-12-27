@@ -912,7 +912,7 @@ def test_the_first_unclear_error_is_shown_not_what_may_come_from_it(capsys) -> N
     report.print_table(report.build("README.md", steps, {0: first, 1: then}, markdown=md))
     out = capsys.readouterr().out
     assert "Output from README.md:2 " in out and "| fatal: no answer" in out
-    assert "command not found" not in out
+    assert "| bash: demo" not in out and "line 6: bash: demo: command not found" in out
     assert 'put <!-- unrot: skip "why" --> on a line of its own above line 1, where' in out
     assert report.shown_output(then.output) == ["bash: demo: command not found"]
 
@@ -963,7 +963,7 @@ def test_other_blocks_that_went_wrong_are_counted(capsys) -> None:
     results = {0: no, 1: BlockResult(0, "", None, 0.1), 2: no}
     report.print_table(report.build("README.md", steps, results, markdown=md))
     out = capsys.readouterr().out
-    assert "1 other block went wrong too (line 10): `unrot run --json` shows their output." in out
+    assert f"{report.ALSO_WRONG}\n  line 10: ls: cannot access\n" in out
     assert "An error like this" in out
 
 
@@ -1000,3 +1000,29 @@ def test_one_reason_is_said_once() -> None:
     r = report.build("README.md", steps, {0: BlockResult(0, "", None, 0.1)}, markdown=md)
     assert report._with_reasons([b for b in r.blocks if b.index]) == (
         "lines 6, 10 (needs Docker, which unrot's container doesn't have)")
+
+
+@pytest.mark.parametrize(("output", "line"), [
+    ("x\nERROR: No match\n[notice] A new release of pip\n\n", "ERROR: No match"),
+    ("one\ntwo\n", "two"), ("", "(no output)"),
+])
+def test_the_line_that_says_most(output: str, line: str) -> None:
+    md = "```sh\nls\n```\n"
+    [step] = prepare_all(parse(md), md)
+    r = report.build("README.md", [step], {0: BlockResult(1, output, 1, 0.1)}, markdown=md)
+    assert report._says_most(r.blocks[0]) == line
+
+
+def test_many_others_are_cut() -> None:
+    md = "```sh\nls\n```\n\n" * 14
+    steps = prepare_all(parse(md), md)
+    r = report.build("README.md", steps, dict.fromkeys(range(14), BlockResult(1, "no", 1, 0.1)), markdown=md)
+    assert len(others := report.also_wrong(r)) == 11 and others[-1] == "and 3 more"
+
+
+def test_blocks_that_say_the_same_share_a_row(capsys) -> None:
+    md = "```sh\nls\n```\n\n" + "```just\nx\n```\n\n" * 6 + "```sh\nls\n```\n\n" + "```just\nx\n```\n\n" * 3
+    report.print_plan("README.md", prepare_all(parse(md), md), True)
+    out = capsys.readouterr().out
+    assert out.count("\nREADME.md:") == 6 and "9 skip" in out
+    assert "not shell (just); the same for the next 5 blocks\n" in out

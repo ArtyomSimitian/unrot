@@ -3,9 +3,9 @@
 Run a README the way a brand-new user would, and find the steps that are broken.
 
 unrot reads the commands in your README, runs them in order in a fresh Docker
-container, and tells you which line fails. The README needs no annotations and
-no config. It is early: expect rough edges, and check a failure by hand before
-you trust it.
+container, and tells you which line fails. You don't have to add anything to your
+README or write any config. It is early: expect rough edges, and check a failure
+by hand before you trust it.
 
 ![Demo: a README says to run todo ls, but the command is now called todo list. unrot runs the README and reports that line 10 fails.](https://raw.githubusercontent.com/ArtyomSimitian/unrot/main/docs/demo.svg)
 
@@ -30,7 +30,8 @@ the real thing. In your project's folder:
 unrot run --strict .
 ```
 
-It prints a line for each code block, then what the failing one said:
+`--strict` is for your own README: any step that goes wrong counts as a failure. unrot
+prints a line for each code block, then what the failing one said:
 
 ```text
 BLOCK         LANG  STATUS       DETAIL
@@ -45,15 +46,14 @@ An error like this can be the README's mistake or unrot's: read the output to te
 Output from README.md:12 (last 20 lines):
   | cp: cannot stat '.env.example': No such file or directory
 
-If the README is right, put <!-- unrot: skip "why" --> on a line of its own above line 11, where the code block starts.
+If the README is right, put <!-- unrot: skip "why" --> on a line of its own above line 11, where the code block starts. The steps after it then run without it.
 ```
 
 - **The first run takes a few minutes longer**, as it gets the image that READMEs
   run in: Ubuntu 24.04 with git, Python, Node, Go and Rust, about 2.8 GB on disk.
 - **For somebody else's README**, give `owner/repo` or a GitHub link, and leave out
-  `--strict`. With it, any step that goes wrong counts as a failure. Without it, a
-  step only fails if its error shows that the README is wrong, such as a package
-  that doesn't exist.
+  `--strict`. A step then only fails if its error shows that the README is wrong,
+  such as a package that doesn't exist. Often the answer is `couldn't-verify`.
 - **To update unrot**, add `--force-reinstall` to the `pip install` line.
 
 ## Reading the report
@@ -90,7 +90,9 @@ something), 30 minutes in total and 8 GB of memory.
 - **A repo that isn't public yet**, except your own: if the README clones the repo that is the folder's
   `origin`, it gets your copy, with what you haven't pushed.
 - **Output that the README shows** for a block that installs something, in a comment, or as JSON.
-- **Code that isn't a shell command**, such as a Python example.
+- **Code that isn't a shell command**, such as a Python example, and commands inside a sentence.
+- **A `pip install` without a virtual environment.** It works in the container, but Ubuntu and Debian
+  themselves refuse it.
 - **READMEs that aren't Markdown.** For another Markdown file, use `--file docs/INSTALL.md`.
 
 ## Is it safe?
