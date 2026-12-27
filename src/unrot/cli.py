@@ -32,10 +32,10 @@ from unrot.runner import (DEFAULT_LIFETIME, DEFAULT_MEMORY, DEFAULT_PIDS, BlockR
 from unrot import report
 from unrot.check import Mismatch, compare
 from unrot.evidence import python_for
-from unrot.needs import missing_need
+from unrot.needs import ONLY_THE_READER, missing_need
 from unrot.planner import COULDNT_VERIFY, Step, apt_without_update, prepare_all
 from unrot.rules import paths_here
-from unrot.retry import BLOCK_TIMEOUT, Budget, run_step
+from unrot.retry import BLOCK_TIMEOUT, Budget, Ran, run_step
 from unrot.verdict import uses_repo
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
@@ -228,9 +228,10 @@ def _start_in_repo(steps: list[Step], slug: str | None) -> bool:
 
 
 def _package_names(checkout: Checkout) -> set[str]:
-    """What the repo's package is called: the repo's name, and the one in
-    its pyproject.toml."""
-    return {report.package_name(name) for name in (checkout.name, _project(checkout, "name")) if name}
+    """What the repo's package is called: the repo's name, also on GitHub, and the
+    one in its pyproject.toml."""
+    names = (checkout.name, (checkout.slug or "").partition("/")[2], _project(checkout, "name"))
+    return {report.package_name(name) for name in names if name}
 
 
 def _in_a_folder_of(checkout: Checkout, step: Step, steps: list[Step]) -> bool:
@@ -341,6 +342,7 @@ def _run(args: argparse.Namespace) -> int:
             clones_another(s.script or "", checkout.slug) for s in runnable)
 
         results: dict[int, BlockResult] = {}
+        ran_late: list[str] = []
         lacking: dict[int, list[BlockResult]] = {}  # how blocks failed before unrot installed a tool
 
         def finish(results: dict[int, BlockResult], out_of_time: int | None = None,
@@ -355,6 +357,7 @@ def _run(args: argparse.Namespace) -> int:
                     r.imported = tried
             if python is not None and python != IMAGE_PYTHON:
                 r.notes.append(f"ran with Python 3.{python}, which the README asks for")
+            r.notes += ran_late
             r.target, r.duration = target, time.monotonic() - started
             if args.json:
                 report.print_json(report.to_json(r))
@@ -386,7 +389,14 @@ def _run(args: argparse.Namespace) -> int:
             # The README's budget starts once the container is up: building
             # or pulling the image and copying the repo aren't its fault.
             budget = Budget(args.total_timeout, args.block_timeout)
+
+            def judged(results: dict[int, BlockResult]) -> dict[int, report.BlockReport]:
+                r = report.build(rel, steps, results, mismatches=mismatches, markdown=markdown, own=own,
+                                 python=python, strict=args.strict, partial=partial, lacking=lacking)
+                return {b.index: b for b in r.blocks}
+
             in_project = in_files = False
+            too_early: list[tuple[str, Step]] = []  # blocks that call a tool that isn't there yet
             in_repo = not start_in_repo or uses_repo(markdown)
             cloned_to: str | None = None
             for step in runnable:
@@ -422,17 +432,7 @@ def _run(args: argparse.Namespace) -> int:
                 if ran.lacked:
                     lacking[step.block.index] = ran.lacked
                 results[step.block.index] = result
-                # Exit 0, but not what the README says you'll see: a failure too.
-                # A server's own output goes to its log, not here; what was only
-                # taken for one and finished is a command like any other.
-                # Nor can output of commands that didn't run be there, or of
-                # those before the one that had to run again.
-                expected = tuple(shown for shown in step.expected if shown[0] >= ran.since
-                                 and (step.stop_line is None or shown[0] < step.stop_line))
-                is_server = step.background and not (step.server_guessed and result.port is None)
-                is_server = is_server or result.kept_terminal or result.answered
-                if result.ok and expected and not is_server and (
-                        mismatch := compare(expected, result.output, result.truncated)):
+                if mismatch := _differs(step, ran):
                     mismatches[step.block.index] = mismatch
                 if result.ok and step.block.index not in mismatches:
                     continue
@@ -443,9 +443,50 @@ def _run(args: argparse.Namespace) -> int:
                 if (b.status != COULDNT_VERIFY or result.shell_exited
                         or result.timed_out and not result.went_on):
                     break  # a new user stops at the first failure (design doc, section 4)
+                if b.missing_tool and report.did_nothing(step, b):
+                    too_early.append((b.missing_tool, step))
                 # No SSH key, API key, GPU, ..., or what may come from that: later blocks may still work.
 
+            else:
+                # "See it at work: `demo run`", above "Install". It's no mistake if that works
+                # now, or needs what only the reader has. Anything else may come from the
+                # steps in between, or from the folder.
+                here = shell.commands_of(own) if too_early else ()
+                for tool, step in too_early:
+                    if tool not in here or budget.left() <= 0:
+                        continue
+                    print(f"unrot: running {rel}:{step.block.start_line} again, now with {tool} ...",
+                          file=sys.stderr)
+                    if step.files:
+                        shell.write_files(step.files, outside=not in_repo, needs=_needs(step))
+                    ran = run_step(shell, step, steps, budget, markdown, own)
+                    if ran.result.shell_exited or ran.result.timed_out and not ran.result.went_on:
+                        break
+                    late = {**results, step.block.index: ran.result}
+                    before, after = judged(results), judged(late)
+                    works = ran.result.ok and not _differs(step, ran)
+                    if ((works or after[step.block.index].reason in ONLY_THE_READER) and not ran.lacked
+                            and not any(b.status == "fail" != before[i].status for i, b in after.items())):
+                        results = late
+                        ran_late.append(f"line {step.block.start_line} uses {tool} before the README "
+                                        "installs it, so it ran again at the end")
+
             return finish(results, out_of_time, mismatches, shell)
+
+
+def _differs(step: Step, ran: Ran) -> Mismatch | None:
+    """Exit 0, but not what the README says you'll see: a failure too.
+    A server's own output goes to its log, not here; what was only
+    taken for one and finished is a command like any other.
+    Nor can output of commands that didn't run be there, or of
+    those before the one that had to run again."""
+    result = ran.result
+    expected = tuple(shown for shown in step.expected if shown[0] >= ran.since
+                     and (step.stop_line is None or shown[0] < step.stop_line))
+    is_server = step.background and not (step.server_guessed and result.port is None)
+    if not result.ok or not expected or is_server or result.kept_terminal or result.answered:
+        return None
+    return compare(expected, result.output, result.truncated)
 
 
 def _first_command(step: Step) -> str:

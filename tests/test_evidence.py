@@ -234,6 +234,11 @@ def test_the_python_that_the_readme_names() -> None:
     failed = {0: BlockResult(1, "ERROR: No matching distribution found for old", 1, 0.1)}
     b = report.build("README.md", steps, failed, markdown=md, python=12).blocks[0]
     assert (b.status, b.reason) == ("couldn't-verify", "another Python version")
+    ignored = ("ERROR: Ignored the following versions that require a different python version: 1 Requires-"
+               "Python <3.12\nERROR: Could not find a version that satisfies old (from versions: none)\n")
+    later = {0: BlockResult(1, ignored + failed[0].output, 1, 0.1)}
+    b = report.build("README.md", steps, later, markdown=md, python=12).blocks[0]
+    assert (b.status, b.reason) == ("couldn't-verify", "another Python version")
     assert report.build("README.md", steps, failed, markdown=md, python=10).blocks[0].status == "fail"
     assert report.build("README.md", steps, failed, markdown=md).blocks[0].status == "fail"  # unknown image
     assert needs_python(["ModuleNotFoundError: No module named 'distutils.core'"])
@@ -838,6 +843,47 @@ def test_a_header_of_a_library_that_the_readme_names() -> None:
     error[0] = "  Could not find G2C_INCLUDE_DIR using the following files: grib2.h"
     assert clear_error(error, "pip install demo", readme="Reads files. Run: `x`") is not None
     assert clear_error(error, "pip install demo", readme="The NCEPLIBS-g2c library is required.") is None
+
+
+def test_a_module_that_the_prose_has_the_reader_install() -> None:
+    error = ['  File "/home/ubuntu/demo/serve.py", line 2, in <module>', "    import uvicorn",
+             "ModuleNotFoundError: No module named 'uvicorn'"]
+    for said in ("Install FastAPI, Uvicorn, or any other\nframework separately.",
+                 "You have to install v1.2 of uvicorn yourself."):
+        assert clear_error(error, "python serve.py", readme=said) is None, said
+    for other in ("It runs on Uvicorn.", "Install it yourself. Uvicorn serves it.",
+                  "To install it:\n\n- uvicorn", "```\nInstall uvicorn yourself\n```",
+                  "Install all of it:\n\nUvicorn, or build it yourself."):
+        assert clear_error(error, "python serve.py", readme=other) is not None, other
+
+
+def test_setuptools_is_a_tool_like_any_other() -> None:
+    error = ['  File "/home/ubuntu/demo/setup.py", line 1, in <module>',
+             "ModuleNotFoundError: No module named 'setuptools'"]
+    install = "```sh\npython setup.py install\n```\n"
+    assert clear_error(error, "python setup.py install", readme=install, own={"demo"}) is not None
+    assert clear_error(error, "python setup.py install", readme=f"`pip install demo`\n\n{install}",
+                       own={"demo"}) is None
+
+
+def test_a_host_that_cannot_be_reached() -> None:
+    error = ["Err:1 https://example.org/apt ./ InRelease", "  Could not resolve 'example.org'",
+             "E: Unable to locate package demo"]
+    assert clear_error(error, "sudo apt install demo") is None
+    assert clear_error(error[2:], "sudo apt install demo") is not None
+
+
+def test_a_package_that_is_only_for_another_python() -> None:
+    error = ["ERROR: Ignored the following versions that require a different python version: "
+             "1.0 Requires-Python >=3.14",
+             "ERROR: Could not find a version that satisfies the requirement x (from versions: none)",
+             "ERROR: No matching distribution found for x"]
+    assert (found := clear_error(error, "pip install x")) and "another Python version" in found.what
+    assert (found := clear_error(error[1:], "pip install x")) and found.what == "package not found"
+    for more in (["ERROR: No matching distribution found for x==9.9"],
+                 [error[2], "ERROR: Could not find a version that satisfies y (from versions: 1)",
+                  "ERROR: No matching distribution found for y"]):
+        assert (found := clear_error([*error[:2], *more], "pip install x")) and "not found" in found.what
 
 
 def test_a_header_whose_name_only_comes_up() -> None:

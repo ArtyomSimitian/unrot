@@ -1129,6 +1129,7 @@ _RELEASES = re.compile(
     r"|git (?:tag|push|add|commit|checkout|switch|pull|fetch|merge)\b|gh release (?:create|upload)\b"
     r"|python[\d.]* -m build\b|rm -rf? |tail |\w+=\$\(git (?:tag|describe)\b")
 # Anyone may check out a release, or push their own work.
+_RELEASE_TASK = re.compile(r"(?:make|just|task) (?:release-|publish|upload)[\w-]*$")
 _PUBLISHES = re.compile(
     r"\S.*\b(?:publish|upload)\b|git tag\b|git push\b.*(?:\s--(?:follow-)?tags\b|\sv?\d+\.|\sv[A-Z$<{])"
     r"|gh release create\b|(?:(?:uv|poetry|hatch|flit|pdm) build|python[\d.]* -m build)\b|rm -rf? .*\bdist\b")
@@ -1231,10 +1232,13 @@ def _tests_the_project(block: Block, last: str) -> bool:
 
 
 def _releases_the_project(block: Block) -> bool:
-    """A block under "Release" that does nothing but build and publish."""
+    """A block under "Release" that does nothing but build and publish, or
+    one that only runs `make release`."""
+    commands, _ = _pieces(block)
+    if commands and all(map(_RELEASE_TASK.match, commands)):
+        return True
     if not any(_RELEASING.search(h) and not _BY_READER.search(h) for h in block.headings[1:]):
         return False
-    commands, _ = _pieces(block)
     return any(map(_PUBLISHES.match, commands)) and all(
         _RELEASES.match(c) or _installs_only(c, _FOR_RELEASES) for c in commands)
 

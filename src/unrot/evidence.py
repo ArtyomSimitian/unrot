@@ -156,7 +156,8 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".j
 # A bad connection looks like a package that doesn't exist.
 _NETWORK = re.compile(
     r"Retrying \(Retry\(|Temporary failure in name resolution|Could not fetch URL|Read timed out"
-    r"|\bConnectionResetError\b|\bETIMEDOUT\b|\bECONNRESET\b|\bEAI_AGAIN\b")
+    r"|\bConnectionResetError\b|\bETIMEDOUT\b|\bECONNRESET\b|\bEAI_AGAIN\b"
+    r"|\bCould not resolve (?:host: |'[\w.-]+'$)", re.MULTILINE)
 # A build that wants NVIDIA's compiler, or a clone inside pip that went wrong.
 _NOT_THE_PACKAGE = re.compile(r"\bCUDA_HOME\b|\bnvcc\b|\bnvidia-smi\b|\bhipcc\b|\bROCM_(?:HOME|PATH)\b"
                               r"|\bgit (?:clone|fetch|submodule)\b[^\n]* did not run")
@@ -249,6 +250,8 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
         return None  # it needs what the README has the reader install first
     if kind is BUILD and _NOT_THE_PACKAGE.search(near):
         return None
+    if kind is PACKAGE and _all_ignored(output):
+        return OLD_PYTHON
     if kind is PACKAGE and len(_ONLY_PYTHON.findall(text)) == len(_APT.findall(text)) > 0:
         return None
     if kind is IMPORT:
@@ -258,6 +261,8 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
             if _WINDOWS_ONLY.match(m[1].split(".")[0]) and re.search(
                     r"\bWindows\b", readme, re.IGNORECASE):
                 return None
+            if m[1] == "setuptools" and pip_works(readme, own):
+                return None  # `python setup.py install`, beside pip: a tool like any other
             if m[1].split(".")[0] == "torch" and _PYTORCH.search(readme):
                 return None
             if _provided(m[1], readme, own, command) and not _is_empty(
@@ -375,6 +380,17 @@ _NO_LIBRARY = re.compile(
     r"\bCould (?:not|NOT) find ([A-Za-z]\w{2,40}?)_(?:INCLUDE_DIRS?|LIBRAR(?:Y|IES)|LIB_DIR)\b")
 
 
+def _all_ignored(lines: list[str]) -> bool:
+    """Whether pip found no version at all for this Python, but for another one."""
+    errors = [line.rstrip() for line in lines if line.startswith("ERROR: ")][-3:]
+    if (len(errors) < 3 or "versions that require a different python version:" not in errors[0]
+            or not errors[1].endswith("(from versions: none)")):
+        return False
+    wants = errors[2].rpartition(" for ")[2]
+    pin = re.search(r"==([\w.]+)$", wants)
+    return not re.search(r"[<>=~!]", wants) or pin is not None and f" {pin[1]} Requires-Python" in errors[0]
+
+
 def _named_as_needed(output: str, readme: str) -> bool:
     """Whether a build stops for want of a program that the README's own text,
     not its code, says is needed: "Requires: Python 3.9+, R 4.0+"."""
@@ -472,7 +488,15 @@ def _provided(module: str, readme: str, own: Collection[str], command: str = "")
         # unless that is a package of its own (ruamel.yaml).
         own_name = ".".join([top, below.split(".")[0]])
         names = {own_name, own_name.replace(".", "-").replace("_", "-")}
-    return any(installs(name, readme) for name in names)
+    # "Install FastAPI, Uvicorn or any other framework separately."
+    named = re.compile(rf"(?<![\w-])(?:{'|'.join(map(re.escape, names))})(?![\w-])", re.IGNORECASE)
+    return (any(installs(name, readme) for name in names)
+            or any(map(named.search, _SEPARATELY.findall(_FENCED.sub("", readme)))))
+
+
+_SEPARATELY = re.compile(
+    r"\binstall (?:[^.\n]|\.(?=\S)|\n(?=[ \t]*\S)){0,200}?\b(?:separately|yourself|manually)\b",
+    re.IGNORECASE)
 
 
 # What a README calls a tool that it links to.
