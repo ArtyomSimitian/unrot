@@ -152,6 +152,20 @@ def test_an_update_that_is_not_run_is_noted_as_such(line: int, readme: str) -> N
                     f"the `apt install` on line {install}")
 
 
+@pytest.mark.parametrize(("script", "line"), [
+    ("git clone https://x.org/a/demo\npip install -e .", 9),
+    ("$ git clone https://x.org/a/demo\n$ pip3 install .", 9),
+    ("git clone https://x.org/a/demo\ncd demo\npip install .", None),
+    ("git clone https://x.org/a/demo && cd demo\npip install .", None),
+    ("git clone https://x.org/a/demo .\npip install .", None),
+])
+def test_another_way_to_install_that_never_enters_the_clone(script: str, line: int | None) -> None:
+    md = f"## Install\n```sh\npip install demo\n```\nOr from source:\n\n```sh\n{script}\n```\n"
+    steps = prepare_all(parse(md), md, own=("demo",))
+    assert (steps[1].skip_reason or "").startswith("alternative to line")
+    assert [n.split(" installs from")[0] for n in notes(steps)] == ([] if line is None else [f"line {line}"])
+
+
 @pytest.mark.parametrize("other", ["```dockerfile\nRUN apt update\n```\n", "```sh\n# apt update\nls\n```\n"])
 def test_an_update_that_no_reader_runs_does_not_count(other: str) -> None:
     md = other + "\n```sh\nsudo apt install jq\n```\n\n<!-- unrot: skip -->\n```sh\napt update\n```\n"

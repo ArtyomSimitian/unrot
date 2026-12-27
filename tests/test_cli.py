@@ -21,7 +21,7 @@ from unrot.checkout import from_local, Checkout
 from unrot.cli import EXIT_ERROR, EXIT_FAIL, EXIT_PASS, main
 from unrot.parser import parse
 from unrot.planner import prepare_all
-from unrot.usage import Import
+from unrot.usage import Import, Lacking, Wanted
 from unrot.runner import BlockResult, SessionError, ShellSession
 from unrot.shown import ShownFile
 
@@ -1015,6 +1015,8 @@ class FakeShell:
     calls: list[tuple[object, ...]] = []
     limits: list[tuple[float, float | None]] = []
     imported: Import | None = None
+    lacking: list[Lacking] = []
+    lacking_limits: list[float] = []
     answers: list[BlockResult] = []
     absent: set[str] = set()
     stops = False
@@ -1048,8 +1050,17 @@ class FakeShell:
     def enter_project(self) -> None:
         self.calls.append(("enter_project",))
 
-    def leave_project(self) -> None:
+    def enter_project_of(self, tool: str) -> None:
+        self.calls.append(("enter_project_of", tool))
+
+    def leave_project(self, below: bool = True) -> None:
         self.calls.append(("leave_project",))
+
+    def leave_project_for(self, needs: list[str]) -> None:
+        self.calls.append(("leave_project_for", *needs))
+
+    def reach(self, tool: str) -> bool:
+        return False
 
     def write_files(self, files: tuple[ShownFile, ...], outside: bool, needs: list[str]) -> None:
         self.calls.append(("write_files", {f.name: f.text for f in files}, outside))
@@ -1069,6 +1080,11 @@ class FakeShell:
     def try_import(self, names: set[str]) -> Import | None:
         return self.imported
 
+    def lacking_imports(self, names: set[str], wanted: list[Wanted], timeout: float) -> list[Lacking]:
+        self.lacking_limits.append(timeout)
+        self.calls.append(("lacking_imports", sorted(names), [w.module for w in wanted]))
+        return self.lacking
+
     def lacks(self, names: Collection[str]) -> set[str]:
         return self.absent & set(names)
 
@@ -1077,6 +1093,9 @@ class FakeShell:
 
     def packages_of(self, names: set[str]) -> tuple[str, ...]:
         return ()
+
+    def conda_python(self) -> int | None:
+        return None
 
     def run_server(self, text: str, server_line: int, timeout: float, guessed: bool,
                    install_timeout: float | None) -> BlockResult:
@@ -1737,6 +1756,44 @@ def test_a_readme_that_only_installs_gets_an_import(
         assert not notes or said in data["notes"][0]
 
 
+def test_a_note_if_the_installed_package_lacks_what_an_example_imports(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    monkeypatch.setattr(FakeShell, "lacking", [Lacking(Wanted(8, "demo.x", "a"), "demo", "1.2", "a release")])
+    repo = _make_repo(tmp_path)
+    example = "```python\nimport demo.x\n```\n"
+    readme = (f"```sh\npip install demo\ndemo run\n```\n\n{example}\n"
+              f"## Contributing\n\n{example.replace('x', 'y')}")
+
+    def run(result: BlockResult, requires: str) -> tuple[str, list[str], bool]:
+        (repo / "pyproject.toml").write_text(f'[project]\nname = "demo"\nrequires-python = "{requires}"\n')
+        _write(repo, readme)
+        FakeShell.results, FakeShell.calls = [result], []
+        main(["run", str(repo), "--json"])
+        data = json.loads(capsys.readouterr().out)
+        return data["verdict"], data["notes"], ("lacking_imports", ["demo"], ["demo.x"]) in FakeShell.calls
+
+    note = ("the Python example at line 8 imports `a` from demo.x, which the installed demo 1.2 "
+            "(from a release) doesn't have")
+    assert run(OK, ">=3.9") == ("pass", [note], True)
+    assert run(OK, ">=3.99") == ("pass", [], False)  # pip may have brought an old release
+    verdict, notes, asked = run(BlockResult(1, "no", 1, 0.1), ">=3.9")
+    assert verdict != "pass" and note not in notes and not asked
+    (repo / "pyproject.toml").write_text('[tool.poetry]\nname = "demo"\ndependencies.python = "^3.99"\n')
+    FakeShell.results, FakeShell.calls = [OK], []
+    assert main(["run", str(repo)]) == EXIT_PASS and not FakeShell.calls[1:]
+    # In what is left of the README's time, and after the import of the package itself.
+    readme = readme.replace("demo run\n", "")
+    monkeypatch.setattr(FakeShell, "lacking_limits", [])
+    monkeypatch.setattr(FakeShell, "try_import", lambda self, names: self.calls.append(("try_import",)))
+    capsys.readouterr()
+    run(OK, ">=3.9")
+    assert [c[0] for c in FakeShell.calls][-2:] == ["try_import", "lacking_imports"]
+    FakeShell.results = [OK]
+    main(["run", str(repo), "--total-timeout", "20"])
+    assert FakeShell.lacking_limits[0] == 60 and 0 < FakeShell.lacking_limits[1] <= 20
+
+
 def test_uv_add_of_the_repos_own_package_runs_in_a_project(fake_run) -> None:
     dev = "\n## Development\n\n```sh\nuv sync\n```\n"
     for command in ("uv add demo", "uv add 'Demo[all]>=1'", "poetry add demo", "pdm add demo"):
@@ -1748,6 +1805,39 @@ def test_uv_add_of_the_repos_own_package_runs_in_a_project(fake_run) -> None:
     for command in ("uv add other", "uv init x\ncd x\nuv add demo", "uv pip install demo", "uv sync"):
         _, _, calls = fake_run(f"```sh\n{command}\n```\n" + dev, OK, OK)
         assert {c[0] for c in calls} == {"run"}, command
+
+
+@pytest.mark.parametrize(("before", "command", "tool"), [
+    ("", "npm install demo-sdk", "npm"),
+    ("", "npx -y demo-sdk@latest init", "npm"),
+    ("ls", "npx demo-sdk init", None),  # what they built, or with what that made
+    ("ls", "npm install demo-sdk", "npm"),
+    ("", "npm install -g demo-sdk", None),
+    ("", "go get example.com/demo", "go"),
+    ("", "cargo add demo-rs", "cargo"),
+])
+def test_what_is_for_the_readers_own_project_runs_there(
+        tmp_path, fake_run, before: str, command: str, tool: str | None) -> None:
+    repo = _make_repo(tmp_path)
+    (repo / "package.json").write_text('{"name": "demo-sdk"}')
+    (repo / "go.mod").write_text("module example.com/demo\n")
+    (repo / "Cargo.toml").write_text('[package]\nname = "demo-rs"\n')
+    md = "\n".join(f"```sh\n{b}\n```\n" for b in (before, command) if b)
+    _, _, calls = fake_run(md, OK, OK)
+    assert [c[1] for c in calls if c[0] == "enter_project_of"] == ([tool] if tool else [])
+    _, _, calls = fake_run(f"## Development\n\n{md}", OK, OK)
+    assert {c[0] for c in calls} == {"run"}
+
+
+def test_what_needs_the_checkout_runs_there(tmp_path, fake_run) -> None:
+    (_make_repo(tmp_path) / "package.json").write_text('{"name": "demo"}')
+    for command, call in (("npm run build", "leave_project"), ("npm ci && npm test", "leave_project"),
+                          ("yarn", "leave_project"), ("make x", "leave_project"),
+                          ("npm install other", "leave_project_for"), ("npx tsc", "leave_project_for"),
+                          ("cd app\nnpm install", "leave_project_for")):
+        _, _, calls = fake_run(f"```sh\nnpm install demo\n```\n\n```sh\n{command}\n```\n", OK, OK)
+        assert [c[0] for c in calls] == ["enter_project_of", "run", call, "run"], command
+    assert ("leave_project_for", "app") in calls
 
 
 def test_a_command_above_its_install_runs_once_it_is_there(fake_run, monkeypatch) -> None:

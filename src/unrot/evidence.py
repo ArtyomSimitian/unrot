@@ -60,7 +60,7 @@ def _sure(what: str, *causes: str) -> Kind:
     return Kind(what, frozenset(causes), sure=True)
 
 
-PACKAGE = _kind("package not found", _PYTHON, _SOURCES, _SETUP)
+PACKAGE = _kind("package not found", _PYTHON, _SOURCES)
 NOT_ON_PYPI = _sure(PACKAGE.what, *PACKAGE.causes)  # says pip
 CONFLICT = _sure("the versions it asks for conflict", _PYTHON, _SOURCES, _SETUP)
 EXTRA = _kind("the project has no such extra or group", _FOLDER)
@@ -87,12 +87,14 @@ BAD_URL = _kind("curl can't read the address")
 NOT_A_NAME = _kind("pip can't read what it should install")
 OPTION = _sure("no such option or command", _PYTHON, _VENV, _PACKAGES, _NODE, _SETUP, _TOOL, _SYSTEM)
 NO_OPTION = _sure(OPTION.what, *OPTION.causes)  # not a command, which a plugin or a setup may add
+FLAG = _kind(OPTION.what, *OPTION.causes)  # as Go's programs say it, docker's among them
 VALUE = _kind("the option takes no such value", *OPTION.causes)
 SCRIPT = _kind("the project has no such script", _FOLDER, _SETUP)
 # Readers disagree whether a README has to say how to get uv, so it isn't sure.
 TOOL = _kind("the README doesn't install it", _SETUP, _LISTED, _TOOL)
 COMMAND = _sure("the installed package has no command of that name", _VENV, _PACKAGES, _NODE, _SETUP, _SYSTEM)
 NO_COMMAND = _kind(COMMAND.what, *COMMAND.causes)  # it has none at all
+NOT_ACTIVATED = _kind("installed in a virtual environment that no step activates", _VENV, _PACKAGES, _SETUP)
 NEEDS_OPTION = _kind("the command needs an option that isn't there", *OPTION.causes - {_TOOL})
 NEEDS_ARGUMENT = _kind("the command needs an argument that isn't there", *NEEDS_OPTION.causes)
 NOT_IN_PACKAGE = _kind("the installed package has no module of that name", _PYTHON, _VENV, _LISTED)
@@ -101,6 +103,9 @@ APART = _kind("installed only as a tool of its own, where Python doesn't find it
 NO_TARGET = _kind("the project that it clones has no such make target")
 NO_FOLDER = _kind("it writes into a folder that nobody has made")
 CUT = _kind("a line break cuts the command in two")
+DASH = _kind("a long dash stands where an option needs `-` or `--`")
+NOTE = _kind("npm takes the note after `//` for a folder to install")
+NEW_NODE = _kind("needs an older Node.js, which the README doesn't say", _NODE, _SETUP, _TOOL)
 
 # Not what a site answered with, or an error: those differ from one machine to the next.
 _A_CLASS = (r"(?!(?:Namespace|NoneType)')(?!\w{0,80}(?:Response|Result|Reply|Message|Error|Exception)')"
@@ -114,7 +119,7 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".j
         r"^E: Unable to locate package |^E: Package '[^'\n]+' has no installation candidate$",
         r"^npm (?:ERR!|error) code (?:E404|ETARGET)$",
         r"^error: could not find `[^`\n]+` in registry ",
-        r"^PackagesNotFoundError: ",
+        r"^PackagesNotFound(?:InChannels)?Error: ",
         r"^\W*(?:cause: )?Because [^\n]+ (?:was|were) not found in the package registry\b",
         r"^\W*(?:cause: )?Because there (?:is|are) no versions? of ",
     )),
@@ -175,6 +180,7 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".j
         r"^ERROR: unknown command \"",  # pip's
         r"^error: unknown (?:option|command) '",  # commander's, for Node
     )),
+    (FLAG, (r"^(?:Error: |Incorrect Usage: )?(?:unknown flag: -|flag provided but not defined: )-[A-Za-z]",)),
     (VALUE, (
         # Only another case ("Fast" for "fast"): the choices themselves can depend on the machine.
         r"^[\w. -]+: error: argument --?[A-Za-z][^\n:]*: invalid choice: '([^'\n]+)' \(choose from "
@@ -210,6 +216,12 @@ _NOT_THE_PACKAGE = re.compile(r"\bCUDA_HOME\b|\bnvcc\b|\bnvidia-smi\b|\bhipcc\b|
                               r"|\bgit (?:clone|fetch|submodule)\b[^\n]* did not run")
 # pip and npm mention their own new version, before or after the error.
 _NEWS = re.compile(r"^(?:\[notice\]|npm notice\b)")
+_NPM_FOLDER = re.compile(r"^npm (?:ERR!|error) path /([^/\n]+)/package\.json$", re.MULTILINE)
+# What webpack 4 and other old bundlers hash with is gone since Node.js 17.
+_NODE_TOO_NEW = re.compile(r"^\s+code: 'ERR_OSSL_EVP_UNSUPPORTED'$", re.MULTILINE)
+_NAMES_NODE = re.compile(r"\bnode(?:\.?js)?\b[^\n\d]{0,40}\d|\b(?:nvm|fnm|volta)\b"
+                         r"|\bopenssl-legacy-provider\b", re.IGNORECASE)
+_FLAG = re.compile(r"(?:unknown flag: |not defined: )--?([A-Za-z][\w-]*)")
 _NO_SKILL = re.compile(r"^\W*(?:\[\w+\] )?No matching skills found for: ", re.MULTILINE)
 _MODULE = re.compile(r"^ModuleNotFoundError: No module named ['\"]([\w.]+)", re.MULTILINE)
 # `python -m x`, or "x.y" when there is an x, but no y in it.
@@ -262,6 +274,12 @@ _GO_RUN = re.compile(r"\bgo run\b")
 _GO_PROGRAM = re.compile(r"^[ \t]*package main\b", re.MULTILINE)
 
 
+# Python's, before what went wrong while the program handled that.
+_WHILE_HANDLING = re.compile(
+    r"^FileNotFoundError: \[Errno 2\] No such file or directory: '([^'\n]+)'\s*"
+    r"^During handling of the above exception, another exception occurred:$", re.MULTILINE)
+
+
 def clear_error(output: list[str], command: str, above: str = "", readme: str = "",
                 own: Collection[str] = (), lead_in: str = "", ran: str = "") -> Kind | None:
     """What went wrong, if the error of a failed command (as screen lines)
@@ -273,14 +291,22 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
         return TEMPLATE
     text = "\n".join(error_lines([line for line in output if not _NEWS.match(line)]))
     kind = next((kind for kind, pattern in _KINDS if pattern.search(text)), None)
+    if (m := _WHILE_HANDLING.search("\n".join(output))) and m[1] in command and (
+            m[1] not in f"{ran}\n{above}"):
+        return None  # it fails to say that a file of the reader's isn't there
+    near = "\n".join(output[-_NEAR_END:])
+    dashes = [word for word in _long_dashes(command) if word in text]
+    if _NETWORK.search(near) and not any(f"resolve host: {word}" in text for word in dashes):
+        return None
+    if dashes:
+        return DASH
     if _TESTS.search(not_installs(command)) and not (kind is SCRIPT and "npm" in command):
         return None  # a test that fails says something about the code
-    near = "\n".join(output[-_NEAR_END:])
-    if _NETWORK.search(near):
-        return None
     if _CLONE.search(above) and _NOT_THERE.search("\n".join(output[-3:] if not text else [text])):
         # The block says itself where the reader is; "~/code/foo" is a project of theirs.
         return None if re.search(r"\bcd \S*(?<![\w-])(?:foo|bar)(?![\w-])", command) else WRONG_FOLDER
+    if _misnames_clone(output, command, above, ran, readme):
+        return WRONG_FOLDER
     if _CLONES_INTO.search(above) and _NO_TARGET.search(text) and not any(
             _plain(name) in own for name in _CLONES_INTO.findall(above)):
         return None if re.search(r"\smake\s+-C", command) else NO_TARGET
@@ -292,6 +318,13 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
         return lack
     if kind is MISNAMED and _GO_RUN.search(command) and _GO_PROGRAM.search(readme):
         return None  # `go run .` is for the program that the README shows, not for the repo
+    if (m := _NPM_FOLDER.search(near)) and re.search(rf"\s//{re.escape(m[1])}(?=\s|$)", command):
+        return NOTE
+    if _NODE_TOO_NEW.search(near):
+        return None if _NAMES_NODE.search(readme) else NEW_NODE
+    if kind is FLAG and not any(re.search(rf"(?<!\S)--?{re.escape(name)}(?=[\s=]|$)", command)
+                                for name in _FLAG.findall(text)):
+        return None  # of a program that this one runs
     if kind is None and _NO_SKILL.search(near):
         return MISNAMED  # followed by the ones that there are
     if kind is None and (m := _NO_CHOICE.search(text)) and (
@@ -318,14 +351,19 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
         return None
     if kind is NO_VENV and (_MAKES_A_VENV.search(readme) or pip_works(readme, own)):
         return None  # with plain pip a new user has it, and doesn't need uv
-    if kind in (PACKAGE, BUILD, LIBRARY, IMPORT) and _wants_other_system(readme) and not (
+    if kind in (PACKAGE, BUILD, LIBRARY, IMPORT, CONFLICT) and _wants_other_system(readme) and not (
             kind is PACKAGE and _OTHER_VERSIONS.search(near)):
         return None  # "Requirements: macOS 26 or newer"
-    if kind is PACKAGE and _APT.search(text) and _newer_release(lead_in):
+    if kind is PACKAGE and (_APT.search(text) and _newer_release(lead_in)
+                            or _UNPUBLISHED.search(f"{lead_in}\n{above}")):
         return None
     if kind is PACKAGE and (m := _PIP_FINDS_NONE.search(text)) and _shown_as_yours(
             re.split(r"[^\w.-]", text[m.end():], maxsplit=1)[0], readme, own):
         return None
+    if kind is PACKAGE and (m := _CONDA_FINDS_NONE.search(near)) and not (_FOR_LINUX.search(near) and (
+            "--override-channels" in command.split()
+            or (lacks := _NOT_FOUND.findall(near, m.end())) and all("::" in name for name in lacks))):
+        return None  # Anaconda's own channel, which unrot doesn't use by itself, may have it
     if kind is OPTION and _SAMPLE_COMMAND.search(text):
         return None  # `demo COMMAND --help`
     if kind is BUILD and _named_as_needed("\n".join(output), readme):
@@ -346,7 +384,8 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
     if kind is PACKAGE and len(_ONLY_PYTHON.findall(text)) == len(_APT.findall(text)) > 0:
         return None
     if kind is IMPORT:
-        if _TOLD.search(text) or "partially initialized module" in text:
+        if _TOLD.search(text) or "partially initialized module" in text or (
+                _says_extra(command, f"{ran}\n{above}")):
             return None
         if m := _MODULE.search(text):
             if _WINDOWS_ONLY.match(m[1].split(".")[0]) and re.search(
@@ -361,7 +400,7 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
                 return None
     if kind is BAD_URL and not _SPACE_IN_URL.search(command):
         return None  # a script's own curl, or an address that comes from elsewhere
-    if kind in (OPTION, VALUE, NEEDS_OPTION, NEEDS_ARGUMENT, CUT) and re.search(
+    if kind in (OPTION, FLAG, VALUE, NEEDS_OPTION, NEEDS_ARGUMENT, CUT) and re.search(
             r"\s\[-", _QUOTED.sub("", command)):
         return None  # `demo tidy [--all]` only says what there is
     if kind is NEEDS_OPTION and any(
@@ -406,6 +445,12 @@ _OTHER_SYSTEM = re.compile(
     r"(?![^\n]*(?:\boptional|\brecommended\b|(?<!required )(?<!needed )\bfor\b))"
     r"[ \t]*[-*+] +(?:\*\*)?(?:macOS|Mac OS X|Windows)(?: [\d.]+\+?)?(?:\*\*)?"
     r"(?: or (?:later|newer|higher)\b| with\b| on Apple\b| *\(|[ \t]*$)", re.IGNORECASE)
+# "**Note:** This package can only be installed and run on z/OS systems.", "Requires Windows 10 or later."
+_ONLY_THERE = re.compile(
+    r"^\W*(?:Note\W+)?(?:This|The) (?:package|tool|program|project|library|app|software) "
+    r"(?:(?:can|will|may) )?only (?:be )?(?:installed|runs?|works?|used)(?: and (?:runs?|works?|used))? on "
+    r"(?:macOS|Mac OS X|Windows|z/OS|AIX)\b([^.\n]*)", re.MULTILINE)
+_REQUIRES_IT = re.compile(r"^\W*Requires (?:macOS|Mac OS X|Windows)\b", re.MULTILINE)
 # Beside those that `names_ours` knows. "Arch: arm64" isn't one.
 _OTHER_LINUX = re.compile(r"\b(?:Linux|Arch(?! ?[:=])|Fedora|CentOS|RHEL|Red Hat|AlmaLinux|Rocky(?= \d)"
                           r"|openSUSE|Manjaro|NixOS|Gentoo|Raspbian|Raspberry Pi OS)\b")
@@ -413,12 +458,23 @@ _OTHER_VERSIONS = re.compile(r"\(from versions: (?!none\))")  # it is there for 
 _RELEASE = re.compile(r"\bUbuntu (\d\d)\.(\d\d)\b"
                       r"|\bDebian (?:\d+ )?\W*(?:unstable|testing|sid)\b", re.IGNORECASE)
 _IMAGE_RELEASE = (24, 4)
+_LONG_DASH = re.compile(r"(?<!\S)[\u2013\u2014]+[A-Za-z][\w-]+")  # `conda create \u2013name x`
+_CONDA_FINDS_NONE = re.compile(r"^PackagesNotFound", re.MULTILINE)
+_NOT_FOUND = re.compile(r"^  - (?!https?://)(\S+)", re.MULTILINE)
+_FOR_LINUX = re.compile(r"^Platform: linux-64$", re.MULTILINE)  # there are fewer for ARM
 _SAMPLE_COMMAND = re.compile(r"\bNo such command '(?:SUB)?(?:COMMAND|CMD)'")
 _NO_SUCH_PATH = re.compile(r"^Hint: It looks like a path\. File '\.\.?/[\w./-]*' does not exist\.$",
                            re.MULTILINE)
 _FROM_CHECKOUT = re.compile(r"^ImportError: cannot import name '\w+' from '([\w-]+)\.[\w.]+' "
                             r"\((?![^\n]*/(?:site|dist)-packages/)", re.MULTILINE)
 _TOML = re.compile(r"^[ \t]*```toml\b[^\n]*\n(.*?)^[ \t]*```", re.MULTILINE | re.DOTALL)
+
+
+def _long_dashes(command: str) -> set[str]:
+    """What a command has with a long dash in front, but not in quotes, a comment or a here-document."""
+    bare = set(_LONG_DASH.findall(_QUOTED.sub("", command)))
+    return bare and {m[0] for _, line in commands_by_line(split_lines(command)) for c in line
+                     for w in c.words[1:] if (m := _LONG_DASH.match(w.text)) and m[0] in bare}
 
 
 def _newer_release(lead_in: str) -> bool:
@@ -442,6 +498,22 @@ def _shown_as_yours(package: str, readme: str, own: Collection[str]) -> bool:
     return any(made.search(m[1]) for m in _TOML.finditer(readme))
 
 
+# `demo fit  # needs the [plot] extra`, or the same as a comment on the line above it.
+_NEEDS_EXTRA = re.compile(
+    r"(?:^|\s)#[^\n]*\b(?:needs?|requires?) (?:the )?[`*]*(?:\[([\w-]+)\][`*]* extra\b"
+    r"|(?!(?:no|any|an|one|some)\b)([\w-]+)[`*]* extra(?=[:;,.)]|$))", re.IGNORECASE)
+
+
+def _says_extra(command: str, before: str) -> bool:
+    """Whether a comment at a command names the extra that it needs, and no
+    command before it installed that."""
+    m = _NEEDS_EXTRA.search(command) or _NEEDS_EXTRA.search(before.rstrip("\n").rpartition("\n")[2])
+    if m is None:
+        return False
+    asked = re.compile(rf"\[[^\]\n]*(?<![\w-]){re.escape(m[1] or m[2])}(?![\w-])")
+    return asked.search(re.sub(r"(?:^|\s)#.*", "", before, flags=re.MULTILINE)) is None
+
+
 def _others_installed(lead_in: str, readme: str) -> bool:
     """Whether the text right above a block says to install a requirements
     file first, which unrot doesn't do from prose."""
@@ -451,16 +523,23 @@ def _others_installed(lead_in: str, readme: str) -> bool:
 
 
 def _wants_other_system(readme: str) -> bool:
-    """Whether the README lists macOS or Windows itself as what is needed,
-    and never speaks of Linux."""
-    return any(map(_OTHER_SYSTEM.match, _what_is_needed(_FENCED.sub("", readme)))) and not (
-        names_ours(readme) or _OTHER_LINUX.search(readme))
+    """Whether the README lists macOS or Windows itself as what is needed, or
+    says so in a sentence, and never speaks of Linux."""
+    text = _FENCED.sub("", readme)
+    if (m := _ONLY_THERE.search(text)) and not names_ours(m[1]):
+        return True
+    listed = _REQUIRES_IT.search(text) or any(map(_OTHER_SYSTEM.match, _what_is_needed(text)))
+    return bool(listed) and not (names_ours(readme) or _OTHER_LINUX.search(readme))
 
 
 # `git clone https://github.com/x/y.git` and `cd y`, right above `make z`.
 _CLONES_INTO = re.compile(
     r"\bgit clone (?:--?\S+ (?:\d+ )?){0,5}https://\S{1,200}/([\w.-]+?)(?:\.git)?/?"
     r"\s*(?:\n|&&)\s*cd \1/?(?=\s|$)")
+# The same as the last thing that ran.
+_ENDS_IN_CLONE = re.compile(
+    r"\bgit clone (?:--?\S+ (?:\d+ )?){0,5}https://\S{1,200}/([\w.-]+?)(?:\.git)?/?\s*\Z")
+_NO_CD = re.compile(r": cd: [^\n]*: No such file or directory$")
 _NO_TARGET = re.compile(r"^make: \*\*\* No rule to make target '[\w-]+'\.  Stop\.$", re.MULTILINE)
 # Folders for a shell's completions that neither the shell nor its package makes.
 _COMPLETIONS = re.compile(
@@ -471,6 +550,31 @@ _MISUSE = re.compile(
 # The first folder below site-packages, or in the checkout: `~/repo/demo/x.py`, `~/repo/src/demo/x.py`.
 _PACKAGES_FOLDER = re.compile(r"(?:.*/(?:site|dist)-packages/|/(?:home/)?+[^/]+/[^/]+/(?:src/)?)([^/]+)/")
 _INTERPRETER = re.compile(r"(?:\S*/)?(?:python[\d.]*|node|bash|sh|ruby)$")
+
+
+def _misnames_clone(output: list[str], command: str, above: str, ran: str, readme: str) -> bool:
+    """Whether a block begins with a `cd` to the name that the folder in the
+    ZIP file has, though the block right before cloned: `git clone
+    https://x/demo` and then `cd demo-main`. Not if the README may mean another
+    way to get the files."""
+    last = next((line for line in reversed(output) if line.strip()), "")
+    to = re.match(r"\s*cd ['\"]?([\w.][\w.-]*)-(main|master)/?['\"]?\s*(?:$|&&|;|#)", command)
+    clone = _ENDS_IN_CLONE.search(ran[-1000:])
+    if to is None or clone is None or not _NO_CD.search(last) or _plain(to[1]) != _plain(clone[1]) or (
+            _A_COMMAND.search(above)):
+        return False
+    start = re.search(rf"^[ \t]*(?:[$%>] )?cd ['\"]?{re.escape(to[1])}-{to[2]}\b", readme, re.MULTILINE)
+    before, cloned, since = readme[:start.start() if start else 0].rpartition("git clone ")
+    since = since.partition("\n")[2]  # without the URL
+    # The rest of the clone's block, the text between the two, and what this one begins with.
+    parts = re.split(r"^[ \t]*(?:```|~~~).*\n", since, flags=re.MULTILINE)
+    return (bool(cloned) and len(parts) == 3 and not _A_COMMAND.search(f"{parts[0]}\n{parts[2]}")
+            and not _OTHER_WAY.search(since) and not re.search(r"\bzip\b", before, re.IGNORECASE))
+
+
+_A_COMMAND = re.compile(r"^[ \t]*[^#\s]", re.MULTILINE)
+_OTHER_WAY = re.compile(r"zip|download|extract|unpack|\b(?:go(?:ing)? (?:in)?to|or|option|alternative(?:ly)?"
+                        r"|rename|mv|tar)\b", re.IGNORECASE)
 
 
 def _shorthand(command: str, readme: str) -> bool:
@@ -551,7 +655,8 @@ def _tool_install_of(name: str) -> re.Pattern[str]:
 _NO_SUCH_OPTION = re.compile(
     r"^[\w. -]+: error: unrecognized arguments: |^(?:Error: |\u2502 )?[Nn]o such option\b"
     r"|^error: [^\n]+: too many arguments, expected \d|^error: unknown option '"
-    r"|^(?:Error: |\u2502 )Got unexpected extra argument|^error: unexpected argument '", re.MULTILINE)
+    r"|^(?:Error: |\u2502 )Got unexpected extra argument|^error: unexpected argument '"
+    r"|^(?:Error: |Incorrect Usage: )?(?:unknown flag: --|flag provided but not defined: -)", re.MULTILINE)
 _PIP_FINDS_NONE = re.compile(r"^ERROR: No matching distribution found for ", re.MULTILINE)
 # "Demo.old is deprecated since 1.0", from a module that is only there to say so. Not what
 # depends on the machine.
@@ -600,7 +705,10 @@ _RESTRICTED = re.compile(
 # "Make sure you're in the virtual environment of your Demo Server installation": what is there helps.
 _IN_YOUR_INSTALL = re.compile(
     r"\b(?:venv|virtual ?env(?:ironment)?|environment)\b[^.\n]{0,20}\s(?:of|for) your [\w-]+(?: [\w-]+){0,3}?"
-    r"\s(?:installation|server|instance|site)\b", re.IGNORECASE)
+    r"\s(?:installation|server|instance|site)\b"
+    # "Activate the virtual environment of your Demo Server, then:"
+    r"|\b(?:venv|virtual ?env(?:ironment)?) of your (?-i:(?!Python\b)[A-Z][\w-]*(?: [A-Z][\w-]*){0,3})"
+    r"(?=[,.:;\n])", re.IGNORECASE)
 _SAMPLE_OWNER = re.compile(
     r"https://github\.com/(?:(?:your|my|some|the|git|github)?[-_]?"
     r"(?:user(?:[-_]?(?:name|id))?|name|org|organi[sz]ation|account|company|team|owner)|you|me|foo|acme|x+"
@@ -693,9 +801,9 @@ def _named_as_needed(output: str, readme: str) -> bool:
 
 
 # Programs whose names say something else in most sentences.
-_ALSO_WORDS = {"code", "convert", "dot", "expect", "file", "find", "go", "helm", "just", "make", "node",
-               "open", "parallel", "play", "screen", "script", "sort", "task", "time", "timeout", "tree",
-               "watch"}
+_ALSO_WORDS = {"code", "convert", "dot", "expect", "file", "find", "go", "helm", "just", "make", "module",
+               "node", "open", "parallel", "play", "screen", "script", "sort", "task", "time", "timeout",
+               "tree", "watch"}
 
 
 _COMPARES = re.compile(r"(?i)\b(?:(?:un)?like|than|as|alternatives? to|replac\w+(?: for)?|instead of|vs\.?"
@@ -797,7 +905,9 @@ _LINKED_AS = {
     "npm": "(?:npm|node)", "npx": "(?:npx|npm|node)"}
 
 
-_FENCED = re.compile(r"^[ \t]*(```|~~~).*?(?:^[ \t]*\1[^\n]*$|\Z)", re.MULTILINE | re.DOTALL)
+# A line with a language only opens one: "```python" inside "```markdown" ends nothing.
+_FENCED = re.compile(r"^[ \t]*(`{3,}(?![^\n]*`)|~{3,}).*?(?:^[ \t]*\1[`~]*[ \t\r]*$|\Z)",
+                     re.MULTILINE | re.DOTALL)
 _YOU_NEED = (r"\b(?:you(?:'ll| will)?(?: also)? need(?: to have|(?! to\b))|you must have"
              r"|(?:make sure|assuming)(?: that)? you have"
              r"|(?:this|the|it|building|\w+ project)[ *`]+(?:also )?requires"
@@ -841,6 +951,23 @@ def pip_installs(name: str, readme: str) -> bool:
     return _pip_install_of(name).search(readme) is not None
 
 
+_PIP_BY_PATH = re.compile(
+    r"^[ \t]*(?:\$ )?(?:[^#\n]*&& *)?(\S+)/bin/(?:python[\d.]* -m )?pip[\d.]* install (?:-U |--upgrade )?"
+    r"[\"']?([\w.-]+)", re.MULTILINE)
+
+
+def not_activated(tool: str, readme: str, ran: str) -> bool:
+    """Whether the README's only install of the package with this command
+    is by the path of a virtual environment's own pip (`.venv/bin/pip install demo`), and it
+    then never says to activate that, or where the command is."""
+    paths = {m[1] for m in _PIP_BY_PATH.finditer(ran) if _plain(m[2]) == _plain(tool)}
+    if not paths or re.search(r"(?i:activat)|\bPATH\b|\bln -s|\balias\b", readme):
+        return False
+    rest = re.sub(r"[^\n]*\\Scripts\\[^\n]*", "", _PIP_BY_PATH.sub("", readme))
+    return not any(re.search(rf"{re.escape(path)}/bin/(?!python|pip)", rest) for path in paths) and not (
+        pip_installs(tool, rest) or _tool_install_of(tool).search(rest))
+
+
 # "The CLI is a separate download", a link to the releases, a build.
 _ANOTHER_WAY = (
     r"\b(?:separate|standalone|stand-alone|pre-?built|pre-?compiled) (?:[\w-]+ ){0,2}"
@@ -869,7 +996,7 @@ def comes_otherwise(tool: str, readme: str, ran: str = "") -> bool:
 
 
 _UNPUBLISHED = re.compile(
-    r"\bnot (?:yet )?(?:published|(?:available )?on PyPI)\b|\bcoming soon\b"
+    r"\bnot (?:yet )?(?:published|(?:available )?on PyPI)\b|\bnot yet released\b|\bcoming soon\b"
     r"|\bonce (?:it's |it is |the package is )?(?:published|released)\b", re.IGNORECASE)
 
 
@@ -920,6 +1047,9 @@ def only_formats(tool: str, command: str) -> bool:
     return _TO_JQ.search(re.sub(r"'[^']*'|\"[^\"]*\"", "''", command)) is not None
 
 
+_LINK_LABEL = re.compile(r"^ {0,3}\[([^\]\n]{1,100})\]: *<?http", re.MULTILINE | re.IGNORECASE)
+
+
 def left_to_reader(tool: str, readme: str) -> bool:
     """Whether the README lets a new user know that they need a tool, or that
     they don't: it links to it ("Prerequisites: [Poetry](...)"), says it ("You
@@ -944,6 +1074,15 @@ def left_to_reader(tool: str, readme: str) -> bool:
             rf"|\binstalling [*`]*{name}[*`]*[^\w\n]{{1,3}}\w*\]\(http"
             rf"|\binstall [*`]*{name}[*`]*(?::| from| at)? *<?https?://")
     built = rf"\b(?:built|compiled) with[ *`]+{name}[*`]* \(?[>=]*\s?\d"
+    # "The easiest way is [`uv tool`][uvtool]", with "[uvtool]: https://..." below.
+    beside = rf"\[[^\]\n]{{0,200}}(?<![\w-]){name}(?![\w-])[^\]\n]{{0,200}}\]\[([^\]\n]{{1,100}})\]"
+    labels = {label.lower() for label in _LINK_LABEL.findall(readme)}
+    if any(m[1].lower() in labels for m in re.finditer(beside, text, re.IGNORECASE)):
+        return True
+    # "The best way is to just install `uv` and run:"
+    if re.search(rf"\b(?:just|simply|first|please|must|(?:need|have) to) install [*`]*{name}[*`]*"
+                 rf"(?=[.,:]?(?:\s+(?:and|then|first)\b|\s*$))", text, re.IGNORECASE | re.MULTILINE):
+        return True
     # "No `uv`? Use pip", "omit `uv run` from the commands below", "`uv: command not found`"
     lacks = (rf"\b(?:no[ *`]+{name}[*`]*\?"
              rf"|(?:do not|don['\u2019]t) have[ *`]+{name}[*`]*(?: installed| yet)?[?,:]"
@@ -951,6 +1090,12 @@ def left_to_reader(tool: str, readme: str) -> bool:
              rf"|`{name}x?: command not found")
     return (re.search(f"{link}|{built}|{lacks}", readme, re.IGNORECASE | re.MULTILINE) is not None
             or re.search(said, text, re.IGNORECASE) is not None)
+
+
+def told_to_have(tool: str, readme: str) -> bool:
+    """left_to_reader(), for any program: one that has a common word for its name
+    counts only if the README's text marks it as code or links it."""
+    return left_to_reader(tool, readme) and (tool not in _ALSO_WORDS or names_program(tool, readme))
 
 
 # "It can be installed into an existing conda environment"
@@ -966,12 +1111,25 @@ _STEPS_TITLE = re.compile(
     r"[^*_\n]+(?:\*\*|__):?[ \t]*$", re.IGNORECASE)
 
 
+# "**Prerequisites**" on a line of its own, right above a list or a table.
+_NEEDS_LABEL = re.compile(
+    rf"[ \t]*(?:\*\*|__)(?=[^\n]*(?:{_NEEDS_TITLE.pattern}))[^*_\n]+(?:\*\*|__):?[ \t]*$", re.IGNORECASE)
+_IN_A_LIST = re.compile(r"[ \t]*(?:$|[-*+][ \t]|\d+[.)][ \t]|\|)|[ \t]{2}")
+
+
 def _what_is_needed(text: str) -> Iterator[str]:
     """The lines below a README's headings such as "Requirements", but for
     what only people who work on the project need."""
     titles: list[tuple[int, str]] = []  # the headings that a line is under
-    first = True
+    first, listed = True, False
     for line in text.split("\n"):
+        if _NEEDS_LABEL.match(line):
+            listed = not any(_FOR_THE_TEAM.search(title) for _, title in titles)
+            continue
+        listed = listed and _IN_A_LIST.match(line) is not None
+        if listed and not _FOR_THE_TEAM.search(line):
+            yield line
+            continue
         if m := re.match(r"(#+) (.*)", line):
             # The first one is the project's name: "# requirements-tidy".
             title = "" if first and m[1] == "#" else m[2]
@@ -999,6 +1157,8 @@ def _listed(name: str, backticks: bool, text: str) -> bool:
     named = re.compile(rf"{'(?<=[*`])' if backticks else ''}(?<![\w-]){name}(?![\w-])"
                        r"(?![*`]* (?:is |are )?(?:not|optional)\b)", re.IGNORECASE)
     for line in _what_is_needed(text):
+        if re.search(r"\|[ \t*]*optional\b", line, re.IGNORECASE):
+            continue
         line = re.sub(r"`[^`]*\s[^`]*`", "``", line)  # `uv sync` only uses it
         item = _ITEM.match(line) or _NEED.search(line)
         if item and any(_COMPARES.search(item[1][max(0, m.start() - 40):m.start()]) is None
@@ -1027,6 +1187,11 @@ _SETS_UP = re.compile(r"(?:^|[-_./:])(?:set-?up|install(?:er)?|init|bootstrap|co
                       r"|build|sync|update|upgrade|activate|env)(?=$|[-_./:])", re.IGNORECASE)
 _OLD_PYTHON = re.compile(r"python[23]?\.\d+$|python2$|pyenv$")
 _SETTINGS = re.compile(r"(?:PATH|PYTHON\w*|PIP_\w+|UV_\w+|CONDA\w*|LD_\w+|\w*(?:FLAGS|_HOME))$")
+# Where pip, npm or apt look: `pip config set global.index-url x`, `aws codeartifact login`.
+_SETS_SOURCES = re.compile(
+    r"sources\.list|/apt/|index-url|registry|codeartifact|\.npmrc|\.pypirc|\bpip\.conf\b")
+_WITH_ITS_REPO = re.compile(
+    r"\b(?:release|repo|config|prod|keyring)(?![a-z])[^/]*\.deb$|(?:^|/)get[-_][^/]*$")
 _PROMPT = re.compile(r"^\s*(?:\([\w.-]+\) ?)?[$%] ", re.MULTILINE)
 # uv's and Poetry's own installers bring uv or Poetry, and nothing that Python would import.
 _GETS_A_TOOL = re.compile(
@@ -1046,9 +1211,16 @@ def effects(script: str, but: Collection[str] = ()) -> frozenset[str]:
         for c in commands:
             if c.name == "uvx" and "uvx" in but and not _INSTALLERS.intersection(c.args()[:1]):
                 continue  # in an environment of its own
-            if not c.words or program(c)[0] not in but or _ADDS.intersection(c.args()[:3]):
+            if not c.words or program(c)[0] not in but or _adds(c.args()):
                 found |= _effects(c)
     return frozenset(found)
+
+
+def _adds(args: list[str]) -> bool:
+    """Whether a program gets itself more of its own: `demo plugin add x`,
+    `demo update`, but not `demo task update 3`."""
+    return bool(_ADDS.intersection(args[:1])
+                or (_ADDS - {"setup", "update", "upgrade"}).intersection(args[1:3]))
 
 
 _RUNNERS = {"uv", "poetry", "pdm", "pipenv", "hatch", "rye", "pixi"}
@@ -1103,8 +1275,9 @@ def _effects(c: Simple) -> set[str]:
         name, args = (args[1] if len(args) > 1 else ""), args[2:]
         if name in ("venv", "virtualenv"):
             return {_VENV}
-    found = {_SETUP} if any(_SETTINGS.match(var) for var, _ in c.assigns) else set()
-    if any("sources.list" in path or "/apt/" in path for path in c.writes):
+    found = {_SETUP, _SOURCES} if any(_SETTINGS.match(var) for var, _ in c.assigns) else set()
+    logs_in = name in ("npm", "yarn", "pnpm", "aws", "gcloud", "gh") and "login" in args
+    if logs_in or any(map(_SETS_SOURCES.search, (*c.writes, *args))) or args[:2] == ["source", "add"]:
         found.add(_SOURCES)
     if (_OLD_PYTHON.match(name) or args[:1] == ["python"]
             or any(map(_other_version, args))):
@@ -1125,7 +1298,7 @@ def _effects(c: Simple) -> set[str]:
             if _from_a_list(name, args):
                 found.add(_LISTED)
     elif name in ("source", "."):
-        found |= {_VENV} if any("activate" in a for a in args) else {_SETUP}
+        found |= {_VENV} if any("activate" in a for a in args) else {_SETUP, _SOURCES}
     elif name in ("docker", "docker-compose", "podman", "export", "echo", "mkdir", "touch",
                   "cat", "ls", "helm", "kubectl", *_APART):
         pass
@@ -1134,6 +1307,14 @@ def _effects(c: Simple) -> set[str]:
     elif (name in ("sh", "bash", "zsh", "make", "just", "eval") or name.endswith(".sh")
           or _SETS_UP.search(c.name) or any(_SETS_UP.search(a) for a in args[:2])):
         found.add(_SETUP)
+        # `python setup.py install`, `demo init` or `./start.sh` don't change where packages come from.
+        shell = name in ("sh", "bash", "zsh")
+        script = next((a for a in args if not a.startswith("-")), "") if shell else c.name
+        if name in ("make", "just", "eval") or shell and not script.endswith(".sh") or (
+                "/" in script or script.endswith(".sh")) and _SETS_UP.search(script):
+            found.add(_SOURCES)
+    if any(map(_WITH_ITS_REPO.search, args)):
+        found.add(_SOURCES)
     return found
 
 
@@ -1150,34 +1331,158 @@ def _from_a_list(name: str, args: list[str]) -> bool:
 
 
 def may_come_from(kind: Kind, undone: Iterable[str], command: str = "",
-                  own: Collection[str] = ()) -> bool:
+                  own: Collection[str] = (), ran: str = "") -> bool:
     """Whether commands that weren't run (their scripts) could be the cause
     of what went wrong with this one. A program that doesn't even start, or
     knows no such option, wouldn't after `demo build` or `demo init` either.
-    `own`: the names of the project's own programs."""
+    `own`: the names of the project's own programs. `ran`: the commands that worked."""
     programs: set[str] = set()
-    if kind in (INSTALLED_IMPORT, INSTALLED_CLASH, OPTION, NO_OPTION, VALUE, NEEDS_OPTION, NEEDS_ARGUMENT,
-                CRASH, COMMAND, NO_COMMAND):
+    if kind in (INSTALLED_IMPORT, INSTALLED_CLASH, OPTION, NO_OPTION, FLAG, VALUE, NEEDS_OPTION,
+                NEEDS_ARGUMENT, CRASH, COMMAND, NO_COMMAND, NOT_ACTIVATED):
         programs = {program(c)[0] for _, line in commands_by_line([command]) for c in line if c.words}
         programs = {name for name in programs if not _RUNS_OTHERS.fullmatch(name.rsplit("/", 1)[-1])}
+    had = None
+    if (kind in (INSTALLED_IMPORT, INSTALLED_CLASH, CRASH)
+            or kind in (OPTION, NO_OPTION, FLAG, VALUE, NEEDS_OPTION, NEEDS_ARGUMENT)
+            and runs_only(command, own)
+            ) and (had := _extras_of_own(ran, own)) is not None:
+        extras = had if kind in (INSTALLED_IMPORT, INSTALLED_CLASH, OPTION) else None
+        known = {_plain(o) for o in own}
+        runs_own = all(_plain(name) in known for name in programs)
+        undone = [_without_other_ways(script, own, extras, runs_own) for script in undone]
     if kind in (INSTALLED_IMPORT, INSTALLED_CLASH):
         programs.add("uvx")
-    if kind is NO_OPTION and _runs_only(command, own):
+        undone = list(undone)
+        programs |= {name for script in undone for name in _only_configured(script)}
+    if (kind is NO_OPTION or kind is FLAG) and runs_only(command, own):  # OPTION is their equal
         # It is installed, and says itself what it knows. Only another version would know more.
-        return any(_PYTHON in effects(script, programs) or _ANOTHER_VERSION.search(script)
-                   for script in undone)
-    return any(kind.causes & effects(script, programs)
-               or kind is OPTION and _PLUGIN.search(script)
+        return any((_PYTHON in effects(script, programs) if had is None else _NAMES_PYTHON.search(script))
+                   or _ANOTHER_VERSION.search(script) for script in undone)
+    causes = kind.causes
+    if kind in (PACKAGE, NOT_ON_PYPI) and _FROM_FOLDER.search(command):
+        causes |= {_SETUP}  # `sh release.sh` may build what pip looks for there
+    return any(causes & effects(script, programs)
+               or kind is OPTION and _names_plugin(script)
                or kind is NOT_IN_PACKAGE and _ANOTHER_VERSION.search(script)
                for script in undone)
 
 
+_FROM_FOLDER = re.compile(r"\bpip[\d.]* [^;&|]{0,500}\s(?:--find-links|--no-index|-f)")
+_NAMES_PYTHON = re.compile(r"\bpython ?(?:[<>=]=?)? ?3\.\d|\bpython(?:=|2)|--python\b|\bpyenv\b")
+_BRANCH = re.compile(r"\bgit (?:clone\b[^\n]*\s(?:-b|--branch)|checkout|switch)\b")
+_FOR_THE_DEVELOPER = re.compile(r"(?:dev\w*|tests?|testing|docs?|lint\w*)", re.IGNORECASE)
+_DEV_LIST = re.compile(r"(?:.*[/_.-])?(?:dev|develop|development|tests?|docs?)(?:[_.-].*)?\.(?:txt|in)",
+                       re.IGNORECASE)
+_CHANGE_NOTHING = {"-e", "--editable", "-U", "--upgrade", "-q", "--quiet", "-y", "--user", "--force",
+                   "--force-reinstall", "--no-cache-dir"}
+_ONE_PACKAGE = re.compile(r"(?P<name>[A-Za-z][\w.-]*|\./?)(?:\[(?P<extras>[\w., -]*)\])?")
+_GIT_SOURCE = re.compile(r"(?:[\w.-]+ ?@ ?)?git\+https://[^\s@#]*/(?P<name>[\w.-]+?)(?:\.git)?/?")
+
+
+def _again(c: Simple, own: Collection[str], but_dev: bool = True) -> tuple[bool, set[str]] | None:
+    """Whether a command that installs the project's own package, and nothing
+    else, does so from the source, and the extras it asks for; None for any
+    other, or if it wants a certain version. `but_dev`: apart from what only
+    the project's developers need, which it runs without."""
+    name, args = c.name.rsplit("/", 1)[-1], c.args()
+    if re.fullmatch(r"python[\d.]*", name) and args[:1] == ["-m"]:
+        name, args = args[1] if len(args) > 1 else "", args[2:]
+    if name == "uv" and args[:1] in (["pip"], ["tool"]):
+        args = args[1:]
+    elif name not in ("pip", "pip3", "pipx", *_CONDA):
+        return None
+    if args[:1] not in (["install"], ["upgrade"]):
+        return None
+    source, extras, names, listed = False, set[str](), {_plain(o) for o in own}, ""
+    for arg in args[1:]:
+        if arg in ("-r", "--requirement", "-c", "--channel"):
+            listed = arg
+        elif listed:
+            if listed in ("-r", "--requirement") and not (
+                    but_dev and _DEV_LIST.fullmatch(arg)) or (
+                    listed == "-c" and name not in _CONDA):
+                return None
+            listed = ""
+        elif arg.startswith("-"):
+            if arg not in _CHANGE_NOTHING and not arg.startswith("-C"):
+                return None
+        elif (m := _ONE_PACKAGE.fullmatch(arg)) and (m["name"].startswith(".") or _plain(m["name"]) in names):
+            source = source or m["name"].startswith(".")
+            extras |= {_plain(x) for x in re.split(r"\s*,\s*", m["extras"] or "") if x}
+        elif (m := _GIT_SOURCE.fullmatch(arg)) and _plain(m["name"]) in names:
+            source = True
+        else:
+            return None
+    return source, {x for x in extras if not (but_dev and _FOR_THE_DEVELOPER.fullmatch(x))}
+
+
+def _extras_of_own(ran: str, own: Collection[str]) -> set[str] | None:
+    """The extras that these commands installed the project's own package
+    with, or None if they didn't install it."""
+    extras: set[str] | None = None
+    elsewhere = False
+    for _, line in commands_by_line(split_lines(_PROMPT.sub("", ran))):
+        for c in line:
+            if c.name == "cd":
+                elsewhere = _leaves(c, own)
+            elif c.words and (again := _again(c, own)) and not (again[0] and elsewhere):
+                extras = (extras or set()) | again[1]
+    return extras
+
+
+def _leaves(cd: Simple, own: Collection[str]) -> bool:
+    """Whether a `cd` goes to a folder that may be of another package."""
+    return {_plain(o) for o in own}.isdisjoint(map(_plain, "".join(cd.args()[:1]).split("/")))
+
+
+def _without_other_ways(script: str, own: Collection[str], extras: set[str] | None, but_dev: bool) -> str:
+    """A script without another way to get the project's own package than the
+    one that worked: `pip install -e .` with all that leads there, an
+    update, a virtual environment for it. `extras`: those that are there
+    already, or None if they don't matter."""
+    lines = split_lines(_PROMPT.sub("", script))
+    found = [(at, [c for c in line if c.words]) for at, line in commands_by_line(lines)]
+    left: list[str] = []  # since the last install from the source
+    elsewhere = False  # in a folder that may be of another package
+    for (at, line), (end, _) in zip(found, [*found[1:], (len(lines), [])], strict=False):
+        text = "\n".join(lines[at:end])
+        for c in line:
+            if c.name == "cd":
+                elsewhere = _leaves(c, own)
+        again = [_again(c, own, but_dev) for c in line]
+        source = any(a and a[0] for a in again)
+        # Another version of it, or a package beside it, would be another matter.
+        other = (source and (elsewhere or any(
+            _NAMES_PYTHON.search(t) or _BRANCH.search(t) for t in [*left, text]))
+                 or extras is not None and any(a and a[1] - extras for a in again))
+        if other or not all(a or _effects(c) == {_VENV} for a, c in zip(again, line, strict=True)):
+            left.append(text)
+        elif source:
+            left = []
+    return "\n".join(left)
+
+
+def _only_configured(script: str) -> set[str]:
+    """The programs that these commands only ask for their settings: `demo init`."""
+    return {c.name for _, line in commands_by_line(split_lines(_PROMPT.sub("", script))) for c in line
+            if c.args()[:1] in (["init"], ["configure"], ["config"]) and "/" not in c.name
+            and not c.name.endswith(".sh") and not _RUNS_OTHERS.fullmatch(c.name) and c.name not in _CONDA}
+
+
 _PLUGIN = re.compile(r"\b(?:plugin|extension)s?\b", re.IGNORECASE)
+
+
+def _names_plugin(script: str) -> bool:
+    """Whether a command has it in a word of its own, not only a comment."""
+    return any(_PLUGIN.search(" ".join([c.name, *c.args()]))
+               for _, line in commands_by_line(split_lines(_PROMPT.sub("", script))) for c in line)
+
+
 _ANOTHER_VERSION = re.compile(r"\s(?:-U|--upgrade|--pre|upgrade)(?=\s|$)|\binstall\b[^\n]*(?:[=<>]=|git\+)",
                               re.MULTILINE)
 
 
-def _runs_only(command: str, own: Collection[str]) -> bool:
+def runs_only(command: str, own: Collection[str]) -> bool:
     """Whether nothing else runs in this line that could have printed the error."""
     names = {_plain(c.name) for _, line in commands_by_line([command]) for c in line if c.words} - {"cd"}
     return bool(names) and names <= {*map(_plain, own)}
@@ -1285,6 +1590,21 @@ def bad_line(output: list[str], script: str, whole: bool = True) -> str | None:
     return output[-1].strip() if whole and _ends_in_traceback(output) else None
 
 
+# "Error: no API key", "[ERROR] File x not found.", "2026-01-01 10:00:00 - ERROR - ...", but not
+# "Error: 0.02" or "Errors: none".
+_SAYS_ERROR = re.compile(
+    r"(?:\W*\d{4}-\d\d-\d\d[T ][\d:.,Z ]*(?:[AP]M\b)?[\d:., ]*)?(?:[\w.]+ *[:|-] *)?[^\w\s{]*\s?"
+    r"(?:ERROR|Error|error|CRITICAL|FATAL|Fatal|fatal)(?: error)?\b(?:[^\w\s]+\s*|\s{2,}|\s+-+>?\s+|\s(?=\[))"
+    r"(?!\s*(?i:none|no(?: errors?)?|false|null|nan|n/a)\W*$)(?=\D*[A-Za-z])")
+
+
+def last_error(output: list[str]) -> str | None:
+    """The error that the output (as screen lines) of a command that exits 0 ends with: whatever
+    it was to do, it says that it didn't."""
+    line = next((line for line in reversed(output) if line.strip()), "")
+    return line.strip() if _SAYS_ERROR.match(line[:500]) else None
+
+
 # -- the Python that a README asks for -----------------------------------------------------
 
 # "Python" and what follows it in the same clause.
@@ -1321,6 +1641,12 @@ _MINIMUM = re.compile(
     r"\bminimum(?: supported)? Python(?: version)?(?: is|:| remains)? (3\.\d+)\b(?! or)", re.IGNORECASE)
 
 
+# "It can be installed in an existing Python 3.8 environment": that one, and no other.
+_IN_A_PYTHON = re.compile(
+    r"\b(?:in|into|inside|within) an? (?:existing |activated? )?Python (3\.\d+)(?:\.\d+)? "
+    r"(?:virtual |conda )?env(?:ironment)?\b", re.IGNORECASE)
+
+
 def wants_other_python(readme: str, minor: int) -> bool:
     """Whether the README says which Python 3 versions it is for, and 3.`minor`
     never is one of them. A lone "Python 3.10" is mostly a minimum, so it
@@ -1329,6 +1655,7 @@ def wants_other_python(readme: str, minor: int) -> bool:
     badges = (unquote(m[1]).replace("--", "-").replace("_", " ") for m in _BADGE.finditer(readme))
     text = re.sub(r"[`*_]|https?://\S+", "", "\n".join([readme, *(f"Requires Python {b}" for b in badges)]))
     text = _MINIMUM.sub(r"Python \1 or newer", text)
+    text = _IN_A_PYTHON.sub(r"Python \1 - \1\n", text)  # what comes next is a clause of its own
     for m in _ASKS.finditer(text):
         before = text[max(text.rfind("\n", 0, m.start()) + 1, m.start() - 200):m.start()]
         if _NOT_BEFORE.search(before) or _TESTED.search(before):
@@ -1356,6 +1683,38 @@ def python_for(readme: str, requires: str, minor: int) -> int | None:
         return None
     good = [n for n in range(8, 30) if asks[0] <= n <= asks[1] and not wants_other_python(readme, n)]
     return min(good, key=lambda n: abs(n - minor), default=None)
+
+
+def allows(requires: str, minor: int) -> bool:
+    """Whether a `requires-python`, or what Poetry has for it, allows every
+    Python 3.`minor`. Not if it can't be read."""
+    return any(all(_clause_allows(clause, minor) for clause in re.split(r",|\s+(?=[<>=!~^])", either.strip()))
+               for either in re.split(r"\|\|?", requires))
+
+
+_CLAUSE = re.compile(r"(?P<op>[<>=!~^]*)\s*v?(?P<major>\d+)(?:\.(?P<minor>\d+))?(?P<rest>\.[\d.]*\*?)?")
+
+
+def _clause_allows(clause: str, minor: int) -> bool:
+    clause = clause.strip()
+    if clause in ("", "*"):
+        return True
+    if (m := _CLAUSE.fullmatch(clause)) is None:
+        return False
+    op, asked, rest = m["op"], (int(m["major"]), int(m["minor"] or 0)), m["rest"] or ""
+    if (3, minor) == asked and re.search("[1-9]", rest):
+        return op == "!="  # it depends on the patch version
+    if op in ("<", "<="):
+        return (3, minor) < asked
+    if op == "!=":
+        return (3, minor) != asked
+    if op in (">", ">="):
+        return (3, minor) >= asked
+    if op == "^" or op == "~=" and not rest:
+        return asked[0] == 3 and minor >= asked[1]
+    if op in ("~", "~=") or op in ("", "=", "==") and rest.endswith("*"):
+        return asked[0] == 3 and (m["minor"] is None or minor == asked[1])
+    return False
 
 
 def _versions(clause: str) -> tuple[int, int] | None:

@@ -65,6 +65,16 @@ def test_a_prompt_that_bash_would_take_for_a_redirection() -> None:
     assert steps[1].script == "> log.txt\necho hi\n"
 
 
+@pytest.mark.parametrize(("first", "script"), [
+    ("➜ x a", "x a\nx b\n"), ("❯ x a", "x a\nx b\n"), ("λ x a", "x a\nx b\n"), ("~ $ x a", "x a\nx b\n"),
+    ("➜  ~ x a", "x a\nx b\n"),
+    ("➜  web x a", None),  # in a folder `web`
+])
+def test_other_prompts(first: str, script: str | None) -> None:
+    md = f"```bash\n{first}\nshown\n{first[:-1]}b\n```\n"
+    assert prepare_all(parse(md), md)[0].script == script
+
+
 def test_statements() -> None:
     script = "# a\ncd x &&\n  make\n\ncat <<EOF\nif\nEOF\nfor i in 1; do\n  echo $i\ndone\nls\n"
     assert statements(script) == [(1, 3), (4, 7), (7, 10), (10, 11)]

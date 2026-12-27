@@ -675,6 +675,7 @@ def test_the_title_is_not_a_heading_for_another_shell(title: str) -> None:
 @pytest.mark.parametrize("note", [
     r"# On Windows: .venv\Scripts\activate", r"# On Windows, run .venv\Scripts\activate",
     "# Windows: .venv/Scripts/activate.bat", "# macOS: brew install python",
+    "# On Windows: set A=1 (no quotes)", "# Windows (PowerShell): $env:A = 1",
 ])
 def test_a_note_with_the_other_systems_command_is_no_label(note: str) -> None:
     lines = "python3 -m venv .venv\n{}source .venv/bin/activate{}\npip install x"

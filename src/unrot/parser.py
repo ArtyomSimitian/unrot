@@ -369,10 +369,15 @@ def _spans(content: str, codes: list[Token]) -> Iterator[int]:
             yield at
 
 
+# "> python -m pip install demo", which some READMEs have instead of a code block.
+_QUOTED_INSTALL = re.compile(r"(?:\$ )?(?:python3? -m )?(?:pip3?|pipx|uv tool|uv pip) install [\w.-]+")
+
+
 def inline_code(text: str, tables: bool = False) -> list[InlineCode]:
     """Every code span in a paragraph (also in lists and quotes; not in
     headings, code blocks or HTML), or in the cells of `tables`, where the
-    text around it is the whole row, in order."""
+    text around it is the whole row, in order. An install command that is all
+    there is in a quote or a list item counts, too."""
     tokens = _md.parse(text.removeprefix("\ufeff"))
     out: list[InlineCode] = []
     headings: list[tuple[int, str]] = []
@@ -393,6 +398,9 @@ def inline_code(text: str, tables: bool = False) -> list[InlineCode]:
             path = [(n, h) for n, h in headings if h]
             pos = newlines = 0
             codes = [c for c in paragraph.children or [] if c.type == "code_inline"]
+            if not codes and tok.level and _QUOTED_INSTALL.fullmatch(paragraph.content.strip()):
+                out.append(InlineCode(paragraph.content.strip(), first + 1, paragraph.content,
+                                      tuple(h for _, h in path), tuple(n for n, _ in path)))
             for code, start in zip(codes, _spans(paragraph.content, codes), strict=True):
                 newlines += paragraph.content.count("\n", pos, start)
                 out.append(InlineCode(code.content.strip(), first + 1 + newlines, says or paragraph.content,

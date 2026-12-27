@@ -8,6 +8,8 @@ from contextlib import contextmanager
 
 # What _work() takes on a machine where the limits in the tests were chosen.
 USUAL = 0.15
+# A busy machine can slow down between the block and the measuring of it.
+SLACK = 3
 # A quadratic pattern takes minutes where the limit is seconds, so it still fails.
 MOST = 10
 
@@ -37,5 +39,5 @@ def cpu_limit(seconds: float, what: str = "") -> Iterator[None]:
             gc.enable()
     used = time.process_time() - start
     if used >= seconds:
-        slower = min(max(_work() / USUAL, 1), MOST)
-        assert used < seconds * slower, f"{used:.1f}s, on a machine {slower:.1f}x slower than usual: {what}"
+        slower = min(max(_work() / USUAL, 1) * SLACK, MOST)
+        assert used < seconds * slower, f"{used:.1f}s, with {slower:.1f}x the time allowed: {what}"

@@ -7,7 +7,6 @@ import argparse
 import contextlib
 import difflib
 import io
-import json
 import math
 import os
 import re
@@ -18,7 +17,6 @@ import threading
 import sys
 import tempfile
 import time
-import tomllib
 from collections.abc import Callable, Collection, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import replace
@@ -32,19 +30,22 @@ from unrot.checkout import (Checkout, CheckoutError, clone, clone_folder, cloned
                             clones_into, clones_itself, enters, from_local, github_page, github_path,
                             has_remote, shares_history, top_folder)
 from unrot.image import IMAGE_PYTHON, ImageError, ensure_image, find_docker, still
-from unrot.installs import adds_to_project, said_for_contributors
+from unrot.installs import (adds_to_project, block_for_contributors, for_a_project_of,
+                            said_for_contributors)
 from unrot.parser import parse
+from unrot.published import Published, published, read_settings
 from unrot.runner import (DEFAULT_LIFETIME, DEFAULT_MEMORY, DEFAULT_PIDS, BlockResult, Limits, SessionError,
                           ShellSession)
 from unrot import report, summary
 from unrot.check import Mismatch, compare, compare_help, only_asks_help
-from unrot.evidence import NO_REPO, pip_installs, python_for
+from unrot.evidence import NO_REPO, allows, pip_installs, python_for
 from unrot.needs import ONLY_THE_READER, missing_need
 from unrot.planner import COULDNT_VERIFY, Step, apt_without_update, prepare_all
 from unrot.rules import paths_here
 from unrot.retry import BLOCK_TIMEOUT, Budget, Ran, from_failure, run_step
 from unrot.second_look import (DEFAULT_LIMIT, KEY, MODEL_NAME, NO_ANSWER, NOT_ASKED, PROBLEM, AiError, Look,
                                connect, look, take_key)
+from unrot.usage import LACKING_TIMEOUT, lacking_note, wanted_imports
 from unrot.verdict import SHOWN_FIRST, WORKS_SO_FAR, uses_repo
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
@@ -380,18 +381,17 @@ def _project(checkout: Checkout, key: str) -> str:
     return _setting(checkout, "pyproject.toml", "project", key)
 
 
+def _requires_python(checkout: Checkout) -> str:
+    return (_project(checkout, "requires-python")
+            or _setting(checkout, "pyproject.toml", "tool", "poetry", "dependencies", "python"))
+
+
 def _setting(checkout: Checkout, name: str, *keys: str) -> str:
     """A text in one of the repo's TOML or JSON files, or ""."""
-    file = checkout.path / name
-    try:
-        # A link in a stranger's repo could go anywhere, /dev/zero say.
-        text = "" if file.is_symlink() or file.stat().st_size > MAX_README_BYTES else file.read_text("utf-8")
-        value = json.loads(text) if name.endswith(".json") else tomllib.loads(text)
-        for key in keys:
-            value = value.get(key, {})
-        return value if isinstance(value, str) else ""
-    except (OSError, ValueError, AttributeError, RecursionError):
-        return ""  # no such file, or not one to go by
+    value: object = read_settings(checkout.path / name)
+    for key in keys:
+        value = value.get(key, {}) if isinstance(value, dict) else {}
+    return value if isinstance(value, str) else ""
 
 
 def _own_package(checkout: Checkout) -> str:
@@ -582,7 +582,8 @@ def _run(args: argparse.Namespace) -> int:
         lacking: dict[int, list[BlockResult]] = {}  # how blocks failed before unrot installed a tool
 
         def finish(results: dict[int, BlockResult], out_of_time: int | None = None,
-                   mismatches: dict[int, Mismatch] | None = None, shell: ShellSession | None = None) -> int:
+                   mismatches: dict[int, Mismatch] | None = None, shell: ShellSession | None = None,
+                   left: Callable[[], float] = lambda: 0) -> int:
             with _judging():
                 r = report.build(rel, steps, results, out_of_time, args.total_timeout, mismatches, markdown,
                                  own, python, args.strict, partial, lacking)
@@ -594,6 +595,18 @@ def _run(args: argparse.Namespace) -> int:
                 # Without a GPU or a screen it can't work here.
                 if tried and (tried.error is None or missing_need([tried.error]) is None):
                     r.imported = tried
+            # For another Python, pip may have brought an old release.
+            if shell is not None and left() > 0 and r.verdict in ("pass", WORKS_SO_FAR) and (
+                    python is None or allows(_requires_python(checkout), python)):
+                with _judging():
+                    wanted = wanted_imports([s.block for s in steps if s.script is None
+                                             and not block_for_contributors(s.block)], markdown)
+                if wanted:
+                    print("unrot: checking what the README's Python examples import from it ...",
+                          file=sys.stderr)
+                    absent = shell.lacking_imports((own | {_own_package(checkout)}) - {""}, wanted,
+                                                   min(LACKING_TIMEOUT, max(1.0, left())))
+                    r.notes += [lacking_note(absent)] if absent else []
             if python is not None and python != IMAGE_PYTHON:
                 r.notes.append(f"ran with Python 3.{python}, which the README asks for")
             r.notes += ran_late
@@ -662,7 +675,9 @@ def _run(args: argparse.Namespace) -> int:
                                      python=python, strict=args.strict, partial=partial, lacking=lacking)
                 return {b.index: b for b in r.blocks}
 
-            in_project = in_files = False
+            in_project: str | None = None  # the tool whose project of the reader's the shell went to
+            in_files = False
+            ours, has_go = published(checkout.path), _go_programs(checkout.path)
             at_root = False  # a block used what is in the repo's top folder
             # Blocks that call a tool that isn't there yet, and from which script line on, if not all.
             too_early: list[tuple[str, Step, int]] = []
@@ -690,18 +705,27 @@ def _run(args: argparse.Namespace) -> int:
                 if adds_to_project(step.script or "", own):
                     # `uv add x` is for the reader's project, and uv refuses it in x's own repo.
                     shell.enter_project()
-                    in_project = True
-                elif in_project and (said_for_contributors(step.block)
-                                     or _in_a_folder_of(checkout, step, steps)):
+                    in_project = "uv"
+                elif (tool := _readers_tool(step, ours, own, has_go, first=not results)) is not None:
+                    # npm and Go take the repo for the project that gets it, too.
+                    shell.enter_project_of(tool)
+                    in_project = in_project or tool
+                elif in_project and said_for_contributors(step.block) or (
+                        in_project == "uv" and _in_a_folder_of(checkout, step, steps)):
                     shell.leave_project()
-                    in_project = False
+                    in_project = None
+                elif in_project not in (None, "uv") and not step.files:
+                    if _BY_FOLDER.search(_before_cd(step)):
+                        shell.leave_project(below=False)
+                    else:
+                        shell.leave_project_for(_needs(step))
                 if step.files:
                     in_files = not in_repo
                     shell.write_files(step.files, outside=not in_repo, needs=_needs(step))
                 elif in_files:
                     shell.leave_files(_needs(step), said_for_contributors(step.block))
                 with still_running(step):
-                    ran = run_step(shell, step, steps, budget, markdown, own)
+                    ran = run_step(shell, step, steps, budget, markdown, own, ours)
                 result = ran.result
                 as_root += ran.as_root
                 if ran.lacked:
@@ -720,7 +744,9 @@ def _run(args: argparse.Namespace) -> int:
                 if (b.status != COULDNT_VERIFY or result.shell_exited
                         or result.timed_out and not result.went_on):
                     break  # a new user stops at the first failure (design doc, section 4)
-                if b.missing_tool and report.did_nothing(step, b):
+                if ran.lacked and b.missing_tool and not shell.lacks({b.missing_tool}):
+                    pass  # it has run with the tool that unrot installed
+                elif b.missing_tool and report.did_nothing(step, b):
                     too_early.append((b.missing_tool, step, 0))
                 elif b.missing_tool and b.reason == SHOWN_FIRST and result.failed_line and (
                         result.earlier_error is None and (rest := from_failure(step, result))):
@@ -742,7 +768,7 @@ def _run(args: argparse.Namespace) -> int:
                     if step.files:
                         shell.write_files(step.files, outside=not in_repo, needs=_needs(step))
                     with still_running(step):
-                        ran = run_step(shell, step, steps, budget, markdown, own)
+                        ran = run_step(shell, step, steps, budget, markdown, own, ours)
                     if first:  # the output above that line is of the first time
                         ran = replace(ran, since=max(ran.since, step.readme_line(first)))
                     if ran.result.shell_exited or ran.result.timed_out and not ran.result.went_on:
@@ -757,7 +783,7 @@ def _run(args: argparse.Namespace) -> int:
                         ran_late.append(f"line {step.block.start_line} uses {tool} before the README "
                                         "installs it, so it ran again at the end")
 
-            return finish(results, out_of_time, mismatches, shell)
+            return finish(results, out_of_time, mismatches, shell, budget.left)
 
 
 _NOT_ASKED = {
@@ -805,6 +831,32 @@ def _needs(step: Step, to: str | None = None) -> list[str]:
 
 _AT_ROOT = re.compile(
     r"(?:^|\s)\.{1,2}/|\s\.(?=\s|$)|^\s*(?:(?:cargo|go) (?:build|run|test)|pytest|tox)\b", re.MULTILINE)
+
+
+# What works with the project in the folder where it is typed: with the repo's, for all we know.
+_BY_FOLDER = re.compile(
+    r"^[ \t]*(?:(?:npm|yarn|pnpm|bun)(?:[ \t]+(?:run|ci|start|test|build|dev|serve)\b"
+    r"|(?:[ \t]+(?:install|i))?(?:[ \t]+-\S+)*[ \t]*(?:$|&&|;|#))"
+    r"|(?:make|just|task|tox|nox|pytest|flask|uvicorn|gunicorn|streamlit|alembic|docker-compose"
+    r"|docker (?:compose|build)|pre-commit|poetry|pdm|hatch|uv (?:run|sync)"
+    r"|(?:cargo|go) (?:build|run|test|bench|check))(?=\s|$))",
+    re.MULTILINE)
+
+
+def _before_cd(step: Step) -> str:
+    """The commands of a step for the folder it starts in."""
+    return re.split(r"^\s*(?:cd|pushd)\s", step.script or "", maxsplit=1, flags=re.MULTILINE)[0]
+
+
+def _readers_tool(step: Step, ours: Published, own: set[str], has_go: Callable[[str], bool],
+                  first: bool) -> str | None:
+    """"npm", "go" or "cargo" if a step adds the repo's package to a project of
+    the reader's, or is the `first` and runs it as published: a later `npx x` may be
+    meant to run what they built, or to find what an earlier step made."""
+    found = for_a_project_of(step.script or "", ours, own, has_go)
+    if found is None or said_for_contributors(step.block) or found[1] and not first:
+        return None
+    return found[0]
 
 
 def _uses_root(checkout: Checkout, step: Step) -> bool:

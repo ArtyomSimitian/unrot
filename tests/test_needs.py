@@ -209,6 +209,18 @@ def _need(output: str) -> str | None:
     ("no network", "  fatal: unable to access 'https://github.com/a/b/': Could not resolve host: github.com\n"
                    "  note: This error originates from a subprocess, and is likely not a problem with pip.\n"
                    "ERROR: Failed to build 'git+https://github.com/a/b'"),
+    ("secret", "Error: no authentication found. Run `demo login`"),
+    ("secret", "\u2717 not authenticated"),
+    ("secret", TRACE + "pydantic_core.ValidationError: 1 validation error for Settings\nclient_id\n"
+               "  Field required [type=missing, input_value={}, input_type=dict]"),
+    ("secret", "Missing required configuration: host, password"),
+    ("secret", "Set one of these: DEMO_API_KEY, OTHER_API_KEY"),
+    ("prompt", "1. here\n2. there\nProvider [1]:"), ("prompt", "Provider [1]:\nAborted!"),
+    ("prompt", "Choose setup [local, cloud] (local): Setup cancelled."),
+    ("placeholder", "curl: (6) Could not resolve host: git.example.com"),
+    ("placeholder", "OSError: Failed to resolve 'demo.invalid' ([Errno -2] Name or service not known)"),
+    ("another product", TRACE + "keyring.errors.NoKeyringError: No recommended backend was available. "
+                        "Install a recommended 3rd party backend package; or, install keyrings.alt"),
 ])
 def test_an_error_that_names_the_need(need: str, output: str) -> None:
     assert _need(output + "\n") == need
@@ -330,6 +342,10 @@ def test_an_error_that_names_the_need(need: str, output: str) -> None:
     # A library is missing, on a desktop too.
     "This application failed to start because no Qt platform plugin could be initialized. "
     "Reinstalling the application may fix this problem.\nx.sh: line 1:   129 Aborted   labelme",
+    "Registry not authenticated, using the public one\nerror: no such file: data.csv",
+    "Missing required configuration: host, port",
+    "Checks (3):", "Results [demo]:", "src/x.py [12]:", "Errors [1]:",  # no questions
+    "Could not resolve host: api.testing.dev",
 ])
 def test_an_error_that_stays_a_failure(output: str) -> None:
     assert _need(output + "\n") is None
@@ -344,11 +360,15 @@ def test_an_error_that_stays_a_failure(output: str) -> None:
     ("demo run flows/a.yaml", None), ("demo run a.json", None), ("demo run app.py", None),
     ("demo run a.lua", None), ("demo run a.zig", None), ("demo run prompts/a.md", None),
     ("demo run flows/one/a.md", None), ("uv run demo build talk.md", "talk.md"),
+    ("uvx --from x==1 demo build talk.md", "talk.md"), ("demo run --in model.onnx", "model.onnx"),
+    ("demo run /media/disk/films", "/media/disk/films"), ("demo run /opt/films", None),
+    ("demo run /home/ubuntu/x/films", None),  # ours
     ("demo build -o site/one", None), ("cat chapters/one.md", None), ("demo init chapters/one.md", None),
 ])
 def test_a_path_that_only_the_reader_has(command: str, path: str | None) -> None:
     name = command.split(" && ")[0].split()[-1].removeprefix("./").rstrip("/")
-    assert readers_file(command, [f"Error: No such file or directory: '{name}'"]) == path
+    for says in ("No such file or directory", "No such folder", "Not a directory"):
+        assert readers_file(command, [f"Error: {says}: '{name}'"]) == path
 
 
 @pytest.mark.parametrize(("program", "output"), [
@@ -404,6 +424,23 @@ def test_it_is_the_readers_if_the_readme_speaks_of_it(reason: str, says: str, pr
     assert (b.status, b.reason) == ("couldn't-verify", reason)
 
 
+@pytest.mark.parametrize(("reason", "says", "program"), [
+    ("another product", "Then paste it with [other](https://x.org).", "other"),
+    ("another product", "You need other 2 or later.", "other"),
+    ("unclear error", "It draws a dashboard.", "other"),  # so nobody told the reader
+    ("unclear error", "Faster than `other`.", "other"),
+    ("unclear error", "It has `demo-serve` too.", "demo-serve"), ("unclear error", "Run `dem` first.", "dem"),
+    ("unclear error", "It needs a module of yours.", "module"),
+    ("another product", "You need `module`.", "module"),
+])
+def test_a_command_that_the_readme_tells_the_reader_to_have(reason: str, says: str, program: str) -> None:
+    md = f"{says}\n\n```sh\npip install demo\n```\n\n```sh\n{program} start\n```\n"
+    results = {0: BlockResult(0, "", None, 1.0),
+               1: BlockResult(127, f"/tmp/x.sh: line 1: {program}: command not found\n", 1, 0.1)}
+    b = report.build("README.md", prepare_all(parse(md), md), results, markdown=md, own={"demo"}).blocks[1]
+    assert (b.status, b.reason) == ("couldn't-verify", reason)
+
+
 @pytest.mark.parametrize(("above", "path", "made"), [
     ("demo init", "my-app", True), ("npx create-demo", "chapters/one.md", True),
     ("demo init", "existing-app", False), ("demo run", "my-app", False), ("demo init", "talk.md", False),
@@ -438,6 +475,26 @@ def test_tests_that_all_need_the_same_thing() -> None:
     assert _need(line.format(1) + line.format(2) + "2 failed, 3 passed in 1s\n") == "secret"
     gpu = "FAILED tests/a.py::test_3 - RuntimeError: Found no NVIDIA driver on your system.\n"
     assert _need(line.format(1) + gpu) is None
+
+
+@pytest.mark.parametrize(("output", "asks"), [
+    ("  + x\nProceed with install? [Y/n] ", True), ("Start? [Y/n] \nBye!\n", True), ("Go on (y/N): ", True),
+    ("Choose a template:\n 1. Web\n 2. Empty\n (<CTRL+C> to cancel)\n? ", True),
+    ("  1.  Follow\n  0.  Exit\n\n  \u2192 Choice (0-1): \n  Cancelled.\n", True),
+    ("? Which folder?  [Use arrows to move, type to filter]\n> cmd/a\n  cmd/b\n", True),
+    ("? Language: \u203a - Use arrow-keys. Return to submit.\n\u276f   en\n    ja\n"
+     "(node:2) [DEP1] Warning\n", True),
+    ("? What?\n\u276f a\n\u2191\u2193 navigate \u2022 \u23ce select\n"
+     "Error: User force closed the prompt with 0 null\n    at x.js\nNode.js v26\n", True),
+    # Answered, or no question at all.
+    ("Proceed (Y/n)? \n  Successfully uninstalled x\n", False), ("Steps:\n 1. a\n 2. b\nMore:\n", False),
+    ("Use arrow keys to move.\nStarted on port 80\n", False), ("Requires: a\nRequired-by: ", False),
+    ("Cancelled.\n", False), ("", False), ("Usage: demo [y/n] FILE\n", False),
+])
+def test_a_question_that_nobody_answered(output: str, asks: bool) -> None:
+    b = _block("```sh\ndemo init\n```\n", BlockResult(0, output, None, 0.1))
+    assert (b.status, b.reason, b.line) == (
+        ("couldn't-verify", "prompt", 2) if asks else ("pass", None, None))
 
 
 def _block(md: str, result: BlockResult) -> report.BlockReport:

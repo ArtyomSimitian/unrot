@@ -412,9 +412,11 @@ _OTHER_OS_COMMANDS = {
     "irm", "iwr", "invoke-webrequest",
     "invoke-restmethod", "set-executionpolicy", "new-item", "remove-item", "copy-item", "setx",
 }
-# "On Windows: .venv\\Scripts\\activate": a note that gives the other system's command itself.
+# "On Windows: .venv\\Scripts\\activate", "On Windows: set X=1": a note that gives the other
+# system's command itself.
 _OWN_COMMAND = re.compile(
-    r"(?i)scripts[\\/]|\.(?:ps1|bat|exe|cmd)\b|\b(?:brew|choco|winget|scoop) install\b")
+    r"(?i)scripts[\\/]|\.(?:ps1|bat|exe|cmd)\b|\b(?:brew|choco|winget|scoop) install\b"
+    r"|\bset \"?[a-z_]\w*=|\$env:\w|\bsetx \w")
 _WINDOWS = re.compile(r"(?i)\$env:|\.(?:exe|bat|cmd|ps1)$|scripts\\?activate|^[a-z]:\\")
 
 
@@ -1476,7 +1478,7 @@ def _installed_tool(words: list[str]) -> list[str]:
     if len(words) > 2 and words[0] in _RUNNERS and words[1] == "run":
         words = words[2:]
     elif len(words) > 1 and words[0] in ("uvx", "npx"):
-        words = words[1:]
+        words = words[3:] if words[1] == "--from" else words[1:]
     elif len(words) > 2 and words[0] in ("python", "python3") and words[1] == "-m":
         words = words[2:]
     if not words or not re.fullmatch(r"[A-Za-z][\w.-]*", words[0]) or words[0] in _PLAIN | _RUNS_A_FILE:

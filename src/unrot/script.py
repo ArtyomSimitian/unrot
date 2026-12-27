@@ -95,17 +95,21 @@ def language(info: str) -> str:
     return fence_language(info)[0]
 
 
-_FISH = re.compile(r"([ \t]*)> (?=[A-Za-z#][^\s]* )")
+# fish's `> `, themes' `❯ ` and `λ `, a folder before the `$`. After `➜` and
+# two spaces zsh names the folder, of which only `~` can't be a command.
+_OTHER_PROMPT = re.compile(r"[ \t]*(?:> (?=[A-Za-z#]\S* )|(?:(?:~ )?[➜❯λ] |➜  ~ |~ ?\$ )(?=[A-Za-z#]))")
 
 
 def with_dollars(lines: list[str]) -> list[str]:
-    """`> pip install x`: some READMEs use another prompt (fish's), which bash
-    would take for writing to a file `pip`. Only if the first line has it."""
-    m = _FISH.match(next((line for line in lines if line.strip()), ""))
+    """`> pip install x`: some READMEs use another prompt, which bash would
+    take for a command, or for writing to a file `pip`. Only if the first line
+    has it."""
+    m = _OTHER_PROMPT.match(next((line for line in lines if line.strip()), ""))
     if m is None:
         return lines
-    before = f"{m[1]}> "
-    return [f"{m[1]}$ {line[len(before):]}" if line.startswith(before) else line for line in lines]
+    before = m[0]
+    indent = before[:len(before) - len(before.lstrip())]
+    return [f"{indent}$ {line[len(before):]}" if line.startswith(before) else line for line in lines]
 
 
 def from_prompts(lines: list[str], start_line: int) -> Script | None:

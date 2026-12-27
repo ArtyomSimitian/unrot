@@ -1254,6 +1254,34 @@ def test_a_project_of_the_readers_own(base_image: str, tmp_path) -> None:
         assert shell.run("pwd\n").output == "/tmp/x\n"
 
 
+def test_a_project_of_the_readers_own_for_other_tools(base_image: str, tmp_path) -> None:
+    repo = _repo(tmp_path)
+    for tool, file in ("go", "go.mod"), ("cargo", "Cargo.toml"), ("npm", "package.json"):
+        with ShellSession(base_image, checkout=repo) as shell:
+            shell.enter_project_of(tool)  # npm works in a folder without a project
+            here = shell.run("pwd\n").output
+            assert here == f"/home/ubuntu/{'demo' if tool == 'npm' else 'my-project'}\n"
+            shell.run(f"mkdir -p ~/demo/sub; cd ~/demo; touch {file}\n")
+            shell.enter_project_of(tool)
+            made = shell.run(f"pwd; test -s {file} && echo made\n").output
+            assert made == "/home/ubuntu/my-project\nmade\n"
+            shell.leave_project_for(["gone", file])
+            assert shell.run("pwd\n").output == "/home/ubuntu/my-project\n"
+            shell.leave_project_for(["sub"])
+            assert shell.run("pwd; mkdir /tmp/x; cd /tmp/x\n").output == "/home/ubuntu/demo\n"
+            shell.enter_project_of(tool)  # the README's own folder
+            assert shell.run("pwd\n").output == "/tmp/x\n"
+
+
+def test_a_program_that_the_readme_built(base_image: str, tmp_path) -> None:
+    with ShellSession(base_image, checkout=_repo(tmp_path)) as shell:
+        shell.run("git init -q .; mkdir bin; for f in bin/made ours; do printf '#!/bin/sh\\necho hi\\n' >$f; "
+                  "chmod +x $f; done; git add -f ours\n")
+        assert shell.reach("made") and shell.run("cd /tmp; made\n").output == "hi\n"
+        shell.run("cd ~/demo\n")
+        assert not shell.reach("ours") and not shell.reach("gone") and not shell.reach("x;y")
+
+
 @pytest.fixture
 def quick(monkeypatch) -> None:
     monkeypatch.setattr("unrot.runner.HOLDS", 1.0)

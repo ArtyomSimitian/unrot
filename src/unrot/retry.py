@@ -15,9 +15,11 @@ from dataclasses import dataclass, replace
 from unrot import report
 from unrot.check import is_installer
 from unrot.evidence import bad_line, missing_extra, unknown_option, wants_login
-from unrot.needs import (PROMPT, command_from, commands_in, missing_need, needs_first_shell, only_reads,
-                         prepares, starts)
+from unrot.installs import installs_into_active, own_programs
+from unrot.needs import (PROMPT, command_from, commands_in, last_to_print, missing_need,
+                         needs_first_shell, only_reads, open_question, prepares, starts)
 from unrot.planner import Step
+from unrot.published import Published
 from unrot.rules import Simple, commands_by_line
 from unrot.runner import BlockResult, ShellSession, after_and, unhandled
 from unrot.script import split_lines, statements
@@ -68,7 +70,7 @@ class Ran:
 
 
 def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget, markdown: str,
-             own: Collection[str]) -> Ran:
+             own: Collection[str], ours: Published | None = None) -> Ran:
     result = _run(shell, step, step.script or "", budget)
     lacked: list[BlockResult] = []
     as_root: list[tuple[int, int]] = []  # the script lines, from 0, and where the command ends
@@ -126,6 +128,16 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
             continue
         elif (lack := _lacks(step, steps, result, markdown, own)) and lack[0] not in tried and (
                 rest := from_failure(step, replace(result, failed_line=lack[1]), lack[0])):
+            if install_command(lack[0]) is None:
+                if not _BUILDS.search(f"{earlier}\n{step.script}") or not shell.reach(lack[0]):
+                    break
+                tried.add(lack[0])
+                print(f"unrot: {report.clean(lack[0])} was built, but not on the PATH; again, with it ...",
+                      file=sys.stderr)
+                lacked.append(result)
+                result = _again(shell, step, rest, budget, result)
+                since = step.readme_line(rest[1] + 1)
+                continue
             # The README fails for this, but the rest of it may work.
             tried.add(lack[0])
             print(f"unrot: {report.clean(lack[0])} is missing; again, with it installed ...", file=sys.stderr)
@@ -138,10 +150,17 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
             break
         if rest is None:
             break
-        script, at = rest
-        again = _run(shell, step, script, budget)
-        since = step.readme_line(at + 1)
-        result = replace(again, duration=result.duration + again.duration)
+        result = _again(shell, step, rest, budget, result)
+        since = step.readme_line(rest[1] + 1)
+    script, last = step.script or "", last_to_print(step.script or "")
+    if (result.ok and not result.answered and result.port is None and step.server_line is None
+            and budget.left() > 0
+            and open_question(report.screen_lines(result.output), result.output.endswith("\n"))
+            and statements(script)[-1][0] <= last):  # else what comes after it ran already
+        print("unrot: it ends with a question; again, with Enter for the defaults ...", file=sys.stderr)
+        answered = shell.answer(script, last + 1, budget.step()[0])
+        if answered is not None and answered.ok:
+            result = answered
     if asked is not None and not result.timed_out and not result.shell_exited:
         if result.ok:
             result = replace(result, answered=True)
@@ -163,8 +182,17 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
             result.exit_code == 127 or unknown_option(report.screen_lines(result.output))):
         with budget.paused():
             result = replace(result, own_commands=shell.commands_of(own))
+            if result.exit_code != 127 and ours is not None:
+                also = own_programs(f"{earlier}\n{step.script or ''}", ours)
+                result = replace(result, own_commands=(*result.own_commands, *sorted(also)))
             if result.exit_code == 127 and not result.own_commands:
                 result = replace(result, own_packages=shell.packages_of(own))
+    if not result.ok and not result.shell_exited and not result.timed_out:
+        with budget.paused():
+            result = replace(result, python=shell.conda_python())
+            if result.python is not None and (m := _NO_MODULE.search(result.output)):
+                result = replace(result, other_python=shell.machine_imports(m[1])
+                                 or shell.conda_imports(m[1]))
     # Not one that failed all the same: apt has no such package, say.
     got_to = result.failed_line or result.at_line or 0
     if as_root and not got_to and result.exit_code is not None and not result.shell_exited:
@@ -173,6 +201,7 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
     return Ran(result, lacked, worked, since)
 
 
+_NO_MODULE = re.compile(r"\bNo module named ['\"]?([A-Za-z_]\w*)")
 _NEEDS_ROOT = re.compile(
     r"^E: [^\n]*\bare you root\?$|^E: [^\n]*\(13: Permission denied\)$"
     r"|^dpkg: error: requested operation requires superuser privilege$", re.MULTILINE)
@@ -273,7 +302,20 @@ def _from_line(script: str, at: int) -> str:
     return "\n".join([*(line if _SETS_OPTION.match(line) else "" for line in lines[:at]), *lines[at:]])
 
 
+def _again(shell: ShellSession, step: Step, rest: tuple[str, int], budget: Budget,
+           before: BlockResult) -> BlockResult:
+    again = _run(shell, step, rest[0], budget)
+    return replace(again, duration=before.duration + again.duration)
+
+
+# What leaves a program in the folder, where a shell doesn't look for it.
+_BUILDS = re.compile(r"^[ \t]*(?:(?:go|cargo) build|make)(?=\s|$)", re.MULTILINE)
+
+
 def _run(shell: ShellSession, step: Step, script: str, budget: Budget) -> BlockResult:
+    if installs_into_active(script):
+        with budget.paused():
+            shell.enter_environment()
     timeout, install_timeout = budget.step()
     if step.server_line is None:
         return shell.run(script, timeout=timeout, install_timeout=install_timeout)
@@ -284,12 +326,12 @@ def _run(shell: ShellSession, step: Step, script: str, budget: Budget) -> BlockR
 def _lacks(step: Step, steps: list[Step], result: BlockResult, markdown: str,
            own: Collection[str]) -> tuple[str, int | None] | None:
     """The tool a block failed without and the script line that needs it, if
-    unrot can install it and none of the README's commands does. One that did,
+    none of the README's commands installs it. One that did,
     and still left the tool missing, may be the README's mistake."""
     if result.ok or result.shell_exited or result.timed_out:
         return None
     b = report.lacking_report(step, steps, result, markdown, own)
-    if b.missing_tool is None or install_command(b.missing_tool) is None:
+    if b.missing_tool is None:
         return None
     if b.reason != "assumes a tool" and installs(b.missing_tool, "\n".join(s.script or "" for s in steps)):
         return None

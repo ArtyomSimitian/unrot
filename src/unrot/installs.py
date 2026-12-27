@@ -22,6 +22,7 @@ from functools import lru_cache
 from itertools import pairwise
 
 from unrot.parser import Block, InlineCode, first_heading
+from unrot.published import Published
 from unrot.rules import for_other_os, for_this_os, names_ours
 from unrot.script import Scanner, language, prompt, split_lines
 from unrot.verdict import installs as mentions_install
@@ -1078,6 +1079,96 @@ def adds_to_project(script: str, names: Collection[str]) -> bool:
     return False
 
 
+_ITS_ENVIRONMENT = re.compile(r"-[np]|--(?:name|prefix)(?:=|$)")
+
+
+def installs_into_active(script: str) -> bool:
+    """Whether a script has conda install something into the environment that
+    is active: `conda install x`, without `-n y` or a `conda activate y` before it."""
+    for words in (w for c in commands(script) for w in c.parts):
+        bare = _unwrap(words)
+        if _enters_conda(words) or _activates(words) or words[:2] == ("source", "activate"):
+            return False
+        if bare[:1] in (("conda",), ("mamba",)) and bare[1:2] == ("install",):
+            return not any(map(_ITS_ENVIRONMENT.match, bare[2:]))
+    return False
+
+
+_NODE_RUNS = {("npx",), ("bunx",), ("pnpx",), ("npm", "exec"), ("npm", "x"), ("pnpm", "dlx"), ("yarn", "dlx"),
+              ("bun", "x")}
+_TO_A_CRATE = {"--path", "-p", "--package", "--manifest-path"}
+_NODE_MAKES = {("npm", "create"), ("npm", "init"), ("npm", "innit"), ("yarn", "create"), ("pnpm", "create"),
+               ("bun", "create")}
+
+
+def for_a_project_of(script: str, ours: Published, names: Collection[str], has_go: Callable[[str], bool]
+                     ) -> tuple[str, bool] | None:
+    """Whose project a script is about if it adds a package of the repo's to the one it
+    expects the shell to be in: "npm", "go" or "cargo", and whether it only runs that package
+    (`npx x`). None if it makes a project or goes somewhere before that. `names`: of
+    the repo; `has_go`: whether one of its folders has a Go program."""
+    for words in (w for c in commands(script) for w in c.parts):
+        bare = _unwrap(words)
+        args = [w for w in bare[2:] if not w.startswith("-")]
+        if bare[:2] in _NODE_MAKES and args:
+            scope, slash, name = args[0].rpartition("/")
+            name = "-".join(filter(None, ("create", name.split("@", 1)[0])))
+            return ("npm", True) if f"{scope}{slash}{name}".lower() in ours.node else None
+        if (runs := next((n for n in (1, 2) if bare[:n] in _NODE_RUNS), 0)) and (
+                package := next((w for w in bare[runs:] if not w.startswith("-")), None)):
+            if _package("npm", package) in ours.node:
+                return "npm", True
+            continue
+        found = parse_install(words)
+        if found is not None and found.tool in ("npm", "yarn", "pnpm", "bun") and not found.program:
+            if not {"-w", "--workspace", "--prefix", "-C", "--dir", "--cwd"}.isdisjoint(bare):
+                return None
+            if not found.packages.isdisjoint({*ours.node, *names}):  # `names`: what it builds, and publishes
+                return "npm", False
+        elif bare[:2] == ("go", "get") and any(_a_library(w, ours, has_go, "-tool" in bare) for w in args):
+            return "go", False
+        elif bare[:2] == ("cargo", "add") and _TO_A_CRATE.isdisjoint(bare) and any(
+                w.split("@", 1)[0].lower().replace("_", "-") in ours.rust for w in args):
+            return "cargo", False
+        if bare[:1] and (bare[0] in _CD or bare[1:2] in (("init",), ("new",), ("create",))
+                         or bare[:2] in (("git", "clone"), ("go", "mod"))):
+            return None
+    return None
+
+
+def _a_library(path: str, ours: Published, has_go: Callable[[str], bool], tool: bool) -> bool:
+    """Whether `go get` of this path adds one of the repo's modules to a project. For a program
+    it was the way to install that, before Go 1.17: that is about no project."""
+    path = path.split("@", 1)[0]
+    # github.com/me/demo is demo's first version, whatever its go.mod is at by now (.../demo/v3).
+    modules = {**{re.sub(r"/v\d+$", "", module): folder for module, folder in ours.go.items()}, **ours.go}
+    for name in sorted(modules, key=len, reverse=True):
+        if path == name or path.startswith(f"{name}/"):
+            below = path[len(name):].strip("/")
+            if ".." in below.split("/"):
+                return False
+            return tool or below.endswith("...") or not has_go(f"{modules[name]}/{below}")
+    return False
+
+
+def own_programs(script: str, ours: Published) -> set[str]:
+    """The commands that a script installs from the repo's published packages:
+    `go install github.com/me/demo/cmd/dm@latest`, `npm install -g demo`, `cargo install demo`."""
+    found: set[str] = set()
+    for words in (w for c in commands(script) for w in c.parts):
+        install = parse_install(words)
+        if install is None:
+            continue
+        if install.tool == "go":
+            for path in (w.split("@", 1)[0] for w in _unwrap(words)[2:] if "@" in w):
+                if any(f"{path}/".startswith(f"{module}/") for module in ours.go):
+                    found.add(re.sub(r"/v\d+$", "", path).rpartition("/")[2])
+        else:
+            packages = ours.rust if install.tool == "cargo" else ours.node if install.program else {}
+            found |= {name for p in install.packages for name in packages.get(p, ())}
+    return found
+
+
 # "Development" or "Foo development setup" for the first heading, which may be
 # the README's title: not "Robot Development Kit".
 _ABOUT_CONTRIBUTING = re.compile(
@@ -1085,7 +1176,8 @@ _ABOUT_CONTRIBUTING = re.compile(
     r"^\W*(?:\d+\W+)?(?:how to|(?:set(?:ting)?[ -]?up|running|installing)\b[^\n]{0,80})"
     r" develop(?:ment|ing)?\b(?:\W*$| (?:environment|set|server|mode|install))|"
     r"^\W*(?:\d+\W+)?(?:[\w.-]+ )?(?:for (?:local )?)?(?:hacking|develop(?:ment|ers?|ing))\W*(?:$|"
-    r"(?:and|&|setup|set up|usage|guide|environment|install\w*|instructions|notes|mode|server|docs)\b)|"
+    r"(?:and|&|setup|set up|usage|guide|environment|install\w*|instructions|notes|mode|server|docs"
+    r"|commands)\b)|"
     r"^\W*(?:\d+\W+)?(?:本地|二次)?开发(?:\W*$|指南|环境|说明|设置|与|和)", re.IGNORECASE)
 # Not a README's "Testing", which may be what the project is for.
 _TESTS = re.compile(
@@ -1102,6 +1194,10 @@ _ABOUT_CONTRIBUTING_ELSEWHERE = re.compile(
 _PACKAGING = re.compile(r"^\W*(?:\d+\W+)?build(?:ing)? (?:the )?(?:debian|deb|rpm) packages?\W*$",
                         re.IGNORECASE)
 _DEVELOPERS = re.compile(r"\b(?:windows|mac(?:os)?|linux) developers\b", re.IGNORECASE)
+# What the reader develops with the project: "AI-Assisted Game Development", "Developer Kits".
+_READERS_WORK = re.compile(
+    r"\b(?:game|plugin|app|agentic|ai|[a-z]+-(?:driven|assisted|powered)) develop(?:ment|ers?)\b"
+    r"|\bdeveloper kits?\b|\bper developer\b", re.IGNORECASE)
 
 
 def for_contributors(headings: tuple[str, ...]) -> bool:
@@ -1110,7 +1206,7 @@ def for_contributors(headings: tuple[str, ...]) -> bool:
     return bool(headings) and (_ABOUT_CONTRIBUTING.search(headings[0][:200]) is not None or any(
         map(_ABOUT_CONTRIBUTING_ELSEWHERE.match, headings)) or any(
         map(_PACKAGING.match, headings)) or any(
-        _CONTRIBUTING.search(_DEVELOPERS.sub("", h)) for h in headings[1:]))
+        _CONTRIBUTING.search(_READERS_WORK.sub("", _DEVELOPERS.sub("", h))) for h in headings[1:]))
 
 
 # "For development from source:", "To contribute, clone the repo": how the
@@ -1223,6 +1319,11 @@ _OWN_TASKS = re.compile(
     r"(?:make|just|task) (?:(?:ci|dev|pre)-?)?"
     r"(?:tests?|check|lint|bench\w*|fix|fmt|format|typecheck|sync|commit)(?![\w])"
     r"|cargo (?:test|bench|clippy|fmt)(?![\w-])")
+_ITS_BENCHMARKS = re.compile(
+    r"(?:npm|yarn|pnpm|bun) (?:run )?bench(?:marks?)?(?![\w-])"
+    r"|(?:(?:uv|poetry|hatch|pdm) run )?(?:(?:\S*python[\d.]*|bash|sh|node) )?"
+    r"(?:\./)?(?:[\w.-]+/)*bench(?:es|marks?|marking)?(?:[/_-][\w./-]*)?\.(?:py|sh|m?js)(?![\w.])"
+    r"|git (?:checkout|switch) \S+$")
 _TASK_TITLE = re.compile(r"\b(?:tests?|testing|cargo|make|just|task|ci|bench\w*)\b", re.IGNORECASE)
 
 
@@ -1323,8 +1424,10 @@ def _runs_its_checks(block: Block) -> bool:
         return False
     commands, _ = _pieces(block)
     runs = [c for c in commands if not (_READIES.match(c) or _PIP_INSTALL.match(c))]
+    bench = re.search(r"bench", "".join(block.headings[-1:]), re.IGNORECASE) is not None
     return bool(runs) and all(
-        _TESTS_IT.match(c) or _ITS_SCRIPT.match(c) or _OWN_TASKS.match(c) or _LINTS.match(c) for c in runs)
+        _TESTS_IT.match(c) or _ITS_SCRIPT.match(c) or _OWN_TASKS.match(c) or _LINTS.match(c)
+        or bench and _ITS_BENCHMARKS.match(c) for c in runs)
 
 
 _INSTALLS_IT = re.compile(
@@ -1384,10 +1487,26 @@ def block_for_contributors(block: Block) -> bool:
     return (said_for_contributors(block) or _tests_the_project(block, last) or _releases_the_project(block)
             or _IN_CHECKOUT.match(sentence) is not None or _makes_its_docs(block)
             or _lints_the_project(block) or _works_on_the_project(block) or _runs_its_checks(block)
-            or _is_a_release(block) or _IT_IS_FOR.match(sentence) is not None
+            or _is_a_release(block) or _for_its_tests(block) or _IT_IS_FOR.match(sentence) is not None
             or _TO_RUN_TESTS.match(sentence) is not None and all(map(_COMMON.match, _pieces(block)[0])))
 
 
+# `pip install -r requirements-dev.txt`: what the project's own tests need.
+_FOR_ITS_TESTS = re.compile(
+    r"(?:\S*python[\d.]* -m |uv )?pip3? install [^#\n]*?(?:-r|--requirement)[ =]?(?:[\w.-]*/)*"
+    r"(?:(?:tests?|testing|dev|develop(?:ment)?)[-_.]requirements|requirements[-_.](?:tests?|testing|dev"
+    r"|develop(?:ment)?))\.(?:txt|in)(?![\w.])", re.IGNORECASE)
+
+
+def _for_its_tests(block: Block) -> bool:
+    """A block that installs what the project's tests need, in a section that
+    isn't about installing."""
+    return not any(map(_TO_SET_UP.search, block.headings[1:])) and any(
+        map(_FOR_ITS_TESTS.match, _pieces(block)[0]))
+
+
+_TO_SET_UP = re.compile(
+    r"\b(?:install\w*|set ?up|setting up|get(?:ting)? started|quick ?start|usage|run\w*)\b", re.IGNORECASE)
 _ENVIRONMENTS = (("venv",), ("virtualenv",), ("uv", "venv"), ("conda", "create"))
 _CONDA_VALUES = {"-n", "--name", "-p", "--prefix", "-c", "--channel"}
 

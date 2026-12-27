@@ -141,7 +141,8 @@ Rules run in order; the first match wins, and the match is the reason:
    else -> `typed in an AI assistant`.
 3. Prompt style: in `console` blocks or blocks where lines start with `$ ` or
    `% `, only prompt lines are commands; the other lines are the expected
-   output shown in the README.
+   output shown in the README. In shell blocks, `> `, `➜ `, `❯ `, `λ ` and
+   `~ $ ` count too if the first line has one.
 4. Other OS: `brew`, `choco`, `winget`, `dnf`, `pacman`, PowerShell and the
    like, or a comment such as `# Windows`, drop the command. A label right
    before the block ("On macOS:") or the innermost heading that names an OS
@@ -150,7 +151,7 @@ Rules run in order; the first match wins, and the match is the reason:
    ends the block there, `couldn't-verify: other OS`, unless the image has it
    (`git`, `python`, `node`, ...): what follows may need what it makes.
    Nothing left but comments and such commands -> `skip: other OS`. These drop nothing: a comment that gives the
-   other system's own command (`# On Windows: .venv\Scripts\activate`), a
+   other system's own command (`# On Windows: .venv\Scripts\activate`, `# On Windows: set X=1`), a
    comment after a command with text after a colon (`x  # Windows: y`), and a
    sentence about a system ("Windows is not supported.", or "Windows: download
    it from x.org", which is all there is to do there). Text that also
@@ -221,7 +222,8 @@ Rules run in order; the first match wins, and the match is the reason:
      README that only installs the package they go to a new folder, not into the
      repo, unless the command needs something else from the repo. Not if the code
      has something to fill in, or can't be all of the file (`# ...`, a syntax error,
-     a name that it never sets, an import of the reader's own `my_app`), or if a
+     a name that it never sets, an import of the reader's own `my_app`, or nothing but
+     `NAME = value` that isn't said to be the program), if it would be Django's `manage.py`, or if a
      command makes it ("This creates a `config.yaml`:"). Code that isn't said to be
      that file, but comes right before the command, is tried too; what fails with
      it, or with a config file, which may need more than the README shows, couldn't
@@ -360,7 +362,7 @@ READMEs:
   installs, the block stops there (3.2, rule 4).
 - **Untagged and indented blocks**, and console blocks without prompts, run
   only if every line looks like a command.
-- **An install command in prose** runs only if no code block installs
+- **An install command in prose** (in backticks, or all there is in a quote: `> pip install demo`) runs only if no code block installs
   anything (a file tree, a config file or a block for another OS doesn't count), and only a plain install, not an optional extra. Of several, the
   project's own package is preferred (named in the title, else the one the
   README mentions most). One for the project itself also runs from a table's
@@ -370,6 +372,8 @@ READMEs:
   project's own names are the title, the repo's name and the one in its `pyproject.toml`. None is run if the project itself is for another OS. It is a step of its own, `install command in prose`
   (`in_prose` in the JSON, with the first free `index`). The README gets
   the "not copy-pasteable" note even if it has no code blocks.
+- **A clone that nobody enters.** `git clone x` and `pip install .` without a `cd` fails where it runs.
+  In a block that is left out as another way to install, a note says so.
 - **Contributor sections still run.** The JSON has each block's headings, so
   the study's review can tell a contributor step from a user's (section 7).
 - **`.unrot.toml` waits until after the study** (section 6 has its design). HTML comments gain `run` and
@@ -567,6 +571,15 @@ add x`, `pdm add x`) is about the reader's project: it runs in a new one,
 `~/my-project` with a minimal `pyproject.toml`, and so do the blocks after it, up
 to a section for contributors. In x's own repo uv refuses it. A README that
 makes a project itself (`uv init`) stays in it.
+The same goes for `npm install x` (yarn, pnpm, bun), `go get x` and `cargo add x`, if x is
+what a `package.json`, `go.mod` or `Cargo.toml` of the repo publishes (`published.py`): in the
+repo npm would also install all that its `package.json` lists and make x fit with it, Go takes x for the module
+that the shell is in, and cargo can't tell which crate gets it. The project is made as its reader would
+(`npm init -y`, `go mod init`, `cargo init`). A later step goes back to the repo if it needs what only that has: a
+path, or a command about the project in the folder (`npm ci`, `npm run x`, `make`, `cargo build`). `npx x`
+moves only as the README's first step, as npx takes the repo's own, unbuilt x: later
+it may be meant to run what the reader built, or in the folder that an earlier step
+set up. Not `go get` of a program: that was the way to install it before Go 1.17, and is about no project.
 
 Alternatives I rejected:
 
@@ -593,7 +606,7 @@ passes with "after Enter at each question" in its detail (`answered` in the
 JSON). Otherwise the first result stands, `couldn't-verify: prompt`: after 5
 minutes, 40 Enters (3 in a full-screen program), or the same question for the fourth time (it wants a
 real answer; whole lines without a question count as neither), if the command fails, or if it ends with "cancelled" or
-"aborted" (Enter meant no). The second run is never a failure of the
+"aborted" (Enter meant no). The same goes for a program that exits 0 at its question, as the last thing in the block. The second run is never a failure of the
 README's, as Enter may be the wrong answer. A command that changes the shell itself (`cd`, `source`,
 `export`), or uses a variable that isn't exported, a function (other than conda's) or an alias, isn't tried.
 The block's own `read -p "Name: " NAME` prints nothing and exits 1. It runs again in the block's shell, with an
@@ -935,7 +948,7 @@ Decided: three verdicts, always with a reason.
 |---|---|
 | `pass` | exit 0, shown output matched |
 | `fail` | exit 1 at README line 42; output differs; timed out; shell exited; assumes a tool the README doesn't install |
-| `couldn't-verify` | placeholder, secret, GPU, needs Docker, needs your file, opens an editor, other OS, SSH key, display, prompt, needs your device, needs your Git repository, needs your project, rate limit, root, systemd, folder already there, another product, another Python version, no network, out of memory, out of disk space, install by download, installed further down, port taken, runs until stopped, noted by hand, unclear error, printed an error, may depend on an earlier step |
+| `couldn't-verify` | placeholder, secret, GPU, needs Docker, needs your file, opens an editor, other OS, SSH key, display, prompt, needs your device, needs your Git repository, needs your project, needs your conda environment, rate limit, root, systemd, folder already there, another product, another Python version, no network, out of memory, out of disk space, install by download, installed further down, port taken, runs until stopped, noted by hand, unclear error, printed an error, may depend on an earlier step |
 
 `SSH key`: a `git clone git@github.com:...` is never intercepted, so real git
 runs and fails, as it would for a new user. The block is `couldn't-verify:
@@ -962,12 +975,13 @@ names something only this machine lacks:
 | `needs Docker` | `Docker daemon is not running`; `docker is required but was not found` |
 | `another product` | `'claude' not found in PATH`; `No such file or directory: 'claude'` |
 | `display` | `no display name and no $DISPLAY environment variable` |
-| `prompt` | `EOF when reading a line`; click's `Name: Aborted!`; `/dev/tty: No such device or address`; `could not open a new TTY` |
+| `prompt` | `EOF when reading a line`; click's `Name: Aborted!`; `Provider [1]:` as the last line; `/dev/tty: No such device or address`; `could not open a new TTY` |
 | `needs your device` | `could not open port /dev/ttyUSB0`; a line that starts with `no device found`; no connection to `192.168.1.20` |
 | `needs your Git repository` | a tool's `Error: Not a git repository`; pre-commit's `are you in a Git repository directory?`. Not git's own `fatal: not a git repository`, which may be the README's mistake |
 | `root` | apt's `are you root?`; `must be run as root` |
 | `systemd` | `System has not been booted with systemd`; `Failed to connect to bus` |
 | `needs your project` | `'go get' is no longer supported outside a module`; ``cannot add `demo` as a dependency to itself`` |
+| `needs your conda environment` | `EnvironmentNameNotFound: Could not find conda environment: x`, if the README makes none |
 | `folder already there` | git's `destination path 'x' already exists`: the README shows two ways to clone, or unrot started in the repo |
 | `rate limit` | `API rate limit exceeded`; `429 Too Many Requests`; `RateLimitError: ...` |
 | `out of disk space` | `write error: No space left on device`; `[Errno 28] No space left on device`; apt's `You don't have enough free space`. Only as the end of an error, not in a sentence about it |
@@ -1039,14 +1053,17 @@ More kinds of missing things are `couldn't-verify` (Dec 24):
   (`tmux is required but not installed`, `No such file or directory: 'sbatch'` from Python's
   `subprocess`, no answer from PostgreSQL's server), if the README's text speaks of it, and not only
   to compare (`faster than rg`). Of `x is not installed` alone that holds only for the products above:
-  it may be a Python package that the project's own install left out. If the README
+  it may be a Python package that the project's own install left out. The same for a command that
+  isn't found (`x: command not found`), if the README tells the reader to have `x` or links it, never
+  installs it, and `x` can't be the project's own. If the README
   never does, or it is one of the tools that a README should say how to install, or only macOS has it
   (`say`), it stays unclear.
-- `needs your device`, `needs your Git repository` and `needs your project`, which only the error shows.
+- `needs your device`, `needs your Git repository`, `needs your project` and `needs your conda environment`, which only
+  the error shows.
   The last two not in a folder that the README has the reader make (`mkdir x` or `demo init x`,
   `cd x`): then it leaves out a step.
 - `needs your file`, also when only the error shows it: a data file by its name
-  (`scan.vcf`), a path in the reader's home folder, a project of theirs (`cd my-app`), or a file or
+  (`scan.vcf`), a path in the reader's home folder or on their disk (`/media/x/y`), a project of theirs (`cd my-app`), or a file or
   folder that an installed tool is given (`demo build talk.md`, `demo check chapters/one.md`), that no
   command above makes. Not one more than a folder down, or in a folder that projects have themselves
   (`examples/`, `src/`, `prompts/`, ...), and no path or project after a `demo init`, which should have
@@ -1089,14 +1106,20 @@ each `fail` says whether its error shows what's wrong with the README:
   clash, a file that isn't in the repo's folder but in another one, code too
   old for this Python, a missing system library, a requirement that pip can't read, a dead link, a download
   address that has moved, a GitHub repository that a stranger can't clone, because it's gone
-  or private (GitHub asks for a login, does so again, and serves a public one in between), an option the tool doesn't have, a command that the installed package calls
+  or private (GitHub asks for a login, does so again, and serves a public one in between), an option the tool doesn't have (in Go's words only for the project's own program, as `docker` lacks some of its options here), a command that the installed package calls
   something else (`my_demo` for `my-demo`) or doesn't have (it is installed, brings no command, and the README shows no other way to get one), a module of the
   project's own that its installed package doesn't have, or that is only installed as a tool of its own
   (`uv tool install demo`, then `python -m demo`), a `make` target that a clone made right above doesn't have,
   an argument that the command needs, shell completions written to a folder that nobody makes, a crash that is a mistake in the project's own code (a name that isn't
-  defined), a command that a missing backslash cuts in two, a lockfile that is out
+  defined), a command that a missing backslash cuts in two, or with a long dash (`–name`) that the error quotes
+  (not one in quotes, as in `demo ask "why —explain it"`), a note after `//` that npm takes for one more
+  package, a build that needs OpenSSL's old hashes, so a Node.js before 17, in a README that
+  names no version of it, a lockfile that is out
   of date, a well-known tool the README doesn't install. Not where the README's "Requirements" list
-  macOS or Windows and it never names Linux, nor a package from apt under "Ubuntu 26.04", nor one that the
+  macOS or Windows and it never names Linux, or it says "This package can only be installed on z/OS", nor a
+  build in "the virtual environment of your Demo Server", nor a missing module whose extra a comment at the command
+  names ("needs the [plot] extra"), nor a crash while the program handles that a file from the command isn't there,
+  nor a package from apt under "Ubuntu 26.04", nor one that the
   README has the reader make themselves. Not a build that stops for want of a
   program that the README's text says is needed. Not under a heading for contributors, unless the
   command installs the published package itself, or it is an npm script that `package.json` doesn't have: that is
@@ -1128,12 +1151,18 @@ Each kind names what an earlier step could have done about it (made a
 folder, installed something, set a variable). Only a step like that makes
 "may depend" of a clear failure. What `apt`, `brew` or `cargo` would have installed is nothing that Python
 imports, and `uvx` runs a program apart from the rest. An option that the project's own program doesn't have is not
-excused by anything but another version of it. The kinds were tuned on the study's READMEs, with
+excused by anything but another version of it. A package that isn't found is excused only by what changes where
+packages come from (an index, an apt repo, a script that may add one), not by `python setup.py install`
+(unless pip looks in a folder: `--find-links dist`). A `pip
+install` that a later step made up for excuses nothing. Once the project's own package is installed, another way to
+install it that didn't run (`git clone`, `pip install -e .`, an update, a list for its developers, a virtual
+environment for it) doesn't excuse an error of its program either, unless that way asks for another version,
+branch, Python or extra. The kinds were tuned on the study's READMEs, with
 labels made by Claude that no person checked.
 
 A README that says which Python versions it supports, without the image's
 one, is `couldn't-verify: another Python version` when a package or a build
-fails for that.
+fails for that. "In an existing Python 3.8 environment" is for that one only.
 
 Separately from the verdict, a README whose install step only appears in
 prose gets a **"not copy-pasteable"** note (see 3.2).
@@ -1145,6 +1174,19 @@ installed the repo's own Python package, unrot then imports it, with the README'
 works: some packages install, but crash on import. It never changes the verdict. A package
 that can't be found, takes more than two minutes, or needs a GPU or a screen, isn't mentioned.
 
+**What the Python examples import.** unrot runs only shell commands, so a README can pass whose Python example
+fails on its first line: `from demo import x`, where the released `demo` has no `x`. If the README passes (or
+works so far), unrot takes the `import` lines at the top level of its Python blocks, untagged ones and Python tagged as shell
+too, and runs those that are from the project's own installed package, in the README's shell and Python: one process,
+in an empty folder, for at most a minute, and no longer than the README's own time limit leaves. The rest of an example never runs. A name or a module that isn't there gets a note, with the version and
+whether it came from a release, Git or a folder: "the Python example at line 14 imports `x` from demo, which the installed demo 1.2 (from a
+release) doesn't have". It never changes the verdict. Only Python's own two messages for that count,
+about the very module or name in the README. Any other error may be for a GPU, a key or a package that the
+example needs besides. Nor does it say anything of a name that the package's code does set, in an `if`
+or a `try` say, or that may come from a star import, a `__getattr__` or an `extend_path` that unrot can't follow; a block for contributors, or one whose heading, sentence above or comments speak of an old version, a migration,
+a plan or what doesn't work; what the README has the code of, or a name like `MyTool`, which the reader writes; a module that an extra or another package in the README may
+bring; or a package whose `requires-python` isn't for this Python, as pip then takes an older release.
+
 Decided (Dec 25): a block that exits 0 but shows that one of its commands failed (`evidence.bad_line`)
 is `couldn't-verify: printed an error`, also with `--strict`, as the cause isn't always the README. Bash only reports the last command of a pipe or a
 line, and some tools just warn. The list is short and literal: an extra of the block's own install that
@@ -1152,6 +1194,11 @@ doesn't exist, output that ends in a Python traceback, `cat` or `find` on a miss
 file that the block names, git's `fatal:` after a `git clone`, a nox session skipped for want of
 its Python, and curl's HTTP errors. A command that expects to fail
 (`cat x || touch x`) doesn't count, and what fails later isn't excused by it.
+Decided (Dec 27): nor is a block a pass whose output ends with an error ("Error: API key not found.",
+`evidence.last_error`), unless the README shows it, or with a question that nobody answered
+(`needs.open_question`: "Proceed? [Y/n]", a menu). The first is `secret`, `needs your file` or else `printed an
+error`, the second `prompt`; it runs once more with Enter first (3.3). As the step may not have done
+what it is for, a later failure may depend on it.
 One of these is a failure, a "probably broken" one: an extra that the newest release on PyPI
 doesn't have either. unrot asks PyPI from the container (`ShellSession.lacks_extra`), as pip
 may have taken an older release for its Python. It isn't one if the package now always installs what the
@@ -1163,7 +1210,7 @@ but don't get a verdict. A README's verdict is `fail` if any block fails,
 otherwise `couldn't-verify` if any block couldn't be verified, otherwise
 `pass`. Steps for contributors (under "Development" or "Running tests", below a line
 like "For development:" or "To run tests:", a block that only runs the project's tests or
-checks, or one with a command that publishes a release: the heading "Releases" alone isn't enough)
+checks, one that installs `requirements-dev.txt` in a section that isn't about installing, or one with a command that publishes a release: the heading "Releases" alone isn't enough)
 that couldn't be verified don't count if a step for users passed that installs or
 uses something, and all of those steps ran: the README can still pass, with a note
 that names those lines. One that fails still counts, and so does one that runs the
@@ -1190,9 +1237,13 @@ earlier ones. One exception: a tool the README never installs. The block fails,
 but if unrot can install the tool (`supply.py`: uv, pipx, poetry, pnpm, jq and
 the like), it does so outside the README's shell, runs the block again from the
 command that failed (`retry.py`; `cd app &&` in front of it has worked), and goes on.
-Not if commands after that one ran already, as they would run twice. What the block came to then decides about later
+Not if commands after that one ran already, as they would run twice.
+A program that the README built (`go build`, `cargo build`, `make`) and then calls by its bare name is not on the PATH either:
+if it is where they leave it (`.`, `bin/`, `target/release/`, ...) and isn't a file of the repo,
+unrot links it and runs the block again, and says so. What the block came to then decides about later
 blocks, not about its own status, unless the README isn't to blame for the tool:
-it links to it or lists it as needed, it has an "existing conda environment" in mind, its heading is
+it links to it, lists it as needed (under a heading or a line "**Prerequisites**", also below the block) or says
+to "just install `uv`", it has an "existing conda environment" in mind, its heading is
 "pipx / pip", it shows a plain `pip install` of its own package (a note still names the tool), or the step is for
 contributors. With the pip way a new user has the package, and what else needs uv or `just`
 (a demo, a checkout, a web page to build) they can leave: that isn't what makes a README
@@ -1201,6 +1252,37 @@ end of a pipe only makes the output nicer to read, so it is never to blame. A st
 about that step only: a later one that runs the tool is judged as if it weren't there. If a block lacks several tools,
 its detail names them all. A step that wasn't run for want of a file of the reader's `assumes a tool`, too, if its command
 isn't there at the end and the README never says how to get it: the file alone wouldn't do.
+
+**conda.** For `conda` or `mamba` that is Miniforge, for `micromamba` its own program, both a fixed version
+with its SHA-256. Whose fault it is that the tool is missing follows the rules above. Its packages come from conda-forge
+(conda.anaconda.org). unrot doesn't use Anaconda's installer or its `defaults` channel by itself, as a company has to
+look at their terms first; if the README or its `environment.yml` names `defaults`, `pytorch` or `nvidia`, conda gets
+them from there, as the reader's would.
+
+- The README's shell, and each new one, is like a new terminal after `conda init bash`: `conda activate`, `mamba
+  activate` and `source activate` work, for this block and later ones. A script that calls `conda activate` itself
+  fails, as it does for a reader. But conda's own environment (`base`) isn't active, as its Python would hide the
+  image's; its programs come last on the `PATH`.
+- All of it is in `~/.unrot`: a README may itself install Miniforge to `~/miniforge3`. With `micromamba` beside it, each
+  has its own root folder, as for a reader.
+- `conda install x` with no environment active would then install where `python` doesn't look. So unrot activates one
+  first, without a name that a README could use, with the image's Python version, that also sees what pip installed so far.
+- conda answers Y by itself (`always_yes`), as apt does. `Proceed ([y]/n)?` doesn't need that, nor the retry with Enter
+  (3.3): conda and mamba take the end of their input for the default. But the default is no where an environment of that
+  name is there already, as when a README shows two ways to make it.
+- What compares the README with the machine's Python goes by the environment's while one is active (`python` in the
+  result): a README for Python 3.9 to 3.11 with `conda create -n x python=3.10` has the right one.
+- `conda activate x` without any `conda create` in the README `needs your conda environment`, which only the reader has.
+  If the README does make one, but not under that name, the error is unclear: `x` may still be the reader's own ("in an
+  environment that you already have").
+- A module that the environment lacks, but the image's Python has, isn't blamed on the README: the environment may be
+  another way than the `pip install` above it. Nor the reverse: a program that pip installed before that environment
+  runs with the image's Python, and lacks what `conda install` added. Neither is a package that conda doesn't find,
+  unless with `--override-channels` or as `channel::x`: Anaconda's own channel may have it, which a reader with Anaconda
+  has beside those that the README names. Nor on ARM, for which there are fewer.
+- The cost: about 10 seconds and 130 MB of download, which don't count as the README's time, and 700 MB of disk in the
+  container. Then 15 to 30 seconds and 200 MB for each environment with Python, or minutes and gigabytes with PyTorch.
+  Those do count. A README without conda pays nothing.
 
 **The Python version.** If the README says that it isn't for the image's Python
 ("Requires Python 3.13 or newer", or a badge with "python 3.13") and the `requires-python` in its `pyproject.toml`
@@ -1456,11 +1538,12 @@ src/unrot/
   shown.py       # files the README shows in full, to write before a command
   script.py      # a block's text -> bash script: fence language, prompts
   retry.py       # a step again, once a missing tool or taken port is dealt with
+  published.py   # what the repo publishes for Node.js, Go and Rust
   supply.py      # tools that unrot can install
   runner.py      # container + persistent shell
   check.py       # output matching (shown output vs real)
   evidence.py    # whether an error shows that the README is at fault
-  usage.py       # whether what the README installs can be imported
+  usage.py       # whether what the README installs can be imported, and has what its examples import
   answer.py      # presses Enter when a command asks something
   verdict.py     # why a block failed: SSH key, a tool never installed
   needs.py       # what a failed command's error says is missing: API key, GPU, ...

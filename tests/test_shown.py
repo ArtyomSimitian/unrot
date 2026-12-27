@@ -43,6 +43,8 @@ def test_shown_files(md: str, guessed: bool) -> None:
 
 @pytest.mark.parametrize("md", [
     _md("An app:", command="python my_script.py", code="x = 1\n"),  # one line is no script
+    _md("Settings:", code="A = 1\n\nB = {\n    'a': 1,\n}\n"),
+    _md("Views:", command="python manage.py migrate"),
     _md("Create `main.py`:", code="def f(:\n" + APP),
     _md("Create `main.py`:", code=">>> import os\n>>> os.name\n"),
     _md("Create `main.py`:", code="import os\n# ...\nprint(1)\n"),

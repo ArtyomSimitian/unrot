@@ -1,15 +1,19 @@
 """What a pass of a README that only installs things says (usage.py)."""
 
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
+from tests.timing import cpu_limit
 from unrot import report
 from unrot.parser import parse
 from unrot.planner import prepare_all
-from unrot.runner import BlockResult, ShellSession
-from unrot.usage import (Import, commands_command, only_installs, read_commands, read_import,
-                         read_packages)
+from unrot.runner import BlockResult, SessionError, ShellSession, _ShellGone
+from unrot.usage import (Import, Lacking, Wanted, commands_command, lacking_note, only_installs,
+                         read_commands, read_import, read_lacking, read_packages, wanted_command,
+                         wanted_imports)
 
 MD = "```sh\npip install x\n```\n"
 
@@ -88,8 +92,128 @@ def test_import_in_the_shell_as_the_readme_left_it(base_image: str) -> None:
             assert shell.try_import(names) == want
 
 
+@pytest.mark.parametrize("gone", [_ShellGone, SessionError])
+def test_a_shell_that_is_gone_by_then(gone: type[Exception], monkeypatch: pytest.MonkeyPatch) -> None:
+    def fails(*_: object, **__: object) -> None:
+        raise gone
+    monkeypatch.setattr(ShellSession, "_control", fails)
+    shell = ShellSession.__new__(ShellSession)
+    shell._dead = False
+    assert shell.lacking_imports({"demo"}, [Wanted(1, "demo", "a")], 5) == [] and shell._dead
+    shell._dead = False
+    assert shell.try_import({"demo"}) is None and shell._dead
+
+
 def test_packages_and_their_commands() -> None:
     def says(command: str) -> str:
         return subprocess.run(["bash", "-c", command], capture_output=True, text=True, check=True).stdout
     out = says(commands_command(["pytest", "no-such"]))
     assert read_packages(out) in ((), ("pytest",)) and "no-such" not in read_commands(out)
+
+
+@pytest.mark.parametrize(("readme", "want"), [
+    ("```python\nimport os\nfrom demo import a, b as c\nfrom demo.x import *\n```\n",
+     [(2, "os", ""), (3, "demo", "a"), (3, "demo", "b"), (4, "demo.x", "")]),
+    ("```\nimport demo\n\ndemo.run()\n```\n", [(2, "demo", "")]),
+    ("```\nimport demo\ndemo run --fast\n```\n", []),  # no tag, and not all of it is Python
+    ("```bash\nfrom demo import a\nprint(a())\n```\n", [(2, "demo", "a")]),  # tagged as shell by mistake
+    ("```js\nimport demo\n```\n", []),
+    ("```pycon\n>>> from demo import a\n>>> for x in a:\n...     x\n1\n```\n", [(2, "demo", "a")]),
+    ("```python\n!pip install demo\nimport demo\n```\n", [(3, "demo", "")]),
+    ("```python\nimport demo\ndemo.run(a b)\nimport other\n```\n", [(2, "demo", "")]),  # a sketch
+    ("```python\ntry:\n    from demo import a\nexcept ImportError:\n    a = 1\nfrom .b import c\n```\n", []),
+    ("```python\nfrom demo import a\n```\n\n```python\nfrom demo import a\n```\n", [(2, "demo", "a")]),
+    ("```python\nfrom demo import A\nclass A:\n    x = 1\n```\n", []),  # the README has the code
+    ("```python\ndef a(x: int) -> int:\n    ...\nfrom demo import a\n```\n", [(4, "demo", "a")]),
+    ("Save this as `demo/x.py`.\n```python\nfrom demo.x import a\n```\n", []),
+    ("## Migrating from 1.x\n```python\nfrom demo import a\n```\n", []),
+    ("The deprecated way:\n```python\nfrom demo import a\n```\n", []),
+    ("```python\n# Before\nfrom demo import a\n```\n", []),
+    ("## What doesn't work\n```python\nfrom demo import a\n```\n", []),
+    ("```python\nfrom demo import a  # fine\n# ❌ from demo import b\n```\n", []),
+    ("```python\nfrom demo import NewTool, my_tool, a\n```\n", [(2, "demo", "a")]),
+    ("## Roadmap\n```python\nfrom demo import a\n```\n", []),
+    ("## Version 0.x\n```python\nfrom demo import a\n```\n", []),
+    ("## Next release\n```python\nfrom demo import a\n```\n", []),
+    ("### demo < 2.0\n```python\nfrom demo import a\n```\n", []),
+    ("This used to work:\n```python\nfrom demo import a\n```\n", []),
+    ("It can be used to work:\n```python\nfrom demo import a\n```\n", [(3, "demo", "a")]),
+    ("Not implemented yet:\n```python\nfrom demo import a\n```\n", []),
+    ("```python\nfrom demo import (\n    a,  # not in a release yet\n)\nfrom demo import b  # fine\n```\n",
+     [(5, "demo", "b")]),
+    ("`pip install demo[web]`\n```python\nfrom demo.web import a\nfrom demo.y import b\n```\n",
+     [(4, "demo.y", "b")]),
+    ("`pip install demo-web`\n```python\nfrom demo.web import a\nfrom demo import web\n```\n", []),
+])
+def test_what_the_examples_import(readme: str, want: list[tuple[int, str, str]]) -> None:
+    assert wanted_imports(parse(readme), readme) == [Wanted(*w) for w in want]
+
+
+def test_examples_built_to_be_slow() -> None:
+    blank = "```python\nimport demo" + "\n" * 49_000 + "x = 1\n```\n\n"
+    names = "```python\nfrom demo import " + ", ".join(f"n{i}" for i in range(6000)) + "\n```\n"
+    for md, found in ((blank * 4, 1), (names + "text " * 20_000, 200)):
+        blocks = parse(md)
+        with cpu_limit(3):
+            assert len(wanted_imports(blocks, md)) == found
+
+
+def test_what_the_installed_package_lacks(tmp_path: Path) -> None:
+    files = {
+        "demo/__init__.py": "import sys\nfrom demo.x import *\nprint('noise')\n"
+                            "try:\n    from no_such import gpu\nexcept ImportError:\n    pass\n"
+                            "if sys.version_info < (3,):\n    old = 1\n",
+        "demo/x.py": "a = 1\n",
+        "demo/needs.py": "import no_such\n",
+        "demo/crash.py": "raise SystemExit('no key')\n",
+        "demo/lazy.py": "def __getattr__(name):\n"
+                        "    if name in {'late': 1}: raise ImportError('pip install y')\n"
+                        "    raise AttributeError(name)\n",
+        "demo/star.py": "from .gpu import *\nfrom .x import *\n",
+        "demo/gpu.py": "from .gpu2 import *\n_hidden = 1\n",
+        "demo/gpu2.py": "try:\n    import no_such\n    class Model: pass\nexcept ImportError: pass\n",
+        "demo/built_in.py": "from math import *\n",
+        "demo/made.py": "from .helper import make\n__getattr__ = make()\n",
+        "demo/helper.py": "def make():\n    def get(name): raise AttributeError(name)\n    return get\n",
+        "demo/plugins/__init__.py": "__path__ = __import__('pkgutil').extend_path(__path__, __name__)\n",
+        "space/part.py": "", "other/__init__.py": "",
+        "demo_x-1.2.dist-info/METADATA": "Metadata-Version: 2.1\nName: Demo-X\nVersion: 1.2\n",
+        "demo_x-1.2.dist-info/RECORD": "demo/__init__.py,,\nspace/part.py,,\n",
+    }
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(exist_ok=True, parents=True)
+        (tmp_path / name).write_text(text)
+    (tmp_path / "python").symlink_to(sys.executable)
+
+    def lacks(*names: str) -> list[Lacking]:
+        wanted = [Wanted(i, *name.split(":")) for i, name in enumerate(["demo.crash", *names])]
+        out = subprocess.run(
+            ["bash", "-c", wanted_command({"demo-x", "nothing"}, wanted)], capture_output=True, text=True,
+            check=True, env={"PATH": f"{tmp_path}:/usr/bin:/bin", "PYTHONPATH": str(tmp_path)})
+        return read_lacking(out.stdout, wanted)
+
+    assert [(x.wanted.module, x.wanted.name) for x in lacks(
+        "demo", "demo:a", "demo:b", "demo.y:c", "demo.y.z", "demo.x.y", "demo_x", "demo:x")] == [
+        ("demo", "b"), ("demo.y", "c"), ("demo.y.z", ""), ("demo.x.y", ""), ("demo_x", "")]
+    # What needs another package or Python, a folder that others add to, and other projects' packages.
+    assert not lacks("demo:gpu", "demo:old", "demo.needs:a", "demo.lazy:late", "space:other", "other:a",
+                     "gone")
+    # What a star import, a `__getattr__` or a package in parts may have.
+    assert not lacks("demo.star:Model", "demo.built_in:b", "demo.made:b", "demo.plugins.web:App",
+                     "demo.plugins:web")
+    assert len(lacks("demo.star:b", "demo.star:_hidden")) == 2
+    [one] = lacks("demo:b")
+    assert (one.package, one.version, one.source) == ("Demo-X", "1.2", "a release")
+    (tmp_path / "demo_x-1.2.dist-info/direct_url.json").write_text('{"url": "file:///x", "dir_info": {}}')
+    assert lacks("demo:b")[0].source == "a folder"
+
+
+def test_the_note_about_what_is_lacking() -> None:
+    def note(*wanted: Wanted) -> str:
+        return lacking_note([Lacking(w, "demo", "1.2", "a release") for w in wanted])
+    assert note(Wanted(14, "demo", "a")) == ("the Python example at line 14 imports `a` from demo, which the "
+                                             "installed demo 1.2 (from a release) doesn't have")
+    more = Wanted(2, "demo.x"), Wanted(3, "demo", "b"), Wanted(3, "demo", "c")
+    assert note(Wanted(1, "demo", "a"), *more) == (
+        "the Python examples import `a` from demo (line 1), `demo.x` (line 2), `b` from demo (line 3) "
+        "and 1 more, which the installed demo 1.2 (from a release) doesn't have")
