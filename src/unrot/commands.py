@@ -249,6 +249,8 @@ def _is_command(command: str, names: Collection[str]) -> bool:
     words = _split(command)
     if not words:
         return False
+    if words[0] != "echo" and "→" in _QUOTED.sub("", command).split(" #")[0].split():
+        return False  # "demo init → demo plan → demo run", the order of things
     word, args = words[0].rstrip(";"), words[1:4]
     comment = next((i for i, a in enumerate(args) if a.startswith("#")), len(args))
     args = args[:comment]

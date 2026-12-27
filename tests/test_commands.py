@@ -38,6 +38,7 @@ def _steps(md: str):
     "demo_server start",
     "echo this is the output",
     "make && make install",
+    'git commit -m "docs → site"',
 ])
 def test_commands(text: str) -> None:
     assert _looks(text, "demo")
@@ -67,6 +68,8 @@ def test_commands(text: str) -> None:
     "docker is required",
     "demo converts the files that you give it",
     "git isn't there",
+    "demo init → /spec → demo run",
+    "demo run now fast → demo stop",
     "for x in y:\n    print(x)",
     "pip install demo\nSuccessfully installed demo-1.0",
     "!pip install demo",

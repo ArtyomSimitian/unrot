@@ -50,6 +50,8 @@ def _what(output: str, command: str = "x", **kw) -> str | None:
     ("ImportError: libGL.so.1: cannot open shared object file: No such file or directory",
      "a system library is missing"),
     ("OSError: PortAudio library not found", "a system library is missing"),
+    ("/opt/python/current/bin/python3: No module named a.b.__main__; 'a.b' is a package and cannot be "
+     "directly executed", "the package can't be run with `python -m`"),
     ("  error: `cargo rustc --lib` failed with code 101\n\nhint: `tok` (v0.1) was included because `x` "
      "depends on `tok`\nhint: Build failures usually indicate a problem with the package or the build "
      "environment", "a package doesn't build"),
@@ -210,6 +212,10 @@ def test_effects(script, found) -> None:
     ("Python 3.8 and 3.9 are no longer supported.", False),
     ("We dropped support for Python 3.7 and below.", False),
     ("Python 3.11 is the minimum (x dropped 3.10)", False),
+    ("X 2 requires Python 3.14. Older ones run on 3.12:", True), ("Needs `Python 3.13`", True),
+    ("It doesn't require Python 3.14", False), ("No longer requires Python 3.14", False),
+    ("Requires Python 3 (tested on 3.14)", False), ("The optional `jit` extra requires Python 3.14", False),
+    ("requires Python 3.10", False), ("Built with Python 3.14", False),
     ("tox  # runs pytest on Python 3.10 and 3.11", False),
     ("Python 3.8 - 3.11 (not compatible with 3.12)", True), ("Python 3.8-3.11, 3.12 isn't supported", True),
     ("Windows is not supported and Python 3.8 to 3.11 is needed", True),
@@ -801,10 +807,72 @@ def test_a_module_that_only_windows_has() -> None:
     assert clear_error(error, "demo", readme="It needs Windows.") is None
 
 
+def test_an_option_that_the_command_needs() -> None:
+    for error in ("demo lock: error: the following arguments are required: --password",
+                  "Error: Missing option '--timeout' / '-t'."):
+        assert (found := clear_error([error], "demo lock")) and "option" in found.what
+        assert clear_error([error], "demo lock [--force]") is None
+    assert clear_error(["demo: error: the following arguments are required: file"], "demo") is None
+
+
+def test_a_package_that_was_published_without_its_code() -> None:
+    error = ["Traceback (most recent call last):",
+             '  File "/opt/python/current/bin/demo", line 3, in <module>',
+             "    from demo.cli import main", "ModuleNotFoundError: No module named 'demo'"]
+    assert clear_error(error, "demo", readme="pip install demo", own={"demo"}) is not None
+    assert clear_error(error, "demo", readme="pip install demo, or pip install -e .", own={"demo"}) is None
+    assert clear_error(error, "demo", readme="Runs demos.", own={"demo"}) is None
+
+
 def test_a_value_in_quotes_that_is_no_choice() -> None:
     error = ["demo: error: argument command: invalid choice: 'select 1' (choose from query, create)"]
     assert clear_error(error, 'demo "select 1"') is not None
     assert clear_error(error, "demo $x") is None
+
+
+def test_a_header_of_a_library_that_the_readme_names() -> None:
+    error = ["a.c:9:10: fatal error: portaudio.h: No such file or directory",
+             "ERROR: Failed building wheel for pyaudio", "error: failed-wheel-build-for-install"]
+    assert clear_error(error, "pip install demo", readme="Plays sounds.") is not None
+    assert clear_error(error, "pip install demo", readme="It also needs the PortAudio library:") is None
+    error[0] = "  Could not find G2C_INCLUDE_DIR using the following files: grib2.h"
+    assert clear_error(error, "pip install demo", readme="Reads files. Run: `x`") is not None
+    assert clear_error(error, "pip install demo", readme="The NCEPLIBS-g2c library is required.") is None
+
+
+def test_a_header_whose_name_only_comes_up() -> None:
+    for header, readme in (("numpy/arrayobject.h", "Fast numpy arrays."),
+                           ("Python.h", "Requires Python 3.9+."),
+                           ("version.h", "Shows the version.")):
+        error = [f"a.c:9:10: fatal error: {header}: No such file or directory",
+                 "ERROR: Failed building wheel for x"]
+        assert clear_error(error, "pip install demo", readme=readme) is not None, header
+
+
+def test_an_option_that_the_readme_names_or_only_the_reader_has() -> None:
+    for error in ("Error: Missing option '--{}'.", "demo: error: the following arguments are required: --{}"):
+        assert clear_error([error.format("size")], "demo run", readme="Runs.") is not None
+        assert clear_error([error.format("size")], "demo run", readme="Pass `--size` for more.") is None
+        assert clear_error([error.format("api-key")], "demo run", readme="Runs.") is not None
+        assert clear_error([error.format("api-key")], "demo run", readme="Set DEMO_API_KEY first.") is None
+
+
+def test_a_package_without_main_in_a_folder_that_unrot_does_not_follow() -> None:
+    error = ["python3: No module named app.__main__; 'app' is a package and cannot be directly executed"]
+    assert clear_error(error, "python -m app", readme="x") is not None
+    assert clear_error(error, "python -m app", readme="x", lead_in="In the `web` folder, run:") is None
+    assert clear_error(error, "python -m app", readme="Look at app/cli.py") is None
+
+
+@pytest.mark.parametrize(("text", "works"), [
+    ("```sh\npip install .\n```", True), ("```sh\ncd demo && pip install .\n```", True),
+    ("Run `pip install .`", True),
+    ("```\nRUN pip install .\n```", False), ("Don't run `pip install .`", False),
+    ("```sh\ncd ../other && pip install .\n```", False),
+    ("## Contributing\n\n```sh\npip install .\n```", False),
+])
+def test_pip_from_the_clone(text, works) -> None:
+    assert pip_works(text, {"demo"}) is works
 
 
 def test_a_build_that_a_package_from_apt_saves() -> None:
@@ -819,6 +887,7 @@ def test_a_build_that_a_package_from_apt_saves() -> None:
     ("Install with pipx (or `pip install` inside a venv)", True),
     ("or pip install it in a virtual environment", True),
     ("Not on PyPI yet: clone it, or pip install in a venv", False),
+    ("```sh\npython -m pip install .\n```", True), ("pip install -e .", False), ("pip install .[dev]", False),
     ("Don't `pip install` in a venv", False), ("Don't use sudo or pip install in a venv.", False),
     ("pip install other", False),
 ])
