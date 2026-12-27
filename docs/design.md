@@ -1054,6 +1054,8 @@ Decided details, because they change the study's numbers:
   package that can't do without an answer fails for a reason that isn't the README's.
   Other prompts get Enter (section 3.3), and apt still refuses to remove
   essential packages.
+- **git has a name to commit with.** A reader who uses git has told it who they are,
+  so the container's system settings do too. What the README sets itself goes first.
 - **`apt update` runs first if the README skips it.** Decided (Dec 21): the
   image has no package lists, so `apt install` alone would fail with `Unable
   to locate package`, while an Ubuntu desktop refreshes them by itself. When
