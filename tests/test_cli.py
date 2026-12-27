@@ -827,6 +827,7 @@ class FakeShell:
     imported: Import | None = None
     answers: list[BlockResult] = []
     stops = False
+    commands: tuple[str, ...] = ()
 
     def __init__(self, *args, **kwargs) -> None:
         pass
@@ -878,7 +879,7 @@ class FakeShell:
         return self.imported
 
     def commands_of(self, names: set[str]) -> tuple[str, ...]:
-        return ()
+        return self.commands
 
     def run_server(self, text: str, server_line: int, timeout: float, guessed: bool,
                    install_timeout: float | None) -> BlockResult:
@@ -1351,6 +1352,37 @@ def test_uv_add_of_the_repos_own_package_runs_in_a_project(fake_run) -> None:
     for command in ("uv add other", "uv init x\ncd x\nuv add demo", "uv pip install demo", "uv sync"):
         _, _, calls = fake_run(f"```sh\n{command}\n```\n" + dev, OK, OK)
         assert {c[0] for c in calls} == {"run"}, command
+
+
+def test_a_command_above_its_install_runs_once_it_is_there(fake_run, monkeypatch) -> None:
+    md = "```sh\ndemo run\n```\n\n```sh\npip install demo\n```\n\n```sh\ndemo stop\n```\n"
+    missing = BlockResult(127, "bash: line 1: demo: command not found", 1, 0.1)
+    monkeypatch.setattr(FakeShell, "commands", ("demo",))
+    code, blocks, calls = fake_run(md, missing, OK, OK, OK)
+    ran = [c[1].strip() for c in calls if c[0] == "run"]
+    assert ran == ["demo run", "pip install demo", "demo stop", "demo run"]
+    assert code == EXIT_PASS and [b["status"] for b in blocks] == ["pass"] * 3
+    # What fails now may have come at the wrong time or place.
+    broken = BlockResult(1, "NameError: name 'x' is not defined", 1, 0.1)
+    for strict in (True, False):
+        _, blocks, _ = fake_run(md, missing, OK, OK, broken, strict=strict)
+        assert [b["status"] for b in blocks] == ["couldn't-verify", "pass", "pass"]
+    asks = BlockResult(2, "Error: my-data.csv: No such file or directory", 1, 0.1)
+    _, blocks, _ = fake_run(md.replace("demo run", "demo my-data.csv"), missing, OK, OK, asks)
+    assert blocks[0]["reason"] == "needs your file"
+    # The package has another command.
+    monkeypatch.setattr(FakeShell, "commands", ("other",))
+    _, _, calls = fake_run(md, missing, OK, OK)
+    assert len([c for c in calls if c[0] == "run"]) == 3
+
+
+def test_a_late_run_blames_nothing_else(fake_run, monkeypatch) -> None:
+    md = "```sh\ndemo new x\n```\n\n```sh\ncd x\n```\n\n```sh\npip install demo\n```\n"
+    missing = BlockResult(127, "bash: line 1: demo: command not found", 1, 0.1)
+    nowhere = BlockResult(1, "bash: line 1: cd: x: No such file or directory", 1, 0.1)
+    monkeypatch.setattr(FakeShell, "commands", ("demo",))
+    _, blocks, _ = fake_run(md, missing, nowhere, OK, OK)
+    assert [b["status"] for b in blocks] == ["couldn't-verify", "couldn't-verify", "pass"]
 
 
 def test_the_repos_own_examples_run_in_the_repo(tmp_path, fake_run) -> None:

@@ -19,10 +19,10 @@ from typing import Any
 from unrot.annotate import shorten
 from unrot.check import Mismatch, is_installer
 from unrot.checkout import wants_branch
-from unrot.evidence import (BUILD, CLEAR, COMMAND, CONFLICT, CUT, IMPORT, INSTALLED_IMPORT, NO_REPO, PACKAGE,
-                            TOOL, UNCLEAR, WRONG_FOLDER, Kind, bad_line, clear_error, left_to_reader,
-                            may_come_from, misnames, needs_python, not_pythons, only_formats, pip_does_it_too,
-                            pip_works, wants_other_python)
+from unrot.evidence import (BUILD, CLEAR, COMMAND, CONFLICT, CUT, IMPORT, INSTALLED_IMPORT, NO_REPO,
+                            OLD_PYTHON, PACKAGE, TOOL, UNCLEAR, WRONG_FOLDER, Kind, bad_line, clear_error,
+                            left_to_reader, may_come_from, misnames, needs_python, not_pythons, only_formats,
+                            pip_does_it_too, pip_works, wants_other_python)
 from unrot.installs import block_for_contributors
 from unrot.needs import (ONLY_THE_READER, PRODUCT, PYTHON_VERSION, assumed_product, made_above, missing_need,
                          readers_file)
@@ -461,7 +461,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                 not _more_commands(s, s.line_map.index(b.line))):
             b = replace(b, for_contributors=True)
         if b.status == COULDNT_VERIFY:
-            if b.reason != SHOWN_FIRST or not _did_nothing(s, b):
+            if b.reason != SHOWN_FIRST or not did_nothing(s, b):
                 unverified_line = b.line or b.start_line
                 undone.append((_undone(s, b), b.for_contributors))
             else:
@@ -740,6 +740,8 @@ def _reader_can_do_without(step: Step, b: BlockReport, command: str, markdown: s
 
 def _other_python(kind: Kind | None, result: BlockResult) -> bool:
     """Whether another Python version could be all that a failure needs."""
+    if kind is OLD_PYTHON:
+        return True
     if kind in (PACKAGE, BUILD, CONFLICT):
         return not not_pythons(screen_lines(result.output))
     return needs_python(screen_lines(result.output))
@@ -771,7 +773,7 @@ _PROMPT = re.compile(r"^\s*[$%>] ", re.MULTILINE)
 _STARTUP = re.compile(r"/\.(?:(?:bash|zsh)rc|zshenv|(?:bash_|z)?profile)$")
 
 
-def _did_nothing(step: Step, b: BlockReport) -> bool:
+def did_nothing(step: Step, b: BlockReport) -> bool:
     """Whether a block failed at its very first command, which isn't there."""
     lines = (step.script or "").split("\n")
     first = next((i for i, ln in enumerate(lines) if ln.strip() and not ln.lstrip().startswith("#")), 0)

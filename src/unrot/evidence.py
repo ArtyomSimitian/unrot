@@ -249,6 +249,9 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
         return None  # it needs what the README has the reader install first
     if kind is BUILD and _NOT_THE_PACKAGE.search(near):
         return None
+    if kind is PACKAGE and (m := _ALL_IGNORED.search("\n".join(output))) and (
+            m["pin"] is None or f" {m['pin']} Requires-Python" in m["ignored"]):
+        return OLD_PYTHON
     if kind is PACKAGE and len(_ONLY_PYTHON.findall(text)) == len(_APT.findall(text)) > 0:
         return None
     if kind is IMPORT:
@@ -373,6 +376,15 @@ _NO_HEADER = re.compile(r"\bfatal error: ([\w./-]{1,80}\.h(?:pp)?): No such file
 # CMake and setup.py, of a library: "Could NOT find X_INCLUDE_DIR using the following files: x.h".
 _NO_LIBRARY = re.compile(
     r"\bCould (?:not|NOT) find ([A-Za-z]\w{2,40}?)_(?:INCLUDE_DIRS?|LIBRAR(?:Y|IES)|LIB_DIR)\b")
+
+
+# pip's, when no version at all is for this Python.
+_ALL_IGNORED = re.compile(
+    r"^ERROR: Ignored the following versions that require a different python version:(?P<ignored>[^\n]*)\n"
+    r"ERROR: Could not find a version [^\n]* \(from versions: none\)\r*\n"
+    r"ERROR: No matching distribution found for [^\n=]*(?:==(?P<pin>[\w.]+))?[^\n]*"
+    r"(?:\n(?!ERROR: )[^\n]*)*\Z",
+    re.MULTILINE)
 
 
 def _named_as_needed(output: str, readme: str) -> bool:
