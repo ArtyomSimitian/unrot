@@ -1299,3 +1299,8 @@ def test_the_package_has_no_command_at_all() -> None:
         assert _judged(text, GOOD, result).blocks[1].status == "couldn't-verify"
 
 
+def test_a_tool_the_readme_never_mentions_is_only_probably_broken() -> None:
+    missing = BlockResult(127, "bash: line 1: uv: command not found\n", 1, 0.1)
+    r = _judged("# Demo\n\n```sh\nuv sync\n```\n", missing)
+    assert (r.verdict, r.sure) == ("fail", False)
+    assert r.blocks[0].evidence_reason == "the README doesn't install it"
