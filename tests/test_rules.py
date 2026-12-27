@@ -96,6 +96,7 @@ def test_text_around_the_block(before: str, skipped: bool) -> None:
     "cd <本目录>", "esptool.py --port </dev/ttyUSB0> erase_flash",
     "x peers add --token-file <peer's token>", "mkdir -p /path/to/x", "x init /path/to/x",
     "x --store /abs/path/x", "x --config CONFIG", "x --sheet-id=ID", "x show [RUN_ID]",
+    'x "https://x.dev/USERNAME/"', "x https://x.dev/@CHANNEL/videos", "x https://x.dev/v/VIDEO_ID?a=1",
     "x show [PATH] [--all]", 'IP="the IP address of the other machine"', "export N='your name of the demo'",
 ])
 def test_placeholders(command: str) -> None:
@@ -116,6 +117,7 @@ def test_placeholders(command: str) -> None:
     "read NAME\necho $NAME", "[ -f x ] && make", "export DEBUG=TRUE", "PID=$!\nkill $PID", "x <<< word",
     'TITLE="The Lord of the Rings"', 'MSG="the best part of the show"',
     'MSG="the best of all"', 'TITLE="the state of affairs"',
+    "x https://github.com/NVIDIA/x", "x https://x.dev/LICENSE", "x https://x.dev/USERNAME.md",
     "x run --model SMALL", "x --lang EN", "x show [ab]", "[ALL]", "mkdir -p out/path",
 ])
 def test_not_placeholders(command: str) -> None:

@@ -9,6 +9,78 @@ _PIP = {"uv": "uv", "uvx": "uv", "pipx": "pipx", "poetry": "poetry", "pdm": "pdm
 _NPM = {"pnpm": "pnpm", "yarn": "yarn", "bun": "bun", "bunx": "bun"}
 _APT = {"jq": "jq", "ffmpeg": "ffmpeg", "git-lfs": "git-lfs"}
 
+# Miniforge, not where its installer puts it: a README may run that itself.
+# Its packages come from conda-forge, not from
+# Anaconda's own channel (`defaults`), whose terms a company has to look at first: that
+# one is only used if the README names it. conda answers Y, as nobody is there to (apt does
+# the same). mamba has to be told where a certificate of the image's own is.
+_MINIFORGE = """case $(uname -m) in
+  x86_64) sum=40056e9f80834988db372dd68fe3c62d1dde98ea1d83d47c68e3850e64d188d7 ;;
+  aarch64) sum=52ee785a0d93d7ad9d917bb02acba83e4ffa86d5ea8d39e1fca34a0f88493648 ;;
+  *) exit 1 ;;
+esac
+to=$HOME/.unrot/miniforge3
+mkdir -p "$HOME/.unrot"
+new=$(mktemp -d) && trap 'rm -rf "$new"' EXIT &&
+curl -fsSL -o "$new/conda.sh" "https://github.com/conda-forge/miniforge/releases/download/\
+26.11.0-0/Miniforge3-26.11.0-0-Linux-$(uname -m).sh" &&
+echo "$sum  $new/conda.sh" | sha256sum -c - >/dev/null &&
+bash "$new/conda.sh" -b -p "$to" >/dev/null &&
+printf 'always_yes: true\nauto_activate: false\n' >>"$to/.condarc" &&
+{ [ -z "$SSL_CERT_FILE" ] || printf 'ssl_verify: "%s"\n' "$SSL_CERT_FILE" >>"$to/.condarc"; } &&
+sudo ln -sf "$to/bin/conda" "$to/bin/mamba" /usr/local/bin/"""
+_MICROMAMBA = """case $(uname -m) in
+  x86_64) arch=64 sum=73ffc9f5294c552c6abf3c647a014e3076a19e6dccd01286302e923a1cba9d1d ;;
+  aarch64) arch=aarch64 sum=5f052d6b83c48b49cadd4a1819600835e8d9d33052879a9b68c9880de90e4b07 ;;
+  *) exit 1 ;;
+esac
+to=$HOME/micromamba
+mkdir -p "$to" "$HOME/.local/bin" &&
+curl -fsSL -o "$to/new" "https://github.com/mamba-org/micromamba-releases/releases/download/\
+2.10.0-1/micromamba-linux-$arch" &&
+echo "$sum  $to/new" | sha256sum -c - >/dev/null &&
+chmod +x "$to/new" && mv "$to/new" "$HOME/.local/bin/micromamba" &&
+printf 'channels:\n  - conda-forge\nalways_yes: true\n' >"$to/.condarc" &&
+{ [ -z "$SSL_CERT_FILE" ] || printf 'ssl_verify: "%s"\n' "$SSL_CERT_FILE" >>"$to/.condarc"; }"""
+# What a new terminal has after `conda init bash`: the functions, without which `conda
+# activate` fails. But not conda's own environment, whose Python would hide the image's;
+# its programs (conda-lock, and what `source activate` reads) come last on the PATH.
+# mamba's functions and micromamba's have the same names, so each says which it is.
+_CONDA_SHELL = """\
+export MAMBA_ROOT_PREFIX="$HOME/.unrot/miniforge3"
+. "$MAMBA_ROOT_PREFIX/etc/profile.d/conda.sh"
+. "$MAMBA_ROOT_PREFIX/etc/profile.d/mamba.sh"
+mamba() {
+  local -x MAMBA_ROOT_PREFIX="$HOME/.unrot/miniforge3"
+  __mamba_exe() ( "$HOME/.unrot/miniforge3/bin/mamba" "$@" )
+  __mamba_wrap "$@"
+}
+case ":$PATH:" in *":$HOME/.unrot/miniforge3/bin:"*) ;; *) PATH="$PATH:$HOME/.unrot/miniforge3/bin" ;; esac"""
+_MICROMAMBA_SHELL = """\
+export MAMBA_ROOT_PREFIX="$HOME/micromamba"
+eval "$(command micromamba shell hook --shell bash)"
+micromamba() {
+  local -x MAMBA_ROOT_PREFIX="$HOME/micromamba"
+  __mamba_exe() ( command micromamba "$@" )
+  __mamba_wrap "$@"
+}"""
+# In conda's own environment, which a reader's terminal is in at first, pip and conda install
+# into the same Python. This one has the image's version, and finds what pip installed there.
+# It has no name, or a README's `conda activate my-env` might find it.
+_ENVIRONMENT = r"""
+if [[ -z ${CONDA_PREFIX-} ]]; then
+  \builtin unset CONDA_PREFIX
+  __unrot_py=$(\builtin command python -c 'import sys, sysconfig
+print("%d.%d" % sys.version_info[:2], sysconfig.get_path("purelib"))') &&
+  { [[ -d $HOME/.unrot/env ]] ||
+    \builtin command timeout -k 5 240 \
+      conda create -q -p "$HOME/.unrot/env" "python=${__unrot_py%% *}" pip; } &&
+  \builtin printf 'import site; site.addsitedir("%s")\n' "${__unrot_py#* }" \
+    >"$HOME/.unrot/env/lib/python${__unrot_py%% *}/site-packages/unrot.pth" &&
+  conda activate "$HOME/.unrot/env"
+  \builtin unset __unrot_py
+fi >/dev/null 2>&1"""
+
 
 # As the Dockerfile sets up its own: what `python`, `pip` and the packages'
 # commands are goes by these links.
@@ -35,6 +107,17 @@ def python_command(minor: int) -> str:
     return _PYTHON % ((minor,) * 4)
 
 
+def shell_command(tool: str) -> str | None:
+    """What a terminal that was opened after the install runs first, if the
+    tool is more than a program: bash for the README's shell."""
+    return _CONDA_SHELL if tool in ("conda", "mamba") else _MICROMAMBA_SHELL if tool == "micromamba" else None
+
+
+def environment_command() -> str:
+    """The bash that activates a conda environment, for `conda install x`, if none is active."""
+    return _ENVIRONMENT
+
+
 def install_command(tool: str) -> str | None:
     """The sh script that puts a tool on the PATH, or None if unrot has no
     way to install it."""
@@ -51,4 +134,6 @@ def install_command(tool: str) -> str | None:
     if package := _APT.get(tool):
         return ("sudo apt-get -qq update"
                 f" && sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y {package}")
-    return None
+    if tool in ("conda", "mamba"):
+        return _MINIFORGE
+    return _MICROMAMBA if tool == "micromamba" else None

@@ -410,6 +410,23 @@ _UVX = re.compile(r"\buvx (?:(?:--from|--with|--python|-p) \S+ |(?!--from |--wit
                   r"([A-Za-z][\w.-]*(?:@\S+)?)")
 
 
+def _outside_the_clone(step: Step) -> int | None:
+    """README line of a `pip install .` right after a `git clone` in one block, with no `cd` in between."""
+    cloned = False
+    lines = [m["cmd"] or "" if (m := prompt(ln)) else ln for ln in split_lines(step.block.text)]
+    for first, commands in commands_by_line(lines):
+        for c in commands:
+            args = [a for a in c.args() if not a.startswith("-")]
+            if c.name == "git" and args[:1] == ["clone"]:
+                cloned = len(args) == 2  # not into a folder that it names, which may be this one
+            elif c.name in ("cd", "pushd") or not cloned:
+                cloned = False
+            elif c.name in ("pip", "pip3") and args[:1] == ["install"] and (
+                    len(args) == 2 and re.fullmatch(r"\.(?:\[[^\]]*\])?", args[1])):
+                return step.block.start_line + first
+    return None
+
+
 def notes(steps: list[Step]) -> list[str]:
     """What the report says about the README as a whole."""
     found = [f"not copy-pasteable: the install command on line {s.block.start_line} is in prose, "
@@ -420,6 +437,10 @@ def notes(steps: list[Step]) -> list[str]:
     found += [f"the unrot comment on line {s.block.start_line + i} is inside the code block, where it does "
               "nothing: put it above the block" for s in steps if language(s.block.info) in ("", *SHELL_LANGS)
               for i, line in enumerate(split_lines(s.block.text)) if _COMMENT_INSIDE.match(line)]
+    found += [f"line {line} installs from the folder the reader is in, but the `git clone` above it makes a "
+              "new one, and nothing enters it: a `cd` is missing"
+              for s in steps if (s.skip_reason or "").startswith("alternative to line ")
+              and (line := _outside_the_clone(s)) is not None]
     if (line := apt_without_update(steps)) is not None:
         if (update := _update_not_run(steps, line)) is not None:
             found.append(f"the `apt update` on line {update} isn't run here: unrot runs one before "

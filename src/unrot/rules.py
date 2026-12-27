@@ -654,6 +654,9 @@ _YOURS = re.compile(
     r"|(?<![\w-])(?:user|username|me|root)@(?:host|hostname|server|remote|ip|your)\b"
     r"|(?<![\w-])(?:user|username|owner|org|organization)/(?:repo|repository|project|private-repo)\b"
     r"|github\.com/(?:username|user|owner)/|(?<![\w.])@(?:some|scope|username|my-?org)/|你的|您的|替换|填入")
+# https://x.dev/USERNAME/, https://x.dev/v/VIDEO_ID, but not https://github.com/NVIDIA/x
+_IN_URL = re.compile(r"(?:-[\w-]+=)?https?://[^\s/]+/(?:[^\s?#]*/)?@?"
+                     r"(?:USERNAME|CHANNEL|PAGE|SHORTCODE|(?:[A-Z]+_)+ID)(?![\w.-])")
 # git clone --branch vX.Y.Z
 _VERSION = re.compile(r"(?<![A-Za-z0-9])[vV]?X\.[XY]\.[XZ](?![A-Za-z0-9])")
 _CLOSING_TAG = re.compile(r"</([\w-]+)>")
@@ -712,7 +715,7 @@ def _is_placeholder(w: Word, command: Simple, makes: bool, flag: str) -> bool:
     if " " in text.strip():
         # Prose in quotes: `git commit -m "your message"` works as it is.
         return bool(_YOUR_WORDS.match(text)) and not says
-    if _YOURS.search(text) or _VERSION.search(text):
+    if _YOURS.search(text) or _VERSION.search(text) or _IN_URL.match(text):
         return True
     if says:
         return False
@@ -1476,7 +1479,7 @@ def _installed_tool(words: list[str]) -> list[str]:
     if len(words) > 2 and words[0] in _RUNNERS and words[1] == "run":
         words = words[2:]
     elif len(words) > 1 and words[0] in ("uvx", "npx"):
-        words = words[1:]
+        words = words[3:] if words[1] == "--from" else words[1:]
     elif len(words) > 2 and words[0] in ("python", "python3") and words[1] == "-m":
         words = words[2:]
     if not words or not re.fullmatch(r"[A-Za-z][\w.-]*", words[0]) or words[0] in _PLAIN | _RUNS_A_FILE:

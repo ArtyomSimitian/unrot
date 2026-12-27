@@ -1254,6 +1254,46 @@ def test_a_project_of_the_readers_own(base_image: str, tmp_path) -> None:
         assert shell.run("pwd\n").output == "/tmp/x\n"
 
 
+def test_a_project_of_the_readers_own_for_other_tools(base_image: str, tmp_path) -> None:
+    repo = _repo(tmp_path)
+    for tool, file in ("go", "go.mod"), ("cargo", "Cargo.toml"), ("npm", "package.json"):
+        with ShellSession(base_image, checkout=repo) as shell:
+            shell.enter_project_of(tool)  # npm works in a folder without a project
+            here = shell.run("pwd\n").output
+            assert here == f"/home/ubuntu/{'demo' if tool == 'npm' else 'my-project'}\n"
+            shell.run(f"mkdir -p ~/demo/sub; cd ~/demo; touch {file}\n")
+            shell.enter_project_of(tool)
+            made = shell.run(f"pwd; test -s {file} && echo made\n").output
+            assert made == "/home/ubuntu/my-project\nmade\n"
+            for uses, needs, there in (["gone", file], [file], True), ([file], ["sub"], False), (
+                    [file], [], True), (["sub"], [], False), ([file], [], True), ([], [], False):
+                shell.pick_project(uses, needs)
+                at = f"/home/ubuntu/{'my-project' if there else 'demo'}\n"
+                assert shell.run("pwd\n").output == at, (uses, needs)
+            assert shell.run("mkdir /tmp/x; cd /tmp/x\n").ok
+            shell.pick_project([file], [])  # the README's own folder
+            shell.enter_project_of(tool)
+            assert shell.run("pwd\n").output == "/tmp/x\n"
+
+
+def test_a_program_that_the_readme_built(base_image: str, tmp_path) -> None:
+    with ShellSession(base_image, checkout=_repo(tmp_path)) as shell:
+        shell.run("git init -q .; mkdir bin; for f in bin/made ours; do printf '#!/bin/sh\\necho hi\\n' >$f; "
+                  "chmod +x $f; done; git add -f ours\n")
+        assert shell.reach("made") and shell.run("cd /tmp; made\n").output == "hi\n"
+        shell.run("cd ~/demo\n")
+        assert not shell.reach("ours") and not shell.reach("gone") and not shell.reach("x;y")
+        shell.run("cp bin/made bin/ls; cp bin/made bin/gone2; sudo ln -s /nope /usr/local/bin/gone2\n")
+        assert not shell.reach("ls") and not shell.reach("gone2")  # something has that name
+    (tmp_path / "own").mkdir()
+    repo = _repo(tmp_path / "own")
+    (repo.path / "ours").write_text("#!/bin/sh\n")
+    (repo.path / "ours").chmod(0o755)
+    with ShellSession(base_image, checkout=repo) as shell:  # a copy without git
+        shell.run("rm -rf .git; cp ours made\n")
+        assert shell.reach("made") and not shell.reach("ours")
+
+
 @pytest.fixture
 def quick(monkeypatch) -> None:
     monkeypatch.setattr("unrot.runner.HOLDS", 1.0)

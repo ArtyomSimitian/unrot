@@ -13,7 +13,7 @@ def _busy() -> None:
 @pytest.mark.parametrize("machine", [1, 1000, 0.1])
 def test_code_over_the_limit_fails(monkeypatch: pytest.MonkeyPatch, machine: float) -> None:
     monkeypatch.setattr(timing, "_work", lambda: machine * timing.USUAL)
-    with pytest.raises(AssertionError, match="slower than usual: a note"), cpu_limit(1e-5, "a note"):
+    with pytest.raises(AssertionError, match="the time allowed: a note"), cpu_limit(1e-5, "a note"):
         _busy()
 
 

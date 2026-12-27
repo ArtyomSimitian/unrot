@@ -41,8 +41,19 @@ def test_shown_files(md: str, guessed: bool) -> None:
     assert _files(md) == [("main.py", 6, guessed)]
 
 
+@pytest.mark.parametrize(("name", "command", "code"), [
+    ("gunicorn.conf.py", "gunicorn -c gunicorn.conf.py", "bind = '0.0.0.0:80'\nworkers = 4\n\ntimeout = 3\n"),
+    ("manage.py", "python manage.py check", "import sys\nfrom django.core.management import "
+     "execute_from_command_line\n\nexecute_from_command_line(sys.argv)\n"),
+])
+def test_settings_and_a_manage_py_that_look_like_it(name: str, command: str, code: str) -> None:
+    assert _files(_md("In one file:", code=code, command=command)) == [(name, 6, True)]
+
+
 @pytest.mark.parametrize("md", [
     _md("An app:", command="python my_script.py", code="x = 1\n"),  # one line is no script
+    _md("Settings:", code="A = 1\n\nB = {\n    'a': 1,\n}\n"),
+    _md("Views:", command="python manage.py migrate"),
     _md("Create `main.py`:", code="def f(:\n" + APP),
     _md("Create `main.py`:", code=">>> import os\n>>> os.name\n"),
     _md("Create `main.py`:", code="import os\n# ...\nprint(1)\n"),

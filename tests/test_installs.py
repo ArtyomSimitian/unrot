@@ -6,9 +6,11 @@ import pytest
 from tests.test_checkout import _make_repo
 from tests.timing import cpu_limit
 from unrot.cli import EXIT_PASS, main
-from unrot.installs import Install, _words, block_for_contributors, for_contributors, parse_install
+from unrot.installs import (Install, _words, block_for_contributors, for_a_project_of, for_contributors,
+                            installs_into_active, own_programs, parse_install)
 from unrot.parser import inline_code, parse
 from unrot.planner import Step, notes, prepare_all
+from unrot.published import Published
 
 
 def _steps(md: str) -> list[Step]:
@@ -502,12 +504,27 @@ def test_no_prose_install(md: str) -> None:
     "# My Tool\n\nRun `pip install demo`.\n\n```sh\ndemo run\n```\n",
     "# My Tool\n\n| with | run |\n| --- | --- |\n| pip | `pip install demo` |\n\n```sh\ndemo run\n```\n",
     "# Demo\n\nRun `pip install demo`.\n\n## Testing\n\n```sh\npip install -e '.[test]'\n```\n",
+    "# My Tool\n\n## Installation\n> pip install demo\n\n## Use\n\n```sh\ndemo run\n```\n",
     # What `uvx` runs isn't there for the next command.
     "# Demo\n\n```sh\nuvx --from demo x init\n```\n\nOr `pip install demo`:\n\n```sh\nx run\n```\n",
 ])
 def test_the_repos_own_package_in_prose(md: str) -> None:
     steps = prepare_all(parse(md), md, own={"demo"})
     assert [s.script for s in steps if s.in_prose] == ["pip install demo\n"]
+
+
+@pytest.mark.parametrize("above", [
+    "Not on PyPI yet. Once it is published:\n\n> pip install demo", "Do not run this:\n\n> pip install demo",
+    "## Roadmap\n\n- pip install demo", "## Installation\n\n- pip install demo",
+    "## Installation\n\nThe old way:\n\n> pip install demo", "## Installation\n\n> $ pip install demo",
+    "## Installation\n\n> pip install demo\n\nThis doesn't work yet.",
+    "## Installation on Windows\n\n> pip install demo",
+    "## Roadmap\n\n### Installation\n\n> pip install demo",
+    "## Installation\n\n> pip install demo\n\n## Other ways\n\nOr run pip install git+https://x.org/demo",
+])
+def test_a_quoted_install_that_a_reader_may_not_run(above: str) -> None:
+    md = f"# Demo\n\n{above}\n\n## Use\n\n```sh\ndemo run\n```\n"
+    assert [s.script for s in prepare_all(parse(md), md, own={"demo"})] == ["demo run\n"]
 
 
 @pytest.mark.parametrize("md", [
@@ -1065,6 +1082,16 @@ def test_what_an_install_script_installs(url: str, other_way: bool) -> None:
     assert _runs(_INSTALL + _sh(f"curl -fsSL {url} | sh", "pip install foo")) == [True, not other_way]
 
 
+@pytest.mark.parametrize(("script", "active"), [
+    ("conda install x", True), ("pip install y && mamba install -c conda-forge x", True),
+    ("conda create -n a\nconda install x", True), ("conda install -n base x", False),
+    ("conda install --name=a x", False), ("conda activate a\nconda install x", False),
+    ("source activate a\nconda install x", False), ("source .venv/bin/activate\nconda install x", False),
+    ("conda update conda", False), ("micromamba install x", False), ("echo conda install x", False)])
+def test_what_conda_installs_into_the_active_environment(script: str, active: bool) -> None:
+    assert installs_into_active(script) is active
+
+
 def test_conda_has_no_extras() -> None:
     pip = "pip install foo[torch]"
     assert _runs(_sh(pip, "conda install -c conda-forge foo")) == [True, False]
@@ -1191,10 +1218,13 @@ def test_headings_that_are_not_two_ways(first: str, second: str, conda: list[str
     (("How to develop", "Setup"), True),
     (("Running AI agents: a development framework",), False),
     (("🛠️ Development",), True),
-    (("Foo", "For developers"), True),
+    (("Foo", "For developers"), True), (("Development commands", "Run it"), True),
     (("Foo Contributions Analysis", "Usage"), False),
     (("Contributions are welcome",), True), (("Contributions from the community",), True),
     (("Foo", "Entwicklung"), True), (("Foo", "3. 開發"), True), (("Foo", "Entwicklung von Apps"), False),
+    (("Foo", "AI-Assisted Game Development", "Skills"), False), (("Foo", "Custom Plugin Development"), False),
+    (("Foo", "Developer Kits"), False), (("Foo", "Totals per developer"), False),
+    (("Foo", "App development", "Development"), True), (("Foo", "Frontend Development"), True),
     (("Foo", "Testing"), False),
     (("Foo", "Write your first test case"), False),
 ])
@@ -1271,6 +1301,11 @@ def test_sections_for_contributors(headings: tuple[str, ...], expected: bool) ->
     ("## Tests", "cd demo\npython tests/run.py --all", True), ("## 测试", "pytest tests/", True),
     ("## Usage", "python tests/run.py", False),
     ("## Benchmarks", "python bench/speed.py", True), ("## Benchmarks", "demo bench", False),
+    ("## Benchmarks", "git checkout main && pnpm run bench\npnpm run bench:compare", True),
+    ("## Running the benchmarks", "python scripts/benchmark.py --quick", True),
+    ("## Benchmarks", "python benches/bench_x.py", True), ("## Benchmarks", "python speed.py", False),
+    ("## Benchmarks", "python bench/a/b.py", True), ("## Benchmarks", "python workbench/a.py", False),
+    ("## Usage", "python benchmark.py", False), ("## Tests", "python benchmark.py", False),
     ("## Release", "bump2version patch", True), ("## Release", "demo publish", False),
     ("## Releases", "wget https://x.org/releases/download/v1/demo.tar.gz\ntar xf demo.tar.gz", False),
     ("## Releases", "uv tool install acme", False), ("## Release", "docker pull x/demo", False),
@@ -1285,6 +1320,15 @@ def test_sections_for_contributors(headings: tuple[str, ...], expected: bool) ->
     ("## Usage\n\nTo build the docs of your app:", "demo docs", False),
     ("## Install\n\nTo install Demo for contributing, follow these steps:", "uv sync", True),
     ("## Install\n\nTo install Demo for your app:", "pip install acme", False),
+    ("## Adding fixtures", "python -m pip install -e . -r test_requirements.txt\ndemo-record", True),
+    ("## Adding fixtures", "pip install -r requirements.txt\ndemo-record", False),
+    ("## Building", "pip install -r tools/requirements-dev.txt\nnpm ci\nnpm run test:python", True),
+    ("## Pytest", "pip install -e .\npip install -r requirements-test.txt", True),
+    ("## Building", "pip install -r requirements-dev.txt\ndemo serve", False),
+    ("", "pip install -r requirements-dev.txt", False),
+    *((f"## {h}", "pip install -r requirements-dev.txt", False)
+      for h in ("How to use", "Tutorial", "Instalación", "安装")),
+    ("## Installation", "pip install -r requirements-dev.txt", False),
 ])
 def test_blocks_for_contributors(above: str, code: str, expected: bool) -> None:
     [block] = parse(f"# Demo\n\n{above}\n\n{_sh(code)}")
@@ -1307,6 +1351,7 @@ def test_what_releases_a_project_is_read_fast() -> None:
                      "pip install " + "dev" * 30_000, "pip install " + "test-" * 20_000):
             for above in ("## Release", "## Usage\n\nRun the tests:"):
                 block_for_contributors(parse(f"# Demo\n\n{above}\n\n{_sh(text)}")[0])
+        block_for_contributors(parse("# Demo\n\n## Benchmarks\n\n" + _sh("python " + "bench/" * 20_000))[0])
 
 
 def test_a_title_about_development_is_no_section() -> None:
@@ -1430,3 +1475,50 @@ def test_or_between_two_commands_is_no_command() -> None:
     for text in ('demo "a = 1\nOR\nb = 2" --csv\n', "cat <<X\na\nOR\nX\n", "demo a \\\nor\n"):
         [step] = _steps(_sh(text.rstrip("\n")))
         assert step.script == text
+
+
+_OURS = Published({"@demo/sdk": ("dm",), "create-demo": ()},
+                  {"example.com/demo/v3": ".", "example.com/demo/sdk": "sdk"}, {"demo-rs": ("demo-rs", "dr")})
+
+
+@pytest.mark.parametrize(("script", "found"), [
+    ("npm install --save-dev @Demo/sdk@12 react", ("npm", False)),
+    ("yarn add demo", ("npm", False)),
+    ("npm install react\nbun add @demo/sdk", ("npm", False)),
+    ("npm install react", None),
+    ("npm install", None),
+    ("npm install -g @demo/sdk", None),
+    ("npm install -w web @demo/sdk", None),
+    ("mkdir x && cd x\nnpm install @demo/sdk", None),
+    ("git clone https://example.com/demo\nnpm install @demo/sdk", None),
+    ("npm init -y\nnpm install @demo/sdk", None),
+    ("npx @demo/sdk@latest build", ("npm", True)),
+    ("npx demo", None),  # another's, for all its package.json says
+    ("pnpm dlx @demo/sdk", ("npm", True)),
+    ("npm create demo@latest my-app", ("npm", True)),
+    ("npm create vite", None),
+    ("go get -u example.com/demo", ("go", False)),
+    ("go get example.com/demo/v3@v3.1.0", ("go", False)),
+    ("go get example.com/demo/sdk/...", ("go", False)),
+    ("go get example.com/demo/cmd/dm", None),  # how to install it, once
+    ("go get -tool example.com/demo/cmd/dm", ("go", False)),
+    ("go get example.com/demonstration", None),
+    ("go mod init x\ngo get example.com/demo", None),
+    ("cargo add tokio demo_rs", ("cargo", False)),
+    ("cargo add demo-rs --package web", None),
+    ("cargo add tokio", None),
+])
+def test_what_adds_the_package_to_a_project(script: str, found: tuple[str, bool] | None) -> None:
+    assert for_a_project_of(script, _OURS, {"demo"}, lambda folder: "cmd" in folder) == found
+
+
+def test_a_repo_may_build_the_package_that_it_publishes() -> None:
+    script = "npm install -D demo"
+    assert for_a_project_of(script, Published(), {"demo"}, lambda folder: False) == ("npm", False)
+
+
+def test_the_commands_of_what_the_repo_publishes() -> None:
+    assert own_programs("npm i -g @demo/sdk\ncargo install demo-rs", _OURS) == {"dm", "demo-rs", "dr"}
+    for path, name in ("cmd/dmo", {"dmo"}), ("cmd/dmo/v3", {"dmo"}), ("", set()):
+        assert own_programs(f"go install example.com/{'demo/v3/' if name else 'x/'}{path}@v1", _OURS) == name
+    assert own_programs("npm i @demo/sdk\npip install demo-rs\ngo install ./cmd/dmo", _OURS) == set()

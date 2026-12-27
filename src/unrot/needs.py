@@ -15,7 +15,7 @@ Pure functions only; report.py wires them in.
 from __future__ import annotations
 
 import re
-from itertools import takewhile
+from itertools import pairwise, takewhile
 from textwrap import dedent
 
 from unrot.rules import (DOCKER, EDITOR, GPU, PLACEHOLDER, SECRET, YOUR_FILE, Simple, commands_by_line,
@@ -27,6 +27,7 @@ DISK = "out of disk space"  # the container's limit, or the machine's
 ROOT, SYSTEMD = "root", "systemd"  # a README for a server, where you are root
 DEVICE = "needs your device"
 GIT_REPO, YOUR_PROJECT = "needs your Git repository", "needs your project"
+YOUR_ENV = "needs your conda environment"
 PRODUCT, PYTHON_VERSION = "another product", "another Python version"
 ALREADY_THERE = "folder already there"
 # A watcher, a full-screen program: it started, and its user ends it.
@@ -36,8 +37,9 @@ NETWORK = "no network"
 # What a README adds to but doesn't install: the reader has it already, or
 # wouldn't read on ("add this skill to Claude Code").
 _PRODUCTS = {
-    "adb", "agy", "claude", "code", "codex", "copilot", "cursor", "cursor-agent", "emacs", "flatpak", "gedit",
-    "gemini", "helm", "kubectl", "minikube", "nvim", "ollama", "openclaw", "opencode", "snap", "vim"}
+    "adb", "agy", "claude", "code", "codex", "copilot", "cursor", "cursor-agent", "dotnet", "emacs",
+    "flatpak", "gedit", "gemini", "helm", "kubectl", "minikube", "nb", "nvim", "ollama", "openclaw",
+    "opencode", "snap", "vim"}
 _DOCKER = {"docker", "docker-compose", "podman"}
 _PYTHON = re.compile(r"python3\.\d{1,2}")
 
@@ -155,10 +157,10 @@ def assumed_product(tool: str) -> str | None:
 
 # What only the reader has, so no run of unrot can tell how such a step goes.
 ONLY_THE_READER = frozenset({PLACEHOLDER, SECRET, GPU, DOCKER, YOUR_FILE, PRODUCT, PROMPT, DISPLAY, SYSTEMD,
-                             DEVICE, GIT_REPO, YOUR_PROJECT, STAYS, EDITOR})
+                             DEVICE, GIT_REPO, YOUR_PROJECT, YOUR_ENV, STAYS, EDITOR})
 
 _ISNT_THERE = re.compile(
-    r"no such file|not found|n't exist|not exist|not a file"
+    r"no such (?:file|folder|directory|path)|not found|n't exist|not exist|not a (?:file|folder|directory)"
     r"|cannot (?:find|stat|open|read)|can(?:'|\u2019)t (?:find|open|read)|FileNotFound"
     r"|could not (?:be )?(?:find|open|read)|\bno file at\b", re.IGNORECASE)
 # Data by its name. A script, a template or a settings file is as likely part
@@ -167,13 +169,16 @@ _DATA = re.compile(
     r"[\w+-][\w.+-]*\.(?:csv|tsv|xlsx?|parquet|jsonl|ndjson|npy|npz|h5|hdf5|mat|pkl|pdf|docx?|pptx?|epub"
     r"|png|jpe?g|gif|webp|tiff?|bmp|svg|heic|mp[34]|wav|flac|ogg|m4a|mov|mkv|webm|avi|srt"
     r"|vcf|bcf|bam|sam|cram|bed|gtf|gff3?|fa|fasta|fna|faa|fai|fastq|fq|gb|gbk|pdb|cif|sdf|mol2?|smi|xyz"
-    r"|nii|dcm|mrc|las|laz|ply|stl|obj|step|dxf|shp|geojson|kml|gpx|nc|grib|tle|pcap|dump|lime|evtx|bak)"
+    r"|nii|dcm|mrc|las|laz|ply|stl|obj|step|dxf|shp|geojson|kml|gpx|nc|grib|tle|pcap|dump|lime|evtx|bak"
+    r"|pth?|onnx|safetensors|gguf|ckpt|bib|eml|mbox|ics|ifc|h?26[45])"
     r"(?:\.(?:gz|bz2|xz|zst))?$", re.IGNORECASE)
 _MAKES_IT = r"\b(?:writes?|creates?|generates?|saves?|saved|produces?|outputs?|exports?)\b[^\n]{0,80}"
 
 
 # `cd my-app`: a project that the reader has.
 _THEIR_FOLDER = re.compile(r"(?i)(?:my|your|existing|legacy)[-_][\w.-]+/?")
+# Where a system puts disks and people's folders (not ours): no project has that.
+_THEIR_DISK = re.compile(r"/(?:mnt|media|run/media|Volumes|Users|home(?!/ubuntu\b))/[^\s*]+")
 # Folders that a project has itself: `demo run examples/a.md` may have been moved.
 _OF_THE_REPO = re.compile(
     r"(?i)\.|(?:examples?|samples?|demos?|test\w*|fixtures?|scripts?|tools?|docs?|src|configs?|conf|data"
@@ -187,16 +192,16 @@ _THEIRS = re.compile(
     r"|[ch](?:pp|c|h|xx)?|lua|php|pl|zig|nix|jl|exs?|erl|hs|ml|sol|vue|svelte|s?css|proto|graphql|sql|hcl|tf"
     r"|ya?ml|toml|json|ini|cfg|conf|properties|env|lock|in|example|sample|template|tmpl|j2|service|db|sqlite3?"
     r"|log|out|com|org|net|io|dev|ai|app)$)"
-    r"[A-Za-z]\w{1,9}$")
+    r"(?:[A-Za-z]\w{1,9}|\d{3})$")
 _OF_A_FILE = re.compile(r"file|path|director|folder|open|read", re.IGNORECASE)
 
 
 def readers_file(command: str, output: list[str]) -> str | None:
     """The file of the reader's own that a failed command didn't find: data
     by its name (`demo run scan.vcf`), something in their home folder
-    (`cd ~/projects/app`), a project of theirs (`cd my-app`), or what an
-    installed tool is to work on (`demo build talk.md`, `demo check ./site`),
-    unless it is code or settings. The error has to name it."""
+    (`cd ~/projects/app`) or on a disk of theirs (`/media/x/y`), a project of
+    theirs (`cd my-app`), or what an installed tool is to work on (`demo build
+    talk.md`, `demo check ./site`), unless it is code or settings. The error has to name it."""
     errors = [line[:_LINE_CHARS] for line in output[-_LAST_LINES:] if _ISNT_THERE.search(line[:_LINE_CHARS])]
     if not errors:
         return None
@@ -206,8 +211,9 @@ def readers_file(command: str, output: list[str]) -> str | None:
                 path = (word.rpartition("=")[2] if word.startswith("-") else word).removeprefix("./")
                 home = re.match(r"~/[^\s.]", path) is not None
                 name = path[2:] if home else path
-                if (home or _DATA.match(name) or c.name == "cd" and _THEIR_FOLDER.fullmatch(name)) and any(
-                        name in line for line in errors):
+                theirs = _DATA.match(name) or _THEIR_DISK.fullmatch(name) or (
+                    c.name == "cd" and _THEIR_FOLDER.fullmatch(name))
+                if (home or theirs) and any(name in line for line in errors):
                     return path
             for path in given_to_tool(c):
                 name = path.removeprefix("./").rstrip("/")
@@ -219,6 +225,19 @@ def readers_file(command: str, output: list[str]) -> str | None:
                 named = re.compile(rf"(?<![\w-]){re.escape(name)}(?![\w-])")
                 if any(named.search(line) and _OF_A_FILE.search(line) for line in errors):
                     return path
+    return None
+
+
+def file_not_found(command: str, error: str) -> str | None:
+    """The file that a program was given and says isn't there, by whatever name it has:
+    "File talk not found.", "No talk.dat detected"."""
+    for _, commands in commands_by_line(split_lines(command)):
+        for word in (a for c in commands for a in c.args() if len(a) > 2 and not a.startswith("-")):
+            name = rf"['\"]?{re.escape(word)}(?![\w/-])['\"]?"
+            if re.search(rf"(?i:\b(?:file|folder|directory) ){name}(?i: (?:was |is )?(?:not found|missing)"
+                         rf"| (?:does not|doesn't) exist)|\b[Nn]o {name}(?i: (?:was )?(?:found|detected))"
+                         rf"|(?i:\bnot found: ){name}", error[:_LINE_CHARS]):
+                return word
     return None
 
 
@@ -240,6 +259,19 @@ def made_above(path: str, commands: str, prose: str) -> bool:
             "/" in path or _THEIR_FOLDER.fullmatch(path)) and _SETS_UP.search(commands):
         return True
     return home in commands or re.search(_MAKES_IT + re.escape(home), prose, re.IGNORECASE) is not None
+
+
+def makes_environment(commands: str) -> bool:
+    """Whether a README's commands make a conda environment."""
+    return _MAKES_ENV.search(commands) is not None
+
+
+def chooses_python(commands: str, minor: int) -> bool:
+    """Whether a README's commands make a conda environment with Python
+    3.`minor`: `conda create -n x python=3.9`."""
+    return any(_MAKES_ENV.match(f"{c.name} {' '.join(c.args()[:2])}") is not None
+               and any(re.match(rf"python==?3\.{minor}(?!\d)", arg) for arg in c.args())
+               for _, line in commands_by_line(split_lines(commands)) for c in line)
 
 
 def in_new_folder(commands: str) -> bool:
@@ -317,6 +349,18 @@ _NO_COMMAND = r"FileNotFoundError: \[Errno 2\] [^\n]*:"
 # Not 172.16.0.0/12, where Docker has its containers.
 _THEIR_NETWORK = r"(?:192\.168|10\.\d{1,3})(?:\.\d{1,3}){2}\b"
 
+# "example.com" itself is there, and so is "www.example.com". A file may be called "x.example".
+_EXAMPLE_HOST = (r"(?:(?<![\w.-])(?!www\.)(?:[a-z0-9-]+\.)+example\.(?:com|org|net|edu)"
+                 r"|(?:(?<=://)|(?<= host: )|(?<= hostname ))(?:[a-z0-9-]+\.)+(?:example|invalid))"
+                 r"(?![\w-]|\.\w)")
+_NO_SUCH_HOST = (r"(?i:\bname or service not known\b|\bNameResolutionError\b|\bcould not (?:resolve|reach)\b"
+                 r"|\bunable to resolve\b|\bfailed to resolve\b|\bname lookup failed\b|\bgetaddrinfo\b)")
+
+# conda's, for `activate x`, and for `install -n x` and `run -n x`; mamba's.
+_NO_SUCH_ENV = (r"^(?:EnvironmentNameNotFound: |EnvironmentLocationNotFound: "
+                r"|critical libmamba Cannot activate, prefix does not exist at: )")
+_MAKES_ENV = re.compile(
+    r"\b(?:conda|(?:micro)?mamba) (?:env (?:create|update)|create)\b|\bconda-lock install\b")
 _NO_LATER_ERROR = r"(?![\s\S]*\n\W*(?i:error|fatal)\b(?![^\n]*(?i:terminal|interactive|tty)))"
 
 _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
@@ -333,6 +377,10 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
         *((need, (rf"['\"`](?:{names})['\"`] (?:was )?(?i:not found (?:in|on) (?:your )?path\b)",
                   rf"^{_NO_COMMAND} '(?:{names})'$"))
           for need, names in ((PRODUCT, "|".join(sorted(_PRODUCTS))), (DOCKER, "|".join(sorted(_DOCKER))))),
+        (PRODUCT, (
+            # Python's keyring, with no program such as GNOME Keyring to keep the secrets.
+            r"\bNo recommended backend was available\. Install a recommended 3rd party backend package\b",
+            r"\bFailed to access the system keyring\b|\bkeyring_backend is fail_keyring_backend\b",)),
         (DOCKER, (
             r"(?i:\bcannot connect to the docker daemon\b|\bdocker daemon is not running\b"
             r"|\b(?:could not|couldn't|failed to|unable to) start (?:the )?docker daemon\b)",
@@ -372,7 +420,11 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
             r"|missing|(?:is|are) required|must be (?:set|provided)|is invalid))",
             rf"(?i:\b(?:no|missing|invalid|incorrect|needs|requires) (?:\w+ ){{0,2}}{_KEY_WORDS}\b"
             rf"(?! (?:argument|option|parameter))|\b{_KEY_WORDS} required\b)",
-            r"(?i:\w*api_?key\n\s+Field required)",  # pydantic settings
+            r"(?i:\w*(?:api_?key|client_(?:id|secret)|access_token)\n\s+Field required)",  # pydantic settings
+            rf"(?i:\bno authentication found\b|\bnot authenticated\b){_NO_LATER_ERROR}",
+            r"(?i:\bmissing required (?:configuration|settings?):(?:[^\n]*,)? *"
+            r"(?:password|token|api[ _]key) *(?:,|\.?$))",
+            rf"(?i:\bset one of (?:these|the following)\b)[^\n]*{_KEY}",
             r"(?i:\bmissing credentials\b|\bunable to locate credentials\b"
             r"|\bcredentials (?:were |are )?not (?:found|configured|set)\b"
             r"|\bno (?:credentials (?:found|configured)|stored credentials?)\b"
@@ -432,6 +484,8 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
             r"|\bin (?:an? )?non-interactive (?:mode|(?:session|environment|shell|terminal)s?)\b)"
             rf"|/dev/tty: No such device or address){_NO_LATER_ERROR}",
         )),
+        (PLACEHOLDER, (  # nobody can have a host by these names (RFC 2606, 6761)
+            rf"{_NO_SUCH_HOST}[^\n]*{_EXAMPLE_HOST}|{_EXAMPLE_HOST}[^\n]*{_NO_SUCH_HOST}",)),
         (DEVICE, (
             r"(?i:\b(?:cannot|can't|could not|couldn't|unable to|failed to) (?:open|access)\b)[^\n]{0,40}"
             r"/dev/(?:tty(?:USB|ACM|AMA)\d|video\d|hidraw\d|bus/usb|i2c-\d|spidev\d)",
@@ -447,6 +501,7 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
             r"^error: `cargo add` could not determine which package to modify\b",
             r"^error: cannot add `[^`\n]+` as a dependency to itself$",
         )),
+        (YOUR_ENV, (_NO_SUCH_ENV,)),
         (RATE_LIMIT, (
             r"(?i:\bAPI rate limit exceeded\b|\breached your (?:\w+ )?pull rate limit\b"
             r"|\b429\b.{0,20}Too Many Requests"
@@ -486,6 +541,67 @@ _UNITTEST_RULE = "=" * 70
 _UNITTEST_TITLE = re.compile(r"^(?:ERROR|FAIL): \S+ \(")
 _UNITTEST_SUMMARY = re.compile(r"^FAILED \((.*)\)$")
 _UNITTEST_COUNT = re.compile(r"(?<!expected )(?:failures|errors|unexpected successes)=(\d{1,9})")
+
+
+# "Proceed with install? [Y/n]"
+_YES_OR_NO = re.compile(r"[\[(]y(?:es)?\s?/\s?no?[\])]\W*$", re.IGNORECASE)
+_OF_HELP = re.compile(r"\s*(?:-|usage\b)", re.IGNORECASE)
+_NUMBERED = re.compile(r"\W{0,4}\d{1,2}[.)]\s+\S")
+# What comes after a numbered menu: "? ", "Choice (0-3): ", "Provider [1]: ", but not "[100%]" or "Done:".
+_WAITS = re.compile(r"^\W{0,3}[?:>]\s*$|\(\d+-\d+\)\W*$|\[\d+\] ?[?:>]\s*$"
+                    r"|\b(?:choice|choose|select|pick|enter|option)\b.*[?:>\]]\s*$", re.IGNORECASE)
+_ARROWS = re.compile(r"\buse (?:the )?arrow(?:s to move\b|[- ]?keys\b)"
+                     r"|\u2191\s?/?\u2193 (?:to )?navigate\b", re.IGNORECASE)
+_POINTS = re.compile(r"\s*[?>\u276f\u25cb\u25c9\u25ef\u25cf]\s")  # a menu's question, or an entry
+# What a menu shows below its hint: its entries. And what Node.js says on the way out.
+_ENTRY = re.compile(r"\s*[\u276f\u25cb\u25c9\u25ef\u25cf>*]|\s{2,}|\(node:\d+\) |\(Use `node --")
+_FORCE_CLOSED = "User force closed the prompt"  # what @inquirer/core says if there is no more input
+# What a program says that takes the end of the input for a no.
+_GAVE_UP = re.compile(r"\W*(?:cancell?ed|aborted|(?:good)?bye)\W*$", re.IGNORECASE)
+_MENU_LINES = 15
+
+
+_QUIET = {"", ".", "cd", "chmod", "cp", "export", "ln", "mkdir", "mv", "popd", "pushd", "rm", "set", "source",
+          "touch", "unset"}
+
+
+def last_to_print(script: str) -> int:
+    """The 0-based script line of the last command that may have printed what the output ends with."""
+    found = [(first, commands) for first, commands in commands_by_line(split_lines(script)) if commands]
+    return next((first for first, commands in reversed(found) if any(c.name not in _QUIET for c in commands)),
+                found[-1][0] if found else 0)
+
+
+# What sends a program its input: not `curl x | sh`, and not `demo | tee log`.
+_FEEDS_NOTHING, _READS_ON = {"curl", "wget"}, {"tee", "cat", "head", "tail", "grep", "less"}
+_REDIRECTED = re.compile(r"<(?!\()|\)\s*\|(?!\|)")  # `demo <file`, `(echo y; echo n) | demo`
+
+
+def gets_input(command: str) -> bool:
+    """Whether a command's program has its answers: `yes | demo`, `demo <<< y`, `demo <file`."""
+    commands = [c for _, found in commands_by_line(split_lines(command)) for c in found]
+    return _REDIRECTED.search(command) is not None or any(
+        a.piped and a.name not in _FEEDS_NOTHING and b.name not in _READS_ON for a, b in pairwise(commands))
+
+
+def open_question(output: list[str], line_end: bool) -> bool:
+    """Whether the output (as screen lines) of a block that exits 0 ends with a question that
+    nobody answered: the program had no input, and just left. `line_end`: whether the output
+    ends with one, which a question mostly doesn't."""
+    lines = [line for line in output if line.strip()][-_MENU_LINES:]
+    if any(_FORCE_CLOSED in line for line in lines):
+        return True
+    if gave_up := bool(lines) and _GAVE_UP.fullmatch(lines[-1]) is not None:
+        lines.pop()
+    if not lines:
+        return False
+    if _YES_OR_NO.search(lines[-1][-200:]) and not _OF_HELP.match(lines[-1]):
+        return True
+    hint = next((i for i in reversed(range(len(lines))) if _ARROWS.search(lines[i][:_LINE_CHARS])), None)
+    if hint is not None and any(map(_POINTS.match, lines)) and all(map(_ENTRY.match, lines[hint + 1:])):
+        return True
+    return ((gave_up or not line_end) and _WAITS.search(lines[-1][-200:]) is not None
+            and sum(_NUMBERED.match(line) is not None for line in lines[:-1]) > 1)
 
 
 def missing_need(lines: list[str]) -> str | None:
@@ -643,7 +759,30 @@ def error_lines(lines: list[str]) -> list[str]:
     return lines[error:error + _LAST_LINES]
 
 
+# The choices with a default, and no answer: "Setup [local/cloud] (local): Setup cancelled."
+_NO_ANSWER = r"(?:\w+ )?(?i:cancell?ed|aborted)\b[^\n]{0,40}"
+_CHOICE_OF = re.compile(rf"\[([^\[\]\n]*)\] \(([^)\n]{{1,60}})\) ?:\s*{_NO_ANSWER}\s*\Z")
+# "Provider [1]:", below "1. here" and "2. there"
+_NUMBER_OF = re.compile(rf"\S \[(\d{{1,2}})\] ?:\s*(?:{_NO_ANSWER})?\s*\Z")
+_NUMBERS = re.compile(r"^\W{0,6}(\d{1,2})[.)\]] +\S", re.MULTILINE)
+_IT_FAILED = re.compile(r"^\W*(?:error|fatal|usage)\b|^[\w.]*(?:Error|Exception)\b",
+                        re.MULTILINE | re.IGNORECASE)
+
+
+def _asks(text: str) -> bool:
+    """Whether the output ends in a question with a default, below or beside its choices, and
+    not in the state of something: "Pending jobs [2]:", "Migration (0001): aborted"."""
+    if _IT_FAILED.search(text):
+        return False
+    if m := _CHOICE_OF.search(text):
+        return len(choices := re.split(r"[/,] ?", m[1])) > 1 and m[2] in choices
+    last = _NUMBER_OF.search(text)
+    numbers = _NUMBERS.findall(text[:text.rfind("\n", 0, last.start()) + 1]) if last else []
+    return last is not None and len(numbers) > 1 and last[1] in numbers
+
+
 def _named(text: str) -> str | None:
     lines = [line[:_LINE_CHARS] for line in text.split("\n")]
     text = "\n".join(line for line in lines if not _NOT_IT.search(line))
-    return next((need for need, pattern in _NEEDS if pattern.search(text)), None)
+    return next((need for need, pattern in _NEEDS if pattern.search(text)
+                 or need == PROMPT and _asks(text)), None)

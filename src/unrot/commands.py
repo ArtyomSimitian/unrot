@@ -277,11 +277,23 @@ _INSTALL = re.compile(
 )
 
 
+# "Run `demo --help` to get all the options", "It's also possible to use `demo start`".
+_SAID = re.compile(r"(?<!`)`([a-z][\w.-]{3,40}) (?:--?)?[a-z][\w-]*(?: [^`\n]{0,80})?`(?!`)")
+
+
+def _short_names(package: str, said: set[str]) -> set[str]:
+    """`demo` of x-demo or demo-cli, if a sentence calls it."""
+    parts = re.split("[-_]", package, maxsplit=6)
+    return said & {sep.join(p) for sep in "-_" for i in range(1, len(parts))
+                   for p in (parts[:i], parts[i:])}
+
+
 def readme_commands(scripts: Iterable[str], markdown: str) -> frozenset[str]:
     """Names that are commands in this README: what its shell-tagged blocks
     (`scripts`) run, and the packages it installs, as a package's command
-    usually has its name."""
+    usually has its name, or a part of it that a sentence calls with arguments."""
     names: set[str] = set()
+    said = set(_SAID.findall(markdown))
     for script in scripts:
         scan: Scanner | None = None
         for line in split_lines(script):
@@ -299,6 +311,7 @@ def readme_commands(scripts: Iterable[str], markdown: str) -> frozenset[str]:
                 break  # "pip install x and then ..."
             if not word.startswith("-"):
                 names.add(_package(word))
+                names |= _short_names(_package(word), said)
     # Package my-tool has the command my-tool or my_tool.
     names |= {n.replace(a, b) for n in names for a, b in ("-_", "_-")}
     return frozenset(n for n in names if _NAME.match(n) and n not in _PROSE)

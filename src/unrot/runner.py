@@ -44,9 +44,10 @@ from unrot.checkout import Checkout
 from unrot.image import IMAGE_PYTHON, check_name, default_tag
 from unrot.script import Scanner, statements
 from unrot.shown import ShownFile
-from unrot.supply import install_command, python_command
-from unrot.usage import (IMPORT_TIMEOUT, Import, commands_command,
-                         import_command, installs, read_commands, read_import, read_packages)
+from unrot.supply import environment_command, install_command, python_command, shell_command
+from unrot.usage import (IMPORT_TIMEOUT, Import, Lacking, Wanted, commands_command,
+                         import_command, installs, read_commands, read_import, read_lacking, read_packages,
+                         wanted_command)
 
 BLOCK_DIR = "/tmp/unrot"
 TEMPLATE_DIR = "/opt/unrot/repo"  # clean copy of the repo under test; never modified
@@ -65,6 +66,7 @@ BG_DIR = "/tmp/unrot-bg"
 DEFAULT_MEMORY = "8g"
 DEFAULT_PIDS = 4096
 SERVER_WAIT = 300.0  # seconds a server gets to start listening; `npm run dev` may install first (3.3)
+_BUILT_IN = ("", "bin/", "build/", "dist/", "out/", "target/release/", "target/debug/")  # by go, make, cargo
 _GO_WAIT = 120  # seconds to download what a Go program of the README imports
 SETTLE = 10.0  # seconds a guessed one must stay up: `./start.sh` may start a second one that fails
 # A command that keeps the terminal, says nothing for HOLDS seconds and has the
@@ -112,6 +114,7 @@ _CHANGES_SHELL = re.compile(
 _OF_BASH = re.compile(r"BASH\w*|E?UID|HOSTNAME|HOSTTYPE|MACHTYPE|OSTYPE|PPID|RANDOM|SECONDS|SHELL|TERM")
 # Functions that only pass on to the program of the same name, except for `activate`.
 _CONDA = {"conda", "mamba", "micromamba"}
+_FINDS = "import sys, importlib.util as u; sys.exit(u.find_spec(sys.argv[1]) is None)"
 # Both addresses: some servers listen on only one of them. Then over TLS, with any certificate.
 _ASK_HTTP = (
     "for a in 127.0.0.1 ::1; do ("
@@ -498,6 +501,16 @@ class BlockResult:
     """For the same: which of the README's own packages it installed for its
     Python, with or without a command."""
 
+    python: int | None = None
+    """For a block that failed in a conda environment: the minor version of
+    the Python 3 there, which isn't the machine's."""
+
+    other_python: bool = False
+    """It failed to import a module there that the machine's Python has: the
+    README installed it before that environment, which may be another way. Or
+    the other way round: a program that pip installed for the machine's
+    Python lacks what conda installed."""
+
     lines_left: bool = False
     """With `kept_terminal`: it isn't the last command, so the block's other
     ones didn't run."""
@@ -687,6 +700,7 @@ class ShellSession:
         self._error_pattern: re.Pattern[bytes] | None = None
         self._screen_since: float | None = None  # when a program took over the whole terminal
         self._python = IMAGE_PYTHON
+        self._hooks: list[str] = []  # what each new shell runs, for the tools that unrot installed
         self._awaited: bytes | None = None  # how the sentinel line starts that _control waits for
         self._dropped_errors: list[tuple[int, bytes]] = []
         self._count = 0
@@ -817,6 +831,7 @@ class ShellSession:
             # Aliases work as in a terminal; non-interactive bash turns them off.
             "shopt -s expand_aliases",
             f"mkdir -p {BG_DIR}",
+            *self._hooks,
             *more,
             "echo $$",
         ]
@@ -841,18 +856,85 @@ class ShellSession:
 
     def supply(self, tool: str) -> bool:
         """Install a tool that the README takes for granted; whether that
-        worked. Not in the README's shell, which it leaves as it was."""
+        worked. Not in the README's shell, which it leaves as it was, but
+        for what a new terminal gets (`conda activate`)."""
         if self._dead or self.container_id is None:
             raise RuntimeError("session is not running")
         command = install_command(tool)
         if command is None:
             return False
         try:
-            self._docker("exec", self.container_id, "sh", "-c",
+            # As in use_python().
+            self._docker("exec", self.container_id, "timeout", "-k", "5", "280", "sh", "-c",
                          f"umask 022; ({command}) && command -v {tool} >/dev/null", timeout=300)
         except SessionError:  # a bad connection, or an image without pip
             return False
+        if (hook := shell_command(tool)) is not None:
+            self._hooks.append(hook)
+            self._go(hook)
         return True
+
+    def enter_environment(self) -> None:
+        """Activate a conda environment for `conda install x`, if unrot
+        installed conda and none is active. Its own has another Python than
+        the image, and what pip installed so far isn't in there."""
+        if shell_command("conda") in self._hooks:
+            self._go(environment_command(), timeout=300)
+
+    def conda_python(self) -> int | None:
+        """The minor version of the Python 3 in the active conda environment, if any."""
+        if self._dead:
+            return None
+        try:
+            _, out = self._ask(r'[[ -z ${CONDA_PREFIX-} ]] || \builtin command python -c '
+                               r"'import sys; print(*sys.version_info[:2])' </dev/null 2>/dev/null")
+        except _ShellGone:
+            return None
+        found = re.fullmatch(r"3 (\d+)", _decode(out).strip())
+        return int(found[1]) if found else None
+
+    def conda_imports(self, module: str) -> bool:
+        """Whether the Python in the active conda environment has a module."""
+        if self._dead:
+            return False
+        try:
+            rc, _ = self._ask(rf"(\builtin cd / && \builtin command python -c '{_FINDS}' {module}) "
+                              "</dev/null >/dev/null 2>&1")
+        except _ShellGone:
+            return False
+        return rc == "0"
+
+    def machine_imports(self, module: str) -> bool:
+        """Whether the Python outside of every environment has a module."""
+        try:
+            self._docker("exec", "-w", "/", self.container_id or "", "python3", "-c", _FINDS, module,
+                         timeout=30)
+        except SessionError:
+            return False
+        return True
+
+    def reach(self, tool: str) -> bool:
+        """Put a program on the PATH that the README built (`go build`, `make`)
+        in the folder where the shell is; whether it is there. Not one that the repo
+        brings: a reader sees that in its folder, and types `./demo`. Never in
+        place of another program."""
+        if self._dead or not re.fullmatch(r"[\w.-]+", tool):
+            return False
+        places, link = " ".join(f"{p}{tool}" for p in _BUILT_IN), f"/usr/local/bin/{tool}"
+        repo = self._repo_folder()
+        original = f"{TEMPLATE_DIR}/${{PWD:{len(repo)}}}/$__unrot_f"  # git doesn't know every copy
+        try:
+            _, out = self._ask(
+                rf"for __unrot_f in {places}; do if [[ -f $__unrot_f && -x $__unrot_f ]] && "
+                r'! \builtin command git ls-files --error-unmatch "$__unrot_f" >/dev/null 2>&1 && '
+                rf"! [[ $PWD/ == {shlex.quote(repo)}/* && -e {original} ]]; then "
+                rf"! \builtin type -- {tool} >/dev/null && [[ ! -e {link} && ! -L {link} ]] && "
+                rf'\builtin command sudo ln -s "$PWD/$__unrot_f" {link} && '
+                rf"\builtin type -- {tool} >/dev/null && \builtin printf 'found\n'; \builtin break; fi; done "
+                r"2>/dev/null; \builtin unset __unrot_f")
+        except _ShellGone:
+            return False
+        return _decode(out).strip() == "found"
 
     def use_python(self, minor: int) -> bool:
         """Before the first block: give the container the Python that the
@@ -1009,19 +1091,23 @@ class ShellSession:
                      f"{copy} {new} {here} && {copy} {new} {last}; fi; }} 2>/dev/null")
         if outside and any(f.name.endswith(".go") for f in files):
             # Go runs a file with imports only in a module that lists them, which its writer has.
-            self._go(rf"if [[ $PWD == {shlex.quote(self._files_folder())} ]]; then "
+            self._go(rf"if [[ $PWD == {shlex.quote(self._files_folder())} "
+                     rf"|| $PWD == {shlex.quote(self._project_folder())} ]]; then "
                      r"{ [[ -e go.mod ]] || \builtin command go mod init example.com/my-files; } && "
                      rf"\builtin command timeout {_GO_WAIT} go mod tidy; fi >/dev/null 2>&1", _GO_WAIT + 30)
 
     def leave_files(self, needs: Collection[str], anyway: bool) -> None:
         """Back to the repo from the reader's own folder, if only the repo has
         one of the paths that the next block `needs`, or `anyway`."""
+        self._leave_if_only_there(self._files_folder(), needs, anyway)
+
+    def _leave_if_only_there(self, folder: str, needs: Collection[str], anyway: bool = False) -> None:
         repo = shlex.quote(self._repo_folder())
         tests = "1 -eq 1" if anyway else " || ".join(
             f"( ! -e {shlex.quote(p)} && -e {shlex.quote(f'{self._repo_folder()}/{p}')} )"
             for p in list(needs)[:_MAX_NEEDS])
         if tests:
-            self._go(rf"if [[ $PWD == {shlex.quote(self._files_folder())} && ( {tests} ) ]]; then "
+            self._go(rf"if [[ $PWD == {shlex.quote(folder)} && ( {tests} ) ]]; then "
                      rf"\builtin cd -- {repo}; fi 2>/dev/null")
 
     def _files_folder(self) -> str:
@@ -1070,10 +1156,33 @@ class ShellSession:
                  r"""'dependencies = []' >pyproject.toml; }; """
                  "fi 2>/dev/null")
 
+    def enter_project_of(self, tool: str) -> None:
+        """The same for `npm install x`, `go get x` and `cargo add x`, but only from the
+        repo: a folder that the README makes is where it wants the project. npm needs
+        none, but in the repo's it installs what that lists, too, and has to make them fit."""
+        repo, project = shlex.quote(self._repo_folder()), shlex.quote(self._project_folder())
+        file, makes = {"npm": ("package.json", "npm init -y"),
+                       "go": ("go.mod", "go mod init example.com/my-project"),
+                       "cargo": ("Cargo.toml", "cargo init --quiet --vcs none --name my-project")}[tool]
+        at_repo = f"$PWD == {repo}{' && -e package.json' * (tool == 'npm')}"
+        self._go(rf"if [[ {at_repo} || $PWD == {project} ]]; then \builtin command mkdir -p {project} && "
+                 rf"\builtin cd -- {project} && {{ [[ -e {file} ]] || \builtin command {makes}; }}; "
+                 "fi >/dev/null 2>&1")
+
     def leave_project(self) -> None:
         """Back to the repo, for the parts of a README about working on it."""
         self._go(rf"if [[ $PWD == {shlex.quote(self._project_folder())}* ]]; then "
                  rf"\builtin cd -- {shlex.quote(self._repo_folder())}; fi 2>/dev/null")
+
+    def pick_project(self, uses: Collection[str], needs: Collection[str]) -> None:
+        """Go to the reader's project if that has one of the paths that the next block
+        `uses`, else back to the repo, or if only the repo has one of those that it
+        `needs`. Not from another folder, also not from one that was made in either."""
+        repo, project = shlex.quote(self._repo_folder()), shlex.quote(self._project_folder())
+        there = " || ".join(f"-e {project}/{shlex.quote(p)}" for p in list(uses)[:_MAX_NEEDS]) or "-n ''"
+        self._go(rf"if [[ $PWD == {repo} || $PWD == {project} ]]; then if [[ {there} ]]; then "
+                 rf"\builtin cd -- {project}; else \builtin cd -- {repo}; fi; fi 2>/dev/null")
+        self._leave_if_only_there(self._project_folder(), needs)
 
     def commands_of(self, names: Collection[str]) -> tuple[str, ...]:
         """The commands of these packages, of the ones that the README
@@ -1113,12 +1222,29 @@ class ShellSession:
     def try_import(self, names: Collection[str]) -> Import | None:
         """Import the first of these packages that the README installed for
         its Python, in the shell as the README left it. None if there is
-        none, or no answer. The shell can't be used after this."""
+        none, or no answer."""
         if self._dead or not names:
             return None
-        _, out, _, _ = self._control(import_command(names), timeout=IMPORT_TIMEOUT)
-        self._dead = True
+        try:
+            status, out, _, _ = self._control(import_command(names), timeout=IMPORT_TIMEOUT)
+        except (SessionError, _ShellGone):
+            self._dead = True
+            return None
+        self._dead = status is None  # it still runs
         return read_import(_decode(out))
+
+    def lacking_imports(self, names: Collection[str], wanted: list[Wanted], timeout: float) -> list[Lacking]:
+        """What of this the repo's package, by one of these names, doesn't
+        have, if the README installed it for its Python."""
+        if self._dead:
+            return []
+        try:
+            status, out, _, _ = self._control(wanted_command(names, wanted), timeout=timeout)
+        except (SessionError, _ShellGone):
+            self._dead = True
+            return []
+        self._dead = status is None  # it still runs
+        return read_lacking(_decode(out), wanted)
 
     def _project_folder(self) -> str:
         return f"{self.home.rstrip('/')}/my-project"

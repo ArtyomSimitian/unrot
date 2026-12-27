@@ -28,6 +28,9 @@ class FakeShell:
         self.supplied.append(tool)
         return True
 
+    def reach(self, tool: str) -> bool:
+        return tool == "demo"
+
     def stop_server_on(self, told: str) -> bool:
         self.stopped.append(told)
         return True
@@ -37,6 +40,12 @@ class FakeShell:
 
     def packages_of(self, names: Collection[str]) -> tuple[str, ...]:
         return tuple(names)
+
+    def enter_environment(self) -> None:
+        self.ran.append("an environment")
+
+    def conda_python(self) -> int | None:
+        return None
 
     def answer(self, text: str, failed_line: int, timeout: float) -> BlockResult:
         self.ran.append(f"answer from {failed_line}")
@@ -84,6 +93,30 @@ def test_a_tool_that_is_still_missing_is_not_tried_twice() -> None:
     assert shell.supplied == ["uv"] and len(shell.ran) == 2 and not ran.result.ok
 
 
+def test_conda_installs_into_an_environment() -> None:
+    shell, ran = _run("conda install x", _missing("conda", 1), OK)
+    assert shell.ran == ["an environment", "conda install x\n"] * 2 and ran.result.ok
+    shell, _ = _run("conda create -n a\nconda activate a\nconda install x", _missing("conda", 1), OK)
+    assert "an environment" not in shell.ran
+
+
+@pytest.mark.parametrize("has", [True, False])
+def test_a_module_that_only_conda_installed(has: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(FakeShell, "conda_python", lambda self: 12)
+    monkeypatch.setattr(FakeShell, "machine_imports", lambda self, module: False, raising=False)
+    monkeypatch.setattr(FakeShell, "conda_imports", lambda self, module: has and module in ("x", "x.y"),
+                        raising=False)
+
+    def other(*modules: str) -> bool:
+        errors = "\n".join(f"ModuleNotFoundError: No module named '{m}'" for m in modules)
+        _, ran = _run("demo", BlockResult(1, errors + "\n", 1, 0.1))
+        assert ran.result.python == 12
+        return ran.result.other_python
+    assert other("x.y") is other("x") is other("gone", "x") is other("x", "tomllib") is has
+    # It has x, but not that part of it. The last one is why it failed, and Python's own don't count.
+    assert not other("x.gone") and not other("x", "gone") and not other("tomllib")
+
+
 def test_nothing_runs_twice() -> None:
     # bash went on after `uv sync && ...`, and only the last command decided.
     shell, ran = _run("uv sync && echo a\necho b >> log\nfalse", _missing("uv", 1, last=3))
@@ -94,6 +127,13 @@ def test_a_question_after_a_missing_tool() -> None:
     asks = BlockResult(1, "Proceed? [y/N] \nAborted!\n", 1, 0.1)
     shell, ran = _run("uv run setup", _missing("uv", 1), asks, OK)
     assert shell.ran[-1] == "answer from 1" and ran.result.ok
+
+
+@pytest.mark.parametrize("script", ["demo setup", "yes | demo setup", "demo setup\nmkdir x"])
+def test_a_command_that_exits_0_at_its_question_runs_only_once(script: str) -> None:
+    # It may have taken the default already: a second time could undo that.
+    shell, ran = _run(script, BlockResult(0, "Proceed? [Y/n] ", None, 0.1))
+    assert len(shell.ran) == 1 and not ran.result.answered
 
 
 def test_a_step_that_keeps_failing_ends() -> None:
@@ -254,3 +294,12 @@ def test_a_line_that_fails_as_root_too_did_not_only_need_that() -> None:
 def test_no_sudo_for_anything_else(script: str, error: str) -> None:
     shell, ran = _run(script, BlockResult(100, f"{error}\n", 1, 0.1))
     assert len(shell.ran) == 1 and not ran.result.ok and not ran.as_root
+
+
+def test_what_the_readme_built_runs_without_a_path() -> None:
+    shell, ran = _run("go build\ndemo --all", _missing("demo", 2), OK)
+    assert shell.ran[1:] == ["\ndemo --all\n"] and not shell.supplied
+    assert ran.result.ok and len(ran.lacked) == 1
+    for script in "go build\nother", "ls\ndemo":  # not there, or not built by it
+        shell, ran = _run(script, _missing(script.split("\n")[1], 2))
+        assert len(shell.ran) == 1 and not ran.lacked

@@ -979,6 +979,14 @@ def test_the_projects_own_command_is_never_only_for_contributors(lead_in: str) -
     assert _judged(md, GOOD, BAD).verdict == "couldn't-verify"
 
 
+@pytest.mark.parametrize(("command", "verdict"), [
+    ('pip install -e "demo/[dev]"', "pass"), ("pip install ./demo", "pass"), ("pip install demo", "fail")])
+def test_a_contributors_install_from_a_folder(command: str, verdict: str) -> None:
+    md = f"{FIRST}## Development\n\n### The development version\n\n```sh\n{command}\n```\n"
+    gone = BlockResult(1, "ERROR: No matching distribution found for x", 1, 0.1)
+    assert _judged(md, GOOD, gone).verdict == verdict
+
+
 def test_getting_the_code_proves_nothing_for_users() -> None:
     md = "# Demo\n\n```sh\ncd /tmp\n```\n\n## Development\n\n```sh\nnpm install\n```\n"
     assert _judged(md, GOOD, BAD).verdict == "couldn't-verify"
@@ -1304,3 +1312,58 @@ def test_a_tool_the_readme_never_mentions_is_only_probably_broken() -> None:
     r = _judged("# Demo\n\n```sh\nuv sync\n```\n", missing)
     assert (r.verdict, r.sure) == ("fail", False)
     assert r.blocks[0].evidence_reason == "the README doesn't install it"
+
+
+def test_a_step_in_the_folder_of_another_package_is_no_repeated_install() -> None:
+    md = ("```sh\ngit clone https://x.io/o/demo\ncd demo && pip install .\n```\n\n"
+          "```sh\ncd {}\npip install -e .\n```\n\n```sh\ndemo run\n```\n")
+    crash = ('  File "/opt/lib/python3.12/site-packages/demo/a.py", line 3, in <module>\n'
+             "ModuleNotFoundError: No module named 'gone.x'\n")
+    for folder, status in (("../server", "couldn't-verify"), ("../demo", "fail")):
+        text = md.format(folder)
+        done = {0: BlockResult(0, "", None, 0.1), 1: BlockResult(1, "boom\n", 2, 0.1),
+                2: BlockResult(1, crash, 1, 0.1)}
+        r = report.build("README.md", prepare_all(parse(text), text), done, markdown=text, own=("demo",))
+        assert r.blocks[2].status == status, folder
+
+
+def test_a_step_that_only_installs_the_same_again_excuses_nothing() -> None:
+    md = ("```sh\npip install demo\n```\n\nOr from source:\n\n"
+          "```sh\ngit clone <repository>\ncd demo\npip install -e .\n```\n\n```sh\n{}\n```\n")
+    crash = ('  File "/opt/lib/python3.12/site-packages/demo/a.py", line 3, in <module>\n'
+             "ModuleNotFoundError: No module named 'gone.x'\n")
+    for last, status in (("demo run", "fail"), ("demo run && x", "fail")):
+        text = md.format(last)
+        steps = prepare_all(parse(text), text)
+        done = {0: BlockResult(0, "", None, 0.1), 2: BlockResult(1, crash, 1, 0.1)}
+        r = report.build("README.md", steps, done, markdown=text, own=("demo",))
+        assert [b.status for b in r.blocks] == ["pass", "couldn't-verify", status]
+        done[0] = BlockResult(1, "boom\n", 1, 0.1)  # nothing has installed it
+        r = report.build("README.md", steps, done, markdown=text, own=("demo",))
+        assert r.blocks[2].reason == "may depend on an earlier step"
+
+
+def test_a_command_that_only_a_virtual_environment_has() -> None:
+    md = ("```sh\ncd docs && demo build\n```\n\n## Install\n\n"
+          "```sh\npython -m venv .venv && .venv/bin/pip install demo\n```\n\n{}\n\n"
+          "```sh\ndemo init\n```\n")
+    lacks = "/tmp/unrot/block_1_a.sh: line 1: demo: command not found\n"
+    for says, status in (("Then:", "fail"), ("Activate it, then:", "couldn't-verify")):
+        text = md.format(says)
+        steps = prepare_all(parse(text), text)
+        gone = BlockResult(1, "/tmp/unrot/block_0_a.sh: line 1: cd: docs: No such file\n", 1, 0.1)
+        done = {0: gone, 1: BlockResult(0, "", None, 0.1), 2: BlockResult(127, lacks, 1, 0.1)}
+        r = report.build("README.md", steps, done, markdown=text, own=("demo",))
+        assert (r.blocks[2].status, r.sure) == (status, False), says
+
+
+def test_a_program_that_was_built_but_is_not_on_the_path_is_no_pass() -> None:
+    md = "```sh\ngo build\n```\n\n```sh\ndemo run\n```\n\n```sh\ndemo again\n```\n"
+    steps = prepare_all(parse(md), md)
+    gone = BlockResult(127, "bash: line 1: demo: command not found\n", 1, 0.1)
+    done = {n: BlockResult(0, "", None, 0.1) for n in range(3)}
+    r = report.build("README.md", steps, done, markdown=md, own=("demo",), lacking={1: [gone]})
+    assert [b.status for b in r.blocks] == ["pass", "couldn't-verify", "pass"]
+    assert r.verdict == "couldn't-verify"
+    shown = report.table_detail(r.blocks[1])
+    assert "with demo put on the PATH by unrot, the rest of the block passes" in shown

@@ -369,10 +369,28 @@ def _spans(content: str, codes: list[Token]) -> Iterator[int]:
             yield at
 
 
+# "> python -m pip install demo", which may be all there is under "## Installation".
+_QUOTED_INSTALL = re.compile(r"(?:python3? -m )?(?:pip3?|pipx|uv tool|uv pip) install [\w.-]+")
+_AN_INSTALL = re.compile(r"\b(?:install|uv add|npm i|docker (?:run|pull))\s+[\w.\"'@/-]")
+_INSTALL_TITLE = re.compile(r"\W*(?:how to )?install(?:ation|ing)?\W*", re.IGNORECASE)
+
+
+def _is_the_install(tokens: list[Token], i: int, headings: list[tuple[int, str]]) -> bool:
+    """Whether the paragraph at `i` is an install command in a quote, and that is the whole
+    of a section "Installation": no word says that it's old, planned or not to be run."""
+    around = [t.type for t in (*tokens[max(0, i - 2):i], *tokens[i + 2:i + 5])]
+    return (around[:4] == ["heading_close", "blockquote_open", "paragraph_close", "blockquote_close"]
+            and around[4:] in ([], ["heading_open"]) and len(headings) < 3
+            and all(level == 1 for level, _ in headings[:-1])
+            and _INSTALL_TITLE.fullmatch(headings[-1][1]) is not None
+            and _QUOTED_INSTALL.fullmatch(tokens[i + 1].content.strip()) is not None)
+
+
 def inline_code(text: str, tables: bool = False) -> list[InlineCode]:
     """Every code span in a paragraph (also in lists and quotes; not in
     headings, code blocks or HTML), or in the cells of `tables`, where the
-    text around it is the whole row, in order."""
+    text around it is the whole row, in order. An install command in a quote
+    counts, too, if that is all there is under "Installation" and the README has no other."""
     tokens = _md.parse(text.removeprefix("\ufeff"))
     out: list[InlineCode] = []
     headings: list[tuple[int, str]] = []
@@ -393,6 +411,10 @@ def inline_code(text: str, tables: bool = False) -> list[InlineCode]:
             path = [(n, h) for n, h in headings if h]
             pos = newlines = 0
             codes = [c for c in paragraph.children or [] if c.type == "code_inline"]
+            if not codes and tok.level == 1 and _is_the_install(tokens, i, headings) and len(
+                    _AN_INSTALL.findall(text)) == 1:
+                out.append(InlineCode(paragraph.content.strip(), first + 1, paragraph.content,
+                                      tuple(h for _, h in path), tuple(n for n, _ in path)))
             for code, start in zip(codes, _spans(paragraph.content, codes), strict=True):
                 newlines += paragraph.content.count("\n", pos, start)
                 out.append(InlineCode(code.content.strip(), first + 1 + newlines, says or paragraph.content,

@@ -106,6 +106,17 @@ def test_names_come_from_tagged_blocks_and_installs() -> None:
     assert "frob" not in readme_commands([], "Do pip install x and frob it.")
 
 
+@pytest.mark.parametrize(("package", "said", "known"), [
+    ("org-demo", "Run `demo --help` for all options.", True),
+    ("demo-cli", "It runs `demo mcp install`.", True),
+    ("demo_cli", "It runs `demo mcp`.", True),
+    ("org-demo", "The `demo` package.", False), ("org-demo", "Run demo --help.", False),
+    ("org-demo", "Run `other start`.", False), ("org-demo", "```demo start```", False),
+])
+def test_a_command_with_a_part_of_the_packages_name(package: str, said: str, known: bool) -> None:
+    assert ({"demo", "other"} & readme_commands([], f"pip install {package}\n\n{said}") == {"demo"}) is known
+
+
 def test_untagged_indented_and_console_blocks_run() -> None:
     steps = _steps(
         "```\npip install demo\n```\n\nThen run it.\n\n    demo run\n\n"
