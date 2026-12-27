@@ -18,6 +18,7 @@ import shlex
 from bisect import bisect_right
 from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from itertools import pairwise
 
 from unrot.parser import Block, InlineCode, first_heading
@@ -644,11 +645,14 @@ def _venv_needed(parsed: list[list[_Command]], n: int, words: tuple[str, ...], u
     return last > n and not right_after
 
 
+_lines_of = lru_cache(maxsize=2)(split_lines)  # asked for each command of a block
+
+
 def _label(script: Candidate, cmds: list[_Command], c: int) -> str:
     """What introduces a command: the comment right above it, else the text
     before the block, if only a `cd` or the like comes first."""
     command = cmds[c]
-    lines = split_lines(script.text)
+    lines = _lines_of(script.text)
     above = lines[command.first - 1].strip() if command.first else ""
     if above.startswith("#"):
         return above.lstrip("# ")
@@ -676,7 +680,7 @@ def _said_or(scripts: list[Candidate | None], parsed: list[list[_Command]], opti
         if before is not None and before.step != o.step and not (
                 before.step == o.step - 1 and in_list[before.step] and in_list[o.step]):
             before = last_available = None
-        line = split_lines(script.text)[parsed[o.step][o.command].last]
+        line = _lines_of(script.text)[parsed[o.step][o.command].last]
         beside = re.search(r"\s#+\s*([^#(]+)", line)
         if before is not None and (before.step, before.command) != (o.step, o.command) and (
                 _OR.match(_label(script, parsed[o.step], o.command))
