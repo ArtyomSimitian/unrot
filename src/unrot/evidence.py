@@ -482,6 +482,26 @@ def _named_as_needed(output: str, readme: str) -> bool:
     return False
 
 
+# Programs whose names say something else in most sentences.
+_ALSO_WORDS = {"code", "convert", "dot", "expect", "file", "find", "go", "helm", "just", "make", "node",
+               "open", "parallel", "play", "screen", "script", "sort", "task", "time", "timeout", "tree",
+               "watch"}
+
+
+_COMPARES = re.compile(r"(?i)\b(?:(?:un)?like|than|as|alternatives? to|replac\w+(?: for)?|instead of|vs\.?"
+                       r"|inspired by|similar to|without|no|not) [*`\[]*$")
+
+
+def names_program(name: str, readme: str) -> bool:
+    """Whether the README's text, and not only its code, speaks of a program,
+    and not only to compare: "faster than `rg`"."""
+    word = "postgres(?:ql)?" if name == "PostgreSQL" else re.escape(name)
+    start = r"(?<=[*`\[])" if name in _ALSO_WORDS else r"(?<![\w-])"
+    text = _FENCED.sub("", readme)
+    return any(_COMPARES.search(text[max(0, m.start() - 40):m.start()]) is None
+               for m in re.finditer(rf"{start}{word}(?![\w-])", text, re.IGNORECASE))
+
+
 # A tool may offer other commands inside a project that it has set up.
 _IN_WORKSPACE = re.compile(
     r"\b(?:from|in|inside|within) (?:the|your|an?) (?:[\w-]+ )?(?:workspace|project)"
@@ -493,7 +513,9 @@ _IN_WORKSPACE = re.compile(
 _ASKS_FOR = re.compile(
     r"^(?:ImportError|ModuleNotFoundError|RuntimeError): [^\n]*"
     r"\binstall (?:it|them|this) (?:with|via|using|by running):? [`'\"]*"
-    r"pip3? install (?:-\S+ )*[`'\"]*(?P<name>\w[\w.-]*(?<![.-]))(?:\[(?P<extra>[\w-]+)\])?",
+    r"pip3? install (?:-\S+ )*[`'\"]*(?P<name>\w[\w.-]*(?<![.-]))(?:\[(?P<extra>[\w-]+)\])?"
+    # What a dependency of the package's says, since it has left another one out.
+    r"|^ImportError: [^\n]*\brequires that the Python '(?P<library>\w[\w.-]*)' library is installed\b",
     re.MULTILINE | re.IGNORECASE)
 
 
@@ -503,7 +525,7 @@ def _asks_for_unnamed(text: str, readme: str) -> bool:
     m = _ASKS_FOR.search(text)
     if m is None:
         return False
-    name = re.sub(r"[-_.]+", "[-_.]", m["extra"] or m["name"])
+    name = re.sub(r"[-_.]+", "[-_.]", m["extra"] or m["name"] or m["library"])
     return re.search(rf"(?<![\w-]){name}(?![\w-])", readme, re.IGNORECASE) is None
 
 

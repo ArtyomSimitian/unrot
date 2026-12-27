@@ -582,6 +582,32 @@ def _output_fence_lead_in(block: Block, nxt: Block, markdown: list[str]) -> str 
     return text
 
 
+# In "demo run [--port PORT]", what the reader may add. Not a test without its space: `x && [-f y ]`.
+_OPTIONAL = re.compile(r"(?<=[^\s;&|!({])(?<!\bif)(?<!\bwhile)[ \t]+"
+                       r"\[--?[A-Za-z][^\[\]\n`]{0,80}\](?=[ \t]|$)")
+# What is left when it wasn't all: "[-x [NAME]]", "--one | --two".
+_MORE_USAGE = re.compile(r"\s\[+-|\|\s*-")
+
+
+def without_optional(script: str) -> str:
+    """Without its options in square brackets, which a shell takes for a
+    pattern of file names, and passes on as they are."""
+    if "<<" in script or re.search(r"(?im)^\s*(?:usage:|\[[-<])", script):
+        return script
+    lines = []
+    for line in script.split("\n"):
+        found = _OPTIONAL.search(line)
+        before = line[:found.start()] if found else ""
+        # Not in a comment or in quotes, nor where the value of an option goes.
+        if found and not re.search(r"(?:^|\s)#|(?:^|\s)-\S*$", before) and not (
+                before.count('"') % 2 or before.count("'") % 2):
+            line = _OPTIONAL.sub("", line)
+            if _MORE_USAGE.search(line):
+                return script
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def prepare(block: Block, names: frozenset[str] = frozenset()) -> Step:
     """One block on its own. `names`: commands this README is known to use,
     for blocks with no language to go by (commands.readme_commands)."""
@@ -639,6 +665,7 @@ def prepare(block: Block, names: frozenset[str] = frozenset()) -> Step:
     if not forced and usage_syntax(step.script or ""):
         return Step(block, None, (), USAGE)
     if not forced:
+        step = replace(step, script=without_optional(step.script or ""))
         step = _without_chat_commands(step)
         if step.script is None:
             return step

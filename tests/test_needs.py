@@ -7,7 +7,7 @@ from tests.test_checkout import _make_repo
 from tests.timing import cpu_limit
 from unrot import report
 from unrot.cli import EXIT_FAIL, EXIT_PASS, main
-from unrot.needs import missing_need
+from unrot.needs import lacks_program, made_above, missing_need, readers_file
 from unrot.parser import parse
 from unrot.planner import prepare_all
 from unrot.runner import BlockResult
@@ -125,6 +125,56 @@ def _need(output: str) -> str | None:
                "make: *** [Makefile:75: setup] Error 1"),
     ("prompt", "AIHawk needs a terminal to show its screen: run this in a terminal window."),
     ("prompt", "Warning: Input is not a terminal (fd=0).\nAborted!"),
+    ("prompt", "Name: Error: EOF when reading a line"),
+    ("prompt", "error: (25, 'Inappropriate ioctl for device')"),
+    ("prompt", "Error: demo chat requires an interactive terminal."),
+    ("display", "Error: $DISPLAY is not set"),
+    ("display", TRACE + "KeyError: 'DISPLAY'"),
+    ("secret", "Error: DEMO_CLIENT_ID is not set"),
+    ("secret", "Error: demo needs an API key."),
+    ("secret", "Error: No credentials found. Set them first."),
+    ("secret", "Error: Unable to authenticate to the server"),
+    ("secret", "Session expired. Run `demo login` first."),
+    ("needs your device", "Error: could not open port /dev/ttyUSB0: No such file or directory"),
+    ("needs your device", "[ERROR] Cannot open /dev/video0"),
+    ("needs your Git repository", "Error: Not a git repository"),
+    ("needs your Git repository",
+     "An error has occurred: FatalError: git failed. "
+     "Is it installed, and are you in a Git repository directory?"),
+    ("prompt", "Choose an option [1/2] (2): Error: EOF when reading a line"),
+    ("prompt", "\u256d\u2500 Error \u2500\u256e\n\u2502 EOF when reading a line \u2502\n\u2570\u2500"),
+    ("prompt", TRACE + '  File "/usr/lib/python3.12/getpass.py", line 148, in _raw_input\n'
+               "    raise EOFError\nEOFError"),
+    ("prompt", "An unexpected error occurred:\nEOFError"),
+    ("needs your Git repository", "Error: not a git repository\nRun `git init` first."),
+    ("systemd", "Error: `systemctl --user` failed: Failed to connect to bus: No medium found"),
+    ("root", "Error: Root privileges required for raw socket access"),
+    ("display", TRACE + "KeyError: 'DISPLAY'"),
+    ("display", TRACE + "x.BackendUnavailable: No X display: $DISPLAY is not set"),
+    ("secret", "Error: API token is required. Pass --token or set DEMO_API_TOKEN."),
+    ("secret", "No provider API keys set. Pick one."),
+    ("secret", TRACE + "ValueError: EIA API key required for prices."),
+    ("secret", TRACE + "x.OauthError: No client_id. Pass it or set a DEMO_CLIENT_ID environment variable."),
+    ("secret", "Configuration error: DEMO_APP_KEY is required but not set."),
+    ("secret", "Required variables not configured: ANTHROPIC_API_KEY\nRun: cp .env.example .env"),
+    ("secret", "Demo requires env vars: E2B_API_KEY"),
+    ("secret", "Error: Azure is not configured. Set AZURE_API_KEY and AZURE_ENDPOINT environment variables."),
+    ("secret", "Unable to authenticate.\nIf you are on a machine with a browser, run `demo login`."),
+    ("secret", "Error: No active profile. Use 'demo login' or 'demo profile add' to set one up."),
+    ("secret", "error: no stored credential. Run `demo connect` and wait for approval."),
+    ("secret", TRACE + "Exception: Please configure AWS CLI credentials first."),
+    ("needs your device",
+     "Error: [Errno 2] could not open port /dev/ttyUSB0: [Errno 2] No such file or directory"),
+    ("needs your device", "chmod: cannot access '/dev/ttyACM0': No such file or directory"),
+    ("needs your device", "demo: no device found"),
+    ("needs your device",
+     TRACE + "redis.exceptions.ConnectionError: Error 111 connecting to 192.168.1.20:6379."),
+    ("needs your device", "could not connect to 10.2.1.60:502"),
+    ("needs your project", "go: go.mod file not found in current directory or any parent directory.\n"
+                         "\t'go get' is no longer supported outside a module."),
+    ("needs your project", "      Adding demo (local) to dependencies\n"
+                         "error: cannot add `demo` as a dependency to itself"),
+    ("needs your project", "error: `cargo add` could not determine which package to modify. Use x"),
 ])
 def test_an_error_that_names_the_need(need: str, output: str) -> None:
     assert _need(output + "\n") == need
@@ -142,6 +192,9 @@ def test_an_error_that_names_the_need(need: str, output: str) -> None:
     TRACE + "TypeError: Client.__init__() missing 1 required positional argument: 'api_key'",
     TRACE + "ImportError: libGL.so.1: cannot open shared object file: No such file or directory",
     TRACE + "EOFError: Ran out of input",
+    "fatal: not a git repository (or any of the parent directories): .git",  # no `git init` above
+    "Error: Cannot open /dev/shm/demo",
+    "'demo' was not found on PATH. Install it and run `demo login`.",
     TRACE + "django.core.exceptions.ImproperlyConfigured: The SECRET_KEY setting must not be empty.",
     "Usage: tool [OPTIONS]\nError: Missing option '--api-key'.",
     "tool: error: the following arguments are required: --api-key",
@@ -154,6 +207,25 @@ def test_an_error_that_names_the_need(need: str, output: str) -> None:
     "Works without an API key needed\ncat: fixtures.db: No such file or directory",
     "OPENAI_API_KEY is not required offline\ncat: fixtures.db: No such file or directory",
     "HF_TOKEN not needed\ncat: fixtures.db: No such file or directory",
+    "Error: APP_KEY is not set",
+    "could not connect to 127.0.0.1:502",
+    "could not connect to 100.2.1.60:502",
+    "[warn] watchdog: Failed to connect to bus: No medium found\nError: no such file: data.csv",
+    "go: go.mod file not found in current directory or any parent directory; see 'go help modules'",
+    "chmod: cannot access '/dev/null/x': Not a directory",
+    "could not connect to 172.17.0.2:502",  # another container
+    "Error: no device found in demo.toml",
+    "Error: no device named 'kitchen' found",
+    # No question that nobody answered: another process ended.
+    'Traceback (most recent call last):\n  File "/usr/lib/python3.12/multiprocessing/connection.py", line 399'
+    ", in _recv\n    raise EOFError\nEOFError",
+    TRACE + '  File "/usr/lib/python3.12/gzip.py", line 541, in read\n    raise EOFError\nEOFError',
+    # The command is wrong, or something else is.
+    "Error: No such command 'run'.\nTo begin, run: `demo login`",
+    "Error: No such option: --port\nRun: `demo login` to begin",
+    "error: unrecognized subcommand 'run'\nSet DEMO_API_KEY first.",
+    "Error: cannot reach localhost. Set DEMO_TOKEN if the server asks for one.",
+    "Failed to connect to bus: No medium found\nError: no such file: data.csv",
     # Only the last traceback is why it failed.
     TRACE + "KeyError: 'OPENAI_API_KEY'\nretrying\n" + TRACE + "ZeroDivisionError: division by zero",
     "tool: error: unrecognized arguments: --api-key x",
@@ -198,6 +270,98 @@ def test_an_error_that_names_the_need(need: str, output: str) -> None:
 ])
 def test_an_error_that_stays_a_failure(output: str) -> None:
     assert _need(output + "\n") is None
+
+
+@pytest.mark.parametrize(("command", "path"), [
+    ("cd my-app", "my-app"), ("cd existing-project && x", "existing-project"),
+    ("demo check chapters/one.md", "chapters/one.md"), ("demo check ./site/", "./site/"),
+    ("cd demo", None),  # may be a folder that the project renamed
+    ("demo run examples/a.yaml", None), ("demo run examples/a.md", None), ("demo run ./src", None),
+    # Settings, code, and what an earlier step should have written may be the project's own.
+    ("demo run flows/a.yaml", None), ("demo run a.json", None), ("demo run app.py", None),
+    ("demo run a.lua", None), ("demo run a.zig", None), ("demo run prompts/a.md", None),
+    ("demo run flows/one/a.md", None), ("uv run demo build talk.md", "talk.md"),
+    ("demo build -o site/one", None), ("cat chapters/one.md", None), ("demo init chapters/one.md", None),
+])
+def test_a_path_that_only_the_reader_has(command: str, path: str | None) -> None:
+    name = command.split(" && ")[0].split()[-1].removeprefix("./").rstrip("/")
+    assert readers_file(command, [f"Error: No such file or directory: '{name}'"]) == path
+
+
+@pytest.mark.parametrize(("program", "output"), [
+    ("tmux", "Checking prerequisites...\nERROR: tmux is required but not installed. Aborting."),
+    ("tmux", "tmux is not installed, or not on the PATH."),
+    ("cloc", "demo: cloc is not installed or not on PATH. demo needs cloc 2.06 or later"),
+    ("glab", "demo: error: The glab CLI is not on PATH. Install it from https://gitlab.com/x."),
+    ("Deno", TRACE + "RuntimeError: Deno is required but not found on PATH."),
+    ("Nim", "\u274c Error: Nim compiler not found in PATH."),
+    ("hmmsearch", TRACE + "ValueError: 'hmmsearch' NOT found in your PATH, Please install it."),
+    ("adb", "error: adb not found. Install Android SDK Platform-Tools and add it to PATH"),
+    ("Codex", "Error: Codex CLI was not found; install it, then rerun this command."),
+    ("sbatch", RAN + "FileNotFoundError: [Errno 2] No such file or directory: 'sbatch'"),
+    ("PostgreSQL", 'connection to server at "localhost" (127.0.0.1), port 5432 failed: Connection refused\n'
+                   "\tIs the server running on that host and accepting TCP/IP connections?"),
+    (None, TRACE + "FileNotFoundError: [Errno 2] No such file or directory: 'sbatch'"),  # a file
+    (None, RAN + "FileNotFoundError: [Errno 2] No such file or directory: './build/demo'"),
+    (None, "Package is not installed. Expected to find\n  /x/demo"),
+    (None, "UI dependencies not installed"),
+    ("docker", "error: docker is not installed"),
+    (None, "Error: fastapi is not installed"),  # may be a package that its own install left out
+    (None, "Error: plugin not found. Install it first"),
+    (None, "Package 'fastjet' is not installed. Run: demo install fastjet"),
+    (None, "The install folder is not on your PATH."),
+    (None, "This is not on your PATH."),
+    ("Azure CLI", "Error: Azure CLI was not found in PATH."),
+    (None, RAN + "FileNotFoundError: [Errno 2] No such file or directory: 'say'"),  # only macOS has it
+    (None, "WARNING: tmux is not installed\nerror: no such session"),
+    (None, "File not found: talk.md"),
+])
+def test_a_program_that_a_command_cant_find(program: str | None, output: str) -> None:
+    assert lacks_program(report.screen_lines(output + "\n")) == program
+
+
+@pytest.mark.parametrize(("reason", "says", "program"), [
+    ("another product", "Runs in [tmux](https://x.org) sessions.", "tmux"),
+    ("needs Docker", "Or against the local Docker lab:", "docker CLI"),
+    ("unclear error", "It draws a dashboard.", "tmux"),  # so nobody told the reader
+    ("unclear error", "It uses uv.", "uv"),  # a tool that a README should install
+    ("another product", "You need [uv](https://docs.astral.sh/uv/).", "uv"),
+    ("unclear error", "The demo tool.", "demo"),
+    ("unclear error", "It draws a tree of tasks.", "tree"),
+    ("another product", "It calls `tree`.", "tree"),
+    ("unclear error", "Faster than `rg`, and unlike [rg](https://x.org) it is small.", "rg"),
+    ("another product", "Faster than `rg`, which it calls.\n\nIt needs rg.", "rg"),
+    ("unclear error", "Starts demo-server.", "demo-server"),  # its own
+])
+def test_it_is_the_readers_if_the_readme_speaks_of_it(reason: str, says: str, program: str) -> None:
+    md = f"{says}\n\n```sh\ndemo start\n```\n"
+    out = f"Error: {program} was not found on PATH\n"
+    b = report.build("README.md", prepare_all(parse(md), md), {0: BlockResult(1, out, 1, 0.1)}, markdown=md,
+                     own={"demo"}).blocks[0]
+    assert (b.status, b.reason) == ("couldn't-verify", reason)
+
+
+@pytest.mark.parametrize(("above", "path", "made"), [
+    ("demo init", "my-app", True), ("npx create-demo", "chapters/one.md", True),
+    ("demo init", "existing-app", False), ("demo run", "my-app", False), ("demo init", "talk.md", False),
+    ("demo init", "~/my-app", False),
+    ("pip install demo\ngit clone https://x.dev/a/demo", "my-app", True),
+    ("git clone https://x.dev/a/demo\npip install ./demo", "my-app", False),
+])
+def test_what_a_step_above_should_have_made(above: str, path: str, made: bool) -> None:
+    assert made_above(path, above, "") is made
+
+
+@pytest.mark.parametrize(("above", "reason"), [
+    ("demo --version", "needs your Git repository"), ("mkdir -p x\ncd x", "unclear error"),
+    ("demo init x\ncd x", "unclear error"),
+    ("git clone https://x.dev/a/x\ncd x", "needs your Git repository"),
+])
+def test_a_git_repository_in_a_folder_that_the_readme_makes(above: str, reason: str) -> None:
+    md = f"```sh\n{above}\n```\n\n```sh\ndemo check\n```\n"
+    results = {0: BlockResult(0, "", None, 0.1), 1: BlockResult(1, "Error: Not a git repository\n", 1, 0.1)}
+    r = report.build("README.md", prepare_all(parse(md), md), results, markdown=md)
+    assert r.blocks[-1].reason == reason
 
 
 def test_an_exception_for_a_rate_limit() -> None:
@@ -252,6 +416,7 @@ def test_other_failures_are_not_excused(result: BlockResult) -> None:
 def test_long_output_is_quick(output: str) -> None:
     with cpu_limit(2):
         missing_need(output.split("\n"))
+        lacks_program(output.split("\n"))
 
 
 @pytest.mark.docker
