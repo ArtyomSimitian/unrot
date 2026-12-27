@@ -1701,4 +1701,5 @@ def test_git_knows_who_the_reader_is(shell: ShellSession) -> None:
 def test_the_commands_of_an_installed_package(shell: ShellSession) -> None:
     assert shell.commands_of({"pip"}) and "pip3" in shell.commands_of({"no-such", "pip"})
     assert shell.commands_of(set()) == shell.commands_of({"no-such"}) == ()
+    assert shell.packages_of({"no-such", "pip"}) == ("pip",)
     assert shell.run("echo still here\n").output == "still here\n"

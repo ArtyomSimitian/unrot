@@ -45,8 +45,8 @@ from unrot.image import IMAGE_PYTHON, check_name, default_tag
 from unrot.script import Scanner, statements
 from unrot.shown import ShownFile
 from unrot.supply import install_command, python_command
-from unrot.usage import (IMPORT_TIMEOUT, Import, commands_command, import_command, installs, read_commands,
-                         read_import)
+from unrot.usage import (IMPORT_TIMEOUT, Import, commands_command,
+                         import_command, installs, read_commands, read_import, read_packages)
 
 BLOCK_DIR = "/tmp/unrot"
 TEMPLATE_DIR = "/opt/unrot/repo"  # clean copy of the repo under test; never modified
@@ -479,6 +479,10 @@ class BlockResult:
     own_commands: tuple[str, ...] = ()
     """For a command that wasn't found: the ones that the README's own
     package has, if the README installed it."""
+
+    own_packages: tuple[str, ...] = ()
+    """For the same: which of the README's own packages it installed for its
+    Python, with or without a command."""
 
     lines_left: bool = False
     """With `kept_terminal`: it isn't the last command, so the block's other
@@ -1068,6 +1072,16 @@ class ShellSession:
         except _ShellGone:
             return set()
         return set(names) & set(_decode(out).split("\n"))
+
+    def packages_of(self, names: Collection[str]) -> tuple[str, ...]:
+        """Those of these packages that the README installed for its Python."""
+        if self._dead or not names:
+            return ()
+        try:
+            return read_packages(_decode(self._control(commands_command(names), timeout=30)[1]))
+        except (SessionError, _ShellGone):
+            self._dead = True
+            return ()
 
     def try_import(self, names: Collection[str]) -> Import | None:
         """Import the first of these packages that the README installed for

@@ -155,6 +155,8 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
             result.exit_code == 127 or unknown_option(report.screen_lines(result.output))):
         with budget.paused():
             result = replace(result, own_commands=shell.commands_of(own))
+            if result.exit_code == 127 and not result.own_commands:
+                result = replace(result, own_packages=shell.packages_of(own))
     return Ran(result, lacked, since)
 
 

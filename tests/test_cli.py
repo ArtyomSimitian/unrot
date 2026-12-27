@@ -1075,6 +1075,9 @@ class FakeShell:
     def commands_of(self, names: set[str]) -> tuple[str, ...]:
         return self.commands
 
+    def packages_of(self, names: set[str]) -> tuple[str, ...]:
+        return ()
+
     def run_server(self, text: str, server_line: int, timeout: float, guessed: bool,
                    install_timeout: float | None) -> BlockResult:
         self.calls.append(("run_server", text, server_line, guessed))

@@ -117,6 +117,7 @@ for name in sys.argv[1:]:
     except metadata.PackageNotFoundError: continue
     names = {e.name for e in found.entry_points if e.group == "console_scripts"}
     names |= {f.name for f in found.files or () if f.parent.name == "bin" and ".." in f.parts}
+    print("unrot-package\t" + name)
     for command in sorted(names): print("unrot-command\t" + command)
 '''
 
@@ -129,6 +130,11 @@ def commands_command(names: Collection[str]) -> str:
 
 def read_commands(output: str) -> tuple[str, ...]:
     return tuple(line.partition("\t")[2] for line in output.split("\n") if line.startswith("unrot-command\t"))
+
+
+def read_packages(output: str) -> tuple[str, ...]:
+    """Those of the packages that are installed, from the same output."""
+    return tuple(line.partition("\t")[2] for line in output.split("\n") if line.startswith("unrot-package\t"))
 
 
 def read_import(output: str) -> Import | None:

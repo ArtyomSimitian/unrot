@@ -36,9 +36,9 @@ from unrot.verdict import COMMON_TOOLS, installs
 CLEAR, UNCLEAR = "clear", "unclear"
 
 # What a command that wasn't run would have changed for the ones after it.
-_PYTHON, _VENV, _PACKAGES, _NODE, _SOURCES, _FOLDER, _SETUP, _LISTED, _TOOL = (
+_PYTHON, _VENV, _PACKAGES, _NODE, _SOURCES, _FOLDER, _SETUP, _LISTED, _TOOL, _SYSTEM = (
     "python version", "virtual environment", "packages", "node packages", "package sources", "folder",
-    "a setup script", "packages listed in a file", "a tool")
+    "a setup script", "packages listed in a file", "a tool", "system packages")
 
 
 @dataclass(frozen=True)
@@ -64,7 +64,7 @@ PACKAGE = _kind("package not found", _PYTHON, _SOURCES, _SETUP)
 NOT_ON_PYPI = _sure(PACKAGE.what, *PACKAGE.causes)  # says pip
 CONFLICT = _sure("the versions it asks for conflict", _PYTHON, _SOURCES, _SETUP)
 EXTRA = _kind("the project has no such extra or group", _FOLDER)
-BUILD = _kind("a package doesn't build", _PYTHON, _PACKAGES, _NODE, _SETUP)
+BUILD = _kind("a package doesn't build", _PYTHON, _PACKAGES, _NODE, _SETUP, _SYSTEM)
 NO_VENV = _kind("no virtual environment", _VENV, _PYTHON, _SETUP)
 IMPORT = _kind("an import fails", _PYTHON, _VENV, _PACKAGES, _FOLDER, _SETUP)
 INSTALLED_IMPORT = _sure(IMPORT.what, *IMPORT.causes - {_FOLDER})  # by what is installed, wherever it's run
@@ -75,23 +75,30 @@ NO_MODULE = _kind("no package has a module of that name", _FOLDER, _SETUP)
 NO_MAIN = _kind("the package can't be run with `python -m`", _PYTHON, _VENV, _PACKAGES, _FOLDER, _SETUP)
 WRONG_FOLDER = _kind("wrong folder after its own `git clone`")
 OLD_PYTHON = _kind("needs another Python version, which the README doesn't say", _PYTHON)
-LIBRARY = _kind("a system library is missing", _PYTHON, _PACKAGES, _SETUP)
+LIBRARY = _kind("a system library is missing", _PYTHON, _PACKAGES, _SETUP, _SYSTEM)
 LINK = _sure("dead link")
 NO_REPO = _sure("the repository it gets isn't there, or isn't public")
 MOVED = _kind("its download address has moved, and the command doesn't follow it")
 MISNAMED = _kind("what it installs isn't there under that name")
-LOCKFILE = _kind("its lockfile is out of date", _FOLDER, _PACKAGES, _NODE, _SETUP, _TOOL)
+LOCKFILE = _kind("its lockfile is out of date", _FOLDER, _PACKAGES, _NODE, _SETUP, _TOOL, _SYSTEM)
 TEMPLATE = _kind("the template's own text was never filled in")
 CRATE = _kind("the crate has no program to install")
 BAD_URL = _kind("curl can't read the address")
 NOT_A_NAME = _kind("pip can't read what it should install")
-OPTION = _sure("no such option or command", _PYTHON, _VENV, _PACKAGES, _NODE, _SETUP, _TOOL)
+OPTION = _sure("no such option or command", _PYTHON, _VENV, _PACKAGES, _NODE, _SETUP, _TOOL, _SYSTEM)
 NO_OPTION = _sure(OPTION.what, *OPTION.causes)  # not a command, which a plugin or a setup may add
 VALUE = _kind("the option takes no such value", *OPTION.causes)
 SCRIPT = _kind("the project has no such script", _FOLDER, _SETUP)
 TOOL = _sure("the README doesn't install it", _SETUP, _LISTED, _TOOL)
-COMMAND = _sure("the installed package has no command of that name", _VENV, _PACKAGES, _NODE, _SETUP)
-NEEDS_OPTION = _kind("the command needs an option that isn't there", _PYTHON, _VENV, _PACKAGES, _NODE, _SETUP)
+COMMAND = _sure("the installed package has no command of that name", _VENV, _PACKAGES, _NODE, _SETUP, _SYSTEM)
+NO_COMMAND = _kind(COMMAND.what, *COMMAND.causes)  # it has none at all
+NEEDS_OPTION = _kind("the command needs an option that isn't there", *OPTION.causes - {_TOOL})
+NEEDS_ARGUMENT = _kind("the command needs an argument that isn't there", *NEEDS_OPTION.causes)
+NOT_IN_PACKAGE = _kind("the installed package has no module of that name", _PYTHON, _VENV, _LISTED)
+APART = _kind("installed only as a tool of its own, where Python doesn't find it", _PYTHON, _VENV, _PACKAGES,
+              _FOLDER, _SETUP)
+NO_TARGET = _kind("the project that it clones has no such make target")
+NO_FOLDER = _kind("it writes into a folder that nobody has made")
 CUT = _kind("a line break cuts the command in two")
 
 # Not what a site answered with, or an error: those differ from one machine to the next.
@@ -114,6 +121,7 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".j
     (NOT_A_NAME, (
         r"^ERROR: Invalid requirement: ",
         r"^ERROR: [^\n]*\bInvalid URL '[^'\n]*': No scheme supplied\b",
+        r"^error: Failed to parse: `[^`\n]+\[[^`\]\n]*`\n\s*(?:cause|Caused by): Missing closing bracket\b",
     )),
     (BUILD, (
         r"^\W*(?:ERROR|error): Failed (?:to build|building)\b",
@@ -128,6 +136,8 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".j
         r"^TypeError: [\w.<>]+\(\) got an unexpected keyword argument ",
         r"^TypeError: Descriptors cannot be created directly\.$",  # protobuf's
         rf"^AttributeError: '{_A_CLASS}' object has no attribute '[a-z]\w*'",
+        # A class with its module's name is one of a compiled package.
+        rf"^(?:AttributeError|[Ee]rror): '(?:[a-z_]\w*\.)+{_A_CLASS}' object has no attribute '[a-z]\w*'",
     )),
     (OLD_PYTHON, (
         r"^ERROR: Package '[^'\n]+' requires a different Python: ",
@@ -162,6 +172,7 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".j
         r"^error: [^\n]+: too many arguments, expected \d+ arguments?, got \d+$",
         r"^error: too many arguments\. Expected \d+ arguments? but got \d+",
         r"^ERROR: unknown command \"",  # pip's
+        r"^error: unknown (?:option|command) '",  # commander's, for Node
     )),
     (VALUE, (
         # Only another case ("Fast" for "fast"): the choices themselves can depend on the machine.
@@ -174,12 +185,17 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".j
         r"^[\w. -]+: error: the following arguments are required: --?[A-Za-z]",
         r"^(?:Error: |\u2502 )Missing option '-",
     )),
+    (NEEDS_ARGUMENT, (
+        r"^[\w. -]+: error: the following arguments are required: [A-Za-z<]",
+        r"^(?:Error: |\u2502 )Missing argument '|^error: missing required argument '",
+    )),
     (NO_MAIN, (r"^(?:\S*/)?python[\d.]*: No module named ([\w.]+)\.__main__; '\1' is a package and cannot be "
                r"directly executed$",)),
     (SCRIPT, (r"^npm (?:ERR!|error) Missing script: ",)),
     (CRASH, (
         r"^(?:NameError: (?:global )?name|UnboundLocalError: (?:cannot access )?local variable) '",
         r"^AttributeError: 'Namespace' object has no attribute '",  # argparse's: the program asks for its own
+        r"^TypeError: [\w.<>]+\(\) missing \d+ required positional arguments?: '|^NotImplementedError$",
     )),
     (CUT, (rf"^{BLOCK_DIR}/[^\n:]*: line \d+: --?[A-Za-z][\w-]*(?:=[^\n:]*)?: command not found$",)),
 ))
@@ -242,11 +258,12 @@ _UNFILLED = re.compile(r"github\.com/GIT_USER_ID/GIT_REPO_ID\b")
 
 
 def clear_error(output: list[str], command: str, above: str = "", readme: str = "",
-                own: Collection[str] = (), lead_in: str = "") -> Kind | None:
+                own: Collection[str] = (), lead_in: str = "", ran: str = "") -> Kind | None:
     """What went wrong, if the error of a failed command (as screen lines)
     can't be from where or how unrot ran it. `above`: the block's commands
     before it. `own`: the names of the repo's package, which can't be imported
-    from inside its unbuilt source. `lead_in`: the text right above the block."""
+    from inside its unbuilt source. `lead_in`: the text right above the block.
+    `ran`: the README's commands that worked before it."""
     if _UNFILLED.search(command):
         return TEMPLATE
     if _TESTS.search(not_installs(command)):
@@ -258,7 +275,16 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
     if _CLONE.search(above) and _NOT_THERE.search("\n".join(output[-3:] if not text else [text])):
         # The block says itself where the reader is; "~/code/foo" is a project of theirs.
         return None if re.search(r"\bcd \S*(?<![\w-])(?:foo|bar)(?![\w-])", command) else WRONG_FOLDER
+    if _CLONES_INTO.search(above) and _NO_TARGET.search(text) and not any(
+            _plain(name) in own for name in _CLONES_INTO.findall(above)):
+        return None if re.search(r"\smake\s+-C", command) else NO_TARGET
+    if (m := _COMPLETIONS.search(command)) and (folder := re.escape(m[1])) and re.search(
+            rf": [^\n:]*{folder}/[^\n:/]*: No such file or directory$", text) and not re.search(
+            rf"\bmkdir\b[^\n]*{folder}", readme):
+        return NO_FOLDER
     kind = next((kind for kind, pattern in _KINDS if pattern.search(text)), None)
+    if (lack := _own_module(text, command, readme, own, f"{ran}\n{above}")) is not None:
+        return lack
     if kind is None and _NO_SKILL.search(near):
         return MISNAMED  # followed by the ones that there are
     if kind is None and (m := _NO_CHOICE.search(text)) and (
@@ -326,11 +352,14 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
                 return None
     if kind is BAD_URL and not _SPACE_IN_URL.search(command):
         return None  # a script's own curl, or an address that comes from elsewhere
-    if kind in (OPTION, VALUE, NEEDS_OPTION, CUT) and re.search(r"\s\[-", _QUOTED.sub("", command)):
+    if kind in (OPTION, VALUE, NEEDS_OPTION, NEEDS_ARGUMENT, CUT) and re.search(
+            r"\s\[-", _QUOTED.sub("", command)):
         return None  # `demo tidy [--all]` only says what there is
     if kind is NEEDS_OPTION and any(
             _names_option(o, readme) for o in re.findall(
                 r"(?<![\w-])--?[A-Za-z][\w-]*", "\n".join(_NEEDED_OPTION.findall(text)))[:20]):
+        return None
+    if kind is NEEDS_ARGUMENT and _shorthand(command, readme):
         return None
     if kind is NO_MAIN and (m := _MAIN_OF.search(text)) and (elsewhere or re.search(
             rf"(?<![\w-]){re.escape(m[1].replace('.', '/'))}(?:/|\.py\b)", readme)):
@@ -352,6 +381,9 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
             return INSTALLED_IMPORT if kind is IMPORT else INSTALLED_CLASH
         if kind is CLASH and _OF_OBJECT.search(text):
             return None  # the reader's code, or the README's
+        if kind is CRASH and _MISUSE.search(text) and not any(
+                name in _plain(part) for part in frames[-1:] for name in own):
+            return None  # another package's, which may have been called that way by anyone
         # Not in a file: code that the README has on its command line.
         if kind is CRASH and (not frames or frames[-1].startswith("<") or _UNBUILT.search(text)):
             return None
@@ -407,9 +439,73 @@ def _wants_other_system(readme: str) -> bool:
     return any(map(_OTHER_SYSTEM.match, _what_is_needed(_FENCED.sub("", readme)))) and not names_ours(readme)
 
 
+# `git clone https://github.com/x/y.git` and `cd y`, right above `make z`.
+_CLONES_INTO = re.compile(
+    r"\bgit clone (?:--?\S+ (?:\d+ )?){0,5}https://\S{1,200}/([\w.-]+?)(?:\.git)?/?"
+    r"\s*(?:\n|&&)\s*cd \1/?(?=\s|$)")
+_NO_TARGET = re.compile(r"^make: \*\*\* No rule to make target '[\w-]+'\.  Stop\.$", re.MULTILINE)
+# Folders for a shell's completions that neither the shell nor its package makes.
+_COMPLETIONS = re.compile(
+    r">\s*(?:~|\$HOME|\$\{HOME\})((?:/\.local/share/bash-completion/completions|/\.bash_completion\.d"
+    r"|/\.zfunc|/\.zsh/[\w-]+))/[\w.-]+\s*(?:#.*)?$", re.MULTILINE)
+_MISUSE = re.compile(
+    r"^(?:TypeError: [^\n]* required positional arguments?: |NotImplementedError$)", re.MULTILINE)
+
+
+def _shorthand(command: str, readme: str) -> bool:
+    """Whether a command that lacks an argument only names what there is: it
+    is the program alone, or the README shows it with more behind it."""
+    words = command.split("#", 1)[0].split()
+    ran = [c for _, line in commands_by_line([" ".join(words)]) for c in line if c.words]
+    args = next((program(c)[1] for c in ran), [])
+    if ran and ran[0].name in ("pipx", "uvx"):
+        args = args[2:] if args[:1] == ["run"] else args[1:]
+    said = r"\s+".join(map(re.escape, words))
+    return not args or re.search(rf"(?<![\w-]){said}[ \t]+(?!#|&&|\||;)[^\s`]", readme) is not None
+
+
+# "No module named x.y", where the first is the package that the command asks for.
+_WHICH_MODULE = re.compile(
+    r"(?:^(?:\S*/)?python[\d.]*: |^ModuleNotFoundError: |\(ModuleNotFoundError: )"
+    r"No module named ['\"]?([A-Za-z][\w-]*)(?:\.([\w.]+))?['\"]?\)?$", re.MULTILINE)
+_RUNS_PYTHON = re.compile(r"(?:^|[;&|])\s*(?:\w+=\S*\s+)*python[\d.]*\s+-[cm]\s", re.MULTILINE)
+
+
+def _own_module(text: str, command: str, readme: str, own: Collection[str], ran: str) -> Kind | None:
+    """What is wrong if `python -m demo.x` or `python -c "import demo"` doesn't
+    find the project's own module, though the README's install worked: pip
+    has brought no such module, or the only way to install is as a tool
+    (`uv tool install`, pipx), which has a Python of its own."""
+    m = _WHICH_MODULE.search(text)
+    if (m is None or not _RUNS_PYTHON.search(command) or _plain(m[1]) not in own
+            or f"No module named '{m[1]}" in readme  # it says so itself
+            or re.match(r"_|version|\w+_pb2|\w*ext$", m[2] or "") or _COMPILED.search(m[2] or "")
+            or re.search(rf"(?<![\w/@-]){re.escape('/'.join(filter(None, [m[1], *(m[2] or '').split('.')])))}"
+                         r"(?:/|\.py\b)", readme)):
+        return None
+    pip = _pip_install_of(m[1])
+    found = [line for line in ran.split("\n") if pip.search(line) and re.match(_PLAIN_PIP, line)]
+    if found and not re.search(r"\b(?:de)?activate\b", ran[ran.rfind(found[-1]):]):
+        return NOT_IN_PACKAGE
+    if m[2] is None and _tool_install_of(m[1]).search(ran) and not any(
+            p.search(readme) for p in (pip, _FROM_SOURCE, _UV_PROJECT)):
+        return APART
+    return None
+
+
+_UV_PROJECT = re.compile(r"\buv (?:add|sync|pip)\b")
+_PLAIN_PIP = r"\s*(?:\$ )?(?:python[\d.]* -m )?pip3? install\s"
+
+
+def _tool_install_of(name: str) -> re.Pattern[str]:
+    package = re.sub(r"[-_.]+", "[-_.]", name)
+    return re.compile(rf"\b(?:uv tool|pipx) install(?:[ ]+[^\s`]+){{0,9}}?[ ]+[\"']?{package}(?![\w-]|\.\w)",
+                      re.IGNORECASE)
+
+
 _NO_SUCH_OPTION = re.compile(
     r"^[\w. -]+: error: unrecognized arguments: |^(?:Error: |\u2502 )?[Nn]o such option\b"
-    r"|^error: [^\n]+: too many arguments, expected \d"
+    r"|^error: [^\n]+: too many arguments, expected \d|^error: unknown option '"
     r"|^(?:Error: |\u2502 )Got unexpected extra argument|^error: unexpected argument '", re.MULTILINE)
 _PIP_FINDS_NONE = re.compile(r"^ERROR: No matching distribution found for ", re.MULTILINE)
 # "Demo.old is deprecated since 1.0", from a module that is only there to say so. Not what
@@ -827,6 +923,8 @@ def _listed(name: str, backticks: bool, text: str) -> bool:
 
 _INSTALLERS = {"pip", "pip3", "pipx", "uv", "conda", "mamba", "micromamba", "apt", "apt-get", "npm", "yarn",
                "pnpm", "bun", "cargo", "go", "gem", "poetry", "pdm", "pipenv", "brew", "dpkg"}
+# They bring nothing that Python would import, but for Ubuntu's own python3-x.
+_NOT_FOR_PYTHON = {"apt", "apt-get", "brew", "cargo", "go", "gem", "dpkg"}
 # They run something else, or install it: what they did says nothing about their next command.
 _RUNS_OTHERS = re.compile(
     rf"(?:python|pip|pypy)[\d.]*|{'|'.join(sorted(_INSTALLERS))}|bash|sh|zsh|sudo|env|source|\.|make|just|npx|uvx|node"
@@ -858,9 +956,52 @@ def effects(script: str, but: Collection[str] = ()) -> frozenset[str]:
     found = {_TOOL} if tools else set()
     for _, commands in commands_by_line(split_lines(_PROMPT.sub("", script))):
         for c in commands:
-            if not c.words or c.name not in but or _ADDS.intersection(c.args()[:3]):
+            if c.name == "uvx" and "uvx" in but and not _INSTALLERS.intersection(c.args()[:1]):
+                continue  # in an environment of its own
+            if not c.words or program(c)[0] not in but or _ADDS.intersection(c.args()[:3]):
                 found |= _effects(c)
     return frozenset(found)
+
+
+_RUNNERS = {"uv", "poetry", "pdm", "pipenv", "hatch", "rye", "pixi"}
+_WITH_VALUE = {"--with", "--extra", "--group", "--python", "-p", "--directory", "--project",
+               "--env-file", "-e"}
+
+
+def program(c: Simple) -> tuple[str, list[str]]:
+    """What a command runs, and its arguments: `demo`, in `uv run demo x`
+    and `python -m demo x`."""
+    name, args = c.name, c.args()
+    if name.rsplit("/", 1)[-1] in _RUNNERS and args[:1] == ["run"]:
+        rest = args[1:]
+        while rest and rest[0].startswith("-"):
+            rest = rest[2 if rest[0] in _WITH_VALUE else 1:]
+        if rest:
+            name, args = rest[0], rest[1:]
+    if re.fullmatch(r"(?:\S*/)?python[\d.]*", name) and args[:1] == ["-m"] and len(args) > 1:
+        name, args = args[1], args[2:]
+    return name, args
+
+
+# Verbs that only tell something, for most programs that have them.
+_ONLY_TELLS = {"count", "list", "ls", "show", "info", "status", "stats", "check", "validate", "view",
+               "inspect", "describe", "search", "find", "version", "help", "print", "diff", "explain", "lint",
+               "query", "preview", "tree", "lookup", "--help", "-h", "--version", "-V"}
+_READS = {"ls", "cat", "head", "tail", "grep", "wc", "jq", "tree", "which", "less", "file", "diff"}
+_SAVES = re.compile(r"-o|--?(?:out|save|write|export|fix|apply|init|in-place|cache|download)")
+
+
+def only_tells(script: str) -> bool:
+    """Whether these commands leave nothing behind that a later one could
+    need: `demo count path/to/file.txt`, but not `demo build path/to/dir`."""
+    commands = [c for _, line in commands_by_line(split_lines(_PROMPT.sub("", script))) for c in line]
+    for c in commands:
+        name, args = program(c)
+        name = name.rsplit("/", 1)[-1]
+        tells = name in _READS or not _RUNS_OTHERS.fullmatch(name) and _ONLY_TELLS.intersection(args[:1])
+        if not c.words or c.writes or any(map(_SAVES.match, args)) or not tells:
+            return False
+    return bool(commands)
 
 
 def _other_version(arg: str) -> bool:
@@ -890,7 +1031,9 @@ def _effects(c: Simple) -> set[str]:
         found |= {_PYTHON, _VENV, _PACKAGES}
     elif name in _INSTALLERS:
         if any(a in _INSTALLS for a in args):
-            found.add(_NODE if name in ("npm", "yarn", "pnpm", "bun") else _PACKAGES)
+            found.add(_NODE if name in ("npm", "yarn", "pnpm", "bun")
+                      else _SYSTEM if name in _NOT_FOR_PYTHON and not any("py" in a for a in args)
+                      else _PACKAGES)
             if _from_a_list(name, args):
                 found.add(_LISTED)
     elif name in ("source", "."):
@@ -925,14 +1068,19 @@ def may_come_from(kind: Kind, undone: Iterable[str], command: str = "",
     knows no such option, wouldn't after `demo build` or `demo init` either.
     `own`: the names of the project's own programs."""
     programs: set[str] = set()
-    if kind in (INSTALLED_IMPORT, INSTALLED_CLASH, OPTION, NO_OPTION, VALUE, NEEDS_OPTION, CRASH, COMMAND):
-        programs = {c.name for _, line in commands_by_line([command]) for c in line if c.words}
+    if kind in (INSTALLED_IMPORT, INSTALLED_CLASH, OPTION, NO_OPTION, VALUE, NEEDS_OPTION, NEEDS_ARGUMENT,
+                CRASH, COMMAND, NO_COMMAND):
+        programs = {program(c)[0] for _, line in commands_by_line([command]) for c in line if c.words}
         programs = {name for name in programs if not _RUNS_OTHERS.fullmatch(name.rsplit("/", 1)[-1])}
+    if kind in (INSTALLED_IMPORT, INSTALLED_CLASH):
+        programs.add("uvx")
     if kind is NO_OPTION and _runs_only(command, own):
         # It is installed, and says itself what it knows. Only another version would know more.
         return any(_PYTHON in effects(script, programs) or _ANOTHER_VERSION.search(script)
                    for script in undone)
-    return any(kind.causes & effects(script, programs) or kind is OPTION and _PLUGIN.search(script)
+    return any(kind.causes & effects(script, programs)
+               or kind is OPTION and _PLUGIN.search(script)
+               or kind is NOT_IN_PACKAGE and _ANOTHER_VERSION.search(script)
                for script in undone)
 
 

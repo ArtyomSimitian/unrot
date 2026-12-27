@@ -1229,3 +1229,29 @@ def test_a_key_that_the_readme_does_not_mention_is_named() -> None:
         "couldn't-verify", "secret: ACME_API_KEY, which the README doesn't mention (exit 1 at line 10)")
     r = _judged(f"{use}\nGet a key from Acme.\n", GOOD, no_key)
     assert (r.verdict, r.blocks[1].detail) == ("works-so-far", "secret (exit 1 at line 10)")
+
+
+def test_only_a_step_that_can_leave_something_is_an_excuse() -> None:
+    def later(skipped: str, *more: BlockResult) -> report.BlockReport:
+        md = f"{FIRST}```sh\n{skipped}\n```\n\nThen:\n\n```sh\ndemo run\n```\n"
+        return _judged(md, GOOD, *(more or (BAD,))).blocks[2]
+    b = later("demo count path/to/file.txt")
+    assert (b.reason, b.detail) == ("unclear error", "unclear error (exit 1 at line 16)")
+    b = later("demo build path/to/file.txt")
+    assert b.detail == "may depend on line 10 (exit 1 at line 16)"
+    option = BlockResult(1, "error: unknown option '--limit'\n", 1, 0.1)
+    assert later("demo count path/to/file.txt", option).status == "fail"
+
+
+def test_the_package_has_no_command_at_all() -> None:
+    gone = BlockResult(127, "/tmp/unrot/block_9.sh: line 1: demo: command not found\n", 1, 0.1,
+                       own_packages=("demo",))
+    md = f"{FIRST}```sh\ndemo run\n```\n"
+    b = _judged(md, GOOD, gone).blocks[1]
+    assert (b.status, b.detail) == ("fail", "the package has no command demo (exit 127 at line 10)")
+    for text, result in ((f"{md}\nOr `cargo install demo`.\n", gone), (f"{md}\nYou need `demo`.\n", gone),
+                         (md, dataclasses.replace(gone, own_packages=())),
+                         (md, dataclasses.replace(gone, own_packages=("other",)))):
+        assert _judged(text, GOOD, result).blocks[1].status == "couldn't-verify"
+
+

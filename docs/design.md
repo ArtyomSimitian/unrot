@@ -976,7 +976,9 @@ command needed something missing here, the run goes on. A later block that passe
 that goes wrong (including a timeout, and `--total-timeout`
 running out) is `couldn't-verify: may depend on line N`, with what happened
 in parentheses and N the line where the trouble began: the last one that couldn't be verified for a reason of its
-own. The run goes on
+own and may have left something behind. A skipped `demo count path/to/file.txt` only tells something
+(`evidence.only_tells`), so it excuses nothing, and a later failure is an `unclear error`, or a `fail` if it is clear.
+The run goes on
 after that too, unless the shell is gone or the time is up. A clear failure
 (below) that none of the steps left undone could cause stays a `fail`: a
 package that isn't on PyPI doesn't appear because an API key was set. If a planned stop has commands before it, those run first, and their
@@ -1057,7 +1059,10 @@ each `fail` says whether its error shows what's wrong with the README:
   old for this Python, a missing system library, a requirement that pip can't read, a dead link, a download
   address that has moved, a GitHub repository that a stranger can't clone, because it's gone
   or private (GitHub asks for a login, does so again, and serves a public one in between), an option the tool doesn't have, a command that the installed package calls
-  something else (`my_demo` for `my-demo`), a crash that is a mistake in the project's own code (a name that isn't
+  something else (`my_demo` for `my-demo`) or doesn't have (it is installed, and brings no command), a module of the
+  project's own that its installed package doesn't have, or that is only installed as a tool of its own
+  (`uv tool install demo`, then `python -m demo`), a `make` target that a clone made right above doesn't have,
+  an argument that the command needs, shell completions written to a folder that nobody makes, a crash that is a mistake in the project's own code (a name that isn't
   defined), a command that a missing backslash cuts in two, a lockfile that is out
   of date, a well-known tool the README doesn't install. Not where the README's "Requirements" list
   macOS or Windows and it never names Linux, nor a package from apt under "Ubuntu 26.04", nor one that the
@@ -1090,7 +1095,8 @@ rarely wrong.
 
 Each kind names what an earlier step could have done about it (made a
 folder, installed something, set a variable). Only a step like that makes
-"may depend" of a clear failure. An option that the project's own program doesn't have is not
+"may depend" of a clear failure. What `apt`, `brew` or `cargo` would have installed is nothing that Python
+imports, and `uvx` runs a program apart from the rest. An option that the project's own program doesn't have is not
 excused by anything but another version of it. The kinds were tuned on the study's READMEs, with
 labels made by Claude that no person checked.
 

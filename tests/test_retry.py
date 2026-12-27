@@ -35,6 +35,9 @@ class FakeShell:
     def commands_of(self, names: Collection[str]) -> tuple[str, ...]:
         return ()
 
+    def packages_of(self, names: Collection[str]) -> tuple[str, ...]:
+        return tuple(names)
+
     def answer(self, text: str, failed_line: int, timeout: float) -> BlockResult:
         self.ran.append(f"answer from {failed_line}")
         return self.results.pop(0)
