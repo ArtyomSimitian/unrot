@@ -24,6 +24,7 @@ from __future__ import annotations
 import re
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
+from urllib.parse import unquote
 
 from unrot.check import not_installs
 from unrot.needs import error_lines
@@ -217,6 +218,10 @@ _TESTS = re.compile(r"(?:^|[\s/])(?:pytest|unittest|tox|nox|mypy|ruff|pre-commit
 
 
 # What OpenAPI's generator writes into each README; no reader has another value for it.
+# "1. Set up the operator's Python virtual environment (>= 3.10)."
+_MAKES_A_VENV = re.compile(
+    r"^(?!\s*#)[^\n]*\b(?:set(?:ting)? up|create|make|activate)\b(?:(?! without)[^\n.]){0,40}"
+    r"\b(?:virtual ?env(?:ironment)?|venv)\b", re.IGNORECASE | re.MULTILINE)
 _FILL_IN = re.compile(r"<\w|\.\.\.|\u2026|[${]|\b[xX]\.[\dxyXY]\b|\bversion\b")
 _UNFILLED = re.compile(r"github\.com/GIT_USER_ID/GIT_REPO_ID\b")
 
@@ -262,6 +267,8 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
         return None
     if kind in (PACKAGE, BUILD, LIBRARY, IMPORT) and (
             _RESTRICTED.search(command) or _IN_YOUR_INSTALL.search(lead_in)):
+        return None
+    if kind is NO_VENV and _MAKES_A_VENV.search(readme):
         return None
     if kind is BUILD and _named_as_needed("\n".join(output), readme):
         return None
@@ -864,6 +871,9 @@ _VERSION = re.compile(
     re.IGNORECASE)
 
 
+# A badge that says "python 3.13+"; the last part of its address is the color.
+_BADGE = re.compile(
+    r"img\.shields\.io/badge/python(?:_versions?)?-((?:[^-\s)\"'/]|--){3,80})-[\w%]+", re.IGNORECASE)
 # "Minimum Python remains 3.14"
 _MINIMUM = re.compile(
     r"\bminimum(?: supported)? Python(?: version)?(?: is|:| remains)? (3\.\d+)\b(?! or)", re.IGNORECASE)
@@ -874,7 +884,8 @@ def wants_other_python(readme: str, minor: int) -> bool:
     never is one of them. A lone "Python 3.10" is mostly a minimum, so it
     says nothing here, unless it is above 3.`minor` and "required"."""
     said = []
-    text = re.sub(r"[`*_]|https?://\S+", "", readme)
+    badges = (unquote(m[1]).replace("--", "-").replace("_", " ") for m in _BADGE.finditer(readme))
+    text = re.sub(r"[`*_]|https?://\S+", "", "\n".join([readme, *(f"Requires Python {b}" for b in badges)]))
     text = _MINIMUM.sub(r"Python \1 or newer", text)
     for m in _ASKS.finditer(text):
         before = text[max(text.rfind("\n", 0, m.start()) + 1, m.start() - 200):m.start()]

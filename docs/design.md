@@ -1005,7 +1005,7 @@ end of a pipe only makes the output nicer to read, so it is never to blame. A st
 about that step only: a later one that runs the tool is judged as if it weren't there.
 
 **The Python version.** If the README says that it isn't for the image's Python
-("Requires Python 3.13 or newer") and the `requires-python` in its `pyproject.toml`
+("Requires Python 3.13 or newer", or a badge with "python 3.13") and the `requires-python` in its `pyproject.toml`
 says the same, a reader gets that Python first. So does unrot, before the first
 block: the nearest version that both allow. A note in the report says so.
 
