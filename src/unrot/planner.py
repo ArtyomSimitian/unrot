@@ -176,12 +176,14 @@ _TO_DO = re.compile(r"(?:then,? )?(?:to|get)\b(?!.*\b(?:outputs?|results?|respon
 
 
 def prepare_all(blocks: list[Block], markdown: str, exists: Exists | None = None,
-                skip_lines: Collection[int] = (), stop_lines: Collection[int] = ()) -> list[Step]:
+                skip_lines: Collection[int] = (), stop_lines: Collection[int] = (),
+                own: Collection[str] = ()) -> list[Step]:
     """prepare() for every block, then the rules that need more than one
     block, each on what the one before it left. `skip_lines` and `stop_lines`
     are README lines that a person said more about than these rules can tell:
     the block with such a line is skipped, as with a directive, or its script
-    ends before the command there, `unverified`.
+    ends before the command there, `unverified`. `own` is what the repo's
+    package is called.
 
     1. blocks for another OS are skipped, or all of them if the project
        itself is for another OS (rules.py);
@@ -217,7 +219,7 @@ def prepare_all(blocks: list[Block], markdown: str, exists: Exists | None = None
     steps = [_until_unverified(rules, s, stop_lines) for s in steps]
     steps = _with_shown_output(steps, lines_md)
     if not not_for_us:
-        steps = _with_prose_install(steps, markdown)
+        steps = _with_prose_install(steps, markdown, own)
     noted = {*skip_lines, *stop_lines}
     for line in noted:
         if not any(s.block.start_line <= line <= s.block.end_line for s in steps):
@@ -354,23 +356,37 @@ def _leave_out(step: Step, left: list[LeftOut]) -> Step:
     return _with_server(out)
 
 
-def _with_prose_install(steps: list[Step], markdown: str) -> list[Step]:
+def _with_prose_install(steps: list[Step], markdown: str, own: Collection[str]) -> list[Step]:
     """If no code block installs anything but a sentence does ("install it
     with `pip install x`"), a reader runs that: add it as a step of its own,
     where it stands in the README."""
     blocks = [s.block for s in steps]
     code = None
     if not install_in_blocks(blocks):
-        code = install_in_prose(inline_code(markdown), markdown)
-    if code is None and not install_in_blocks(blocks, slug(first_heading(markdown))):
+        code = install_in_prose(inline_code(markdown), markdown, names=own)
+    if code is None and not install_in_blocks(blocks, {slug(first_heading(markdown)), *own} - {""},
+                                              stays=_calls_what_uvx_runs(steps)):
         # Its own, though it is in a table, or beside a `docker run` of its image.
-        code = (install_in_prose(inline_code(markdown), markdown, only_own=True)
-                or install_in_prose(inline_code(markdown, tables=True), markdown, only_own=True))
+        code = (install_in_prose(inline_code(markdown), markdown, only_own=True, names=own)
+                or install_in_prose(inline_code(markdown, tables=True), markdown, only_own=True, names=own))
     if code is None:
         return steps
     block = prose_block(code, index=len(steps))
     at = next((i for i, s in enumerate(steps) if s.block.start_line > code.line), len(steps))
     return [*steps[:at], Step(block, block.text, (code.line,), in_prose=True), *steps[at:]]
+
+
+def _calls_what_uvx_runs(steps: list[Step]) -> bool:
+    """Whether a README that shows `uvx demo init` also has a plain `demo run`,
+    which only works once demo is installed."""
+    # `uvx --from x demo` runs demo, `uvx demo@latest` too.
+    scripts = "\n".join(s.script or s.block.text for s in steps if s.skip_reason is None)
+    ran = {m[1].partition("@")[0] for m in _UVX.finditer(scripts)}
+    return any(c.name in ran for _, line in commands_by_line(split_lines(scripts)) for c in line)
+
+
+_UVX = re.compile(r"\buvx (?:(?:--from|--with|--python|-p) \S+ |(?!--from |--with |--python |-p )-\S+ )*"
+                  r"([A-Za-z][\w.-]*(?:@\S+)?)")
 
 
 def notes(steps: list[Step]) -> list[str]:

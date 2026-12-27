@@ -318,7 +318,7 @@ def _load(args: argparse.Namespace, tmp: str) -> _Loaded:
     with _time_limit(PLAN_TIMEOUT, f"planning {rel} took longer than {PLAN_TIMEOUT}s"):
         try:
             steps = prepare_all(parse(markdown), markdown, _repo_files(checkout.path),
-                                args.skip_line, args.stop_line)
+                                args.skip_line, args.stop_line, _package_names(checkout))
         except ValueError as e:
             raise UnrotError(f"{rel}: {e}") from None
     sha = f" @ {checkout.sha[:12]}" if checkout.sha else ""

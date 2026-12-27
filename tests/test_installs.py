@@ -497,6 +497,28 @@ def test_no_prose_install(md: str) -> None:
     assert not any(s.in_prose for s in _steps(md))
 
 
+@pytest.mark.parametrize("md", [
+    # The title isn't the package's name, and a block of code installs nothing of ours.
+    "# My Tool\n\nRun `pip install demo`.\n\n```sh\ndemo run\n```\n",
+    "# My Tool\n\n| with | run |\n| --- | --- |\n| pip | `pip install demo` |\n\n```sh\ndemo run\n```\n",
+    "# Demo\n\nRun `pip install demo`.\n\n## Testing\n\n```sh\npip install -e '.[test]'\n```\n",
+    # What `uvx` runs isn't there for the next command.
+    "# Demo\n\n```sh\nuvx --from demo x init\n```\n\nOr `pip install demo`:\n\n```sh\nx run\n```\n",
+])
+def test_the_repos_own_package_in_prose(md: str) -> None:
+    steps = prepare_all(parse(md), md, own={"demo"})
+    assert [s.script for s in steps if s.in_prose] == ["pip install demo\n"]
+
+
+@pytest.mark.parametrize("md", [
+    "# My Tool\n\nRun `pip install demo`.\n\n```sh\npip install demo\n```\n",
+    "# Demo\n\nOr `pip install demo`.\n\n```sh\nuvx demo run\n```\n",
+    "# Demo\n\nOr `pip install demo`.\n\n## Installation\n\n```sh\npip install -e '.[test]'\n```\n",
+])
+def test_no_second_install_from_prose(md: str) -> None:
+    assert not any(s.in_prose for s in prepare_all(parse(md), md, own={"demo"}))
+
+
 @pytest.mark.parametrize("block", [
     "```python\nagent.run('pick it up now')\nkeep going up the hill\n```\n",
     "```js\n// Keep in sync, then install\nkeep(in, sync )\nkeep in sync always\n```\n"])
