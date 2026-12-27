@@ -459,13 +459,36 @@ def clones_into(block_text: str, slug: str) -> str | None:
 
 
 def _git(path: Path, *args: str) -> str | None:
+    out = _git_bytes(path, *args)
+    return None if out is None else out.decode(errors="replace").strip()
+
+
+def _git_bytes(path: Path, *args: str) -> bytes | None:
     """Only for commands that read: the folder may be another user's (a mounted
-    one, or root's in a container), which git refuses unless told it's fine."""
+    one, or root's in a container), which git refuses unless told it's fine.
+    Its own config must not start a program or a download either: git asks an
+    fsmonitor for changes, and fetches what a partial clone lacks."""
+    env = _git_env() | {"GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1"}
     try:
         r = subprocess.run(
-            [*_ISOLATED_GIT, "-c", "safe.directory=*", "-C", str(path), *args],
-            capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL, env=_git_env(), timeout=60,
+            [*_ISOLATED_GIT, "-c", "safe.directory=*", "-c", "core.fsmonitor=false", "-C", str(path), *args],
+            capture_output=True, check=False, stdin=subprocess.DEVNULL, env=env, timeout=60,
         )
     except subprocess.TimeoutExpired:
         raise CheckoutError(f"git {args[0]} in {path} took longer than 60s") from None
-    return r.stdout.strip() if r.returncode == 0 else None
+    return r.stdout if r.returncode == 0 else None
+
+
+def git_files(path: Path) -> list[str]:
+    """The files that git tracks in a folder, relative to it; none if it isn't
+    in a repo. Without links and submodules, which can lead out of it, and
+    without names that can't be shown on one line."""
+    listed = _git_bytes(path, "ls-files", "--stage", "-z", "--", ".") or b""
+    names = set()  # in a merge a file is listed once per side
+    for entry in listed.split(b"\0"):
+        meta, _, raw = entry.partition(b"\t")
+        name = os.fsdecode(raw)
+        inside = not name.startswith("/") and not {"..", ".git"} & set(name.lower().split("/"))
+        if meta.startswith(b"100") and name.isprintable() and inside:
+            names.add(name)
+    return sorted(names)

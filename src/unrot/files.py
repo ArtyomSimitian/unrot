@@ -1,0 +1,177 @@
+"""What the AI check (second_look.py) may see of a project: read-only, and
+only files that git tracks, so an `.env` that nobody committed never leaves
+the computer. The caller is an AI that has read a stranger's README, so every
+name it asks for is untrusted: it is looked up in git's own list, never
+resolved from the disk.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import stat
+import time
+from pathlib import Path, PurePosixPath
+
+from unrot.checkout import git_files
+
+MAX_FILE = 1024 * 1024  # bytes; more is data or a bundle, not code to read
+MAX_LINES = 400  # per read
+MAX_CHARS = 20_000  # per answer
+MAX_LINE = 400  # characters of one line; minified code has no use here
+MAX_NAMES = 400
+MAX_HITS = 60
+SEARCH_SECONDS = 10.0
+
+# Paths that usually hold secrets. Git may track them by mistake.
+_SECRET = re.compile(
+    r"(?:.*/)?(?:"
+    r"(?:\.ssh|\.aws|\.gnupg|\.kube|\.env)/.*|\.docker/config\.json"
+    r"|secrets?/[^/]*\.(?:json|ya?ml|toml|ini|txt)"
+    r"|\.env(?:[-_.](?!(?:py|[jt]s)$)[^/]*)?|[^/]*\.env|\.envrc|\.dev\.vars"
+    r"|\.netrc|_netrc|\.pgpass|\.npmrc|\.pypirc|\.git-credentials|\.htpasswd|\.dockercfg|\.vault-token"
+    r"|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?(?:\.bak|\.old)?|kubeconfig|secring\.gpg"
+    r"|[^/]*credentials(?:\.(?:json|ya?ml|toml|ini|txt))?"
+    r"|(?:service[-_]?account|client[-_]?secret)[^/]*\.json"
+    r"|secrets?\.(?:json|ya?ml|toml|ini|txt)"
+    r"|[^/]*\.(?:pem|key|p8|p12|pfx|jks|keystore|kdbx|ppk|tfvars|tfstate)(?:\.(?:json|bak|backup|old))?)",
+    re.IGNORECASE)
+_EXAMPLE = re.compile(
+    r"(?:example|sample|template)[._-].*|.*[._-](?:example|sample|template|dist)", re.IGNORECASE)
+
+# Keys that can be told by their form, wherever they stand.
+_KEYS = re.compile(
+    # A private key: only what looks like one, so that a file that just names
+    # the first line of a key isn't blanked from there on.
+    r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"
+    r"(?:(?:\\[nrt]|[\s\"',+\\])*+(?:[A-Za-z0-9+/=]{20,}+|(?:Proc-Type|DEK-Info|Version|Comment):[^\n]*+))*+"
+    r"(?:(?:\\[nrt]|[\s\"',+\\])*+[A-Za-z0-9+/=]{1,19}(?=(?:\\[nrt]|[\s\"',+\\])*+(?:-----END|=)))?"
+    r"|gh[pousr]_[A-Za-z0-9_]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,}"
+    r"|xox[abeprs]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{35}"
+    r"|pypi-[A-Za-z0-9_-]{50,}|npm_[A-Za-z0-9]{36}|hf_[A-Za-z0-9]{30,}|[sr]k_live_[A-Za-z0-9]{20,}"
+    r"|(?:(?<![A-Za-z0-9_-])|(?<=\\[nrt])|(?<=%[0-9A-F]{2}))sk-[A-Za-z0-9_-]{20,}"
+    r"|(?<![A-Z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Z0-9])")
+
+
+def redact(text: str) -> str:
+    """The text without anything that has the form of a key. Line breaks stay,
+    so line numbers still fit."""
+    return _KEYS.sub(lambda m: "[key removed by unrot]" + "\n" * m[0].count("\n"), text)
+
+
+def holds_secrets(name: str) -> bool:
+    return bool(_SECRET.fullmatch(name)) and not _EXAMPLE.fullmatch(PurePosixPath(name).name)
+
+
+class ProjectFiles:
+    """list, read and search, over the files that git tracks. Each answers in
+    text, also when it can't do what was asked."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root.resolve()
+        # As git holds them, so there are no links (nor submodules) among them.
+        self.names = [n for n in git_files(self.root) if not holds_secrets(n)]
+        self._known = frozenset(self.names)
+
+    def list(self, folder: str = "") -> str:
+        prefix = _folder(folder)
+        found = [n for n in self.names if n.startswith(prefix)]
+        if not found:
+            return (f"No tracked files in {_short(folder)!r}." if prefix
+                    else "No files: this folder isn't a git repository.")
+        if len(found) <= MAX_NAMES:
+            return _cut("\n".join(found))
+        # Too many to name: this level only, with how many files each folder holds.
+        level: dict[str, int] = {}
+        for name in found:
+            head, slash, _ = name[len(prefix):].partition("/")
+            level[prefix + head + slash] = level.get(prefix + head + slash, 0) + 1
+        rows = [f"{name} ({count} files)" if name.endswith("/") else name for name, count in level.items()]
+        more = [f"... and {len(rows) - MAX_NAMES} more"] if len(rows) > MAX_NAMES else []
+        return _cut("\n".join(rows[:MAX_NAMES] + more))
+
+    def read(self, name: str, first_line: int = 1) -> str:
+        text = self.text(name)
+        if text is None:
+            return (f"Can't read {_short(name)!r}: not a text file that git tracks here, too large, "
+                    "or it may hold secrets.")
+        lines = text.split("\n")
+        start = max(first_line, 1)
+        if start > len(lines):
+            return f"{name} has only {len(lines)} lines."
+        out, size = [], 0
+        for number, line in enumerate(lines[start - 1:start - 1 + MAX_LINES], start):
+            row = f"{number}: {_short(line)}"
+            size += len(row) + 1
+            if size > MAX_CHARS:
+                break
+            out.append(row)
+        end = start + len(out) - 1
+        if end < len(lines):
+            out.append(f"... {name} goes on; read it from line {end + 1} for more")
+        return "\n".join(out)
+
+    def search(self, wanted: str, folder: str = "") -> str:
+        """Within a line. Plain text, not a pattern: one from outside could
+        take forever."""
+        needle = wanted.casefold()
+        if not needle.strip():
+            return "Nothing to search for."
+        if "\n" in needle:
+            return "Search for one line at a time."
+        prefix, hits = _folder(folder), list[str]()
+        deadline = time.monotonic() + SEARCH_SECONDS
+        for name in self.names:
+            if not name.startswith(prefix):
+                continue
+            if time.monotonic() > deadline:
+                hits.append("... stopped here: too much to search; name a folder")
+                break
+            text = self.text(name)
+            if text is None or needle not in text.casefold():
+                continue
+            hits += [f"{name}:{n}: {_short(line.strip())}" for n, line in enumerate(text.split("\n"), 1)
+                     if needle in line.casefold()]
+            if len(hits) > MAX_HITS:
+                hits[MAX_HITS:] = ["... and more; search for something narrower"]
+                break
+        return _cut("\n".join(hits)) if hits else f"{_short(wanted)!r} is in none of the files."
+
+    def text(self, name: str) -> str | None:
+        """A file's text, without keys. None if it may not or can't be read."""
+        name = name.removeprefix("./")
+        if name not in self._known:
+            return None
+        path = self.root / name
+        try:
+            # Git tracks a plain file there, but on the disk it, or a folder on
+            # the way to it, may have become a link that leads elsewhere.
+            if path.resolve() != path:
+                return None
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_FILE:
+                    return None
+                with open(fd, "rb", closefd=False) as f:
+                    data = f.read(MAX_FILE + 1)
+            finally:
+                os.close(fd)
+        except (OSError, RuntimeError, ValueError):
+            return None
+        if len(data) > MAX_FILE or b"\0" in data:
+            return None
+        return redact(data.decode("utf-8-sig", errors="replace").replace("\r\n", "\n"))
+
+
+def _folder(name: str) -> str:
+    name = name.removeprefix("./").strip("/")
+    return "" if name in ("", ".") else name + "/"
+
+
+def _short(line: str) -> str:
+    return line if len(line) <= MAX_LINE else line[:MAX_LINE] + " ... (cut)"
+
+
+def _cut(text: str) -> str:
+    return text if len(text) <= MAX_CHARS else text[:MAX_CHARS].rpartition("\n")[0] + "\n... (cut)"
