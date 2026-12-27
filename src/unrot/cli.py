@@ -456,6 +456,19 @@ def _clones_the_original(checkout: Checkout, steps: list[Step]) -> str | None:
 _CACHES = re.compile(r"__pycache__|\..*_cache|\.DS_Store|\.idea|\.vscode|\.coverage|.*\.(?:pyc|log|egg-info)")
 
 
+def _shown_on_github(checkout: Checkout, name: str | None) -> str | None:
+    """GitHub shows .github/README.md rather than the one at the top, which is
+    the one that unrot runs."""
+    if name is not None or not (checkout.path / ".git").exists():
+        return None
+    at_top, shown = ([p for p in _entries(checkout.path / where) if p.name.lower() in _README_NAMES]
+                     for where in ("", ".github"))
+    if not at_top or not shown or shown[0].resolve() == at_top[0].resolve():
+        return None
+    return (f"GitHub shows .github/{shown[0].name} on the project's page, but unrot takes the one at the "
+            f"top: for the other, add --file .github/{shown[0].name}")
+
+
 def _left_behind(checkout: Checkout) -> str | None:
     """What of the folder a new user doesn't have, so the README didn't get it."""
     names = sorted(n for n in checkout.ignored if not _CACHES.fullmatch(n.rpartition("/")[2]))
@@ -477,7 +490,8 @@ def _plan(args: argparse.Namespace) -> int:
     """Always exit 0: a plan has no verdict."""
     with tempfile.TemporaryDirectory(prefix="unrot-") as tmp:
         loaded = _load(args, tmp)
-        more = [note for note in (_clones_the_original(loaded.checkout, loaded.steps),
+        more = [note for note in (_shown_on_github(loaded.checkout, args.file),
+                                  _clones_the_original(loaded.checkout, loaded.steps),
                                   _left_behind(loaded.checkout)) if note]
         if args.json:
             report.print_json(report.plan_json(loaded.rel, loaded.steps, loaded.target, loaded.start_in_repo,
@@ -524,7 +538,8 @@ def _run(args: argparse.Namespace) -> int:
             if python is not None and python != IMAGE_PYTHON:
                 r.notes.append(f"ran with Python 3.{python}, which the README asks for")
             r.notes += ran_late
-            r.notes += [note for note in (inside, _left_behind(checkout)) if note]
+            r.notes += [note for note in (
+                    _shown_on_github(checkout, args.file), inside, _left_behind(checkout)) if note]
             if r.failed and target.kind == "local" and (released := _released(own, runnable)):
                 r.notes.append(released)
             if target.kind == "local" and not (checkout.slug or checkout.inside) and any(

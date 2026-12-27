@@ -159,7 +159,7 @@ def test_a_bare_clone(tmp_path: Path, path: str, name: str) -> None:
     (bare / "HEAD").write_text("ref: refs/heads/main\n")
     secret = f'[remote "o"]\n\turl = https://me:{TOKEN}@github.com/x\n'
     for file in ("config", "config.worktree", "config.lock", "worktrees/w/config.worktree", "FETCH_HEAD",
-                 "logs/HEAD"):
+                 "logs/HEAD", "worktrees/w/config.worktree.lock", "credentials", ".git-credentials"):
         (bare / file).write_text(secret)
     (bare / "notes").write_text(TOKEN)  # not git's
     _sanitize(tmp_path / "repo", path)
