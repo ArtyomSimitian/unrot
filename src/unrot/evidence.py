@@ -80,6 +80,7 @@ NO_REPO = _sure("the repository it gets isn't there, or isn't public")
 MOVED = _kind("its download address has moved, and the command doesn't follow it")
 MISNAMED = _kind("what it installs isn't there under that name")
 LOCKFILE = _kind("its lockfile is out of date", _FOLDER, _PACKAGES, _NODE, _SETUP)
+TEMPLATE = _kind("the template's own text was never filled in")
 OPTION = _sure("no such option or command", _PYTHON, _VENV, _PACKAGES, _NODE, _SETUP)
 NO_OPTION = _sure(OPTION.what, *OPTION.causes)  # not a command, which a plugin or a setup may add
 SCRIPT = _kind("the project has no such script", _FOLDER, _SETUP)
@@ -146,6 +147,7 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".j
         r"^Error: No such (?:option|command)\b|^error: (?:unexpected argument|unrecognized subcommand) '",
         r"^no such option: -|^Error: Got unexpected extra argument",
         r"^\u2502 (?:No such (?:option|command)\b|Got unexpected extra argument)",  # typer's, in a box
+        r"^error: [^\n]+: too many arguments, expected \d+ arguments?, got \d+$",
         r"^error: too many arguments\. Expected \d+ arguments? but got \d+",
         r"^ERROR: unknown command \"",  # pip's
     )),
@@ -209,12 +211,18 @@ _TESTS = re.compile(r"(?:^|[\s/])(?:pytest|unittest|tox|nox|mypy|ruff|pre-commit
                     r"|(?:make|npm|npm run) (?:test|lint|check)\w*)(?=\s|$)")
 
 
+# What OpenAPI's generator writes into each README; no reader has another value for it.
+_UNFILLED = re.compile(r"github\.com/GIT_USER_ID/GIT_REPO_ID\b")
+
+
 def clear_error(output: list[str], command: str, above: str = "", readme: str = "",
                 own: Collection[str] = (), lead_in: str = "") -> Kind | None:
     """What went wrong, if the error of a failed command (as screen lines)
     can't be from where or how unrot ran it. `above`: the block's commands
     before it. `own`: the names of the repo's package, which can't be imported
     from inside its unbuilt source. `lead_in`: the text right above the block."""
+    if _UNFILLED.search(command):
+        return TEMPLATE
     if _TESTS.search(not_installs(command)):
         return None  # a test that fails says something about the code
     near = "\n".join(output[-_NEAR_END:])
@@ -234,7 +242,7 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
         return IMPORT
     if kind is None and _RAISED_IMPORT.search(text) and not _TOLD.search(text) and (
             (at := list(_IN_MODULE.finditer(near))) and _INSTALLED.search(at[-1][1])
-            and _FRAME.findall(near)[-1:] == [at[-1][1]]):
+            and [f for f in _FRAME.findall(near) if not f.endswith(".pyx")][-1:] == [at[-1][1]]):
         return INSTALLED_IMPORT  # a module that only says why it can't be imported any more
     # "In the `web` folder, run:", which unrot doesn't follow.
     elsewhere = _IN_FOLDER.search(lead_in) and not _GOES.search(above)
@@ -304,6 +312,7 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
 
 _NO_SUCH_OPTION = re.compile(
     r"^[\w. -]+: error: unrecognized arguments: |^(?:Error: |\u2502 )?[Nn]o such option\b"
+    r"|^error: [^\n]+: too many arguments, expected \d"
     r"|^(?:Error: |\u2502 )Got unexpected extra argument|^error: unexpected argument '", re.MULTILINE)
 _PIP_FINDS_NONE = re.compile(r"^ERROR: No matching distribution found for ", re.MULTILINE)
 # "Demo.old is deprecated since 1.0", from a module that is only there to say so. Not what
@@ -311,6 +320,7 @@ _PIP_FINDS_NONE = re.compile(r"^ERROR: No matching distribution found for ", re.
 _RAISED_IMPORT = re.compile(
     r"^ImportError: (?![^\n]*\b(?:install|CUDA|GPU|driver|platform|Windows|macOS|Linux|Python|support for)\b)"
     r"[^\n]*(?:\b(?:is|was|were|are|has been|have been) (?:deprecated since|removed|moved|renamed)\b"
+    r"|\brequires \w+ [\d.]+ or newer, found \d"
     r"|['`\"][\w.]+['`\"][^\n]* no longer (?:available|supported|exists?|part of)\b)",
     re.MULTILINE | re.IGNORECASE)
 _NEEDED_OPTION = re.compile(r"(?:arguments are required: |Missing option )([^\n]*)")
@@ -623,7 +633,8 @@ def left_to_reader(tool: str, readme: str) -> bool:
     plain = r"(?<=[*`])" if tool == "just" else ""  # "You need just one command"
     said = (rf"{_YOU_NEED}[ *`]+(?:(?!uv pip|(?:pip3?|not?|neither|without)\b)[\w-]+[ *`]+){{0,2}}"
             rf"{plain}{name}(?![\w-])"
-            rf"|\binstalling [*`]*{name}[*`]*[^\w\n]{{1,3}}\w*\]\(http")
+            rf"|\binstalling [*`]*{name}[*`]*[^\w\n]{{1,3}}\w*\]\(http"
+            rf"|\binstall [*`]*{name}[*`]*(?::| from| at)? *<?https?://")
     built = rf"\b(?:built|compiled) with[ *`]+{name}[*`]* \(?[>=]*\s?\d"
     # "No `uv`? Use pip", "omit `uv run` from the commands below", "`uv: command not found`"
     lacks = (rf"\b(?:no[ *`]+{name}[*`]*\?"
@@ -845,12 +856,18 @@ _VERSION = re.compile(
     re.IGNORECASE)
 
 
+# "Minimum Python remains 3.14"
+_MINIMUM = re.compile(
+    r"\bminimum(?: supported)? Python(?: version)?(?: is|:| remains)? (3\.\d+)\b(?! or)", re.IGNORECASE)
+
+
 def wants_other_python(readme: str, minor: int) -> bool:
     """Whether the README says which Python 3 versions it is for, and 3.`minor`
     never is one of them. A lone "Python 3.10" is mostly a minimum, so it
     says nothing here, unless it is above 3.`minor` and "required"."""
     said = []
     text = re.sub(r"[`*_]|https?://\S+", "", readme)
+    text = _MINIMUM.sub(r"Python \1 or newer", text)
     for m in _ASKS.finditer(text):
         before = text[max(text.rfind("\n", 0, m.start()) + 1, m.start() - 200):m.start()]
         if _NOT_BEFORE.search(before) or _TESTED.search(before):
