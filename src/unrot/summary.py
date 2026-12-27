@@ -1,0 +1,115 @@
+"""The result as Markdown, for the page of a GitHub Actions run.
+
+A green job says nothing about steps that couldn't be checked, and a red one
+only shows why at the end of a long log. All text from the README, the repo
+and the container is escaped: GitHub renders Markdown and HTML here.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+from urllib.parse import quote
+
+from unrot.annotate import shorten
+from unrot.report import (SKIP_COMMENT, TAIL_LINES, BlockReport, RunReport, ai_lines, all_notes, also_wrong,
+                          can_skip, clean, nothing_checked, shown_output, table_detail, to_show,
+                          unsure_error)
+from unrot.verdict import COULDNT_VERIFY, WORKS_SO_FAR
+
+ENV = "GITHUB_STEP_SUMMARY"  # the file that GitHub shows on the run's page
+MAX_BYTES = 200_000  # GitHub refuses a step's summary above 1 MiB
+_ICONS = {"pass": "✅", "fail": "❌", COULDNT_VERIFY: "⚠️"}
+
+
+def write(file: str, r: RunReport) -> None:
+    """Add the summary to the run's page, if there is one. `file` is the
+    README's path in the workspace. Not being able to must not fail the run."""
+    path = os.environ.get(ENV)
+    if not path:
+        return
+    text = markdown(file, r)
+    if len(text.encode()) > MAX_BYTES:
+        text = f"### {headline(file, r)}\n\nThe report is too long for this page: see the job's log.\n"
+    try:
+        with open(Path(path), "a", encoding="utf-8") as f:
+            f.write(text + "\n")
+    except OSError:
+        pass
+
+
+def headline(file: str, r: RunReport) -> str:
+    name = _text(file)
+    if r.failed:
+        return f"❌ {name} is {'broken' if r.sure else 'probably broken, please check'}"
+    unsure = sum(b.status == COULDNT_VERIFY for b in r.blocks)
+    return {
+        "pass": f"✅ {name} works",
+        WORKS_SO_FAR: f"✅ {name} works as far as unrot can check",
+        COULDNT_VERIFY: f"⚠️ {name}: nothing failed for certain, but unrot couldn't verify "
+                        f"{unsure} block{'s' * (unsure > 1)}",
+    }.get(r.verdict, f"⚠️ Nothing in {name} was checked")
+
+
+def markdown(file: str, r: RunReport) -> str:
+    out = [f"### {headline(file, r)}", ""]
+    if r.verdict == "none":
+        out += [_text(nothing_checked(r)), ""]
+    b = to_show(r)
+    if b is not None:
+        what = f"{_code(b.command)} at " if b.command else ""
+        out += [f"{what}{_link(file, b.line or b.start_line, r)}: {_text(table_detail(b))}", ""]
+        said = shown_output(b.output or "")[-TAIL_LINES:] if b.diff is None else list(b.diff)
+        out += [_fenced(said), ""]
+        if unsure_error(r):
+            out += ["An error like this can be the README's mistake or unrot's.", ""]
+        if can_skip(r, b):
+            out += [f"If the README is right, put `{SKIP_COMMENT}` above this code block.", ""]
+        if more := also_wrong(r):
+            out += [f"{more}.", ""]
+    if r.blocks:
+        out += ["| | Block | Result |", "|-|-|-|", *(_row(file, b, r) for b in r.blocks), ""]
+    out += [f"- {_text(note)}" for note in all_notes(r)]
+    if r.ai is not None:
+        out += ["", _fenced(ai_lines(r.ai, clean(r.readme)))]
+    return "\n".join(out) + "\n"
+
+
+def _row(file: str, b: BlockReport, r: RunReport) -> str:
+    return (f"| {_ICONS.get(b.status, '')} | {_link(file, b.line or b.start_line, r)} "
+            f"| {b.status}: {_text(table_detail(b))} |")
+
+
+# Whatever Markdown or HTML gives a meaning.
+_MARKS = re.compile(r"[\\`*_\[\]()|~#!@:<>&\"']|(?<=www)\.", re.IGNORECASE)
+
+
+def _text(text: str) -> str:
+    """Text from the README or the container, to be shown as it is. As
+    character references: they can't start a tag, a link or a table cell.
+    GitHub looks for `@name` and mail addresses after that, but not across tags."""
+    one_line = shorten(clean(text), 500).replace("\n", " ")
+    marked = _MARKS.sub(lambda m: f"&#{ord(m[0])};", one_line)
+    return marked.replace("&#64;", "<span>&#64;</span>")
+
+
+def _code(text: str) -> str:
+    return f"<code>{_text(shorten(text, 200))}</code>"
+
+
+def _fenced(lines: list[str]) -> str:
+    lines = [clean(line) for line in lines] or ["(no output)"]
+    longest = max((len(run) for line in lines for run in re.findall("`+", line)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return "\n".join([f"{fence}text", *lines, fence])
+
+
+def _link(file: str, line: int, r: RunReport) -> str:
+    """The README's line on GitHub, at the commit that was checked, if both are known."""
+    label = _text(f"{file}:{line}")
+    slug, sha = (r.target.slug or "", r.target.sha or "") if r.target else ("", "")
+    if not (re.fullmatch(r"[\w.-]+/[\w.-]+", slug) and re.fullmatch(r"[0-9a-f]{40,64}", sha)):
+        return label
+    path = quote(r.readme, errors="replace")
+    return f'<a href="https://github.com/{slug}/blob/{sha}/{path}?plain=1#L{line}">{label}</a>'

@@ -247,11 +247,12 @@ def test_the_python_that_the_readme_names() -> None:
 def test_the_table_says_how_sure_it_is(capsys) -> None:
     md = "```sh\npip install old\n```\n"
     steps = prepare_all(parse(md), md)
-    for output, shown in (("ERROR: No matching distribution found for old", "[clear: package not found]"),
-                          ("boom", "[unclear]")):
+    for output, shown in (("ERROR: No matching distribution found for old",
+                           "exit 1 at line 2: package not found\n"),
+                          ("boom", "exit 1 at line 2\n")):
         report.print_table(report.build("README.md", steps, {0: BlockResult(1, output, 1, 0.1)}, strict=True))
         out = capsys.readouterr().out
-        assert shown in out and ("read the output to tell" in out) is (shown == "[unclear]")
+        assert shown in out and ("read the output to tell" in out) is (output == "boom")
 
 
 INSTALLED = ("Traceback (most recent call last):\n"

@@ -40,6 +40,22 @@ def test_git(said, missing, offline) -> None:
     assert (causes.no_such_repo(said), causes.offline(said)) == (missing, offline)
 
 
+@pytest.mark.parametrize(("log", "advice"), [
+    # The Dockerfile's own text, which docker repeats after any error, is no reason.
+    ('#9 0.4 curl: (22) The requested URL returned error: 404\n#9 ERROR: process "/bin/sh -c case x in *) '
+     'echo unrot-base: unsupported architecture $arch >&2" failed: exit code: 22', None),
+    ("#9 0.4 unrot-base: unsupported architecture riscv64 (x86_64 and aarch64 only)\n"
+     '#9 ERROR: process "/bin/sh -c x" did not complete successfully: exit code: 1', "x86_64 or arm64"),
+    ("#5 1.0 Temporary failure resolving 'archive.ubuntu.com'\n#5 DONE 9.0s\n#9 0.4 E: no\n"
+     '#9 ERROR: process "/bin/sh -c x" did not complete successfully: exit code: 1', None),
+    ("#9 0.4 Unpacking\n#9 ERROR: failed to write: no space left on device", "disk is full"),
+    ("Step 5/9 : RUN echo unrot-base: unsupported architecture\nE: no", None),
+])
+def test_a_failed_build(log, advice) -> None:
+    said = causes.failed_build(log)
+    assert advice in (said or "") if advice else said is None
+
+
 def test_last_line_leaves_out_dockers_hint() -> None:
     assert causes.last_line("docker: no such thing\n\nRun 'docker run --help' for more information\n") == (
         "docker: no such thing")

@@ -29,6 +29,7 @@ IN_PROSE = "install command in prose"
 USAGE = "usage syntax"
 CHAT = "typed in an AI assistant"
 BY_HAND = "noted by hand"
+UNKNOWN_COMMENT = "unsupported directive"
 RUN, BACKGROUND, SKIP, COULDNT_VERIFY = "run", "background", "skip", "couldn't-verify"
 
 # <!-- unrot: skip -->, "SKIP", "skip: needs db", 'skip "needs db"', "no-run".
@@ -393,6 +394,9 @@ def notes(steps: list[Step]) -> list[str]:
     """What the report says about the README as a whole."""
     found = [f"not copy-pasteable: the install command on line {s.block.start_line} is in prose, "
              "not in a code block" for s in steps if s.in_prose]
+    found += [f"unrot doesn't know the comment above line {s.block.start_line}, only skip, run and "
+              "background, so it left that block out"
+              for s in steps if (s.skip_reason or "").startswith(f"{UNKNOWN_COMMENT}: ")]
     if (line := apt_without_update(steps)) is not None:
         if (update := _update_not_run(steps, line)) is not None:
             found.append(f"the `apt update` on line {update} isn't run here: unrot runs one before "
@@ -587,7 +591,7 @@ def prepare(block: Block, names: frozenset[str] = frozenset()) -> Step:
         if not forced:
             # Skipping says so, where running it the wrong way would give a
             # wrong verdict.
-            return Step(block, None, (), f"unsupported directive: {' '.join(block.directive.split())}")
+            return Step(block, None, (), f"{UNKNOWN_COMMENT}: {' '.join(block.directive.split())}")
     lang, no_run = fence_language(block.info)
     # A directive can't turn Python into shell.
     if lang not in SHELL_LANGS and not (forced and lang in _OUTPUT_LANGS) and block.info.strip():

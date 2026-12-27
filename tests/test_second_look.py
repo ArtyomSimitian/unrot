@@ -392,8 +392,7 @@ def test_the_key_goes_only_into_the_header(ask: Ask) -> None:
 
 def test_bad_limits(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     for value in ("0", "-1", "nan", "inf", "much"):
-        with pytest.raises(SystemExit):
-            main(["run", "--ai", "--ai-limit", value, str(repo)])
+        assert main(["run", "--ai", "--ai-limit", value, str(repo)]) == 2
 
 
 # -- the report ----------------------------------------------------------------

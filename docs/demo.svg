@@ -42,12 +42,12 @@ text { font: 14px ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Lib
 <g class="on" style="animation-delay:2.68s"><text class="p" x="22" y="402">$</text></g>
 <text class="c" x="38.9" y="402" textLength="92.7">unrot run .</text>
 <rect class="type" x="38.9" y="387" width="94.7" height="20" style="animation-duration:0.60s;animation-delay:3.03s;animation-timing-function:steps(11)"/>
-<g class="on" style="animation-delay:3.98s"><text x="22.0" y="422" textLength="581.7">unrot: /home/you/todo @ 7ccf9686ccdc, README.md: 3 of 3 blocks to run</text></g>
-<g class="on" style="animation-delay:4.58s"><text x="22.0" y="442" textLength="252.9">unrot: running README.md:5 ...</text></g>
-<g class="on" style="animation-delay:6.08s"><text x="22.0" y="462" textLength="252.9">unrot: running README.md:9 ...</text></g>
+<g class="on" style="animation-delay:3.98s"><text x="22.0" y="422" textLength="455.2">unrot: /home/you/todo, README.md: 3 of 3 blocks to run</text></g>
+<g class="on" style="animation-delay:4.58s"><text x="22.0" y="442" textLength="379.3">unrot: running README.md:5: pip install . ...</text></g>
+<g class="on" style="animation-delay:6.08s"><text x="22.0" y="462" textLength="497.4">unrot: running README.md:9: todo add "Water the plants" ...</text></g>
 <g class="on" style="animation-delay:6.79s"><text x="22.0" y="482" textLength="328.8">BLOCK         LANG  STATUS       DETAIL</text></g>
-<g class="on" style="animation-delay:6.79s"><text x="22.0" y="502" textLength="311.9">README.md:5   sh    pass         1.9s</text></g>
-<g class="on" style="animation-delay:6.79s"><text x="22.0" y="522" textLength="716.5">README.md:9   sh    fail         exit 2 at line 10 [clear: no such option or command]</text></g>
+<g class="on" style="animation-delay:6.79s"><text x="22.0" y="502" textLength="311.9">README.md:5   sh    pass         1.8s</text></g>
+<g class="on" style="animation-delay:6.79s"><text x="22.0" y="522" textLength="649.1">README.md:9   sh    fail         exit 2 at line 10: no such option or command</text></g>
 <g class="on" style="animation-delay:6.79s"><text x="22.0" y="542" textLength="472.1">README.md:14  sh    not reached  an earlier block failed</text></g>
 <g class="on" style="animation-delay:6.79s"><text x="22.0" y="582" textLength="244.5">1 pass, 1 fail, 1 not reached</text></g>
 <g class="on" style="animation-delay:6.79s"><text x="22.0" y="602" textLength="118.0">README: broken</text></g>

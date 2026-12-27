@@ -82,7 +82,7 @@ def test_run_goes_on_after_what_may_depend_on_it(result, kw, detail) -> None:
     r = _strict("README.md", steps, {1: result, 2: OK, 3: BAD}, **kw)
     assert [b.status for b in r.blocks] == ["couldn't-verify"] * 2 + ["pass"] + ["couldn't-verify"] * 2
     assert r.blocks[1].detail == f"may depend on line 2 ({detail})"
-    assert r.blocks[3].detail == "may depend on line 6 (exit 1 at line 14)"
+    assert r.blocks[3].detail == "may depend on line 2 (exit 1 at line 14)"
     assert (r.verdict, r.exit_code) == ("couldn't-verify", 0)
 
 
@@ -106,7 +106,7 @@ def test_a_clear_error_that_the_undone_step_may_explain_is_not(undone) -> None:
 def test_what_failed_and_may_depend_counts_as_undone_too() -> None:
     steps = _steps("docker run STOP\n", "conda create -n x python=3.10\n", "pip install no-such-package\n")
     r = _strict("README.md", steps, {1: BAD, 2: NO_PACKAGE})
-    assert r.blocks[2].detail.startswith("may depend on line 6 ")
+    assert r.blocks[2].detail.startswith("may depend on line 2 ")
 
 
 def test_names_the_last_unverified_line() -> None:
@@ -149,7 +149,7 @@ def test_no_container_if_nothing_can_run(tmp_path, monkeypatch, capsys, cut_plan
     (repo / "README.md").write_text("```sh\nSTOP\n```\n")
     assert main(["run", "--strict", str(repo)]) == EXIT_PASS
     out = capsys.readouterr().out
-    assert "README.md:2  sh    couldn't-verify  placeholder at line 2" in out
+    assert "README.md:2  sh    couldn't-verify  has a blank for the reader to fill in (line 2)" in out
     assert "README: couldn't-verify" in out
 
 
@@ -163,7 +163,7 @@ def test_run_goes_on_and_keeps_the_good_lines(tmp_path, base_image, capsys, cut_
         "```sh\necho never\n```\n")                  # 17
     assert main(["run", "--strict", str(repo), "--image", base_image]) == EXIT_PASS
     out = capsys.readouterr().out
-    assert "README.md:2   console  couldn't-verify  placeholder at line 4" in out
+    assert "README.md:2   console  couldn't-verify  has a blank for the reader to fill in (line 4)" in out
     assert "README.md:9   sh       pass" in out
     assert "README.md:13  sh       couldn't-verify  may depend on line 4 (exit 2 at line 13)" in out
     assert "README.md:17  sh       pass" in out  # it goes on after that, too

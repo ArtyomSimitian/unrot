@@ -52,6 +52,9 @@ def test_readme_text_cannot_start_a_second_command() -> None:
     assert line.startswith("::error file=docs/a%2Cb%3A%3Ac.md,line=1::x%0A")
 
 
+HINT = 'If the README is right, put <!-- unrot: skip "why" --> above this code block.'
+
+
 def _steps(md: str):
     return [prepare(b) for b in parse(md)]
 
@@ -62,9 +65,11 @@ def test_one_error_per_failed_block_on_the_blamed_line() -> None:
     results = {0: BlockResult(0, "", None, 0.1),
                1: BlockResult(2, "hi\nls: cannot access 'nope'\n", 2, 0.1)}
     [line] = cli._annotations("README.md", steps, results, None, 60)
-    assert line.startswith("::error file=README.md,line=7,title=unrot::")
+    assert line.startswith("::error file=README.md,line=7,title=README step fails (unrot)::"
+                           "`ls nope` probably fails for a new user: ")
     assert "exit 2 at line 7" in line
-    assert line.endswith("%0Ahi%0Als: cannot access 'nope'")  # the output tail, escaped
+    # The output's end, escaped, and what to do if unrot is wrong.
+    assert line.endswith(f"%0Ahi%0Als: cannot access 'nope'%0A{HINT}")
 
 
 def test_malicious_output_stays_inside_the_annotation() -> None:
@@ -72,7 +77,7 @@ def test_malicious_output_stays_inside_the_annotation() -> None:
     output = "::error file=x,line=1::pwned\r\n::add-mask::a\n\x1b]0;title\x07done\n"
     [line] = cli._annotations("README.md", steps, {0: BlockResult(1, output, 1, 0.1)}, None, 60)
     assert "\n" not in line and "\r" not in line and "\x1b" not in line and "\x07" not in line
-    assert line.split("::", 2)[2].startswith("This step probably fails")  # the message is still ours
+    assert line.split("::", 2)[2].startswith("`false` probably fails")  # the message is still ours
 
 
 def test_timeouts_and_end_of_block_failures_point_at_a_line() -> None:
@@ -105,8 +110,9 @@ def test_output_differs_shows_the_diff_not_the_tail() -> None:
     noise = "goodbye\n" + "noise\n" * 20  # pushes the difference out of the tail
     [line] = cli._annotations("README.md", steps, {0: BlockResult(0, noise, None, 0.1)}, None, 60,
                               {0: mismatch})
-    assert line == ("::error file=README.md,line=3,title=unrot::This step probably fails for a new user: "
-                    "output differs at line 3%0A- hello world    (README line 3)%0A+ goodbye")
+    assert line == ("::error file=README.md,line=3,title=README step fails (unrot)::"
+                    "This step probably fails for a new user: output differs at line 3"
+                    f"%0A- hello world    (README line 3)%0A+ goodbye%0A{HINT}")
 
 
 def test_escape_sequences_in_the_reason_leave_nothing_behind() -> None:
@@ -141,7 +147,7 @@ def test_no_annotations_without_the_flag(tmp_path, capsys) -> None:
     assert capsys.readouterr().out == ""
     repo = _make_repo(tmp_path)
     (repo / "README.md").write_text("```python\nx\n```\n")
-    assert main(["run", str(repo), "--annotations"]) == EXIT_PASS  # nothing ran, nothing failed
+    assert main(["run", str(repo)]) == EXIT_PASS  # nothing ran, nothing failed
     assert "::" not in capsys.readouterr().out
 
 
@@ -154,8 +160,8 @@ def test_cli_prints_annotations_after_the_table(tmp_path, base_image, capsys, mo
     out = capsys.readouterr().out.splitlines()
     commands = [line for line in out if line.startswith("::")]
     assert commands == [
-        f"::error file={repo.name}/README.md,line=5,title=unrot::"
-        "This step probably fails for a new user: exit 1 at line 5%0A::error::from the readme"
+        f"::error file={repo.name}/README.md,line=5,title=README step fails (unrot)::"
+        f"`false` probably fails for a new user: exit 1 at line 5%0A::error::from the readme%0A{HINT}"
     ]
     assert out[-1] == commands[0]  # after the table and the output tail
     assert "  | ::error::from the readme" in out  # the tail itself can't run as a command
@@ -177,8 +183,8 @@ def test_json_sends_annotations_to_stderr(tmp_path, base_image, capsys, monkeypa
     captured = capsys.readouterr()
     assert json.loads(captured.out)["verdict"] == "fail"
     assert [line for line in captured.err.splitlines() if line.startswith("::")] == [
-        "::error file=README.md,line=2,title=unrot::This step probably fails for a new user: "
-        "exit 1 at line 2"]
+        "::error file=README.md,line=2,title=README step fails (unrot)::"
+        f"`false` probably fails for a new user: exit 1 at line 2%0A{HINT}"]
 
 
 def test_a_file_name_that_is_not_utf8_can_be_printed() -> None:

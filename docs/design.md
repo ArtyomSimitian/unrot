@@ -706,7 +706,7 @@ what counts as shown output):
   `left_out` (lines of the block that weren't run and why, as in `plan`; the
   table shows them too), `files` (`name` and `line` of the code that was written
   to a file for it, 3.2), `status` (pass, fail, couldn't-verify, skipped, not
-  reached), `detail` (the table's column),
+  reached), `detail` (the table's column, which says some of the words of `reason` more plainly), `command` (the one that failed, or null),
   `skip_reason`, `reason`, `missing_tool`, `server_error`, `line` (README
   line a failure, or a step that can't be verified, points at), `exit_code`,
   `evidence` (of a failure: `clear` or `unclear`, section 4) and
@@ -744,7 +744,7 @@ what counts as shown output):
 - GitHub Action: runs `unrot run` and emits
   `::error file=README.md,line=42::` annotations, so failures show up on the
   exact README line in the PR diff. Decided: annotations only for the
-  MVP; a sticky PR comment can come later. It must be a composite action
+  MVP (and, since Dec 27, the run's page); a sticky PR comment can come later. It must be a composite action
   on a Linux runner (a `docker` action has no Docker socket), and it should
   check out with `persist-credentials: false`. Built (week 2): `action.yml`
   at the repo root sets up uv (pinned by SHA) and runs
@@ -760,7 +760,9 @@ what counts as shown output):
   diff instead, for `output differs`); an unrot error (exit 2) gets one
   `::error` with no file. The file is relative to `GITHUB_WORKSPACE` when
   the target is inside it. Not-reached, couldn't-verify and skipped blocks
-  get none. Everything README- or container-controlled in a command is escaped (`%`, CR, LF; and `:` `,` in properties) and control
+  get none, but a README where nothing could run gets one `::warning`. `--annotations` also adds
+  the report to the run's page (`$GITHUB_STEP_SUMMARY`, `summary.py`), so that a green job
+  says which steps weren't verified; text from the README or the container is written there as character references. Everything README- or container-controlled in a command is escaped (`%`, CR, LF; and `:` `,` in properties) and control
   characters are dropped, so it can't end the command and start another;
   messages over 4000 characters keep their start and end. CI runs the
   action (`uses: ./`) on a passing and a failing fixture README and checks
@@ -902,7 +904,8 @@ After a `couldn't-verify` block, whether the planner stopped it or a failed
 command needed something missing here, the run goes on. A later block that passes is a `pass`. One
 that goes wrong (including a timeout, and `--total-timeout`
 running out) is `couldn't-verify: may depend on line N`, with what happened
-in parentheses and N the last line that couldn't be verified. The run goes on
+in parentheses and N the line where the trouble began: the last one that couldn't be verified for a reason of its
+own. The run goes on
 after that too, unless the shell is gone or the time is up. A clear failure
 (below) that none of the steps left undone could cause stays a `fail`: a
 package that isn't on PyPI doesn't appear because an API key was set. If a planned stop has commands before it, those run first, and their

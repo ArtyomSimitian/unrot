@@ -61,7 +61,7 @@ _GITHUB_URL = re.compile(
     r"|git://github\.com/"
     r"|ssh://git@github\.com(?::22)?/"
     r"|git@github\.com:"
-    r"|github\.com/)"
+    r"|(?:www\.)?github\.com/)"
     r"(?P<owner>[a-z0-9][a-z0-9-]*)/(?P<repo>[a-z0-9._-]+?)(?:\.git)?/*(?P<extra>[?#][^\s]*)?",
     re.IGNORECASE,
 )
@@ -86,7 +86,8 @@ def github_path(url: str, browser: bool = False) -> str | None:
 
 
 _GITHUB_PAGE = re.compile(
-    r"(?:https?://)?(?:www\.)?github\.com/([a-z0-9][a-z0-9-]*/[a-z0-9._-]+)/(\w+)(?:/([^?#]+))?(?:[?#].*)?",
+    r"((?:https?://)?(?:www\.)?github\.com/)?([a-z0-9][a-z0-9-]*/[a-z0-9._-]+)/(\w+)(?:/([^?#]+))?"
+    r"(?:[?#].*)?",
     re.IGNORECASE)
 
 
@@ -94,9 +95,18 @@ def github_page(url: str) -> tuple[str, str, str] | None:
     """A page of a repo, as copied from the browser: "Owner/Repo", what it
     shows ("tree", "blob", "issues") and the rest, such as "main/README.md"."""
     m = _GITHUB_PAGE.fullmatch(url.strip())
-    if m is None or github_path(f"github.com/{m[1]}") is None:
+    if m is None or github_path(f"github.com/{m[2]}") is None:
         return None
-    return m[1], m[2].lower(), unquote(m[3] or "").strip("/")
+    shows = m[3].lower()
+    if not m[1] and shows not in ("tree", "blob"):
+        return None  # a/b/c is a folder that isn't there
+    return m[2], shows, unquote(m[4] or "").strip("/")
+
+
+def top_folder(folder: Path) -> Path | None:
+    """The top of the git repo that a folder is in."""
+    top = _git(folder, "rev-parse", "--show-toplevel")
+    return Path(top).resolve() if top else None
 
 
 def from_local(path: str | Path) -> Checkout:
@@ -113,12 +123,12 @@ def from_local(path: str | Path) -> Checkout:
     # Only trust git if the folder is the top of its own repo. Otherwise a
     # plain folder inside some other checkout would get that repo's slug
     # and commit, and its README's clone of that repo would be intercepted.
-    top = _git(p, "rev-parse", "--show-toplevel")
+    top = top_folder(p)
     if top is None:
         return Checkout(path=p, name=p.name, slug=None, sha=None)
     origin = _git(p, "remote", "get-url", "origin")
     slug = github_slug(origin) if origin else None
-    if Path(top).resolve() != p:
+    if top != p:
         return Checkout(path=p, name=p.name, slug=None, sha=None, inside=slug)
     return Checkout(path=p, name=p.name, slug=slug, sha=_git(p, "rev-parse", "HEAD"), partial=_partial(p))
 

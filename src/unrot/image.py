@@ -107,7 +107,7 @@ def ensure_image(tag: str | None = None, docker: str = "docker") -> str:
         r = _docker(docker, [*args, str(context)], BUILD_TIMEOUT)
     if r.returncode != 0:
         log = (r.stderr.strip() + "\n" + r.stdout.strip()).strip()  # the legacy builder logs to stdout
-        advice = causes.docker(log)
+        advice = causes.failed_build(log)
         raise ImageError("building the image that READMEs run in failed, which isn't your README's fault"
                          + (f": {advice}" if advice else ".")
                          + f"\nThe step that failed said:\n{causes.failed_step(log)}")
