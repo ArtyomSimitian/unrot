@@ -633,7 +633,7 @@ def test_json_matches_the_table(tmp_path, base_image, capsys) -> None:
     assert statuses == ["pass", "fail", "skipped", "not reached"]
     for row, status in zip(rows, statuses, strict=True):
         assert status in row
-    assert (obj["verdict"], obj["exit_code"]) == ("probably-fail", EXIT_FAIL)
+    assert (obj["verdict"], obj["exit_code"]) == ("fail", EXIT_FAIL)
     fail = obj["blocks"][1]
     assert fail["line"] == 6 and fail["exit_code"] == 2 and "missing-file" in fail["output_tail"]
     assert obj["blocks"][0]["output_tail"] == "hi"

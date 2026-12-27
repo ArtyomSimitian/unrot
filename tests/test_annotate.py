@@ -175,7 +175,7 @@ def test_json_sends_annotations_to_stderr(tmp_path, base_image, capsys, monkeypa
     (repo / "README.md").write_text("```bash\nfalse\n```\n")
     assert main(["run", "--strict", str(repo), "--image", base_image, "--json", "--annotations"]) == EXIT_FAIL
     captured = capsys.readouterr()
-    assert json.loads(captured.out)["verdict"] == "probably-fail"
+    assert json.loads(captured.out)["verdict"] == "fail"
     assert [line for line in captured.err.splitlines() if line.startswith("::")] == [
         "::error file=README.md,line=2,title=unrot::This step probably fails for a new user: "
         "exit 1 at line 2"]

@@ -49,7 +49,7 @@ from unrot.image import default_tag, ensure_image
 from unrot.parser import parse
 from unrot.report import MEMORY, clean
 from unrot.runner import LABEL
-from unrot.verdict import MAY_DEPEND, PRINTED_ERROR, PROBABLY_FAIL, UNCLEAR_ERROR, installs
+from unrot.verdict import MAY_DEPEND, PRINTED_ERROR, UNCLEAR_ERROR, installs
 
 HERE = Path(__file__).resolve().parent
 SEARCH = "https://api.github.com/search/repositories"
@@ -457,7 +457,7 @@ class Study:
             if self.stop.is_set() or (problem == "interrupted" and self.stop.wait(5)):
                 raise Stopped
             problem = problem or then(report)
-            if problem or report.get("verdict") in ("fail", PROBABLY_FAIL) or any(
+            if problem or report.get("verdict") == "fail" or any(
                     b.get("reason") in UNSURE for b in report.get("blocks", ())):
                 # A service that is down makes READMEs fail within seconds:
                 # look now, not when the next minute is over.

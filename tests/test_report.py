@@ -47,7 +47,7 @@ def test_json_shape() -> None:
     assert obj["target"] == {"kind": "local", "slug": None, "path": "/src/demo", "ref": None,
                              "sha": "a" * 40}
     assert obj["readme"] == "README.md"
-    assert (obj["verdict"], obj["exit_code"], obj["duration"]) == ("probably-fail", 1, 1.235)
+    assert (obj["verdict"], obj["exit_code"], obj["duration"]) == ("fail", 1, 1.235)
     assert [b["status"] for b in obj["blocks"]] == ["pass", "fail", "skipped", "not reached"]
     ok, bad, skipped, later = obj["blocks"]
     assert ok == {"index": 0, "start_line": 2, "end_line": 2, "lang": "sh", "info": "sh", "headings": [],
@@ -767,7 +767,7 @@ def test_a_tool_that_the_readme_should_name() -> None:
 def test_strict_blames_a_missing_tool_whatever_came_before() -> None:
     md = f"{FIRST}```sh\nexport DEMO_KEY=your-key\n```\n\nThen:\n\n```sh\ngh release download\n```\n"
     lacks = BlockResult(127, "bash: line 1: gh: command not found\n", 1, 0.1)
-    assert _judged(md, GOOD, lacks, strict=True).verdict == "probably-fail"
+    assert _judged(md, GOOD, lacks, strict=True).verdict == "fail"
     assert _judged(md, GOOD, lacks).verdict == "couldn't-verify"
 
 

@@ -81,6 +81,7 @@ MOVED = _kind("its download address has moved, and the command doesn't follow it
 MISNAMED = _kind("what it installs isn't there under that name")
 LOCKFILE = _kind("its lockfile is out of date", _FOLDER, _PACKAGES, _NODE, _SETUP)
 OPTION = _sure("no such option or command", _PYTHON, _VENV, _PACKAGES, _NODE, _SETUP)
+NO_OPTION = _sure(OPTION.what, *OPTION.causes)  # not a command, which a plugin or a setup may add
 SCRIPT = _kind("the project has no such script", _FOLDER, _SETUP)
 TOOL = _sure("the README doesn't install it", _SETUP, _LISTED)
 COMMAND = _sure("the installed package has no command of that name", _VENV, _PACKAGES, _NODE, _SETUP)
@@ -147,7 +148,6 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".j
         r"^\u2502 (?:No such (?:option|command)\b|Got unexpected extra argument)",  # typer's, in a box
         r"^error: too many arguments\. Expected \d+ arguments? but got \d+",
         r"^ERROR: unknown command \"",  # pip's
-        r"^git: '[\w-]+' is not a git command\.",
     )),
     (NEEDS_OPTION, (
         r"^[\w. -]+: error: the following arguments are required: --?[A-Za-z]",
@@ -297,9 +297,14 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
         # Not in a file: code that the README has on its command line.
         if kind is CRASH and (not frames or frames[-1].startswith("<") or _UNBUILT.search(text)):
             return None
-    return NOT_ON_PYPI if kind is PACKAGE and _PIP_FINDS_NONE.search(text) else kind
+    if kind is PACKAGE and _PIP_FINDS_NONE.search(text):
+        return NOT_ON_PYPI
+    return NO_OPTION if kind is OPTION and _NO_SUCH_OPTION.search(text) else kind
 
 
+_NO_SUCH_OPTION = re.compile(
+    r"^[\w. -]+: error: unrecognized arguments: |^(?:Error: |\u2502 )?[Nn]o such option\b"
+    r"|^(?:Error: |\u2502 )Got unexpected extra argument|^error: unexpected argument '", re.MULTILINE)
 _PIP_FINDS_NONE = re.compile(r"^ERROR: No matching distribution found for ", re.MULTILINE)
 # "Demo.old is deprecated since 1.0", from a module that is only there to say so. Not what
 # depends on the machine.
@@ -725,27 +730,29 @@ def may_come_from(kind: Kind, undone: Iterable[str], command: str = "",
     knows no such option, wouldn't after `demo build` or `demo init` either.
     `own`: the names of the project's own programs."""
     programs: set[str] = set()
-    if kind in (INSTALLED_IMPORT, INSTALLED_CLASH, OPTION, NEEDS_OPTION, CRASH, COMMAND):
+    if kind in (INSTALLED_IMPORT, INSTALLED_CLASH, OPTION, NO_OPTION, NEEDS_OPTION, CRASH, COMMAND):
         programs = {c.name for _, line in commands_by_line([command]) for c in line if c.words}
         programs = {name for name in programs if not _RUNS_OTHERS.fullmatch(name.rsplit("/", 1)[-1])}
-    if kind in (OPTION, NEEDS_OPTION) and programs and {*map(_plain, programs)} <= {*map(_plain, own)}:
-        # It is installed, and says itself what it knows. Only an older version, or what it
-        # adds to itself (`demo plugin install x`), would know something else.
-        return any(_PYTHON in effects(script, programs) or _adds_to(programs, script) for script in undone)
+    if kind is NO_OPTION and _runs_only(command, own):
+        # It is installed, and says itself what it knows. Only another version would know more.
+        return any(_PYTHON in effects(script, programs) or _ANOTHER_VERSION.search(script)
+                   for script in undone)
     return any(kind.causes & effects(script, programs) for script in undone)
 
 
-def _adds_to(programs: Collection[str], script: str) -> bool:
-    return any(c.name in programs and _ADDS.intersection(c.args()[:3])
-               for _, commands in commands_by_line(split_lines(_PROMPT.sub("", script))) for c in commands)
+_ANOTHER_VERSION = re.compile(r"\s(?:-U|--upgrade|--pre|upgrade)(?=\s|$)|\binstall\b[^\n]*(?:[=<>]=|git\+)",
+                              re.MULTILINE)
+
+
+def _runs_only(command: str, own: Collection[str]) -> bool:
+    """Whether nothing else runs in this line that could have printed the error."""
+    names = {_plain(c.name) for _, line in commands_by_line([command]) for c in line if c.words} - {"cd"}
+    return bool(names) and names <= {*map(_plain, own)}
 
 
 def unknown_option(output: list[str]) -> bool:
-    """Whether the error says that a program has no such option or command,
-    or wants another one."""
-    text = "\n".join(error_lines(output))
-    return _NO_CHOICE.search(text) is not None or any(
-        kind in (OPTION, NEEDS_OPTION) and pattern.search(text) for kind, pattern in _KINDS)
+    """Whether the error says that a program has no such option."""
+    return _NO_SUCH_OPTION.search("\n".join(error_lines(output))) is not None
 
 
 _NEEDS_PYTHON = re.compile(

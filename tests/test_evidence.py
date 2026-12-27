@@ -272,7 +272,7 @@ def test_broken_or_only_probably(command: str, output: str, sure: bool, capsys) 
     r = _one(f"```sh\n{command}\n```\n", output, 1, 1)
     [b] = r.blocks
     assert (b.status, b.evidence, b.sure, r.exit_code) == ("fail", "clear", sure, 1)
-    assert r.verdict == ("fail" if sure else "probably-fail")
+    assert (r.verdict, r.sure, report.to_json(r)["sure"]) == ("fail", sure, sure)
     assert report.to_json(r)["blocks"][0]["sure"] is sure
     report.print_table(r)
     out = capsys.readouterr().out
@@ -286,14 +286,24 @@ def test_what_the_projects_own_program_knows_depends_on_its_version_only() -> No
     assert kind is not None and unknown_option(output) and not unknown_option(["demo: error: boom"])
     for undone, may in (("git clone <url>\npip install -e .", False), ("make setup", False),
                         ("pip install demo[all]", False), ("conda create -n x python=3.13", True),
-                        ("demo plugin install more", True)):
+                        ("pip install -U demo", True), ("pip install 'demo>=2'", True)):
         assert may_come_from(kind, [undone], "demo --old", {"demo"}) is may, undone
-    # Another program may get it from a plugin.
+    # Another program may get it from a plugin, and this one a command.
     assert may_come_from(kind, ["pip install demo[all]"], "demo --old", {"other"})
+    assert may_come_from(kind, ["pip install -r x.txt"], "demo dump | python plot.py --old", {"demo"})
+    command = clear_error(["Error: No such command 'gpt'."], "demo gpt hi")
+    assert command is not None
+    assert may_come_from(command, ["pip install -r plugins.txt"], "demo gpt hi", {"demo"})
 
 
-def test_a_git_command_that_does_not_exist() -> None:
-    assert clear_error(["git: 'update' is not a git command. See 'git --help'."], "git update") is not None
+def test_strict_is_as_sure_as_without_when_unrot_brought_the_tool() -> None:
+    md = "You need [uv](https://docs.astral.sh/uv/).\n\n```sh\nuv pip install nope\n```\n"
+    lacks = BlockResult(127, "bash: line 1: uv: command not found\n", 1, 0.1)
+    fails = {0: BlockResult(1, "ERROR: No matching distribution found for nope\n", 1, 0.1)}
+    steps = prepare_all(parse(md), md)
+    for strict in (False, True):
+        r = report.build("README.md", steps, fails, markdown=md, lacking={0: [lacks]}, strict=strict)
+        assert (r.verdict, r.sure) == ("fail", True)
 
 
 def test_a_named_virtualenv_python_is_not_another_version() -> None:
@@ -359,8 +369,8 @@ def test_a_whole_package_system_that_the_reader_may_have() -> None:
 def test_a_build_whose_needs_the_readme_names_too_late() -> None:
     md = "```sh\npip install demo\n```\n\n"
     error = "error: failed-wheel-build-for-install\n"
-    assert _one(md, error, 1, 1).verdict == "probably-fail"
-    assert _one(md + "```sh\nsudo apt install jq\n```\n", error, 1, 1).verdict == "probably-fail"
+    assert _one(md, error, 1, 1).verdict == "fail"
+    assert _one(md + "```sh\nsudo apt install jq\n```\n", error, 1, 1).verdict == "fail"
     chain = md + "```sh\nsudo apt-get update && sudo apt-get install -y cmake\n```\n"
     assert _one(chain, error, 1, 1).verdict == "couldn't-verify"
     late = _one(md + "```sh\nsudo apt-get install -y cmake libdemo-dev\n```\n", error, 1, 1)

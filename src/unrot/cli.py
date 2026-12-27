@@ -48,7 +48,7 @@ _OWNER_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[\w.-]+")
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Exit 1 must only ever mean "the README is broken", because CI and the
+    """Exit 1 must only ever mean "the README failed", because CI and the
     study key on it. Every other problem, expected or not, exits 2."""
     args = _parser().parse_args(argv)
     error: str | None = None

@@ -33,7 +33,7 @@ from unrot.script import language, split_lines, statements
 from unrot.supply import install_command
 from unrot.usage import Import, does_something, only_installs
 from unrot.verdict import (ASSUMES_TOOL, COMMON_TOOLS, COULDNT_VERIFY, DOWNLOAD, MAY_DEPEND, PORT_TAKEN,
-                           PRINTED_ERROR, PROBABLY_FAIL, SHOWN_FIRST, SSH_KEY, UNCLEAR_ERROR, before_tool,
+                           PRINTED_ERROR, SHOWN_FIRST, SSH_KEY, UNCLEAR_ERROR, before_tool,
                            command_at, downloads, installs, installs_repo, missing_tool, readme_verdict,
                            sets_up_repo, ssh_key_missing, WORKS_SO_FAR)
 
@@ -156,16 +156,19 @@ class RunReport:
     @property
     def verdict(self) -> str:
         """fail, else couldn't-verify, else pass (design doc, section 4);
-        none if no block ran. Between the last two: works-so-far. A failure
-        that could well be unrot's own mistake: probably-fail."""
+        none if no block ran. Between the last two: works-so-far."""
         statuses = [b.status for b in self.blocks]
         if not any(s in ("pass", "fail", COULDNT_VERIFY) for s in statuses):
             return "none"
         aside = {b.index for b in self.set_aside}
         verdict = readme_verdict(b.status for b in self.blocks if b.index not in aside)
-        if verdict == "fail" and not any(b.status == "fail" and b.sure for b in self.blocks):
-            return PROBABLY_FAIL
         return WORKS_SO_FAR if verdict == COULDNT_VERIFY and self.not_checked else verdict
+
+    @property
+    def sure(self) -> bool:
+        """For `fail`: whether a step failed in a way that is nearly always
+        the README's mistake. If not, it could well be unrot's own."""
+        return any(b.status == "fail" and b.sure for b in self.blocks)
 
     @property
     def not_checked(self) -> list[BlockReport]:
@@ -525,7 +528,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                         evidence_reason=CUT.what, detail=f"{CUT.what}: the backslash in line {at} isn't "
                                                          "the last character of its line")
         if without is not None and (strict or without.evidence == CLEAR):
-            b = replace(without, supplied=b)
+            b = replace(without, supplied=b, sure=without.sure or b.status == "fail" and b.sure)
         elif without is not None:
             # The README tells the reader about the tool, or the step is for
             # contributors: nothing to blame, so what the step came to counts.
@@ -913,10 +916,6 @@ def _table_detail(b: BlockReport) -> str:
     return f"{b.detail}{f' ({IN_PROSE})' if b.in_prose else ''}{sure}{then}{left_out}"
 
 
-_VERDICTS = {"fail": "broken", PROBABLY_FAIL: "probably broken, please check",
-             WORKS_SO_FAR: "works as far as unrot can check"}
-
-
 def print_table(report: RunReport) -> None:
     rel = clean(report.readme)
     if not report.blocks:
@@ -937,8 +936,11 @@ def print_table(report: RunReport) -> None:
     if not any(k in counts for k in ("pass", "fail", COULDNT_VERIFY)):
         print("Nothing was verified: no block could be run.")
     else:
-        print("README: " + _VERDICTS.get(report.verdict, report.verdict))
-        if report.verdict == PROBABLY_FAIL or any(
+        unsure = report.failed and not report.sure
+        said = {"fail": "probably broken, please check" if unsure else "broken",
+                WORKS_SO_FAR: "works as far as unrot can check"}
+        print("README: " + said.get(report.verdict, report.verdict))
+        if unsure or any(
                 b.evidence == UNCLEAR and b.detail.startswith(UNCLEAR_ERROR) for b in report.blocks):
             print("An error like this can be the README's mistake or unrot's: read the output to tell.")
     for note in _all_notes(report):
@@ -1004,6 +1006,7 @@ def to_json(report: RunReport) -> dict[str, Any]:
         "target": _target_json(report.target),
         "readme": _plain(report.readme),
         "verdict": report.verdict,
+        "sure": report.sure,
         "exit_code": report.exit_code,
         "duration": None if report.duration is None else round(report.duration, 3),
         "notes": [_plain(n) for n in _all_notes(report)],

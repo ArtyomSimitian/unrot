@@ -32,9 +32,7 @@ PRINTED_ERROR = "printed an error"  # though the block exits 0 (evidence.bad_lin
 DOWNLOAD = "install by download"
 SHOWN_FIRST = "installed further down"
 PORT_TAKEN = "port taken"
-# A README's verdict when what went wrong could well be unrot's own mistake,
-PROBABLY_FAIL = "probably-fail"
-# and when all that is left is what nobody but its reader can check.
+# A README's verdict when all that is left is what nobody but its reader can check.
 WORKS_SO_FAR = "works-so-far"
 
 # git subcommands that talk to a remote and need the key.
