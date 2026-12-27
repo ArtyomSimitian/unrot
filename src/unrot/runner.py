@@ -24,6 +24,7 @@ is not caught; in practice the next line that needs `a` fails.
 from __future__ import annotations
 
 import math
+import os
 import re
 import secrets
 import shlex
@@ -37,6 +38,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import IO, NamedTuple, Self
 
+from unrot import causes
 from unrot.answer import called_off, press_enter
 from unrot.checkout import Checkout
 from unrot.image import IMAGE_PYTHON, check_name, default_tag
@@ -479,6 +481,13 @@ class SessionError(RuntimeError):
     Docker, never with the README."""
 
 
+def _docker_failed(command: str, code: int, stderr: bytes) -> str:
+    said = re.sub(r"\s*^Run 'docker .* --help' for more information\s*\Z", "", _decode(stderr),
+                  flags=re.MULTILINE).strip()[-500:]
+    advice = causes.docker(said)
+    return (f"{advice}\n" if advice else "") + f"docker {command} failed (exit {code}): {said}"
+
+
 @dataclass(frozen=True)
 class Limits:
     """`docker run` options for what a container may use."""
@@ -792,7 +801,10 @@ class ShellSession:
         if late.is_set():
             raise SessionError(f"copying the repo into the container did not finish within {timeout:.0f}s")
         if unread is not None:
-            raise SessionError(f"couldn't read the repo to copy it into the container: {unread}")
+            name = os.path.normpath(os.fsdecode(unread.filename)) if unread.filename else str(src)
+            why = (unread.strerror or str(unread)).lower()
+            raise SessionError(f"can't read {name} ({why}), and unrot copies the whole folder into the "
+                               "container. Fix that, or run unrot on a clean clone.")
         if p.returncode != 0:
             raise SessionError(f"copying the repo into the container failed (exit {p.returncode}): {said}")
 
@@ -1650,8 +1662,7 @@ class ShellSession:
         except subprocess.TimeoutExpired:
             raise SessionError(f"docker {args[0]} did not finish within {timeout:.0f}s") from None
         if r.returncode != 0:
-            raise SessionError(f"docker {args[0]} failed (exit {r.returncode}): "
-                               f"{_decode(r.stderr).strip()[-500:]}")
+            raise SessionError(_docker_failed(args[0], r.returncode, r.stderr))
         return _decode(r.stdout)
 
     def _docker_run(self, *args: str) -> str:
@@ -1674,7 +1685,7 @@ class ShellSession:
                 p.kill()
                 p.communicate()
         if p.returncode != 0:
-            raise SessionError(f"docker run failed (exit {p.returncode}): {_decode(err).strip()[-500:]}")
+            raise SessionError(_docker_failed("run", p.returncode, err))
         return _decode(out).strip()
 
     def _send(self, line: str) -> None:

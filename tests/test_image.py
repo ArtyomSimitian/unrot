@@ -2,6 +2,7 @@
 
 import os
 import stat
+import time
 from pathlib import Path
 
 import pytest
@@ -97,7 +98,7 @@ def test_another_base_is_never_downloaded(tmp_path: Path, monkeypatch: pytest.Mo
 def test_build_passes_the_base_and_keeps_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(image.BASE_ENV, "my-ubuntu")
     docker, log = _fake_docker(tmp_path, have=set(), build_ok=False)
-    with pytest.raises(ImageError, match=r'(?s)failed:.*apt-get install nope'):
+    with pytest.raises(ImageError, match=r'(?s)failed, which.*apt-get install nope'):
         ensure_image(docker=docker)
     assert "--build-arg BASE=my-ubuntu" in log.read_text().splitlines()[-1]
 
@@ -129,13 +130,13 @@ def test_every_download_rejects_an_unknown_architecture() -> None:
 
 def test_daemon_down_is_not_a_missing_image(tmp_path: Path) -> None:
     docker, log = _fake_docker(tmp_path, have=set(), daemon_up=False)
-    with pytest.raises(ImageError, match="can't reach Docker: Cannot connect"):
+    with pytest.raises(ImageError, match="(?s)Docker isn't running.*Docker said: Cannot connect"):
         ensure_image(docker=docker)
     assert [c.split()[0] for c in log.read_text().splitlines()] == ["image"]  # no build attempt
 
 
 def test_missing_docker_binary(tmp_path: Path) -> None:
-    with pytest.raises(ImageError, match="not found"):
+    with pytest.raises(ImageError, match="needs Docker.*docs.docker.com"):
         ensure_image(docker=str(tmp_path / "no-docker"))
 
 
@@ -201,3 +202,32 @@ def test_docker_desktops_folder_is_found(tmp_path: Path, monkeypatch: pytest.Mon
     assert os.environ["PATH"] == f"{tmp_path / 'own'}{os.pathsep}{tmp_path / 'bin'}"
     image.find_docker()
     assert os.environ["PATH"].count(str(tmp_path / "bin")) == 1
+
+
+def test_a_failed_build_says_why_and_shows_only_the_failing_step(tmp_path: Path) -> None:
+    (tmp_path / "log").write_text(
+        "#1 [internal] load build definition\n#1 DONE 0.0s\n"
+        "#5 [2/7] RUN apt-get update && apt-get install -y curl\n"
+        "#5 7.10 Err:1 http://archive.ubuntu.com/ubuntu noble InRelease\n"
+        "#5 7.10   Temporary failure resolving 'archive.ubuntu.com'\n"
+        "#5 7.11 E: Unable to locate package curl\n"
+        '#5 ERROR: process "/bin/sh -c apt-get update" did not complete successfully: exit code: 100\n'
+        "------\n > [2/7] RUN apt-get update:\n7.11 E: Unable to locate package curl\n------\n"
+        "Dockerfile:24\n" + "  24 | >>> RUN apt-get update && a long command\n" * 100)
+    docker, _ = _fake_docker(tmp_path, have=set(), pull_ok=False)
+    Path(docker).write_text(Path(docker).read_text().replace(
+        "build) exit 0", f"build) cat {tmp_path / 'log'} >&2; exit 1"))
+    with pytest.raises(ImageError) as e:
+        ensure_image(docker=docker)
+    said = str(e.value)
+    assert "isn't your README's fault: Docker can't reach the internet" in said
+    assert said.endswith("E: Unable to locate package curl") and "long command" not in said
+
+
+def test_a_long_wait_says_that_it_goes_on(capsys: pytest.CaptureFixture[str]) -> None:
+    with image._still("building", every=0.02):
+        time.sleep(0.3)
+    err = capsys.readouterr().err
+    assert err.startswith("unrot: still building (0.02s) ...\n")
+    time.sleep(0.05)
+    assert capsys.readouterr().err == ""

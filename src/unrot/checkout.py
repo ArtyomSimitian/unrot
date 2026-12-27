@@ -17,6 +17,9 @@ import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import unquote
+
+from unrot.causes import NO_GIT
 
 
 class CheckoutError(Exception):
@@ -80,6 +83,20 @@ def github_path(url: str, browser: bool = False) -> str | None:
     if not m or m.group("repo").lower() in (".", "..", ".git") or (m.group("extra") and not browser):
         return None
     return f"{m.group('owner')}/{m.group('repo')}"
+
+
+_GITHUB_PAGE = re.compile(
+    r"(?:https?://)?(?:www\.)?github\.com/([a-z0-9][a-z0-9-]*/[a-z0-9._-]+)/(\w+)(?:/([^?#]+))?(?:[?#].*)?",
+    re.IGNORECASE)
+
+
+def github_page(url: str) -> tuple[str, str, str] | None:
+    """A page of a repo, as copied from the browser: "Owner/Repo", what it
+    shows ("tree", "blob", "issues") and the rest, such as "main/README.md"."""
+    m = _GITHUB_PAGE.fullmatch(url.strip())
+    if m is None or github_path(f"github.com/{m[1]}") is None:
+        return None
+    return m[1], m[2].lower(), unquote(m[3] or "").strip("/")
 
 
 def from_local(path: str | Path) -> Checkout:
@@ -474,6 +491,8 @@ def _git_bytes(path: Path, *args: str) -> bytes | None:
             [*_ISOLATED_GIT, "-c", "safe.directory=*", "-c", "core.fsmonitor=false", "-C", str(path), *args],
             capture_output=True, check=False, stdin=subprocess.DEVNULL, env=env, timeout=60,
         )
+    except FileNotFoundError:
+        raise CheckoutError(NO_GIT) from None
     except subprocess.TimeoutExpired:
         raise CheckoutError(f"git {args[0]} in {path} took longer than 60s") from None
     return r.stdout if r.returncode == 0 else None

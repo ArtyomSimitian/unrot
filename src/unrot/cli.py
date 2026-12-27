@@ -21,9 +21,10 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple
 
+from unrot import causes
 from unrot.annotate import command
 from unrot.checkout import (Checkout, CheckoutError, clone, clone_folder, clones_another, clones_into,
-                            clones_itself, enters, from_local, github_path)
+                            clones_itself, enters, from_local, github_page, github_path)
 from unrot.image import IMAGE_PYTHON, ImageError, ensure_image, find_docker
 from unrot.installs import adds_to_project, said_for_contributors
 from unrot.parser import parse
@@ -42,6 +43,7 @@ from unrot.verdict import WORKS_SO_FAR, uses_repo
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
 _README_NAMES = ("readme.md", "readme.markdown")  # in order of preference
+_OTHER_MARKUP = (".rst", ".adoc", ".asciidoc", ".org", ".html")
 MAX_README_BYTES = 5 * 1024 * 1024
 PLAN_TIMEOUT = 60  # seconds; a real README takes well under one
 # owner/repo as typed; github_path then normalizes it and rejects "." and
@@ -78,8 +80,8 @@ def main(argv: list[str] | None = None) -> int:
     except (UnrotError, CheckoutError, SessionError, ImageError, AiError) as e:
         error = str(e)
     except FileNotFoundError as e:
-        hint = f" (is {e.filename} installed?)" if e.filename in ("docker", "git") else ""
-        error = f"{e.filename or e}: not found{hint}"
+        missing = {"docker": causes.NO_DOCKER, "git": causes.NO_GIT}
+        error = missing.get(str(e.filename), f"{e.filename or e}: not found")
     except KeyboardInterrupt:
         error = "interrupted"
     except Exception as e:  # a bug in unrot, not in the README
@@ -89,7 +91,8 @@ def main(argv: list[str] | None = None) -> int:
             signal.signal(s, handler or signal.SIG_DFL)
     print(f"unrot: {_clean(error, one_line=False)}", file=sys.stderr)
     if args.json:
-        report.print_json(report.error_json(error, EXIT_ERROR))
+        with contextlib.suppress(OSError):  # a full disk, which may be the error itself
+            report.print_json(report.error_json(error, EXIT_ERROR))
     if args.annotations:
         # With no README line to point at: unrot itself couldn't do the job.
         # With --json, stdout is only the JSON: GitHub reads stderr too.
@@ -311,7 +314,7 @@ def _time_limit(seconds: int, message: str) -> Iterator[None]:
 
 
 def _load(args: argparse.Namespace, tmp: str) -> _Loaded:
-    checkout = _resolve(args.target, args.ref, Path(tmp))
+    checkout = _resolve(args, Path(tmp))
     where = checkout.slug or str(checkout.path)
     rel = _find_readme(checkout.path, args.file, where)
     markdown = _read_markdown(checkout.path, rel)
@@ -613,41 +616,95 @@ def _read_markdown(root: Path, rel: Path) -> str:
         return data.decode("utf-8-sig", errors="replace")
 
 
-def _resolve(target: str, ref: str | None, tmp: Path) -> Checkout:
-    if not target.strip():
+def _from_browser(args: argparse.Namespace) -> None:
+    """Take the branch and the file from a link such as
+    github.com/owner/repo/blob/main/docs/INSTALL.md, unless the options say."""
+    page = github_page(args.target)
+    if page is None:
+        return
+    repo, shows, rest = page
+    ref, _, path = rest.partition("/")
+    if shows == "blob" and path or shows == "tree" and ref and not path:
+        args.target = repo
+        args.ref = ref if args.ref is None else args.ref
+        args.file = args.file or path or None
+        return
+    # A branch may have a slash in its name, so tree/a/b could also be the folder b on branch a.
+    name = f" --ref {ref}" if shows == "tree" else ""
+    raise UnrotError(f"that link goes to a page inside a repo. For the repo itself: "
+                     f"unrot {args.command} {repo}{name}")
+
+
+def _not_a_target(args: argparse.Namespace) -> str:
+    """Why the target is neither a folder nor a repo, and what to type instead."""
+    target, use = args.target, f"unrot {args.command}"
+    if m := re.fullmatch(r"([A-Za-z0-9][A-Za-z0-9-]*/[\w.-]+)[@#]([\w./-]+)", target):
+        return f"to pick a branch, tag or commit, use --ref: {use} {m[1]} --ref {m[2]}"
+    if m := re.fullmatch(r"(?:https?://)?(?:www\.)?github\.com/([\w-]+)/?", target, re.IGNORECASE):
+        return f"{target} is an account, not a repo; add the repo's name: {use} {m[1]}/<repo>"
+    if re.match(r"https?://|\w+@[\w.-]+:", target):
+        return ("unrot can only download from GitHub. Clone it yourself, then run unrot on the folder: "
+                f"{use} path/to/folder")
+    return f"there is no folder '{target}' here. Give a folder (. is this one), owner/repo, or a GitHub URL."
+
+
+def _file_as_target(args: argparse.Namespace, file: Path) -> Path:
+    """`unrot run README.md`: the folder it is in, if it's clear that this is meant."""
+    if file.name.lower() in _README_NAMES and args.file is None and not file.is_symlink():
+        args.file = file.name
+        return file.parent
+    raise UnrotError(f"'{args.target}' is a file; give the repo's folder, and the file with --file: "
+                     f"unrot {args.command} . --file {args.target}")
+
+
+def _resolve(args: argparse.Namespace, tmp: Path) -> Checkout:
+    if not args.target.strip():
         raise UnrotError("no target given: pass a folder, owner/repo, or GitHub URL")
-    local = Path(target).expanduser()
+    local = Path(args.target).expanduser()
     try:
         if local.is_symlink() and not local.exists():
-            raise UnrotError(f"{target!r} is a broken link")
+            raise UnrotError(f"'{args.target}' is a broken link")
         if local.exists():
             if not local.is_dir():
-                raise UnrotError(
-                    f"{target!r} is a file; pass the repo folder (and --file for another markdown file)")
-            if ref is not None:
-                raise UnrotError("--ref only works with remote targets")
+                local = _file_as_target(args, local)
+            if args.ref is not None:
+                raise UnrotError("--ref only works with owner/repo or a GitHub URL. In a local folder, "
+                                 "check out the branch first.")
             return from_local(local)
     except OSError as e:
         # A folder we may not read (or a parent we may not search): the
         # user's problem to fix, not an internal error.
-        raise UnrotError(f"can't read {target!r}: {e.strerror or e}") from None
+        raise UnrotError(f"can't read '{args.target}': {e.strerror or e}") from None
+    typed = args.target
+    _from_browser(args)
     # The URL keeps the target's case: it's the case of the folder name.
-    path = github_path(target, browser=True)
-    if path is None and _OWNER_REPO.fullmatch(target):
-        path = github_path(f"github.com/{target}")
+    path = github_path(args.target, browser=True)
+    short = path is None and _OWNER_REPO.fullmatch(args.target.rstrip("/")) is not None
+    if short:
+        path = github_path(f"github.com/{args.target}")
     if path is None:
-        raise UnrotError(f"{target!r} is not a folder, owner/repo, or GitHub URL")
+        raise UnrotError(_not_a_target(args))
+    no_folder = f"no folder '{typed}' here, and " if short and typed == args.target else ""
+    if no_folder and path.lower().endswith((".md", ".markdown")):
+        raise UnrotError(f"there is no file or folder '{typed}' here")
     slug = path.lower()
     print(f"unrot: cloning {slug} ...", file=sys.stderr)
     try:
-        return clone(f"https://github.com/{path}.git", tmp / path.split("/")[1], ref)
+        return clone(f"https://github.com/{path}.git", tmp / path.split("/")[1], args.ref)
     except ValueError as e:  # a bad --ref
         raise UnrotError(str(e)) from None
     except subprocess.TimeoutExpired as e:
         raise UnrotError(f"could not clone {slug}: git took longer than {e.timeout:g}s") from None
     except subprocess.CalledProcessError as e:  # git's message is in stderr
-        detail = e.stderr if isinstance(e.stderr, str) else ""
-        raise UnrotError(f"could not clone {slug}: {detail.strip()}") from None
+        said = e.stderr.strip() if isinstance(e.stderr, str) else ""
+        if "checkout" in e.cmd and re.search(r"invalid reference|not our ref|not a tree|did not match", said):
+            raise UnrotError(f"{slug} has no branch, tag or commit '{args.ref}'") from None
+        if causes.no_such_repo(said):
+            raise UnrotError(f"there is {no_folder}no public repo github.com/{slug}. Check the spelling. "
+                             "If it's private, clone it yourself and run unrot on the folder.") from None
+        if causes.offline(said):
+            said = f"can't reach github.com. Check the connection (or the proxy or VPN).\nGit said: {said}"
+        raise UnrotError(f"could not clone {slug}: {said}") from None
 
 
 def _find_readme(root: Path, name: str | None, where: str) -> Path:
@@ -663,6 +720,8 @@ def _find_readme(root: Path, name: str | None, where: str) -> Path:
             raise UnrotError(f"--file {name}: is a directory")
         if not p.is_file():
             raise UnrotError(f"--file {name}: not found in {where}")
+        if p.suffix.lower() in _OTHER_MARKUP:
+            raise UnrotError(f"--file {name}: unrot can only read Markdown")
         return p.relative_to(root)
     try:
         entries = sorted(root.iterdir())
@@ -674,9 +733,12 @@ def _find_readme(root: Path, name: str | None, where: str) -> Path:
                 p = _inside(root, entry, entry.name)
                 if p.is_file():
                     return p.relative_to(root)
-    other = next((e.name for e in entries if e.name.lower().split(".")[0] == "readme"), None)
-    if other:
-        raise UnrotError(f"no README.md in {where} (only {other}, which isn't Markdown)")
+    files = [e.name for e in entries if e.is_file()]
+    if other := next((n for n in files if n.lower().split(".")[0] == "readme" and "." in n), None):
+        raise UnrotError(f"no README.md in {where} (only {other}, which isn't Markdown, and unrot reads "
+                         "nothing else). If another file has the commands in Markdown, name it with --file.")
+    if other := next((n for n in files if n.lower() == "readme"), None):
+        raise UnrotError(f"no README.md in {where}; if {other} is Markdown, add --file {other}")
     # GitHub shows these two on the repo's page as well.
     for folder in (".github", "docs"):
         with contextlib.suppress(OSError):
@@ -684,7 +746,8 @@ def _find_readme(root: Path, name: str | None, where: str) -> Path:
                 if name.lower() in _README_NAMES:
                     raise UnrotError(f"no README.md in {where}; for the one in {folder}, "
                                      f"add --file {folder}/{name}")
-    raise UnrotError(f"no README.md in {where}")
+    raise UnrotError(f"no README.md in {where}. Give the project's top folder, or name another Markdown "
+                     "file with --file.")
 
 
 _MAX_PATH = 4096  # Linux's; resolving a path takes quadratic time
