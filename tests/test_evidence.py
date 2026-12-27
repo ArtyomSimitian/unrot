@@ -330,6 +330,21 @@ def test_what_pip_cannot_read() -> None:
         assert clear_error(bad, command) is None, command
 
 
+def test_a_badge_that_says_which_python() -> None:
+    for badge, other in (("python-3.13-blue", True), ("python-3.13%20%7C%203.14-blue.svg", True),
+                         ("Python-3.13%2B-3776AB?logo=python", True), ("python-3.10+-blue.svg", False),
+                         ("python-3.8-blue", False), ("python-3.9%E2%80%933.14-blue", False),
+                         ("python_version-3.10-purple", False), ("python-v3.7--v3.12-blue.svg", False)):
+        md = f"![Python](https://img.shields.io/badge/{badge})"
+        assert wants_other_python(md, 12) is other, badge
+
+
+def test_a_virtual_environment_that_the_text_asks_for() -> None:
+    error = ["error: No virtual environment found; run `uv venv` to create an environment"]
+    assert clear_error(error, "uv pip install x", readme="Install:") is not None
+    assert clear_error(error, "uv pip install x", readme="1. Set up a Python virtual environment.") is None
+
+
 def test_strict_is_as_sure_as_without_when_unrot_brought_the_tool() -> None:
     md = "You need [uv](https://docs.astral.sh/uv/).\n\n```sh\nuv pip install nope\n```\n"
     lacks = BlockResult(127, "bash: line 1: uv: command not found\n", 1, 0.1)
