@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from tests.timing import cpu_limit
-from unrot.check import NEAR_LINES, compare, is_installer, normalize
+from unrot.check import NEAR_LINES, compare, compare_help, is_installer, normalize, only_asks_help
 from unrot.parser import parse
 from unrot.planner import prepare_all
 
@@ -370,4 +370,58 @@ def test_progress_lines_with_an_eta() -> None:
 
 def test_a_long_shown_line_is_quick() -> None:
     with cpu_limit(2):
+        compare_help(((1, "usage: x"), (2, "  --a")), "usage: x\n\n -a" + " " * 30_000 + "-b\n")
         compare(((1, "eta" + " " * 30_000 + "x"),), "x\n")
+
+
+HELP = """usage: demo [-h] [-m DEPTH] [--sort {name,size}] [path]
+
+options:
+  -h, --help            show this help message and exit
+  -m DEPTH, --min DEPTH
+                        only from this depth on
+"""
+
+
+@pytest.mark.parametrize(("real", "missing"), [
+    # Sorted, wrapped and worded in another way, or by another library.
+    (HELP.replace("name,size", "size,name").replace("only from", "start at"), None),
+    ("Usage: demo [OPTIONS]\n\n  -m, --min INTEGER\n  --sort [name|size]\n  --help  Shows this.", None),
+    (HELP.replace("--min", "--least").replace("-m ", "-l "), 1),
+    (HELP.replace("name,size", "name"), 1),
+])
+def test_a_help_text_is_compared_by_its_options(real: str, missing: int | None) -> None:
+    shown = tuple(enumerate(HELP.split("\n"), 1))
+    assert compare(shown, real) is not None
+    found = compare_help(shown, real)
+    assert (found and found.readme_line) == missing
+
+
+def test_the_commands_in_a_help_text() -> None:
+    shown = ((1, "Usage: demo COMMAND"), (2, "  add   Add one"), (3, "  list  List them all"))
+    for real in ("  list  Show all\n  add   Put one in", "│ list    Show all │\n│ add     One │",
+                 "  add, a\n  list (ls)  All", "  {add,list}"):
+        assert compare_help(shown, f"usage: demo COMMAND\n{real}\n") is None, real
+    # A word of a sentence is no command.
+    for real in ("  add   Add to a list", "  add   Add one\n\nThen list them.\n  list them all"):
+        found = compare_help(shown, f"usage: demo COMMAND\n{real}\n")
+        assert found and found.readme_line == 3, real
+    # Nor is an option: "--all is gone".
+    listed = ((1, "usage: demo [-h]"), (2, "  --all  All of them"))
+    for real, gone in (("  --any  Some; --all is gone", True), ("  --any\n         Was --all.", True),
+                       ("Try demo --all.", True), ("│ *  --any  --all  -a  INTEGER  How many │", False),
+                       ("  -a, --all [no|yes]  All", False)):
+        assert (compare_help(listed, f"usage: demo [-h]\n\n{real}\n") is not None) is gone, real
+    assert compare_help(listed, "usage: demo [-h]\n            path --all ALL\n") is None
+    # Nothing to go by, or no help text: every line counts.
+    assert compare_help(((1, "Shows things"),), "Lists things\n") is not None
+    assert compare_help(((1, "  size  used"),), "  size  free\n") is not None
+    # Not under another case.
+    assert compare_help(((1, "usage: demo [-V]"),), "usage: demo [-v]\n") is not None
+
+
+def test_what_only_asks_for_help() -> None:
+    assert all(map(only_asks_help, ("pip install demo\ncd app\ndemo --help  # all of it\n", "demo run -h",
+                                    "demo help run")))
+    assert not any(map(only_asks_help, ("demo --help\ndemo run", "pip install demo", "demo -host x", "",
+                                        "psql -h localhost", "demo run -h 0.0.0.0", "demo ask help")))

@@ -15,10 +15,12 @@ Pure functions only; report.py wires them in.
 from __future__ import annotations
 
 import re
+from itertools import takewhile
 from textwrap import dedent
 
-from unrot.rules import DOCKER, GPU, PLACEHOLDER, SECRET, YOUR_FILE, commands_by_line, given_to_tool
-from unrot.script import split_lines
+from unrot.rules import (DOCKER, GPU, PLACEHOLDER, SECRET, YOUR_FILE, Simple, commands_by_line,
+                         given_to_tool)
+from unrot.script import split_lines, statements
 
 DISPLAY, PROMPT, RATE_LIMIT = "display", "prompt", "rate limit"
 DISK = "out of disk space"  # the container's limit, or the machine's
@@ -27,6 +29,8 @@ DEVICE = "needs your device"
 GIT_REPO, YOUR_PROJECT = "needs your Git repository", "needs your project"
 PRODUCT, PYTHON_VERSION = "another product", "another Python version"
 ALREADY_THERE = "folder already there"
+# A watcher, a full-screen program: it started, and its user ends it.
+STAYS = "runs until stopped"
 
 # What a README adds to but doesn't install: the reader has it already, or
 # wouldn't read on ("add this skill to Claude Code").
@@ -35,6 +39,110 @@ _PRODUCTS = {
     "gemini", "helm", "kubectl", "minikube", "nvim", "ollama", "openclaw", "opencode", "snap", "vim"}
 _DOCKER = {"docker", "docker-compose", "podman"}
 _PYTHON = re.compile(r"python3\.\d{1,2}")
+
+
+_STAY = {"watch", "monitor", "daemon", "tui"}
+_SAYS_IT_STAYS = re.compile(r"\bctrl[-+ ]?c\b.{0,20}\b(?:stop|quit|exit|end)\b|"
+                            r"\b(?:stop|quit|exit|end)\b.{0,20}\bctrl[-+ ]?c\b", re.IGNORECASE)
+# A command that hangs often says for what.
+_WENT_WRONG = re.compile(
+    r"\b(?:error|exception|traceback|fatal|failed|failure|cannot|can't|could not|unable|not found|no such"
+    r"|denied|refused|retry\w*|(?:re)?connecting|time(?:d )?out"
+    r"|wait(?:ing)? (?:for|on|until|to)\b(?! (?:(?:file|more|new) )?changes))\b", re.IGNORECASE)
+
+
+def stays(script: str, at: int | None, output: list[str], full_screen: bool) -> bool:
+    """Whether the command from 1-based script line `at` on, which was still
+    running when its time was up, is meant to: a full-screen program, a
+    watcher, or one that says how to stop it. Not if there is a word of
+    anything that went wrong, if it may be another command that runs, or
+    that said so, or if commands come after it: nobody tried those."""
+    found = command_from(script, at)
+    if found is None or any(_WENT_WRONG.search(ln[:500]) for ln in output):
+        return False
+    first, end = found
+    lines = script.split("\n")
+    *before, last = commands_in("\n".join(lines[first:end]))
+    if prepares(last) or not all(map(prepares, before)) or commands_in("\n".join(lines[end:])):
+        return False
+    return full_screen or _goes_on(last) or all(map(prepares, commands_in("\n".join(lines[:first])))) and any(
+        _SAYS_IT_STAYS.search(ln[:500]) for ln in output)
+
+
+def _goes_on(c: Simple) -> bool:
+    """`demo watch`, `npm run watch`, `demo --watch`, `tail -f log`; not
+    `demo daemon status` or `git checkout watch`."""
+    if {"--watch", "--tui"}.intersection(c.args()):
+        return True
+    if c.name in ("tail", "journalctl"):
+        return any(re.fullmatch(r"-\w*[fF]\w*|--follow", a) for a in c.args())
+    words = starts(c)
+    return len(words) > 1 and words[-1] in _STAY and words[1:-1] in ((), ("run",))
+
+
+def command_from(script: str, at: int | None) -> tuple[int, int] | None:
+    """The 0-based first line of the command on 1-based script line `at`, and
+    the line after it; None if there is none."""
+    return next(((a, b) for a, b in statements(script) if at is not None and a < at <= b
+                 and commands_in("\n".join(script.split("\n")[a:b]))), None)
+
+
+def commands_in(script: str) -> list[Simple]:
+    """A script's simple commands, in order."""
+    return [c for _, line in commands_by_line(split_lines(script)) for c in line]
+
+
+def prepares(c: Simple) -> bool:
+    """Whether this only gets something ready for the next commands."""
+    return bool(c.words) and (c.name in ("cd", "export") or "install" in c.args()[:3]
+                              or c.name in ("source", ".") and "activate" in "".join(c.args()[:1]))
+
+
+_RUNS_ANOTHER = re.compile(r"python[\d.]*|uvx?|pipx|npx|run|node|bash|sh|poetry|pdm|hatch")
+
+
+def starts(c: Simple) -> tuple[str, ...]:
+    """The program and its subcommand: `demo` and `serve` for `demo serve
+    --port 9000`, and with `uvx`, `uv run` or `python -m` before them."""
+    words = [w.text for w in c.words]
+    while words and (words[0].startswith("-") or _RUNS_ANOTHER.fullmatch(words[0])):
+        words = words[1:]
+    if not words:
+        return ()
+    return words[0].replace("_", "-"), *takewhile(lambda w: not w.startswith("-"), words[1:])
+
+
+# Commands that set names for their own shell, and those that may set anything there.
+_SETS_NAMES = {"alias", "read", "declare", "typeset", "readonly", "mapfile", "readarray"}
+_SETS_ANYTHING = {"source", ".", "eval", "shopt"}
+_ONLY_EXPORTS = re.compile(r"\bactivate\b|/\.cargo/env$|/\.local/bin/env$")
+_FUNCTION = re.compile(r"^\s*(?:function\s+([\w.:+-]+)|([\w.:+-]+)[ \t]*\([ \t]*\))", re.MULTILINE)
+_FIRST_SHELL = re.compile(r"(?:deactivate|popd|fg|bg|jobs|wait|disown)(?: |$)|cd -$|kill (?:-\S+ )*%")
+
+
+def needs_first_shell(script: str, before: str) -> bool:
+    """Whether commands may go wrong only because they run in a new shell, as
+    in a second terminal, and not in the one where `before` ran. That has
+    variables that aren't exported, aliases, functions and jobs of its own."""
+    commands = commands_in(script)
+    if "$!" in script or any(_FIRST_SHELL.match(" ".join(w.text for w in c.words)) for c in commands):
+        return True
+    names, exported = {a or b for a, b in _FUNCTION.findall(before)}, set()
+    for c in commands_in(before):
+        words = {a.partition("=")[0] for a in c.args()}
+        if c.name in _SETS_ANYTHING and not _ONLY_EXPORTS.search("".join(c.args()[:1])):
+            return True
+        if c.name == "export":
+            exported |= words
+        elif c.name in _SETS_NAMES:
+            names |= words
+        elif c.name == "for" or c.args()[:1] == ["-v"]:  # `printf -v x`
+            names.update(c.args()[c.name != "for":][:1])
+        elif not c.words:
+            names |= {name for name, _ in c.assigns}
+    names -= exported
+    return bool(names.intersection(re.findall(r"\$\{?[#!]?(\w+)", script))
+                or names.intersection(c.name for c in commands))
 
 
 def assumed_product(tool: str) -> str | None:
@@ -46,7 +154,7 @@ def assumed_product(tool: str) -> str | None:
 
 # What only the reader has, so no run of unrot can tell how such a step goes.
 ONLY_THE_READER = frozenset({PLACEHOLDER, SECRET, GPU, DOCKER, YOUR_FILE, PRODUCT, PROMPT, DISPLAY, SYSTEMD,
-                             DEVICE, GIT_REPO, YOUR_PROJECT})
+                             DEVICE, GIT_REPO, YOUR_PROJECT, STAYS})
 
 _ISNT_THERE = re.compile(
     r"no such file|not found|n't exist|not exist|not a file"

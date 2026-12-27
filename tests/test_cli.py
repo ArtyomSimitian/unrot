@@ -1183,6 +1183,15 @@ def test_a_server_in_its_own_terminal_does_not_end_the_run(fake_run) -> None:
     code, blocks, _ = fake_run(md, dataclasses.replace(server, exit_code=None, lines_left=True), OK)
     assert (code, [b["status"] for b in blocks]) == (EXIT_PASS, ["couldn't-verify", "pass"])
     assert blocks[0]["reason"] == "still serving"
+    # What comes after it runs in a second terminal.
+    left = dataclasses.replace(server, exit_code=None, lines_left=True, at_line=1)
+    code, blocks, _ = fake_run(md, left, OK, OK)
+    assert (code, blocks[0]["detail"][:29]) == (EXIT_PASS, "server listening on port 7860")
+    # With the output that the README shows, which the server's own isn't.
+    shown = "```console\n$ python3 -m demo\nRunning\n$ demo list\none\n```\n"
+    for output, status in (("one\n", "pass"), ("two\n", "couldn't-verify")):
+        code, blocks, _ = fake_run(shown, left, BlockResult(0, output, None, 0.1))
+        assert (blocks[0]["status"], blocks[0]["line"]) == (status, None if status == "pass" else 5), output
     # The next one that wants the port isn't to blame.
     taken = BlockResult(1, "OSError: [Errno 98] Address already in use\n", 1, 0.1)
     code, blocks, _ = fake_run(md, server, taken)

@@ -18,6 +18,7 @@ class FakeShell:
         self.results = list(results)
         self.ran: list[str] = []
         self.supplied: list[str] = []
+        self.stopped: list[str] = []
 
     def run(self, text: str, timeout: float, install_timeout: float | None) -> BlockResult:
         self.ran.append(text)
@@ -28,6 +29,7 @@ class FakeShell:
         return True
 
     def stop_server_on(self, told: str) -> bool:
+        self.stopped.append(told)
         return True
 
     def commands_of(self, names: Collection[str]) -> tuple[str, ...]:
@@ -126,6 +128,67 @@ def test_a_server_that_is_needed_or_in_trouble_stays() -> None:
         shell = FakeShell(first, OK)
         run_step(shell, steps[0], steps, Budget(100, None), md, set())  # type: ignore[arg-type]
         assert len(shell.ran) == runs, later
+
+
+def _serves(line: int) -> BlockResult:
+    return replace(_SERVES, at_line=line)
+
+
+def test_what_comes_after_a_server_runs_in_a_second_terminal() -> None:
+    shell, ran = _run("demo init\ndemo serve\n\n# Then:\ndemo list\ncurl localhost:8000", _serves(2), OK)
+    assert shell.ran[1].split() == "# Then: demo list curl localhost:8000".split() and shell.stopped == []
+    r = ran.result
+    assert (r.ok, r.port, r.kept_terminal, r.lines_left, r.at_line) == (True, 8000, True, False, 2)
+    assert ran.since == 6
+    # What fails there fails like anywhere else, with the line it is on.
+    shell, ran = _run("demo\ndemo lst", _serves(1), BlockResult(2, "No such command 'lst'\n", 2, 0.1))
+    assert (ran.result.ok, ran.result.failed_line, ran.result.port, len(shell.ran)) == (False, 2, 8000, 2)
+
+
+def test_a_second_server_that_wants_the_same_port() -> None:
+    taken = BlockResult(1, "OSError: [Errno 98] Address already in use\n", 3, 0.1)
+    up = replace(_serves(3), lines_left=False, exit_code=0)
+    shell, ran = _run("python run.py\n# or\n./web", _serves(1), taken, up)
+    assert shell.stopped and [t.strip() for t in shell.ran[1:]] == ["# or\n./web", "./web"]
+    assert ran.result.ok and ran.result.at_line == 3
+    # The shell is still another one than at the start, whoever has the port.
+    _, ran = _run("python run.py\n./web\ndemo", _serves(1), replace(taken, failed_line=2), OK)
+    assert ran.result.ok and ran.result.kept_terminal
+
+
+@pytest.mark.parametrize(("script", "line"), [
+    ("demo\ndemo list", None),  # nobody knows which command it is
+    ("pytest\ndemo list", 1), ("pip install demo\ndemo list", 1),  # a port of its tests, or of its build
+    ("H=localhost\ndemo\ncurl $H", 2), ("PORT=1 demo\ndemo list", 1), ("alias d=demo\nd\nd list", 2),
+    ("source env.sh\ndemo\ndemo list", 2), ("d() { demo; }\nd\nd list", 2),
+    # Which folder it is for, only the README's author knows.
+    ("cd backend && python3 app.py\ncd frontend && npm start", 1), ("cd api\npython3 app.py\ncd web", 2),
+    ("source v/bin/activate\ndemo\ndeactivate", 2),
+    # What is behind it on its own line didn't run, and what it is itself nobody knows.
+    ("demo serve; demo add x\ndemo list", 1), ("for i in 1 2; do\n  demo $i\ndone\ndemo list", 1),
+    # They are to end first.
+    ("python3 train.py\npython3 evaluate.py", 1), ("demo login\ndemo list", 1), ("./run_tests.sh\nls", 1)])
+def test_what_no_second_terminal_can_do(script: str, line: int | None) -> None:
+    shell, ran = _run(script, replace(_SERVES, at_line=line))
+    assert len(shell.ran) == 1 and ran.result.lines_left
+
+
+@pytest.mark.parametrize(("first", "then", "runs"), [
+    ("VERSION=2.0.1", "demo serve\ncurl x.com/$VERSION.zip", 1),
+    ("export VERSION=2.0.1", "demo serve\ncurl x.com/$VERSION.zip", 2),
+    ("alias demo='python3 -m demo'", "python3 run.py\ndemo list", 1),
+    ("alias demo='python3 -m demo'", "demo\ndemo --help", 1),  # another way to start it
+    ("source env.sh", "demo serve\ndemo list", 1), ("source v/bin/activate", "demo serve\ndemo list", 2),
+    ("cd backend", "python3 run.py\ncd ../web", 1),
+    ("git clone https://x.com/demo\ncd demo", "python3 run.py\ncd web", 2),
+    ("git clone x.com/a\ngit clone x.com/b\ncd a\ncd api", "python3 run.py\ncd web", 1),
+])
+def test_what_an_earlier_block_left_in_the_first_terminal(first: str, then: str, runs: int) -> None:
+    md = f"```sh\n{first}\n```\n\nThen:\n\n```sh\n{then}\n```\n"
+    steps = prepare_all(parse(md), md)
+    shell = FakeShell(_serves(1), OK)
+    run_step(shell, steps[1], steps, Budget(100, None), md, set())  # type: ignore[arg-type]
+    assert len(shell.ran) == runs
 
 
 def test_time_that_does_not_count() -> None:

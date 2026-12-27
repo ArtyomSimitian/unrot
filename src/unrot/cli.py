@@ -33,7 +33,7 @@ from unrot.parser import parse
 from unrot.runner import (DEFAULT_LIFETIME, DEFAULT_MEMORY, DEFAULT_PIDS, BlockResult, Limits, SessionError,
                           ShellSession)
 from unrot import report, summary
-from unrot.check import Mismatch, compare
+from unrot.check import Mismatch, compare, compare_help, only_asks_help
 from unrot.evidence import NO_REPO, pip_installs, python_for
 from unrot.needs import ONLY_THE_READER, missing_need
 from unrot.planner import COULDNT_VERIFY, Step, apt_without_update, prepare_all
@@ -682,9 +682,14 @@ def _differs(step: Step, ran: Ran) -> Mismatch | None:
     expected = tuple(shown for shown in step.expected if shown[0] >= ran.since
                      and (step.stop_line is None or shown[0] < step.stop_line))
     is_server = step.background and not (step.server_guessed and result.port is None)
-    if not result.ok or not expected or is_server or result.kept_terminal or result.answered:
+    if result.kept_terminal and (result.at_line is None or step.readme_line(result.at_line) >= ran.since):
+        is_server = True  # and nothing ran next to it
+    if not result.ok or not expected or is_server or result.answered:
         return None
-    return compare(expected, result.output, result.truncated)
+    mismatch = compare(expected, result.output, result.truncated)
+    if mismatch is not None and not result.truncated and only_asks_help(step.script or ""):
+        return compare_help(expected, result.output)
+    return mismatch
 
 
 def _first_command(step: Step) -> str:

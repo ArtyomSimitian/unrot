@@ -27,8 +27,8 @@ from unrot.evidence import (BUILD, CLEAR, COMMAND, CONFLICT, CUT, EXTRA, IMPORT,
                             not_pythons, only_formats, pip_does_it_too, pip_works, wants_other_python)
 from unrot.installs import block_for_contributors
 from unrot.needs import (DISPLAY, GIT_REPO, ONLY_THE_READER, PRODUCT, PROMPT, PYTHON_VERSION, RATE_LIMIT,
-                         ROOT, SYSTEMD, YOUR_PROJECT, assumed_product, in_new_folder, lacks_program,
-                         made_above, missing_need, readers_file)
+                         ROOT, STAYS, SYSTEMD, YOUR_PROJECT, assumed_product, in_new_folder, lacks_program,
+                         made_above, missing_need, needs_first_shell, readers_file, stays)
 from unrot.runner import BLOCK_DIR, BlockResult, unhandled
 from unrot.planner import BACKGROUND, BY_HAND, IN_PROSE, RUN, SKIP, UNKNOWN_COMMENT, Step, notes
 from unrot.rules import DOCKER, GPU, OTHER_OS, PLACEHOLDER, SECRET, YOUR_FILE, commands_by_line
@@ -90,7 +90,7 @@ class BlockReport:
     """Why the block failed or couldn't be verified, as one of a fixed set of
     words (docs/design.md, 3.5), so nobody has to parse `detail`: `exit code`,
     `timed out`, `shell exited`, `output differs`, `server error`,
-    `README timeout`, `still serving`, `assumes a tool`, `SSH key`, what the
+    `README timeout`, `still serving`, `runs until stopped`, `assumes a tool`, `SSH key`, what the
     error says is missing (needs.py), `may depend on an earlier step`, or the planner's
     reason (Step.unverified). None otherwise."""
     missing_tool: str | None = None
@@ -342,6 +342,7 @@ def _block_report(step: Step, result: BlockResult | None, out_of_time: bool, tot
     ran: dict[str, Any] = dict(exit_code=result.exit_code, timed_out=result.timed_out,
                                shell_exited=result.shell_exited, duration=result.duration,
                                output=result.output, answered=result.answered)
+    still = step.readme_line(result.at_line) if result.at_line is not None else None
     if result.server_error is not None:
         at = step.readme_line((step.server_line or 0) + 1)
         # A guessed one that never listened may be no server at all.
@@ -360,6 +361,7 @@ def _block_report(step: Step, result: BlockResult | None, out_of_time: bool, tot
         return BlockReport(**base, **ran, **unverified)
     if result.kept_terminal and result.lines_left:
         return BlockReport(**base, **ran, status=COULDNT_VERIFY, reason=STILL_SERVING, port=result.port,
+                           line=still,
                            detail=f"{STILL_SERVING} on port {result.port}, so what comes after it didn't run")
     if result.ok:
         if result.port is not None:
@@ -367,13 +369,14 @@ def _block_report(step: Step, result: BlockResult | None, out_of_time: bool, tot
                                detail=f"server listening on port {result.port} ({result.duration:.1f}s)")
         answered = ", after Enter at each question" if result.answered else ""
         return BlockReport(**base, **ran, status="pass", detail=f"{result.duration:.1f}s{answered}")
+    where = f" at line {still}" if still is not None else ""
     if result.timed_out and result.port is not None:
         # It did what it should, but unrot has no shell left for what comes next.
         return BlockReport(**base, **ran, status=COULDNT_VERIFY, reason=STILL_SERVING, port=result.port,
                            detail=f"{STILL_SERVING} on port {result.port} after {result.duration:.0f}s")
     if result.timed_out:
-        return BlockReport(**base, **ran, status="fail", reason="timed out",
-                           detail=f"timed out after {result.duration:.0f}s")
+        return BlockReport(**base, **ran, status="fail", reason="timed out", line=still,
+                           detail=f"timed out after {result.duration:.0f}s{where}")
     if result.shell_exited:
         line = step.readme_line(result.failed_line) if result.failed_line is not None else None
         where = f" at line {line}" if line is not None else ""
@@ -427,6 +430,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
     undone: list[tuple[str, bool]] = []  # the commands that couldn't be verified
     serving: int | None = None
     lost_shell = False  # a block never ended, and its variables, functions and aliases went with it
+    left: tuple[str, int] | None = None  # what ran in a terminal that a server has now, and its line
     yours: set[str] = set()  # files of the reader's own that a step asked for
     unnamed: dict[str, list[str]] = {}  # tools that the README should name, though it isn't to blame
     lacking = lacking or {}
@@ -455,6 +459,12 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                          mismatches.get(s.block.index), before, stopped,
                          own_installed_later(s, markdown, own) if failed else (), serving, own)
         kind = None
+        if (b.reason == "timed out" and not strict and result is not None and result.went_on
+                and result.failed_line is None
+                and stays(s.script or "", result.at_line, screen_lines(result.output), result.full_screen)):
+            where = f" at line {b.line}" if b.line is not None else ""
+            b = replace(b, status=COULDNT_VERIFY, reason=STAYS,
+                        detail=f"{STAYS}{where} (unrot stopped it after {result.duration:.0f}s)")
         if b.status == "fail" and result is not None:
             kind = _clear_kind(s, b, result, markdown, own)
             if kind is COMMAND:
@@ -502,12 +512,21 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
             if (unverified_line is None and result is not None and not _installs(s, b)
                     and _NOT_THERE.search("\n".join(screen_lines(result.output)[-TAIL_LINES:]))):
                 unverified_line = shown_line
+            near = [u for u, _ in undone]
+            lost = lost_shell
+            if result is not None and result.kept_terminal and result.at_line and (
+                    (b.line or 0) > (beside := s.readme_line(result.at_line))):
+                # It failed next to a command that still runs, which may be no server.
+                near.append(command_at((s.script or "").split("\n"), result.at_line)[1])
+                unverified_line = unverified_line or beside
+            elif left is not None and needs_first_shell(s.script or "", left[0]):
+                lost, unverified_line = True, unverified_line or left[1]
             blamed = kind
             if strict and b.reason == "assumes a tool" and b.missing_tool in COMMON_TOOLS:
                 blamed = TOOL
             if unverified_line is not None and (
-                    lost_shell or blamed is None
-                    or may_come_from(blamed, (u for u, _ in undone), _failed_command(s, b),
+                    lost or blamed is None
+                    or may_come_from(blamed, near, _failed_command(s, b),
                                      {*own, *(result.own_commands if result is not None else ())})):
                 b = replace(b, status=COULDNT_VERIFY, reason=MAY_DEPEND,
                             detail=f"may depend on line {unverified_line} ({b.detail})")
@@ -532,7 +551,9 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                 result.shell_exited or result.timed_out and not result.went_on):
             stopped = b.status  # out of memory, say: no shell, or no time, for what comes next
         if result is not None and result.kept_terminal:
-            serving = s.readme_line(statements(s.script or "")[-1][0] + 1)
+            serving = held = s.readme_line(result.at_line or statements(s.script or "")[-1][0] + 1)
+            left = "\n".join([*(t.script or "" for t in steps if t.block.index < s.block.index),
+                              *(s.script or "").split("\n")[:result.at_line]]), held
         elif b.status == "pass" and b.port is not None:
             serving = s.readme_line((s.server_line or 0) + 1)
         elif b.status == "pass" and _STOPS_ONE.search(s.script or ""):

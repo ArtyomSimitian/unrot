@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import subprocess
 from types import SimpleNamespace
 
 import pytest
 
 from unrot.runner import (_BUFFER_LIMIT, _KEPT_ERRORS, _KEPT_MESSAGE, ShellSession, _error_pattern, _holders,
-                          _installs_now, _last_command, _matches, _pipes_download)
+                          _installs_now, _last_command, _matches, _NOTE, _note_each, _pipes_download)
 
 PATH = "/tmp/unrot/block_1_ab.sh"
 
@@ -179,3 +180,24 @@ def test_what_counts_as_installing(command: str, installs: bool) -> None:
 def test_uv_run_has_installed_once_it_starts_the_program() -> None:
     assert not _installs_now(_told((50, 1, "uv run app "), (51, 50, "python app ")), {1})
     assert _installs_now(_told((50, 1, "uv sync "), (51, 50, "python build ")), {1})
+
+
+@pytest.mark.parametrize(("chunks", "taken"), [
+    ([b"a\x1b[?1049hb", b"c"], True), ([b"a\x1b[?10", b"49hb"], True), ([b"a\x1b[?25h"], False),
+    ([b"\x1b[?1049h", b"b\x1b[?1049l"], False), ([b"\x1b[?1049h\x1b[?1049l\x1b[?1049h"], True)])
+def test_a_program_that_takes_the_whole_screen(chunks: list[bytes], taken: bool) -> None:
+    assert (_feed(chunks)._screen_since is not None) is taken
+
+
+def test_a_note_in_front_of_each_command(tmp_path) -> None:
+    script = ("echo a\n\n# b\nfor i in 1 2; do\n  echo $i\ndone\nfalse || echo $?\necho $?\n"
+              "echo 'x\ny' && \\\n  echo c")
+    noted = _note_each(script, "/tmp/unrot-bg/3.at")
+    assert [i for i, line in enumerate(noted.split("\n"), 1) if "3.at" in line] == [1, 4, 7, 9]
+    assert _NOTE.sub(b"", noted.encode()).decode() == script
+    at = tmp_path / "at"
+    r = subprocess.run(["bash", "-exc", noted.replace("/tmp/unrot-bg/3.at", str(at))], check=False,
+                       capture_output=True, text=True)
+    assert (r.stdout, at.read_text()) == ("a\n1\n2\n1\n0\nx\ny\nc\n", "9\n") and "builtin" not in r.stderr
+    # What goes into a file must stay as it is.
+    assert _note_each("cat >x <<EOF\na\nEOF\nls", "/x") == "cat >x <<EOF\na\nEOF\nls"

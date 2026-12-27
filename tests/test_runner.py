@@ -1559,6 +1559,36 @@ def test_a_loop_that_never_ends_leaves_a_shell_for_the_next(shell: ShellSession)
         assert shell.run("echo here\n").output == "here\n"
 
 
+def test_where_a_block_is_that_does_not_end(shell: ShellSession, quick: None) -> None:
+    r = shell.run("export A=1\nset -x\nfor i in 1 2; do\n  :\ndone\necho \\\n  a; sleep 988\necho no\n",
+                  timeout=3)
+    assert (r.timed_out, r.went_on, r.at_line, r.full_screen) == (True, True, 6, False), r
+    assert "unrot" not in r.output and shell.run("echo $A\n").output == "1\n"
+    r = shell.run("echo a\n(python3 -m http.server 8181); true\necho b\n", timeout=60)
+    assert (r.lines_left, r.at_line) == (True, 2), r
+    # Not in a file that the block writes, nor in what bash says of a mistake.
+    assert shell.run("cat > x <<EOF\necho a\nEOF\ncat x\n").output == "echo a\n"
+    r = shell.run("echo a\necho )\n")
+    assert r.failed_line == 2 and "builtin" not in r.output, r
+
+
+def test_a_full_screen_program_does_not_wait_for_its_time_to_be_up(shell: ShellSession, quick: None) -> None:
+    r = shell.run("export A=1\nprintf '\\e[?1049h'; sleep 989\n", timeout=60)
+    assert (r.timed_out, r.went_on, r.full_screen, r.at_line) == (True, True, True, 2) and r.duration < 30, r
+    assert shell.run("echo $A\n").output == "1\n"
+    # One that is over gave the terminal back.
+    r = shell.run("printf '\\e[?1049h'; sleep 0.5; printf '\\e[?1049l'\nsleep 3; echo z\n", timeout=60)
+    assert r.ok and not r.full_screen, r
+    # Nor is one that still works on something, and says so.
+    r = shell.run("printf '\\e[?1049h'; for i in {1..9}; do echo $i; sleep .7; done; echo > x\n", timeout=60)
+    assert r.ok and r.duration > 5, r
+
+
+def test_a_guessed_server_that_never_listens_has_a_line_too(shell: ShellSession) -> None:
+    r = shell.run_server("echo a\nsleep 986\n", 1, timeout=4, guessed=True)
+    assert (r.timed_out, r.went_on, r.at_line) == (True, True, 2), r
+
+
 def test_a_block_that_never_ends_leaves_a_shell_for_the_next(shell: ShellSession) -> None:
     assert shell.run("export A=1; cd /tmp; sleep 987 &\n").ok
     r = shell.run("export B=2\npython3 -c 'while True: pass'\ntouch /tmp/after\n", timeout=3)
