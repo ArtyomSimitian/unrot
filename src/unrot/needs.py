@@ -15,6 +15,7 @@ Pure functions only; report.py wires them in.
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from itertools import pairwise, takewhile
 from textwrap import dedent
 
@@ -224,8 +225,9 @@ def readers_file(command: str, output: list[str], in_repo: bool = True) -> str |
             for path in given_to_tool(c):
                 name = path.removeprefix("./").rstrip("/")
                 base = name.rpartition("/")[2]
-                data = _DATA.match(base) or name == base and _RECORDS.fullmatch(name) and not (
-                    _RUNS_IT.intersection(starts(c)))
+                # After a `git clone`, `demo import flow.json` or `psql -f init.sql` is likely the project's.
+                data = _DATA.match(base) or not in_repo and name == base and (
+                    _RECORDS.fullmatch(name) and not _RUNS_IT.intersection(starts(c)))
                 # `demo train data/x.csv` may be a file that the project has moved.
                 if (in_repo or not data or name != f"data/{base}" or _SAMPLE.search(base)) and (
                         _OF_THE_REPO.match(name) if "/" in path else not (data or _THEIRS.match(name))):
@@ -243,17 +245,21 @@ _RELEASED = re.compile(
     r"[\w+-][\w.+-]*?(?:[-_](?:linux|manylinux)\w*(?:[-_.](?:x86_64|x64|amd64|aarch64|arm64|musl|gnu))?"
     r"(?:\.(?:tar\.\w+|tgz|zip|deb))?|\.AppImage)", re.IGNORECASE)
 _BY_HAND = re.compile(r"\bdownload(?:ed|ing|s)?\b|\breleases?\b", re.IGNORECASE)
+_GETS = re.compile(r"\b(?:curl|wget|aria2c)\b")
 
 
-def by_hand(command: str, output: list[str], prose: str) -> str | None:
+def by_hand(command: str, output: list[str], prose: str, commands: str = "") -> str | None:
     """The release file (`chmod +x demo-linux-amd64`) that a failed command didn't find, if the
-    `prose` above it has the reader download it, which isn't a command."""
+    `prose` above it has the reader download it. If one of the `commands` so far gets a release,
+    one of the two names may be wrong."""
     errors = [line for line in output[-_LAST_LINES:] if _ISNT_THERE.search(line[:_LINE_CHARS])]
-    if not _BY_HAND.search(prose):
+    gets = any("gh release download" in line or "/releases/" in line and _GETS.search(line)
+               for line in commands.replace("\\\n", " ").split("\n"))
+    if gets or not _BY_HAND.search(prose):
         return None
     return next((name for _, commands in commands_by_line(split_lines(command)) for c in commands
-                 for w in c.words if _RELEASED.fullmatch(name := w.text.removeprefix("./"))
-                 and any(name in line for line in errors)), None)
+                 for w in c.words if len(name := w.text.removeprefix("./")) < 200
+                 and _RELEASED.fullmatch(name) and any(name in line for line in errors)), None)
 
 
 # "Unknown theme: 'night'"
@@ -263,14 +269,53 @@ _NOT_A_THING = re.compile(r"\b(?:command|subcommand|option|argument|flag|module|
 _TELLS_TO = (r"^(?!\W*(?:info|debug|tip|hint|next)\b)[^\n]*\b(?:run|running|first|start with)\b:?"
              r"(?: (?!or\b)\w+){0,2}[\s`'\"]{1,4}(?:\$ )?")
 _CALLED = re.compile(r"-n|--(?:\w+-)?name")
+_ADDS = re.compile(r"(?:add|create|init|new)(?:-[a-z]+)*")
 _NAMES = re.compile(r"[A-Za-z][\w-]{2,}")
 _NOBODY_ANSWERS = re.compile(
     r"\bconnection refused\b|\bcouldn't connect to server\b|\berror 111\b", re.IGNORECASE)
 _HERE_AT = re.compile(r"\b(?:localhost|127\.0\.0\.1|0\.0\.0\.0)\b(?:[:, ]|port[ =])*(\d{2,5})\b")
-_STARTS_SERVER = re.compile(
-    r"\bdocker[- ]compose\b[^\n]* up\b|\b(?:docker|podman) run\b"
-    r"|[\w.] (?:serve|server|start|up|runserver)\b|\b(?:uvicorn|gunicorn)\b")
+_SERVES = re.compile(r"(?:serve|start|runserver)\b")
+_NAMED_SERVER = re.compile(r"http\.server|[\w.-]+-server")
+# "npm notice To update run: npm install -g npm@11": of the installer, not of what failed.
+_NOTICE = re.compile(r"\s*(?:\[notice\]|npm notice\b)")
+_INSTALLERS = {"pip", "pip3", "npm", "pnpm", "yarn"}
 _GIVES_PORT = re.compile(r"(?<![\w.])(?:\d{1,3}(?:\.\d{1,3}){3}:)?(\d{4,5})(?=:\d|\s|$)|--port[ =](\d+)")
+
+
+def _starts_server(c: Simple) -> bool:
+    """`demo serve`, `npm run start`, `docker compose up -d`; not `demo login # sign up`."""
+    words, args = starts(c), c.args()
+    if c.name == "docker-compose" or c.name in ("docker", "podman") and args[:1] == ["compose"]:
+        return "up" in args
+    if c.name in ("docker", "podman") and args[:1] == ["run"]:
+        return True
+    if words[1:2] == ("run",):
+        words = words[1:]
+    return words[:1] in (("uvicorn",), ("gunicorn",)) or any(map(_SERVES.match, words[1:3])) or (
+        re.match(r"(?:up|server)\b", "".join(words[1:2])) is not None)
+
+
+def runs_server(commands: list[Simple]) -> bool:
+    """Whether one of these may be a server, which `demo-server --port 80` also is."""
+    return any(_starts_server(c) or _NAMED_SERVER.fullmatch("".join(starts(c)[:1])) for c in commands)
+
+
+@lru_cache(maxsize=1000)  # asked of every step that wasn't run, for each failure after it
+def _would_leave(undone: str) -> tuple[list[tuple[str, ...]], set[str], str | None]:
+    """What commands that weren't run would have left: the commands as an error names them
+    (`demo init`), the files and what has a name, and the commands that start servers."""
+    names, made = [], set[str]()
+    missed = commands_in(undone)
+    for c in missed:
+        words = starts(c)
+        called = words[:3 if words[1:2] == ("compose",) else 2]
+        if len(called) > 1 and all(map(_NAMES.fullmatch, called)) and called[0] not in _INSTALLERS:
+            names.append(called)
+        adds = next((i for i, word in enumerate(words[1:4], 2) if _ADDS.fullmatch(word)), len(words))
+        named = {*words[adds:], *(b.text for a, b in pairwise(c.words) if _CALLED.fullmatch(a.text))}
+        made |= written_by(c) | {a for a in named if _NAMES.fullmatch(a) and not _OF_THE_REPO.match(a)}
+    servers = [" ".join(w.text for w in c.words) for c in missed if _starts_server(c)]
+    return names, made, "\n".join(servers) if servers else None
 
 
 def waits_for(undone: str, command: str, output: list[str], serving: bool) -> bool:
@@ -279,32 +324,33 @@ def waits_for(undone: str, command: str, output: list[str], serving: bool) -> bo
     write (`-o rules.csv`), or what they give a name to (`demo add night x.png`), or nothing
     answers on this machine, where they start a server. `serving`: one of the README's runs, so
     another may be the mistake."""
-    lines = [line[:_LINE_CHARS] for line in output[-_LAST_LINES:]]
+    lines = [line[:_LINE_CHARS] for line in output[-_LAST_LINES:] if not _NOTICE.match(line)]
     text = "\n".join(lines)
-    missed = commands_in(undone)
-    itself = {starts(c)[:2] for c in commands_in(command)}
-    for c in missed:
-        words = starts(c)[:3 if starts(c)[1:2] == ("compose",) else 2]
-        if len(words) < 2 or not all(map(_NAMES.fullmatch, words)) or words[:2] in itself:
+    names, made, servers = _would_leave(undone)
+    failed = commands_in(command)
+    itself = {starts(c)[:2] for c in failed}
+    for words in names:
+        if words[:2] in itself or words[-1] not in text:
             continue
         name = rf"(?<![\w./-]){re.escape(' '.join(words))}(?![\w-])(?! +(?:--help|-h)\b)"
         m = re.search(rf"(?i:{_TELLS_TO}){name}|{name}[`'\"]? first\b", text, re.MULTILINE)
         if m and not _WENT_WRONG.search(text[m.end():].partition("\n")[2]):
             return True
-    failed = commands_in(command)
     given = {a.rpartition("=")[2].removeprefix("./") for c in failed for a in c.args() if c.name != "cd"}
     given -= {a for c in failed for a in (c.name, *c.args()[:1]) if a.replace("_", "-") in starts(c)[:1]}
-    for c in missed:
-        named = {*starts(c)[2:], *(b.text for a, b in pairwise(c.words) if _CALLED.fullmatch(a.text))}
-        named = {a for a in named if _NAMES.fullmatch(a) and not _OF_THE_REPO.match(a)}
-        for name in given & (written_by(c) | named):
-            asked = re.compile(rf"(?<![\w-]){re.escape(name)}(?![\w-])")
-            if any(asked.search(ln) and _UNKNOWN.search(ln) and not _NOT_A_THING.search(ln) for ln in lines):
-                return True
-    asked_on = {m[1] for m in _HERE_AT.finditer(f"{text}\n{command}")}
-    if serving or not asked_on or not _NOBODY_ANSWERS.search(text) or not _STARTS_SERVER.search(undone):
+    for name in given & made:
+        asked = re.compile(rf"(?<![\w-]){re.escape(name)}(?![\w-])")
+        if any(asked.search(ln) and _UNKNOWN.search(ln) and not _NOT_A_THING.search(ln) for ln in lines):
+            return True
+    if serving or servers is None or runs_server([c for c in failed[:-1] if not c.piped]):
         return False
-    ports = {m[1] or m[2] for m in _GIVES_PORT.finditer(undone)}
+    said = error_lines(output)
+    if any(map(_TRACEBACK.match, output)):
+        said = said[:1]  # another error than that one may be a crash
+    asked_on = {m[1] for m in _HERE_AT.finditer(f"{text}\n{command}")}
+    if not asked_on or not any(_NOBODY_ANSWERS.search(line[:_LINE_CHARS]) for line in said):
+        return False
+    ports = {m[1] or m[2] for m in _GIVES_PORT.finditer(servers)}
     return not ports or not asked_on.isdisjoint(ports)
 
 
@@ -734,7 +780,8 @@ def open_question(output: list[str], line_end: bool) -> bool:
             and sum(_NUMBERED.match(line) is not None for line in lines[:-1]) > 1)
 
 
-_NO_INPUT = re.compile(r"\bprompt\b[^\n]*\bstdin is not a (?:tty|terminal)\b", re.IGNORECASE)
+_NO_INPUT = re.compile(r"\bprompt\b[^\n]*\b(?:requires?|required|needs?|needed)\b[^\n]*\bstdin is not a "
+                       r"(?:tty|terminal)\b", re.IGNORECASE)
 
 
 def left_a_menu(output: list[str]) -> bool:
@@ -769,7 +816,8 @@ def missing_need(lines: list[str]) -> str | None:
     if _CUT_OFF.search("\n".join(lines[-60:])) or _WRONG_USE.search(errors):
         return None
     # What it says last comes before its tips: "set DEMO_TOKEN to go faster".
-    if _NO_INPUT.search(errors[errors.rfind("\n") + 1:]):
+    last = errors[errors.rfind("\n") + 1:]
+    if _NO_INPUT.search(last) and not _NOT_IT.search(last):
         return PROMPT
     return _named(errors) or (NETWORK if _no_network(lines) else None)
 
@@ -840,6 +888,39 @@ def _no_network(lines: list[str]) -> bool:
                 return False
             lacks = True
     return False
+
+
+# A name that something on this machine or in its network is to answer to.
+_LOCAL_HOST = re.compile(
+    r"[^.]*|.*\.(?:local|localhost|localdomain|internal|lan|home|test|svc)", re.IGNORECASE)
+
+
+def host_not_found(command: str, lines: list[str], undone: str) -> str | None:
+    """The host in a failed command's own address that can't be resolved, as its last error
+    says. Not a local one, nor one that `undone`, the commands that didn't work, has too."""
+    for line in reversed(lines[-_LAST_LINES:]):
+        if m := _NOT_RESOLVED.search(line[:_LINE_CHARS]):
+            host = next(filter(None, m.groups())).rstrip(".")
+            named = re.compile(rf"(?<![\w.-]){re.escape(host)}(?![\w-])", re.IGNORECASE)
+            found = named.search(command) and not named.search(undone) and not _LOCAL_HOST.fullmatch(host)
+            return host if found else None
+        if _LATER_ERROR.search(line) and not _SAME_ERROR.search(line):
+            return None
+    return None
+
+
+def own_file_missing(command: str, lines: list[str], undone: str) -> str | None:
+    """The line of a failed command's error that says that a file it was given isn't there,
+    unless `undone`, the commands that didn't work, has that name too."""
+    given = {a.rstrip("/").rpartition("/")[2] for c in commands_in(command) for a in c.args()
+             if not a.startswith("-")}
+    for line in reversed(lines[-_LAST_LINES:]):
+        if re.search(r"\b[Nn]o such file\b", line[:_LINE_CHARS]):
+            for name in (rf"(?<![\w-]){re.escape(a)}(?![\w-])" for a in given if len(a) > 2):
+                if re.search(name, line[:_LINE_CHARS]) and not re.search(name, undone):
+                    return line.strip()
+            return None
+    return None
 
 
 def only_reads(command: str) -> bool:

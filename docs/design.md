@@ -140,10 +140,12 @@ Rules run in order; the first match wins, and the match is the reason:
    at its start) are left out, or the block is skipped if it has nothing
    else -> `typed in an AI assistant`.
    What a command prints, below it in a shell-tagged fence without prompts, is left out
-   (`not a command`), up to the next command, comment or blank line: it starts with a
-   symbol (`┏━━`, `✅`), a label (`Options:`, `Query: x`), `[INFO]`, a rule of dashes, or as a
-   sentence does (`Running init!`, but not `Rscript run.R`). It isn't compared with what the
-   command really prints.
+   (`not a command`), each line of it, up to what may be a command, a comment or a blank line: it
+   starts with a symbol (`┏━━`, `✅`), a label (`Options:`, `Query: x`), `[INFO]`, a rule of dashes, or
+   is a sentence (`Running init!`, `Then set it up`, but not `Rscript run.R`). What could be a command
+   runs, also right below such a line: `config done`, `Task default`, `Pip install x`, and whatever starts
+   with a program of the repo. If it isn't one, the block doesn't pass. The output isn't compared with
+   what the command really prints.
 3. Prompt style: in `console` blocks or blocks where lines start with `$ ` or
    `% `, only prompt lines are commands; the other lines are the expected
    output shown in the README. In shell blocks, `> `, `➜ `, `❯ `, `λ ` and
@@ -201,10 +203,11 @@ Rules run in order; the first match wins, and the match is the reason:
      make. `cd your-project`, `cd /path/to/project` and a `cd my-app` that nothing in the README
      makes run if the next command starts something there and needs no code: `demo init`,
      `git init`, `python -m venv`, `npm install x`. They go to a new, empty git repository,
-     `~/my-project` (3.3), and a note says so. If a command after it fails, that is the
-     `placeholder` it was, not the README's mistake, unless no project could make a difference (an
-     option in the command that doesn't exist, a package that isn't there), and what fails in later
-     steps may depend on it. Before `demo scan`, `pip install -r requirements.txt` and the like it
+     `~/my-project` (3.3), and a note says so. Not if the repo has that folder, or a block above names it
+     (`demo new your-app`) and so may make it. If a command after it fails, that is an `unclear error`, not
+     the README's mistake, unless no project could make a difference (an option in the command that
+     doesn't exist, a package that isn't there, an import that fails inside the installed program), and
+     what fails in later steps may depend on it. Before `demo scan`, `pip install -r requirements.txt` and the like it
      stays a placeholder: an empty folder would say nothing about them. Options in brackets (`x check [--json]`) are left out and the
      command runs, unless other usage syntax is left (`[-x [NAME]]`). An error
      that it needs an option isn't the README's: brackets only say what there is.
@@ -337,11 +340,14 @@ READMEs:
   doesn't install the other tool. An SSH clone gives way to the same one over HTTPS
   in its section.
   **Installing the project with its own tool** (`uv sync`, `poetry install`,
-  `pdm install`, `conda env create`) isn't left out for the `pip install -e .` next to it: it is as
-  often a step of its own, and unrot can install the tool. If the README shows the two as ways to do the
-  same ("Or" above one of them, "pip" above pip's, "uv" above the other), the missing tool isn't its
-  mistake (section 4). After a clone of the package that the README also installs by name, it does count as
-  one more way to install that.
+  `pdm install`, `pipenv install`, `pixi install`, `rye sync`) is one more way
+  to do the `pip install -e .` or `pip install -r requirements.txt` next to it, but only
+  if the README says so (the later one starts with "Or" or is under a heading
+  like "uv", or each has a heading or label for its tool) and hasn't installed the tool: unrot looks for the installs it
+  knows, and for the tool's name in the commands before. Without such words it may be a step of
+  its own (`conda env create`, then `pip install -e .`), and with the tool, later
+  commands need it (`poetry run`): then it runs. The same goes for one after a clone of
+  the package that the README also installs by name.
   `pip install -e .` in two folders is two installs, unless the second
   needs a tool that isn't there and has no `cd` to a folder of the repo. `plan` shows each line left out (`left_out`
   in the JSON).
@@ -355,8 +361,9 @@ READMEs:
   libraries, and both run); clones of one repo under two
   names count as two projects, and a folder with the title's first word as
   the repo; with uv installed, a block between `cd ../b` and its `pip install` can
-  hide that install from the one in `a`; a whole block left out takes its `cd` with it (if the next
-  block has the install that would run instead, for that same folder, all of it runs);
+  hide that install from the one in `a`; a whole block left out takes its `cd` with it,
+  unless the install that runs instead comes later, for that same folder
+  (still lost: `cd backend && uv sync` when the package itself is installed by name earlier);
   yarn installed by a tool unrot doesn't know (`volta`) counts as
   missing; blocks for "a second terminal"
   run in the same shell.
@@ -633,9 +640,8 @@ JSON). Otherwise the first result stands, `couldn't-verify: prompt`: after 5
 minutes, 40 Enters (3 in a full-screen program), or the same question for the fourth time (it wants a
 real answer; whole lines without a question count as neither), if the command fails, or if it ends with "cancelled" or
 "aborted" (Enter meant no). A program that exits 0 at its question doesn't run again: it may have taken the default
-already, and a second time could undo that. Only one that left at a menu for arrow keys (Node.js programs, when
-their input ends) took none, so that one does, if it is the block's last command. The second run is never a failure of the
-README's, as Enter may be the wrong answer. A command that changes the shell itself (`cd`, `source`,
+already, or made some of its files before its menu, and a second time could undo that or find them there.
+A command that changes the shell itself (`cd`, `source`,
 `export`), or uses a variable that isn't exported, a function (other than conda's) or an alias, isn't tried.
 The block's own `read -p "Name: " NAME` prints nothing and exits 1. It runs again in the block's shell, with an
 empty line; if the rest then fails, that says nothing, and the block is `couldn't-verify: prompt`. Known gap: what the first try left behind can change
@@ -703,7 +709,7 @@ serving`, whenever a second terminal may go another way than the README means:
 
 What fails in the second terminal is `may depend` on the server's line if its error isn't clear, as the
 server may be a job that isn't done. In later blocks, a failure is `may depend` too if they use what only
-the first terminal has.
+the first terminal has, or if the folder may be why and the first one went to another (`cd web`).
 To know which command it is, unrot puts a note of its line in front of each one
 (`_note_each`), but not in a block with a here-document. If bash printed an error before
 the server, the block fails (step 5). The next blocks run either way.
@@ -1043,7 +1049,9 @@ command needed something missing here, the run goes on. A later block that passe
 that goes wrong (including a timeout, and `--total-timeout`
 running out) is `couldn't-verify: may depend on line N`, with what happened
 in parentheses and N the line where the trouble began: the last one that couldn't be verified for a reason of its
-own and may have left something behind. A skipped `demo count path/to/file.txt` only tells something
+own and may have left something behind. What the command itself says comes first: a missing file that it names and that
+no step left undone names, too, is quoted before "may depend on line N", and an address of its own that can't be
+resolved is an `unclear error`, without any line N. A skipped `demo count path/to/file.txt` only tells something
 (`evidence.only_tells`), so it excuses nothing, and a later failure is an `unclear error`, or a `fail` if it is clear.
 The run goes on
 after that too, unless the shell is gone or the time is up. A clear failure
@@ -1252,12 +1260,13 @@ step that couldn't be verified itself. The terminal summary ends with `README:` 
 A step that fails after one that only the reader can do is still theirs, for the same reason ("needs Docker, as
 line 12 does"), if its error says so itself (`needs.waits_for`): it names the command that wasn't run ("Run `demo
 init` first"), a file that the command writes (`-o rules.csv`) or a name that it gives (`demo add night`), or nothing
-answers on a port of this machine where the command starts a server, and no other server of the README runs. Not
-if both only read the same missing file: that may be the README's mistake.
+answers on a port of this machine where the command starts a server, and no other server of the README runs, nor
+did the failed block start one or print another traceback: that is a crash. Not if both only read the same missing
+file: that may be the README's mistake.
 
-A release file that the text above has the reader download (`chmod +x demo-linux-x64`) `needs your file`; so do JSON,
-XML and SQL files that an installed tool is to import, but not to run, and, if the README never has its reader get the
-repo, `data/x.csv`. An error that quotes `/path/to/x`, `0xYourAddress` or `demo==X.Y.Z` is a `placeholder`.
+A release file that the text above has the reader download (`chmod +x demo-linux-x64`) `needs your file`, unless a
+command gets a release: then one of the names may be wrong. If the README never has its reader get the repo, so do JSON,
+XML and SQL files that an installed tool is to import, but not to run, and `data/x.csv`. An error that quotes `/path/to/x`, `0xYourAddress` or `demo==X.Y.Z` is a `placeholder`.
 
 A README that calls `python3.11` gets it, beside the image's own Python (`supply.py`): the command says itself
 which version the reader needs, so nothing is to blame.
@@ -1290,8 +1299,7 @@ installed, what the block came to then decides about later
 blocks, not about its own status, unless the README isn't to blame for the tool:
 it links to it, lists it as needed (under a heading or a line "**Prerequisites**", also below the block) or says
 to "just install `uv`", it has an "existing conda environment" in mind, its heading is
-"pipx / pip", it shows a plain `pip install` of its own package (a note still names the tool), or `pip install -e .`
-as the other way to do its `uv sync`, or the step is for
+"pipx / pip", it shows a plain `pip install` of its own package (a note still names the tool), or the step is for
 contributors. With the pip way a new user has the package, and what else needs uv or `just`
 (a demo, a checkout, a web page to build) they can leave: that isn't what makes a README
 broken. It doesn't excuse a program that does part of the work, like ffmpeg or cmake. `jq` at the

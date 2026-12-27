@@ -1294,8 +1294,24 @@ def test_what_fails_in_a_folder_for_the_readers_project(fake_run, error: str, li
     assert b["status"] == status
     if status != "fail":
         assert (b["reason"], b["detail"]) == (
-            "placeholder", "placeholder: may come from the empty folder that unrot made for your-project "
-                           "(exit 2 at line 4)")
+            "unclear error", "unclear error: may come from the new folder that unrot made for your-project "
+                             "(exit 2 at line 4)")
+
+
+@pytest.mark.parametrize(("error", "sure"), [
+    ("ModuleNotFoundError: No module named 'tool_x'", True),
+    ("NameError: name 'x' is not defined", True),
+    ("ValueError: x", False),
+    # The reader's own module, which it looks for by a name in their settings.
+    ("    return _bootstrap._gcd_import(name)  # import_module\n"
+     "ModuleNotFoundError: No module named 'tool_x'", False)])
+def test_a_crash_of_the_installed_program_is_its_own(fake_run, error: str, sure: bool) -> None:
+    at = 'File "/usr/lib/python3/site-packages/demo/a.py", line 1, in x'
+    trace = f"Traceback (most recent call last):\n  {at}\n    import x\n{error}\n"
+    md = "# Demo\n\n```sh\npip install demo\n```\n\n```sh\ncd your-project\ndemo init\n```\n"
+    code, [_, b], _ = fake_run(md, OK, BlockResult(1, trace, 2, 0.1))
+    assert b["status"] == ("fail" if sure else "couldn't-verify") and b["reason"] != "placeholder"
+    assert code == (EXIT_FAIL if sure else EXIT_PASS)
 
 
 def test_what_fails_after_an_empty_folder_may_depend_on_it(fake_run) -> None:

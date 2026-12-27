@@ -970,23 +970,6 @@ def pip_does_it_too(line: str, lead_in: str) -> bool:
             and _NOT_PIP.search(sentence) is None)
 
 
-_OR = re.compile(r"\W*(?:or\b(?!-)|alternatively\b)", re.IGNORECASE)
-_PIP_INSTALLS_PROJECT = re.compile(
-    r"^[ \t]*(?:\$ )?(?:cd \S+ && )?(?:python3? -m )?pip3? install[ ]+(?:(?:-e|--editable)[ ]+)?"
-    r"[\"']?(?:\.|-r requirements\.txt)", re.MULTILINE)
-
-
-def pip_installs_project_too(tool: str, label: str, heading: str, readme: str) -> bool:
-    """Whether the README shows `uv sync` and `pip install -e .` as two ways to
-    install its project: "Or" stands above one of them, "pip" above pip's, or
-    "uv" or "With uv" above the other."""
-    above = [line for m in _PIP_INSTALLS_PROJECT.finditer(readme) for line in _above(readme, m.start())]
-    named = rf"\W*(?:(?:install(?:ation|ing)? )?(?:with|using|via) )?{re.escape(tool)}\W*"
-    return tool in _RUNNERS and bool(above) and (
-        any(_OR.match(line) or _PIP_TOO.search(line) for line in (label, *above))
-        or any(re.fullmatch(named, text, re.IGNORECASE) for text in (label, heading)))
-
-
 def _pip_install_of(name: str) -> re.Pattern[str]:
     package = re.sub(r"[-_.]+", "[-_.]", name)
     return re.compile(
@@ -1327,7 +1310,8 @@ _OLD_PYTHON = re.compile(r"python[23]?\.\d+$|python2$|pyenv$")
 _SETTINGS = re.compile(r"(?:PATH|PYTHON\w*|PIP_\w+|UV_\w+|CONDA\w*|LD_\w+|\w*(?:FLAGS|_HOME))$")
 # Where pip, npm or apt look: `pip config set global.index-url x`, `aws codeartifact login`.
 _SETS_SOURCES = re.compile(
-    r"sources\.list|/apt/|index-url|registry|codeartifact|\.npmrc|\.pypirc|\bpip\.conf\b")
+    r"sources\.list|/apt/|index-url|registry|codeartifact|\.npmrc|\.pypirc|\bpip\.conf\b"
+    r"|\.netrc|^(?:pip|npm)-config$")
 _WITH_ITS_REPO = re.compile(
     r"\b(?:release|repo|config|prod|keyring|sources?)(?![a-z])[^/]*\.deb$|(?:^|/)get[-_][^/]*$")
 _PROMPT = re.compile(r"^\s*(?:\([\w.-]+\) ?)?[$%] ", re.MULTILINE)
@@ -1516,6 +1500,9 @@ def may_come_from(kind: Kind, undone: Iterable[str], command: str = "",
         # It is installed, and says itself what it knows. Only another version would know more.
         return any((_PYTHON in effects(script, programs) if had is None else _NAMES_PYTHON.search(script))
                    or _ANOTHER_VERSION.search(script) for script in undone)
+    undone = list(undone)
+    if kind in (IMPORT, INSTALLED_IMPORT) and any(map(_gets_code, undone)):
+        return True
     causes = kind.causes
     from_folder = kind in (PACKAGE, NOT_ON_PYPI) and _FROM_FOLDER.search(command) is not None
     if from_folder:
@@ -1525,6 +1512,18 @@ def may_come_from(kind: Kind, undone: Iterable[str], command: str = "",
                or kind is OPTION and _names_plugin(script)
                or kind is NOT_IN_PACKAGE and _ANOTHER_VERSION.search(script)
                for script in undone)
+
+
+_GETS_CODE = re.compile(r"(?:setup|bootstrap|download|generate|develop)(?=$|[-_:][a-z])")
+
+
+@lru_cache(maxsize=5000)  # asked of every step that wasn't run, for each failure after it
+def _gets_code(script: str) -> bool:
+    """Whether a program may have been to fetch or write what is imported: `demo bootstrap`,
+    `engine download`, `buf generate`, `maturin develop`; not `demo init`, which writes settings."""
+    return any(any(map(_GETS_CODE.match, program(c)[1][:2]))
+               for _, line in commands_by_line(split_lines(_PROMPT.sub("", script))) for c in line
+               if c.words and c.name != "git")
 
 
 _FROM_FOLDER = re.compile(r"\bpip[\d.]* [^;&|]{0,500}\s(?:--find-links|--no-index|-f)")
@@ -1607,6 +1606,14 @@ def _leaves(cd: Simple, own: Collection[str]) -> bool:
 
 
 _CD = re.compile(r"(?:^|&&|;)[ \t]*(?:\$ )?(cd +[^\s;&|]+)", re.MULTILINE)
+
+
+def may_be_elsewhere(kind: Kind | None, before: str, own: Collection[str]) -> bool:
+    """Whether an error may only come from the folder that a new shell has from the one where
+    `before` ran (`cd web`). In a second terminal of theirs, a reader is in the project."""
+    return kind is not None and _FOLDER in kind.causes and any(
+        c.name in ("cd", "pushd") and not c.subshell and _leaves(c, own)
+        for _, line in commands_by_line(split_lines(_PROMPT.sub("", before))) for c in line)
 
 
 def last_cd(script: str) -> str:

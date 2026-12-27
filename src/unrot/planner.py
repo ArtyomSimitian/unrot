@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_right
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass, replace
 
 from unrot.check import is_installer
@@ -150,14 +150,24 @@ class Step:
             why += ", writes " + ", ".join(f"{f.name} from line {f.line}" for f in self.files)
         if self.readers_folder:
             line, name = self.readers_folder
-            why += f", in an empty folder instead of {name} at line {line}"
-        for line, instead in self.left_out:
-            why += f", line {line} left out ({instead})"
+            why += f", in a new folder instead of {name} at line {line}"
+        why += "".join(f", {lines} left out ({instead})" for lines, instead in in_a_row(self.left_out))
         if self.server_line is not None:
             return f"{why}, starts a server at line {self.readme_line(self.server_line + 1)}"
         if self.expected:
             return f"{why}, output compared with line {self.expected[0][0]}"
         return why
+
+
+def in_a_row(left_out: Iterable[tuple[int, str]]) -> list[tuple[str, str]]:
+    """Lines left out for one reason, as "line 3" or "lines 3-7"."""
+    runs: list[tuple[int, int, str]] = []
+    for line, why in left_out:
+        first = line
+        if runs and runs[-1][1:] == (line - 1, why):
+            first = runs.pop()[0]
+        runs.append((first, line, why))
+    return [(f"line {a}" if a == b else f"lines {a}-{b}", why) for a, b, why in runs]
 
 
 def _unquote(text: str) -> str:
@@ -192,13 +202,15 @@ _TO_DO = re.compile(r"(?:then,? )?(?:to|get)\b(?!.*\b(?:outputs?|results?|respon
 
 def prepare_all(blocks: list[Block], markdown: str, exists: Exists | None = None,
                 skip_lines: Collection[int] = (), stop_lines: Collection[int] = (),
-                own: Collection[str] = (), has_go: Exists | None = None) -> list[Step]:
+                own: Collection[str] = (), has_go: Exists | None = None,
+                programs: Collection[str] = ()) -> list[Step]:
     """prepare() for every block, then the rules that need more than one
     block, each on what the one before it left. `skip_lines` and `stop_lines`
     are README lines that a person said more about than these rules can tell:
     the block with such a line is skipped, as with a directive, or its script
     ends before the command there, `unverified`. `own` is what the repo's
-    package is called, `has_go` whether a folder of it may hold a Go program.
+    package is called, `has_go` whether a folder of it may hold a Go program, `programs`
+    the commands that it has.
 
     1. blocks for another OS are skipped, or all of them if the project
        itself is for another OS (rules.py), and blocks for another shell;
@@ -220,10 +232,12 @@ def prepare_all(blocks: list[Block], markdown: str, exists: Exists | None = None
     markdown = markdown.replace("\r\n", "\n").replace("\r", "\n")  # the parser's line ends
     blocks = [replace(b, directive=f"skip: {BY_HAND}")
               if any(b.start_line <= line <= b.end_line for line in skip_lines) else b for b in blocks]
+    programs = {p.lower() for name in (*own, *programs) for p in (name, name.replace("-", "_"))}
     # What the shell-tagged blocks run tells which untagged ones are commands.
-    tagged = [s.script for b in blocks if language(b.info) and (s := prepare(b)).script is not None]
+    tagged = [s.script for b in blocks if language(b.info)
+              and (s := prepare(b, programs=programs)).script is not None]
     names = readme_commands(tagged, markdown)
-    steps = [prepare(b, names) for b in blocks]
+    steps = [prepare(b, names, programs) for b in blocks]
     if venvs := unix_venvs(blocks):
         steps = [_as_on_unix(s, venvs) for s in steps]
     not_for_us = project_for_other_os(markdown)
@@ -442,8 +456,8 @@ def notes(steps: list[Step]) -> list[str]:
               "new one, and nothing enters it: a `cd` is missing"
               for s in steps if (s.skip_reason or "").startswith("alternative to line ")
               and (line := _outside_the_clone(s)) is not None]
-    found += [f"`cd {name}` on line {line} went to a new, empty git repository: what the commands after "
-              "it do in a project with code wasn't tried"
+    found += [f"for `cd {name}` on line {line}, unrot has a new git repository without any code: what the "
+              "commands after it do in a project with code isn't checked"
               for line, name in (s.readers_folder for s in steps if s.readers_folder and s.script)]
     windows = [pair for s in steps for pair in s.unix_venv if s.script and pair[0] in s.line_map]
     for said in dict.fromkeys(said for _, said in windows):
@@ -682,9 +696,10 @@ def without_optional(script: str) -> str:
 _ONLY_OR = re.compile(r"[\s*_-]*(?:or|或者?|または)[\s*_:：-]*$", re.IGNORECASE)
 
 
-def prepare(block: Block, names: frozenset[str] = frozenset()) -> Step:
+def prepare(block: Block, names: frozenset[str] = frozenset(), programs: Collection[str] = ()) -> Step:
     """One block on its own. `names`: commands this README is known to use,
-    for blocks with no language to go by (commands.readme_commands)."""
+    for blocks with no language to go by (commands.readme_commands). `programs`:
+    those of the repo, which are no output of another one."""
     forced = None
     if block.directive is not None:
         m = _SKIP.match(block.directive)
@@ -743,12 +758,9 @@ def prepare(block: Block, names: frozenset[str] = frozenset()) -> Step:
     else:
         numbers = tuple(block.start_line + i for i in range(len(lines)))
         step = Step(block, text, numbers, forced=bool(forced))
-        if lang and not forced and (printed := printed_lines(lines, names)):
+        if lang and not forced and (printed := printed_lines(lines, {*names, *programs})):
             keep = [i for i in range(len(lines)) if i not in printed]
-            starts = [i for i, before in zip([i for i, ln in enumerate(lines) if ln.strip()][1:],
-                                             [i for i, ln in enumerate(lines) if ln.strip()], strict=False)
-                      if i in printed and before not in printed]
-            step = replace(_only(step, keep), left_out=tuple((numbers[i], PRINTED) for i in starts))
+            step = replace(_only(step, keep), left_out=tuple((numbers[i], PRINTED) for i in sorted(printed)))
     if not forced and usage_syntax(step.script or ""):
         return Step(block, None, (), USAGE)
     if not forced:

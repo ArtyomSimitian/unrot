@@ -881,23 +881,6 @@ def test_a_readme_that_says_pip_does_it_too(line: str, above: str, expected: boo
     assert status == ("couldn't-verify" if expected else "fail")
 
 
-@pytest.mark.parametrize(("between", "first", "expected"), [
-    ("Or:", True, True), ("### uv workspaces", True, False),
-    ("### Using `uv`", True, True), ("With uv:", True, True), ("Then:", True, False),
-    ("Or:", False, True), ("### Using pip", False, True), ("Then:", False, False),
-])
-@pytest.mark.parametrize("pip", ["pip install -e '.[dev]'", "pip install -r requirements.txt"])
-def test_a_readme_that_installs_its_project_with_pip_too(between: str, first: bool, expected: bool,
-                                                         pip: str) -> None:
-    ways = [pip, "uv sync"] if first else ["uv sync", pip]
-    md = f"# T\n\n## Install\n\n```sh\n{ways[0]}\n```\n\n{between}\n\n```sh\n{ways[1]}\n```\n"
-    missing = BlockResult(127, "/tmp/unrot/block_1.sh: line 1: uv: command not found\n", 1, 0.1)
-    steps = prepare_all(parse(md), md)
-    fine = BlockResult(0, "", None, 0.1)
-    r = report.build("README.md", steps, {int(first): missing, 1 - int(first): fine}, markdown=md)
-    assert r.blocks[int(first)].status == ("couldn't-verify" if expected else "fail")
-
-
 def test_what_an_earlier_step_makes_is_no_missing_package() -> None:
     error = ["ModuleNotFoundError: No module named 'demo_pb2'"]
     assert clear_error(error, "demo --proto demo_pb2", readme="protoc --python_out=. demo.proto") is None
@@ -1818,7 +1801,8 @@ def test_what_a_package_index_does_not_depend_on(undone: str) -> None:
 @pytest.mark.parametrize("undone", [
     "sudo dpkg -i /tmp/ros2-apt-source.deb", "sudo apt-add-repository ppa:o/x", "npm adduser",
     "sudo /usr/share/demo/pgdg/apt.demo.org.sh", "sudo ./demo.sh 21", "sudo bash demo.sh 21", "./add-repo",
-    "demo configure --token abc", "demo auth --license abc",
+    "demo configure --token abc", "demo auth --license abc", "jf pip-config --server <id>",
+    "echo 'machine x.io login me' >> ~/.netrc",
 ])
 def test_what_changes_where_packages_come_from(undone: str) -> None:
     kind = clear_error(["E: Unable to locate package gone"], "apt install gone")
@@ -1890,6 +1874,8 @@ _IN_THE_PACKAGE = ['  File "/opt/lib/python3.12/site-packages/demo/a.py", line 3
     ("cd packages/other\npip install -e .", True), ("pip install -e .\npip install other", True),
     ("conda create -n x python=3.10\nconda activate x\npip install -e .", True), ("make install", True),
     ("git clone -b next <url>\ncd demo\npip install -e .", True), ("python3 -m pip install -e .", False),
+    ("demo setup", True), ("demo bootstrap", True), ("engine download x", True), ("buf generate", True),
+    ("maturin develop", True), ("demo runs download-3", False),
     ("other setup", True), ("./other init", True), ("pip install -c constraints.txt demo", True),
 ])
 def test_another_way_to_install_what_is_installed(undone: str, may: bool) -> None:

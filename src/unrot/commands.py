@@ -10,6 +10,7 @@ import re
 import unicodedata
 from collections.abc import Collection, Iterable
 
+from unrot.check import is_installer
 from unrot.script import Scanner, prompt, split_lines
 
 # Commands a README's reader types. macOS and Windows installers are here
@@ -185,28 +186,54 @@ _PRINTED = re.compile(r"""
     \[?(?:INFO|WARN|WARNING|ERROR|DEBUG)\b[\]:]? \s | Traceback[ ]\(most
     | [A-Za-z][\w-]*:(?:\s|$) | [A-Z][\w() /-]{0,40}:(?:\s\s|$)
     | [a-z]+[ ][a-z]+:$
-    | [-=+|*_ ]{4,}$
-    | [A-Z][a-z]+[ ](?!-|\S*[/=]|\S*\.\w)[^\s|&;<>]+(?:\s|$)""", re.VERBOSE)
+    | [-=+|*_ ]{4,}$""", re.VERBOSE)
+_CAPITAL = re.compile(r"[A-Z][a-z]+[ ](?!-|\S*[/=]|\S*\.\w)[^\s|&;<>]+(?:\s|$)")
+_TELLS = re.compile(r"[A-Z][a-z]+(?:ing|ed|ly)\s")  # "Running it", "Verified OK"
+# A line of a table, a number, or `...`, where a shell has a command's name, `./x`, `$x` or `(`.
+_NO_NAME = re.compile(r"\.{3}|\[+[^\s\[]|[^\W_a-zA-Z]|[^\w\s$~\"'`/.({!\[\\]")
+# "xmake all" below "Then:", not "file  The file" below "Options:", nor its "a.b: 1".
+_MAY_RUN = re.compile(r"[a-z][\w.-]*(?: [^\s:]+)+$")
+_HAS_ROWS = re.compile(r"(?:[A-Za-z]+ )?(?i:options|arguments|flags):$|[-=+|*_ ]{4,}$")
 _PROMPT_SIGNS = frozenset("➜❯▶►")
 
 
-def _is_printed(text: str, names: Collection[str]) -> bool:
-    word = text.split(maxsplit=1)[0]
+def _is_symbol(char: str) -> bool:
+    """`┏`, `✓`, `🎯`"""
+    return unicodedata.category(char) == "So" and char not in _PROMPT_SIGNS
+
+
+def _is_printed(text: str, names: Collection[str], below: bool, after: str) -> bool:
+    """Whether a line is surely no command. `below`: right below another such line; `after`:
+    the line below it."""
+    word, *rest = text.split()
     if word in KNOWN or word in _WRAPPERS or word.lower() in names:
         return False
-    # "✓ done", "┏━━━", "🎯 Challenge"
-    return unicodedata.category(word[0]) == "So" and word[0] not in _PROMPT_SIGNS or (
-        _PRINTED.match(text) is not None)
+    if _is_symbol(word[0]) or _PRINTED.match(text) or (
+            below and word[0] not in _PROMPT_SIGNS and _NO_NAME.match(text)):
+        return True
+    prose = [w.rstrip(".,:").lower() in _PROSE for w in (word, *rest)]
+    if word[0].isupper():
+        # "Local files created.", but not "Pip install ." or "Task default".
+        text = text.rstrip(" " + "".join(filter(_is_symbol, text)))
+        said = text.rstrip(".!:…")
+        ends = said != text and said.rstrip("\"'`)")[-1:].isalnum() or (
+            any(map(_is_symbol, after[:1])))  # the title of a table
+        typed = word[0].lower() + text[1:]
+        return (_CAPITAL.match(text) is not None or below) and (
+            ends or any(prose) or _TELLS.match(text) is not None) and not is_installer(typed) and (
+            ends or word.lower() not in KNOWN or not _is_command(typed, ()))
+    return below and (prose[0] or sum(prose) > 1)
 
 
 def printed_lines(lines: list[str], names: Collection[str] = ()) -> set[int]:
     """The lines of a shell-tagged block without prompts that are what a command above them
-    prints: from one that no command looks like, up to the next command, comment or
-    blank line, or past that if what follows is indented more than the commands."""
+    prints: from one that no command looks like, up to what may be a command, a comment or a
+    blank line, or past that if what follows is indented more than the commands, as the
+    lines below a label ("Options:") are."""
     found: set[int] = set()
     scan: Scanner | None = None
     indent: int | None = None
-    printing = False
+    printing = rows = False
     for i, line in enumerate(lines):
         if scan is not None and scan.needs_more():
             scan.feed(line)
@@ -218,10 +245,14 @@ def printed_lines(lines: list[str], names: Collection[str] = ()) -> set[int]:
             continue
         if text.startswith("#") or _is_command(text, names):
             printing = False
-        elif indent is not None and (printing or _is_printed(text, names)):
+        elif indent is not None and (
+                printing and by > indent and (rows or not _MAY_RUN.match(text)) or _is_printed(
+                    text, names, printing, "".join(lines[i + 1:i + 2]).strip())):
+            rows = printing and rows or _HAS_ROWS.match(text) is not None
             printing = True
             found.add(i)
             continue
+        printing = False
         if text.startswith("#"):
             continue
         indent = by if indent is None else indent

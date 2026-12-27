@@ -673,20 +673,38 @@ def test_what_a_command_prints_below_it_does_not_run() -> None:
         return s.script, [line for line, _ in s.left_out]
     table = "┏━━━┓\n┃ a ┃\n┗━━━┛"
     assert left(f"demo find x\nQuery: x\n{table}\n\n# Then\ndemo list") == (
-        "demo find x\n\n# Then\ndemo list\n", [3])
-    assert left("demo init\nRunning init!\nCreating bucket x\nconfig done\ndemo test") == (
-        "demo init\ndemo test\n", [3])
-    assert left("demo --help\n\nOptions:\n  --port  The port") == ("demo --help\n\n", [4])
-    assert left("demo --help\n\npositional arguments:\n  file  The file") == ("demo --help\n\n", [4])
-    assert left("demo test\n-----+-----\n a.yml | ok\n\n✅ 2 of 2") == ("demo test\n\n", [3])
+        "demo find x\n\n# Then\ndemo list\n", [3, 4, 5, 6])
+    assert left("demo init\nRunning init!\nCreating bucket x\n3 files left\ndemo test") == (
+        "demo init\ndemo test\n", [3, 4, 5])
+    assert left("demo --help\n\nOptions:\n  --port  The port") == ("demo --help\n\n", [4, 5])
+    assert left("demo --help\n\npositional arguments:\n  file  The file\n  path here") == (
+        "demo --help\n\n", [4, 5, 6])
+    assert left("demo test\n-----+-----\n a.yml | ok\n\n✅ 2 of 2") == ("demo test\n\n", [3, 4, 6])
     assert left("demo build\n[INFO] done in 3s")[1] == [3]
     # After a blank line that ends it, an unknown word may be a command.
     assert left("demo run\nUploading x\n\nother go")[0] == "demo run\n\nother go\n"
 
 
+@pytest.mark.parametrize(("above", "below"), [
+    ("Then set it up", "tool init"), ("Then set it up", "Pip install ."), ("Running init!", "config done"),
+    ("Then build it:", "  xmake all"), ("Now:", "\n  xmake all"), ("Created the file", "A=1 tool init"),
+    ("Then run it", "tool | other")])
+def test_what_may_be_a_command_runs_below_what_is_none(above: str, below: str) -> None:
+    [s] = _plan(f"```sh\npip install .\n{above}\n{below}\ntool go\n```\n")
+    assert s.script == f"pip install .\n{below}\ntool go\n"
+    assert s.left_out == ((3, "not a command"),) and "line 3 left out" in s.reason
+
+
+def test_a_program_of_the_repo_is_no_output() -> None:
+    md = "```sh\nmake\nTask: list\nTool said it\nTool: x\n```\n"
+    script = {tuple(own): prepare_all(parse(md), md, programs=own)[0].script for own in ([], ["tool"])}
+    assert script == {(): "make\n", ("tool",): "make\nTool said it\n"}
+
+
 @pytest.mark.parametrize("script", [
     "pip install demo\nRscript run.R", "pip install demo\nDemo --all", "cat <<E\nRunning x now!\nE",
-    "demo a \\\n  Running b", "pip install demo\nDemo start", "echo 'a\nOptions:\n'", "make\n➜ make b",
+    "demo a \\\n  Running b", "pip install demo\nDemo start", "ls\nPip install .", "make\nTask default",
+    "pip install demo\nFlask run", "echo 'a\nOptions:\n'", "make\n➜ make b",
     "demo a\nother b", "demo a\n./x.sh: b"])
 def test_what_may_be_a_command_runs(script: str) -> None:
     [s] = _plan(f"```sh\n{script}\n```\n")

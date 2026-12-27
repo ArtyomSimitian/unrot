@@ -129,31 +129,15 @@ def test_a_question_after_a_missing_tool() -> None:
     assert shell.ran[-1] == "answer from 1" and ran.result.ok
 
 
-@pytest.mark.parametrize("script", ["demo setup", "yes | demo setup", "demo setup\nmkdir x"])
-def test_a_command_that_exits_0_at_its_question_runs_only_once(script: str) -> None:
-    # It may have taken the default already: a second time could undo that.
-    shell, ran = _run(script, BlockResult(0, "Proceed? [Y/n] ", None, 0.1))
-    assert len(shell.ran) == 1 and not ran.result.answered
-
-
 MENU = "? Language: \u203a - Use arrow-keys. Return to submit.\n\u276f   en\n    ja\n"
 
 
-def test_a_menu_that_a_command_left() -> None:
-    left = BlockResult(0, MENU, None, 0.1)
-    shell, ran = _run("cd app\ndemo init", left, replace(OK, answered=True))
-    assert shell.ran[1:] == ["answer from 2"] and ran.result.answered
-    # Enter was no answer, and what the first try came to stands.
-    shell, ran = _run("demo init", left, _missing("x", 1))
-    assert len(shell.ran) == 2 and ran.result.output == MENU and not ran.result.answered
-
-
-@pytest.mark.parametrize(("script", "output"), [
-    ("demo init\nmkdir x", MENU), ("yes | demo init", MENU), ("demo init", MENU + "Made en.\n"),
-])
-def test_a_menu_that_is_no_reason_to_run_again(script: str, output: str) -> None:
-    shell, _ = _run(script, BlockResult(0, output, None, 0.1))
-    assert len(shell.ran) == 1
+@pytest.mark.parametrize("output", ["Proceed? [Y/n] ", MENU])
+@pytest.mark.parametrize("script", ["demo setup", "yes | demo setup", "demo setup\nmkdir x"])
+def test_a_command_that_exits_0_at_its_question_runs_only_once(script: str, output: str) -> None:
+    # It may have taken the default already, or made half of it: a second time could undo that.
+    shell, ran = _run(script, BlockResult(0, output, None, 0.1))
+    assert len(shell.ran) == 1 and not ran.result.answered
 
 
 def test_a_step_that_keeps_failing_ends() -> None:

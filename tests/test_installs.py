@@ -116,7 +116,7 @@ def test_lines_inside_one_block() -> None:
     assert step.script == "pip install foo\n# or\nfoo --help\n"
     assert step.line_map == (2, 3, 6)
     assert step.left_out == ((4, "alternative to line 2"), (5, "alternative to line 2"))
-    assert "line 4 left out (alternative to line 2)" in step.reason
+    assert "lines 4-5 left out (alternative to line 2)" in step.reason
 
 
 def test_later_option_runs_where_the_block_needs_it() -> None:
@@ -436,6 +436,16 @@ def test_a_system_package_that_cannot_run_is_an_alternative() -> None:
 def test_the_same_npm_script_with_another_tool(block: str, script: str) -> None:
     [s] = _steps(_sh(block))
     assert s.script == script and s.background is ("dev" in block)
+
+
+@pytest.mark.parametrize(("block", "left"), [
+    ("pip install x\n\n# OR for you only\npip install --user x\nx a", [5]),
+    ("pip install x\n# or\npip3 install x\n# or\npip install -U x", [4, 6]),
+    ("pip install x\n# or with it\npip install 'x[a]'", []), ("pip install x\n# then\npip install -U x", []),
+    ("pip install x\n# or from here\npip install -e .", []), ("pip install x  # or\npip install -U x", [])])
+def test_the_same_install_again_below_or(block: str, left: list[int]) -> None:
+    [s] = _steps(_sh(block))
+    assert s.left_out == tuple((line, "alternative to line 2") for line in left)
 
 
 def test_the_same_npm_script_in_sections_of_their_own() -> None:
@@ -819,6 +829,81 @@ _CLONE = "git clone https://github.com/x/foo.git\ncd foo"
 _LIST = "## Installation\n\n"
 
 
+@pytest.mark.parametrize("pip", [
+    "pip install -e .", "pip install -e '.[dev]'", "pip install -r requirements.txt"])
+@pytest.mark.parametrize("tool", [
+    "uv sync", "uv sync --all-extras", "poetry install", "poetry install --with dev", "pdm install",
+    "pdm sync", "pipenv install", "pipenv install --dev", "pixi install", "rye sync",
+    "conda env create -f environment.yml\nconda activate foo", "mamba env create",
+])
+def test_a_projects_own_tool_is_another_way(pip: str, tool: str) -> None:
+    steps = _steps(_LIST + _sh(_CLONE, pip) + "Or:\n\n" + _sh(tool))
+    assert [s.script for s in steps] == [_CLONE + "\n", pip + "\n", None]
+    assert (steps[2].reason or "").startswith("alternative to line")
+
+
+@pytest.mark.parametrize("tool", ["uv sync", "poetry install", "pdm install", "pipenv install"])
+def test_the_tool_may_come_first(tool: str) -> None:
+    pip = "pip install -r requirements.txt"
+    assert _scripts(_LIST + _sh(_CLONE, tool) + "Or:\n\n" + _sh(pip)) == [_CLONE + "\n", None, pip + "\n"]
+    # All that needs the tool goes with it.
+    name = tool.split()[0]
+    assert _scripts(_LIST + _sh(f"{tool}\n{name} run foo", f"{name} shell") + "Or:\n\n" + _sh(pip)) == (
+        [None, None, pip + "\n"])
+
+
+@pytest.mark.parametrize("tool", ["uv sync", "pdm install", "pipenv install", "pixi install", "rye sync"])
+def test_only_one_of_two_ways_changes_the_shell(tool: str) -> None:
+    name = tool.split()[0]
+    venv = "python3 -m venv .venv\nsource .venv/bin/activate\n"
+    for start in ("", venv, _CLONE + "\n"):
+        pip = start + "pip install -e '.[dev]'"
+        ours, theirs = f"### With {name}", f"### With pip\n\n{_sh(pip)}"
+        assert _scripts(f"{_LIST}{ours} (recommended)\n\n{_sh(tool)}{theirs}") == [None, pip + "\n"]
+        # A later `uv sync` would take pytest out of the .venv again.
+        assert _scripts(f"{_LIST}{theirs}{ours}\n\n{_sh(tool)}") == [pip + "\n", None]
+    pip = "cd api\npip install -r requirements.txt"
+    md = f"{_LIST}With {name}:\n\n" + _sh("cd api\n" + tool) + "With pip:\n\n" + _sh(pip)
+    assert [s.script for s in prepare_all(parse(md), md, {"api"}.__contains__)] == [None, pip + "\n"]
+
+
+def test_a_tool_that_is_installed_runs() -> None:
+    pip = "Or with pip:\n\n" + _sh("pip install -r requirements.txt")
+    for how in ("pip install poetry", "sudo apt install python3-poetry", "asdf plugin add poetry",
+                "mise use poetry"):
+        assert None not in _scripts(_LIST + _sh(how, "poetry install") + pip), how
+    assert None not in _scripts(_LIST + _sh("pip install uv && uv sync") + pip)
+    assert None not in _scripts(_LIST + _sh("bash Miniconda3-latest.sh -b", "conda env create") + pip)
+    # Nor is it left out if a later block needs what it makes.
+    md = _LIST + _sh("uv sync") + pip + "## Use\n\n" + _sh("source .venv/bin/activate")
+    assert _scripts(md)[0] == "uv sync\n"
+    assert _scripts(_LIST + _sh("uv sync", "source .venv/bin/activate") + pip)[:2] == [None, None]
+
+
+def test_a_step_of_its_own_is_no_other_way() -> None:
+    uv, pip = "uv sync", "pip install -r requirements.txt"
+    conda = "conda env create -f environment.yml"
+
+    def kept(md: str) -> bool:
+        return None not in _scripts(_LIST + md)
+    assert kept(_sh(uv) + "Then the tools:\n\n" + _sh(pip)) and kept(_sh(pip, uv))
+    assert kept(_sh("cd docs\n" + pip) + "Then:\n\n" + _sh(uv))
+    assert kept(_sh(uv) + "Otherwise you may see errors, so run:\n\n" + _sh(pip))
+    assert kept(_sh(uv) + "Or-tools is needed too:\n\n" + _sh(pip))
+    assert kept(_sh(uv) + "Or, if you have a GPU, also run:\n\n" + _sh(pip))
+    assert kept("### 1. Create the conda environment\n\n" + _sh(conda) + "### 2. Use pip\n\n" + _sh(pip))
+    assert kept(_sh(pip) + "Or for the baselines:\n\n" + _sh("conda env create -f baselines/environment.yml"))
+    assert kept(_sh("pip install foo", "git clone https://github.com/x/foo\ncd foo/examples/chat\nuv sync"))
+    assert kept(_sh("pip install foo", "git clone https://github.com/y/tts\ncd tts\nuv sync"))
+    # Labels and headings say so, too, and so do comments.
+    assert _scripts(_LIST + "With uv:\n\n" + _sh(uv) + "With pip:\n\n" + _sh(pip)) == [None, pip + "\n"]
+    assert _scripts(_LIST + "### uv\n\n" + _sh(uv) + "### pip\n\n" + _sh(pip)) == [None, pip + "\n"]
+    assert _scripts(_LIST + _sh(uv) + "#### pip\n\n" + _sh(pip)) == [None, pip + "\n"]
+    assert _scripts(_LIST + _sh(pip) + "### Using `uv`\n\n" + _sh(uv)) == [pip + "\n", None]
+    assert kept(_sh(conda) + "#### pip\n\n" + _sh(pip)) and kept(_sh(pip) + "### uv workspaces\n\n" + _sh(uv))
+    assert _scripts(_LIST + _sh(f"{pip}\n# or with uv\n{uv}")) == [pip + "\n# or with uv\n"]
+
+
 def test_an_install_after_leaving_a_folder_is_for_the_root() -> None:
     md = _LIST + _sh("cd api\nuv pip install -e .\ncd ..", "pip install -e .")
     assert [s.script for s in prepare_all(parse(md), md, {"api"}.__contains__)] == [
@@ -835,12 +920,24 @@ def test_the_only_way_runs_and_fails_for_real() -> None:
         assert _scripts(_LIST + _sh("pip install -e .", other))[1] == other + "\n"
 
 
+def test_conda_is_as_often_the_step_before_pip() -> None:
+    conda, pip = "conda env create -f environment.yml\nconda activate foo", "pip install -e ."
+    assert _scripts(_LIST + _sh(conda, pip)) == [conda + "\n", pip + "\n"]
+    assert _scripts(_LIST + _sh(conda + "\n" + pip)) == [conda + "\n" + pip + "\n"]
+    other = [None, pip + "\n"]
+    assert _scripts(_LIST + _sh(conda) + "Or with pip:\n\n" + _sh(pip)) == other
+    assert _scripts(_LIST + "### Conda\n\n" + _sh(conda) + "### Using pip\n\n" + _sh(pip)) == other
+    # A whole way of its own, next to the package.
+    md = _LIST + _sh("pip install foo", f"{_CLONE}\n{conda}\n{pip}")
+    assert _scripts(md) == ["pip install foo\n", None]
+
+
 def test_from_source_with_the_projects_tool() -> None:
     md = _LIST + _sh("pip install foo", f"{_CLONE}\nuv sync\nuv run foo")
     assert _scripts(md) == ["pip install foo\n", None]
-    # Without the package, both ways run: unrot gets uv.
+    # The clone stays if the other ways need it.
     assert _scripts(_LIST + _sh(f"{_CLONE}\nuv sync") + "Or:\n\n" + _sh("pip install -e .")) == [
-        _CLONE + "\nuv sync\n", "pip install -e .\n"]
+        _CLONE + "\npip install -e .\n", "pip install -e .\n"]
 
 
 def test_each_folder_is_a_project_of_its_own() -> None:
@@ -848,11 +945,10 @@ def test_each_folder_is_a_project_of_its_own() -> None:
         return [s.script for s in prepare_all(parse(md), md, {"web", "api"}.__contains__)]
     assert scripts(_LIST + _sh("cd api\npip install -e .", "cd ../web\nuv sync")) == [
         "cd api\npip install -e .\n", "cd ../web\nuv sync\n"]
-    # All stays, with the `cd`, if the way that would run instead is for the same folder.
-    for uv in ("cd api\nuv pip install -e .", "cd api && uv pip install -e ."):
-        assert scripts(_LIST + _sh(uv) + "or\n\n" + _sh("pip install -e .")) == [
-            uv + "\n", "pip install -e .\n"]
-    md = _LIST + _sh("cd api\nuv pip install -e .") + "or\n\n" + _sh("cd api\npip install -e .")
+    # The `cd` stays if the way that runs is in a later block.
+    assert scripts(_LIST + _sh("cd api\nuv sync") + "or\n\n" + _sh("pip install -e .")) == [
+        "cd api\npip install -e .\n", "pip install -e .\n"]
+    md = _LIST + _sh("cd api\nuv sync") + "or\n\n" + _sh("cd api\npip install -e .")
     assert scripts(md) == [None, "cd api\npip install -e .\n"]
     # A bare `cd` goes back.
     assert scripts(_LIST + _sh("cd api\npip install -e .\ncd\npip install -e .", "uv pip install -e .")) == [
@@ -907,6 +1003,25 @@ def test_the_title_is_the_first_heading() -> None:
     assert _scripts(md)[0] == "pip install foo\n"
 
 
+@pytest.mark.parametrize("project", ["cd foo\nuv sync", "cd foo && uv sync"])
+def test_the_way_into_the_clone_stays(project: str) -> None:
+    clone, pip = "git clone https://github.com/x/foo.git", "pip install -r requirements.txt"
+
+    def run(md: str) -> list[str]:
+        """The folder each `pip install` runs in, after the clone."""
+        at, seen = "~", []
+        for line in "".join(s or "" for s in _scripts(_LIST + md)).splitlines():
+            at = "~" if line == clone else line[3:] if line.startswith("cd ") else at
+            seen += [at] if line == pip else []
+        return seen
+    for md in (_sh(clone, project) + "Or with pip:\n\n" + _sh(pip),
+               _sh(f"{clone}\n{project}") + "Or with pip:\n\n" + _sh(pip),
+               _sh(clone, project) + "Or with pip:\n\n" + _sh(f"cd foo\n{pip}"),
+               "### uv\n\n" + _sh(f"{clone}\n{project}") + "### pip\n\n" + _sh(f"{clone}\ncd foo\n{pip}")):
+        found = run(md)
+        assert found and set(found) == {"foo"}, _scripts(_LIST + md)
+
+
 @pytest.mark.parametrize("clone", [
     "git clone https://github.com/x/foo.git && cd foo && pip install .",
     "git clone https://github.com/x/foo.git && cd foo\npip install .",
@@ -921,9 +1036,13 @@ def test_a_clone_that_is_left_out_takes_its_cd_with_it(clone: str) -> None:
 
 def test_the_clone_stays_for_a_requirements_file() -> None:
     clone, pip = f"{_CLONE}\n", "pip install -r requirements.txt"
-    first = _LIST + _sh("pip install foo", _CLONE, "uv pip install -e .")
-    assert _scripts(first + "or\n\n" + _sh(pip))[1] == clone
-    assert _scripts(first + "or\n\n" + _sh(f"cd foo\n{pip}"))[2] is None
+    for tool in ("uv sync", "uv pip install -e ."):
+        assert _scripts(_LIST + _sh("pip install foo", _CLONE, tool) + "or\n\n" + _sh(pip))[1] == clone
+    again = "git clone https://github.com/x/foo.git\ncd foo && " + pip
+    md = _LIST + _sh(f"{_CLONE}\nuv sync") + "or\n\n" + _sh(again)
+    assert _scripts(md)[0] == clone
+    apart = _sh("pip install foo", "git clone https://github.com/x/foo.git", "cd foo\nuv sync")
+    assert _scripts(_LIST + apart + "or\n\n" + _sh(pip))[2] == "cd foo\n"
 
 
 # -- ways to make a virtual environment ------------------------------------------
@@ -1018,6 +1137,13 @@ def test_the_folder_of_a_project_that_is_not_made() -> None:
     # This one is there already, for the next command.
     first = _scripts(_sh("uv sync && cd web\nuv add foo\nnpm install", "pip install foo"))[0]
     assert first is not None and "cd web" in first
+
+
+def test_using_a_tool_does_not_install_it() -> None:
+    uv = "uv run ./a.py\nuv sync"
+    pip = "\n### With pip\n\n" + _sh("pip install -r requirements.txt")
+    assert _runs(f"{_INSTALL}### With uv\n\n{_sh(uv)}{pip}") == [False, True]
+    assert _runs(f"{_INSTALL}### With uv\n\n{_sh('mise use uv', uv)}{pip}") == [True, True, True]
 
 
 def test_get_started_is_about_installing() -> None:
@@ -1213,9 +1339,12 @@ def test_sections_for_contributors(headings: tuple[str, ...], expected: bool) ->
     ("## Benchmarks", 'pnpm run bench -- --grep "a|b"', True),
     ("## Benchmarks", "demo 'a|bench/b.py'", False),
     ("## Install\n\n(optional) To run unit tests:", "cd $GOPATH/src/demo\ngo test", True),
-    ("## Install\n\nTo run benchmarks (it takes minutes):", 'go test -bench=".*"', True),
-    ("## Install\n\nTo execute the tests in a terminal run:", "npm test", True),
-    ("## Run Demo Protocol Tests", "make demo-test", True), ("## Install", "npm test", False),
+    ("## Install\n\n(optional) To run benchmarks (it takes minutes):", 'go test -bench=".*"', True),
+    ("## Install\n\n(optional) To run the tests (to check your setup):", "npm test", False),
+    ("## Install\n\n(optional) To run the tests to make sure it works:", "npm test", False),
+    ("## Usage\n\nRun the tests:", "npm test", False), ("## Usage\n\nRun your tests:", "npm test", False),
+    ("## Usage\n\nRun the tests to make sure it works:", "make test", False),
+    ("## Usage\n\nRun a smoke test:", "make smoke-test", False), ("## Install", "npm test", False),
     ("## Usage\n\nTo run tests on your app:", "npm test", False),
     ("## Usage\n\nTo run the tests of your app:", "npm test", False),
     ("## Benchmarks", "python benches/bench_x.py", True), ("## Benchmarks", "python speed.py", False),
@@ -1298,6 +1427,17 @@ def test_or_written_as_a_heading() -> None:
     assert parse(md)[1].headings == ("X", "Install")
 
 
+@pytest.mark.parametrize(("between", "second", "expected"), [
+    ("From a source checkout:", "uv sync --all-extras", [True, False]),
+    ("Or work from a clone of this repo:", "uv sync", [True, False]),
+    ("Set up the example project:", "uv sync", [True, True]),
+    ("Or from a clone:", "uv sync\nmake assets", [True, True]),
+])
+def test_a_checkout_is_another_way_to_install(between: str, second: str, expected: list[bool]) -> None:
+    md = f"# X\n\n## Install\n\n{_sh('pip install my-demo')}\n{between}\n\n{_sh(second)}"
+    assert _runs(md) == expected
+
+
 @pytest.mark.parametrize("heading", ["Running the tests", "🚦 Run unit tests and lint", "Tests"])
 @pytest.mark.parametrize(("code", "expected"), [
     ("pytest -q", True), ("make test", True),
@@ -1307,6 +1447,12 @@ def test_or_written_as_a_heading() -> None:
 def test_a_section_about_tests_may_show_the_project(heading: str, code: str, expected: bool) -> None:
     [block] = parse(f"# Demo\n\n## {heading}\n\n{_sh(code)}")
     assert block_for_contributors(block) is expected
+
+
+def test_a_checkout_that_a_later_step_runs_in_is_kept() -> None:
+    md = f"# X\n\n## Install\n\n{_sh('pip install my-demo')}\nFrom source:\n\n{_sh('poetry install')}"
+    assert _runs(md) == [True, False]
+    assert _runs(f"{md}\nThen:\n\n{_sh('poetry run python examples/a.py')}") == [True, True, True]
 
 
 def test_a_pytest_plugin_has_its_readers_run_pytest() -> None:

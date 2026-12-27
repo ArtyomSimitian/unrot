@@ -76,6 +76,10 @@ def test_block_is_skipped_when_the_rest_uses_what_brew_installs() -> None:
     ("On macOS, MPS was tested with PyTorch 2.3.0, and it should also support any version >= 2.6.\n\n",
     False),
     ("Works on macOS.\n\n", False),
+    ("**On macOS**: Download `x-mac` from [the releases page](https://x.org/releases) and run\n\n", True),
+    ("**On Linux**: Download `x-linux` from [the releases page](https://x.org/releases) and run\n\n", False),
+    ("**macOS**: There is no package yet, so clone the repo with all of its submodules and run\n\n", False),
+    ("**macOS**: Get it from the App Store. For all others, download the archive and run\n\n", False),
 ])
 def test_text_around_the_block(before: str, skipped: bool) -> None:
     [s] = _steps(f"# X\n\n{before}```bash\npip install x\n```\n")
@@ -97,7 +101,8 @@ def test_text_around_the_block(before: str, skipped: bool) -> None:
     "python SCRIPT.py", "ssh user@host", "x xxxx", "x --set url=$SERVICE_URL", "x -o [--cache]",
     "cd <本目录>", "esptool.py --port </dev/ttyUSB0> erase_flash",
     "x peers add --token-file <peer's token>", "mkdir -p /path/to/x", "x init /path/to/x",
-    "x /path/of/your/repo", "x a /some/file", "echo a > /path/to/dir/a.txt",
+    "x /path/of/your/repo", "x a /some/file",
+    "x -r age1pq167[...]", "x -r age1pq167[…]", "x -k sk-ab12…9f", "echo a > /path/to/dir/a.txt",
     "x --store /abs/path/x", "x --config CONFIG", "x --sheet-id=ID", "x show [RUN_ID]",
     'x "https://x.dev/USERNAME/"', "x https://x.dev/@CHANNEL/videos", "x https://x.dev/v/VIDEO_ID?a=1",
     "x show [PATH] [--all]", 'IP="the IP address of the other machine"', "export N='your name of the demo'",
@@ -123,6 +128,8 @@ def test_placeholders(command: str) -> None:
     'MSG="the best of all"', 'TITLE="the state of affairs"',
     "x https://github.com/NVIDIA/x", "x https://x.dev/LICENSE", "x https://x.dev/USERNAME.md",
     "x run --model SMALL", "x --lang EN", "x show [ab]", "[ALL]", "mkdir -p out/path",
+    "mkdir /some\ntouch /some/file\ncat /some/file", "mkdir -p /some/dir/\ncd /some/dir",
+    "ls a[.]*", "git log main...dev",
 ])
 def test_not_placeholders(command: str) -> None:
     assert _why(command, files={"f", "in.txt"}) is None
@@ -1060,8 +1067,8 @@ def test_a_new_folder_for_the_readers_project(commands: str, script: str) -> Non
     s = _one(commands)
     assert (s.script, s.unverified) == (script, None) and s.readers_folder is not None
     name = s.readers_folder[1]
-    assert f"cd {name}" in commands and f"in an empty folder instead of {name} at line" in s.reason
-    assert any(f"`cd {name}` on line" in n for n in notes([s]))
+    assert f"cd {name}" in commands and f"in a new folder instead of {name} at line" in s.reason
+    assert any(f"for `cd {name}` on line" in n for n in notes([s]))
 
 
 @pytest.mark.parametrize("commands", [
@@ -1080,6 +1087,13 @@ def test_a_folder_that_the_readme_makes_or_has() -> None:
         assert _one(md).script == f"{md}\n"
     assert _one("cd my-app\ndemo init", {"my-app"}).readers_folder is None
     assert _one("cd app\ndemo init").readers_folder is None
+    for md in ("demo new your-app\ncd your-app\ndemo init", "mkdir -p x/your-app\ncd x/your-app\ndemo init"):
+        s = _one(md)
+        assert (s.unverified, s.stop_line, s.readers_folder) == ("placeholder", 5, None)
+    assert _one("cd x/your-app\ndemo init", {"x/your-app"}).unverified == "placeholder"
+    # What only comes later doesn't make it, and nothing makes /path/to/project.
+    for md in "cd your-app\ndemo init\ndemo new your-app", "demo --project x\ncd /path/to/project\ndemo init":
+        assert _one(md).readers_folder is not None
     # Its own clone is no new project.
     md = "```sh\ncd /path/to/demo\ndemo init\n```\n"
     assert prepare_all(parse(md), md, own={"demo"})[0].unverified == "placeholder"

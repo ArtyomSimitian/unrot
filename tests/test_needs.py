@@ -258,6 +258,7 @@ def test_an_error_that_names_the_need(need: str, output: str) -> None:
     TRACE + "EOFError: Ran out of input",
     "fatal: not a git repository (or any of the parent directories): .git",  # no `git init` above
     "Error: Cannot open /dev/shm/demo",
+    "Error: file x not found\nwarning: prompt skipped, stdin is not a tty",
     "Reading the flags of a.img\nchattr: Inappropriate ioctl for device",
     "'demo' was not found on PATH. Install it and run `demo login`.",
     TRACE + "django.core.exceptions.ImproperlyConfigured: The SECRET_KEY setting must not be empty.",
@@ -401,9 +402,11 @@ def test_a_path_that_only_the_reader_has(command: str, path: str | None) -> None
 
 
 @pytest.mark.parametrize(("command", "in_repo", "found"), [
-    ("demo import trace.json", True, True), ("demo migrate old.sql", True, True),
-    ("demo import config.json", True, False), ("demo import my_settings.json", True, False),
-    ("demo import flows/trace.json", True, False), ("python load.py trace.json", True, False),
+    ("demo import trace.json", False, True), ("demo migrate old.sql", False, True),
+    # After a `git clone` they are as likely the project's.
+    ("demo import trace.json", True, False), ("psql -f init.sql", True, False),
+    ("demo import config.json", False, False), ("demo import my_settings.json", False, False),
+    ("demo import flows/trace.json", False, False), ("python load.py trace.json", False, False),
     ("demo copy data/in.jsonl", False, True), ("demo copy data/in.jsonl", True, False),
     ("demo copy data/sample.csv", False, False), ("demo copy data/in", False, False),
     ("demo copy examples/in.csv", False, False),
@@ -426,6 +429,16 @@ def test_a_release_file_to_download_by_hand(command: str, above: str, found: boo
     assert by_hand(command, [f"x: cannot access '{name}': No such file or directory"], above) == (
         name if found else None)
     assert by_hand(command, ["x: permission denied"], above) is None
+    # A command got it, so one of the two names may be wrong.
+    for gets in ("curl -LO https://x.org/releases/download/v1/demo_linux_x64", "gh release download v1",
+                 "wget \\\n  https://x.org/releases/latest/download/demo"):
+        assert by_hand(command, [f"x: '{name}': No such file or directory"], above, gets) is None
+
+
+def test_a_long_word_is_no_release_file() -> None:
+    gone, word = ["x: No such file or directory"], "a_linux" * 4000 + "!"
+    with cpu_limit(0.5):
+        assert by_hand(f"chmod +x {word}", gone, "Download it") is None
 
 
 REFUSED = "curl: (7) Failed to connect to localhost port 8000 after 0 ms: Couldn't connect to server"
@@ -454,6 +467,24 @@ REFUSED = "curl: (7) Failed to connect to localhost port 8000 after 0 ms: Couldn
     ("docker run -p 9000:80 x", "curl localhost:8000", REFUSED, False),
     ("demo serve --key <key>", "curl localhost:8000", REFUSED, True),
     ("demo scan <dir>", "curl localhost:8000", REFUSED, False),
+    ("npm run start:dev", "curl localhost:8000", REFUSED, True),
+    ("docker compose up -d", "demo run", f"{TRACE}ConnectionError: Error 111 at localhost:6379", True),
+    # A comment, and "set up", start nothing.
+    ("demo login --key <key>  # sign up first", "curl localhost:8000", REFUSED, False),
+    ("demo set up", "curl localhost:8000", REFUSED, False),
+    ("demo add server <url>", "curl localhost:8000", REFUSED, False),
+    # Its own server crashed.
+    ("docker compose up -d", "curl localhost:8000", f"{TRACE}KeyError: 'listen'\n{REFUSED}", False),
+    ("docker compose up -d", "demo serve & sleep 3; curl localhost:8000", REFUSED, False),
+    ("docker compose up -d", "demo-server & sleep 3; curl localhost:8000", REFUSED, False),
+    ("docker compose up -d", "demo serve | tee log", REFUSED, True),  # it needs the database itself
+    # Both only read it.
+    ("demo upload website --key <key>", "demo build website", "website: No such file or directory", False),
+    ("demo create-app site <key>", "demo build site", "No such folder: site", True),
+    ("docker run --name cache x", "demo clear cache", "Error: cache not found", True),
+    # The installer's own notice.
+    ("pip install <x>", "demo run", "[notice] To update, run: pip install --upgrade pip\n3 failed", False),
+    ("npm install <x>", "demo run", "npm notice To update run: npm install -g npm@11\n3 failed", False),
 ])
 def test_what_a_step_left_undone_would_have_made(undone: str, command: str, output: str, waits: bool) -> None:
     assert waits_for(undone, command, output.split("\n"), False) is waits

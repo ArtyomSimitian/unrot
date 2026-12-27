@@ -13,8 +13,8 @@ from pathlib import Path
 from urllib.parse import quote
 
 from unrot.report import (SKIP_COMMENT, TAIL_LINES, BlockReport, RunReport, ai_lines, all_notes, also_wrong,
-                          can_skip, clean, nothing_checked, short, shown_output, table_detail, to_show,
-                          unsure_error)
+                          can_skip, clean, error_above, nothing_checked, path_missing, short, shown_output,
+                          table_detail, to_show, unsure_error)
 from unrot.verdict import COULDNT_VERIFY, WORKS_SO_FAR
 
 ENV = "GITHUB_STEP_SUMMARY"  # the file that GitHub shows on the run's page
@@ -57,12 +57,16 @@ def markdown(file: str, r: RunReport) -> str:
     out = [f"### {headline(file, r)}", ""]
     if r.verdict == "none":
         out += [_text(nothing_checked(r)), ""]
+    if r.verdict == COULDNT_VERIFY and r.not_on_path:
+        out += [f"T{_text(path_missing(r)[1:])}.", ""]
     b = to_show(r)
     if b is not None:
         what = f"{_code(b.command)} at " if b.command else ""
         out += [f"{what}{_link(file, b.line or b.start_line, r)}: {_text(table_detail(b))}", ""]
         said = shown_output(b.output or "")[-TAIL_LINES:] if b.diff is None else list(b.diff)
         out += [_fenced(said), ""]
+        if above := error_above(b):
+            out += [_text(above), ""]
         if unsure_error(r):
             out += ["An error like this can be the README's mistake or unrot's.", ""]
         if can_skip(r, b):

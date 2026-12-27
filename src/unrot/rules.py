@@ -500,6 +500,12 @@ _GET_IT = re.compile(
     r".*(?:https?://|\b[\w-]+\.(?:org|com|net|io|dev|sh)\b|\binstaller\b|\bMicrosoft Store\b)[^:\n]*$")
 
 
+# What goes on after a label in the same sentence, up to the block.
+_THEN_RUN = re.compile(
+    r"[^\w\s]{0,3}:[^\w\s]{0,3}\s(?!.*(?:[.!?]\s|\b(?:not?|other|unless|else)\b|n['’]t\b))"
+    r".*\sand (?:then )?run\W*$", re.I | re.S)
+
+
 # "foo is built for macOS, and it needs Chrome.", "It requires macOS and approval:"
 _REQUIRES_OS = re.compile(
     r"(?:^|[.!:]\s+)(?!If\b|When\b)(?:[\w`*-]+ ){1,3}(?:is (?:built|made|only) for"
@@ -533,6 +539,9 @@ def for_other_os(block: Block) -> bool:
             return True
         if _DO_IT_ON.match(last):
             return True
+    # "**On macOS**: Download `x-mac` from the releases page and run"
+    if (m := _LABEL.match(prose)) and _THEN_RUN.match(prose, m.end()):
+        return True
     for h in reversed(block.headings[1:] or block.headings):
         if names_ours(h):
             return False
@@ -744,7 +753,8 @@ _YOUR_WORDS = re.compile(
 # IP="the IP address of the other machine", but not TITLE="The Lord of the Rings"
 _IN_WORDS = re.compile(r"^(?:the|your) (?:[\w-]+ ){0,3}(?:address|name|path|key|token|password|url|URL|id|ID)"
                        r" (?:of|for) (?:the|your) [\w-]+(?: [\w-]+){0,4}$")
-_DOTS = re.compile(r"(?:^|[\w=:?&-])(?:\.\.\.|…)$")
+_DOTS = re.compile(r"(?:^|[\w=:?&-])(?:\.\.\.|…)$"
+                   r"|\w{4}(?:\[(?:\.\.\.|…)\]|…)\w*$")  # a key cut short: "age1pq167[...]", "sk-ab12…9f"
 _BRACKETS = re.compile(
     r"(?i)^\[(?:--?[\w-]+|(?:[-\w]{1,40}[-_ ])?(?:options?|args?|arguments?|flags?|commands?|files?|paths?"
     r"|file_name\.\w+)(?:\.\.\.)?)\]")
@@ -987,6 +997,8 @@ class Rules:
         self._known: set[str] = set()
         """File names an earlier command wrote or used without trouble."""
         self._yours: set[str] = set()
+        self._made: set[str] = set()
+        """`/some/file` and the like that a command made."""
         self._unmade: set[str] = set()
         """What a command that didn't run would have written."""
         # What makes a missing file less surprising: the README cloned a
@@ -1007,7 +1019,7 @@ class Rules:
         """The first `cd` of that block to a project of the reader's that can as well be a
         new one: its 0-based script line, what it says, and with READERS_FOLDER instead."""
         self._blocks = blocks
-        self._names: set[str] | None = None
+        self._names: dict[str, int] | None = None
 
     @staticmethod
     def _asked_for(blocks: list[Block], markdown: str) -> dict[str, int]:
@@ -1081,7 +1093,7 @@ class Rules:
         makes = any(w in _MAKES for w in [c.name, *c.args()[:2]])
         flag = ""
         for w in [*(w for _, w in c.assigns), *c.words]:
-            if _is_placeholder(w, c, makes, flag):
+            if w.text.rstrip("/") not in self._made and _is_placeholder(w, c, makes, flag):
                 return PLACEHOLDER
             flag = w.text
         if any(re.match(r"/path/(?:to|of)/", path) for path in c.writes):
@@ -1331,6 +1343,8 @@ class Rules:
             self._change(self._unmade, made - self._known, add=True)
             return
         self._change(self._unmade, made, add=False)
+        paths = [*(args if c.name in ("mkdir", "touch") else ()), *c.writes]
+        self._change(self._made, {p.rstrip("/") for p in paths if p.startswith("/some/")}, add=True)
         if c.name in _SHOWS:  # `cat input.html | tool` may well have failed
             args = [a for a in args if self._is_there(a) or not _INPUT.match(posixpath.basename(a))]
         names = {posixpath.basename(text) for text in [*args, *written]} - self._yours
@@ -1338,17 +1352,18 @@ class Rules:
 
     # -- one block --------------------------------------------------------------
 
-    def _named(self, name: str) -> bool:
-        """Whether a block names a folder other than to go there, and so may make it."""
+    def _named(self, name: str) -> int | None:
+        """The README line of a block that names a folder other than to go there, and so may make it."""
         if self._names is None:
-            self._names = {word for b in self._blocks for word in re.findall(
-                r"[\w.-]+", re.sub(r"\bcd \S+", "", b.text))}
-        return name in self._names
+            self._names = {word: b.start_line + i for b in reversed(self._blocks)
+                           for i, line in reversed([*enumerate(split_lines(b.text))])
+                           for word in re.findall(r"[\w.-]+", re.sub(r"\bcd \S+", "", line))}
+        return self._names.get(name)
 
-    def _to_readers_folder(self, line: str, commands: list[Simple],
+    def _to_readers_folder(self, line: str, at: int, commands: list[Simple],
                            then: list[Simple]) -> re.Match[str] | None:
         """`cd your-project`, if what comes next starts something there (`demo init`), so that an
-        empty folder will do. `then`: the commands of the next line."""
+        empty folder will do. `at`: its README line; `then`: the commands of the next line."""
         c = commands[0]
         m = _CD.match(line)
         if m is None or c.name != "cd" or c.subshell or len(c.words) != 2 or c.assigns:
@@ -1357,9 +1372,11 @@ class Rules:
         name = posixpath.basename(word.text.rstrip("/"))
         if _plain_name(name) in self._own or not after or not _starts_a_project(after[0], self._own):
             return None
-        if not _is_placeholder(word, c, False, "") and (
-                not _MY_FOLDER.fullmatch(word.text) or self._is_there(word.text)
-                or self._named(name)):
+        named = self._named(name)
+        if self._is_there(word.text) or not (
+                named is None and _MY_FOLDER.fullmatch(word.text)
+                or _is_placeholder(word, c, False, "") and (  # nothing makes /path/to/project
+                    named is None or named > at or word.text.startswith("/"))):
             return None
         return m
 
@@ -1385,7 +1402,7 @@ class Rules:
                 while after < len(spans) and spans[after][0] == spans[after][1]:  # comments
                     after += 1
                 then = spans[after] if after < len(spans) else (0, 0)
-                if m := self._to_readers_folder(lines[first], commands,
+                if m := self._to_readers_folder(lines[first], line_map[first], commands,
                                                 simple_commands("\n".join(lines[slice(*then)]))[0]):
                     self.readers_folder = first, m[2], f"{m[1]}{READERS_FOLDER}{lines[first][m.end():]}"
                     needs = first if len(commands) > 1 else then[0]

@@ -478,7 +478,7 @@ def _load(args: argparse.Namespace, tmp: str) -> _Loaded:
         try:
             steps = prepare_all(parse(markdown), markdown, _repo_files(checkout.path, checkout.ignored),
                                 args.skip_line, args.stop_line, _package_names(checkout),
-                                _go_programs(checkout.path))
+                                _go_programs(checkout.path), published(checkout.path).programs)
             steps = _with_main_files(steps, checkout, markdown)
         except ValueError as e:
             raise UnrotError(f"{_clean(str(rel))}: {e}") from None
