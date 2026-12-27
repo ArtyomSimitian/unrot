@@ -7,8 +7,10 @@ command's syntax."""
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Collection, Iterable
 
+from unrot.check import is_installer
 from unrot.script import Scanner, prompt, split_lines
 
 # Commands a README's reader types. macOS and Windows installers are here
@@ -34,6 +36,10 @@ _PYTHON = re.compile(r"python\d\.\d+$")
 # A program by its path: "./run.sh", "~/x/bin/tool", ".venv/bin/pip", but not
 # "src/app/" or "src/main.py", which are how file trees list things.
 _PATH = re.compile(r"\.{1,2}/[^\s:]*[^\s:/]$|(?:[^\s:/]*/)*bin/[^\s:/]+$")
+# The same on Windows: ".venv\\Scripts\\python", ".\\run", "C:\\x\\y.exe"; not "C:\\Users\\x".
+_WINDOWS_PATH = re.compile(
+    r"(?i)(?:[a-z]:|[\w.~%-]+)(?:\\[\w.%-]+)*\\(?:scripts\\[\w.-]+|[\w.-]+\.(?:exe|bat|cmd|ps1))$"
+    r"|(?:[\w.~-]*/)*[\w.-]*env/(?-i:Scripts)/[\w.-]+$|\.{1,2}\\[\w.-]+$|\$env:\w+(?:=.*)?$")
 _NAME = re.compile(r"[a-z][a-z0-9_.-]*[a-z0-9]$")
 _VERSION = re.compile(r"[<>=~^]+v?\d|v?\d+(?:\.\d+)+\+?,?$")
 _OPERATOR = re.compile(r"[<>=~^]+$")
@@ -93,6 +99,7 @@ _NOT_A_COMMAND = re.compile(r"""
     | (?:GET|POST|PUT|PATCH|DELETE)[ ]+/ | \(/\S+(?:,|\)[ ]?[\[:]) | %[a-z]+(?:\(|$)
     | import[ ]\w+$ | import[ ][\w.]+[ ]as[ ]\w+$ | from[ ][\w.]+[ ]import[ ] | \w+(?:\.\w+)*\([^\s)]
     | \"{3} | '{3} | \[{1,2}[^\s\[] | \d{1,3}(?:\.\d{1,3}){3}\s
+    | Traceback[ ]\(most[ ]
     | \{\s*\"[^\"]*\"\s*: | https?://\S+$""", re.VERBOSE)
 # First lines that only the second gives away: JSON, and `uv tool list`.
 _OUTPUT_START = re.compile(
@@ -134,6 +141,21 @@ def _is_help(lines: list[str]) -> bool:
         for ln in lines[:at])
 
 
+# "Flushed 10 records from the model.", not "Rscript run.R".
+_SENTENCE = re.compile(r"[A-Z][A-Za-z]+,?(?: (?!-)\S+){3,}(?<![\W\d])[.!]$")
+
+
+def _is_prose(lines: list[str]) -> bool:
+    """Whether a block starts like a sentence ("Chatting with demo", "Layer times"), and that
+    or a later line is one, or a drawn table."""
+    first = lines[0].split()
+    if re.fullmatch(r"[A-Z][A-Za-z]+", first[0]) is None or len(first) < 2 or re.search(
+            r"^-|[/=]|\.\w", first[1]):
+        return False
+    return first[1] in _PROSE or any(
+        _SENTENCE.match(ln.strip()) or "━" in ln or "═" in ln or "───" in ln for ln in lines)
+
+
 def cannot_be_commands(lines: Iterable[str]) -> bool:
     """Whether a shell-tagged block is something else: its first line can't
     be a command (output, a file tree, config, a list of options), and no
@@ -150,11 +172,96 @@ def cannot_be_commands(lines: Iterable[str]) -> bool:
             symbol = word not in _SYMBOLS and _NO_WORD.match(word)
             if prompt(line) or word in KNOWN or (symbol and rest and _is_command(rest[0], ())):
                 return False  # also "% pip install x", "❯ pip install x"
-            if not (symbol or word.startswith("-") or _NOT_A_COMMAND.match(text)):
+            if not (symbol or word.startswith("-") or _NOT_A_COMMAND.match(text) or _is_prose(lines)):
                 return False
         elif prompt(line) or _is_command(text, ()):
             return False
     return not first
+
+
+# What a program prints below its command: "[INFO] ...", "Traceback (most ...", "Options:",
+# "Query: x", a rule of dashes, or a sentence ("Running demo!"), which has no option or path
+# where a program has them (`Rscript run.R`).
+_PRINTED = re.compile(r"""
+    \[?(?:INFO|WARN|WARNING|ERROR|DEBUG)\b[\]:]? \s | Traceback[ ]\(most
+    | [A-Za-z][\w-]*:(?:\s|$) | [A-Z][\w() /-]{0,40}:(?:\s\s|$)
+    | [a-z]+[ ][a-z]+:$
+    | [-=+|*_ ]{4,}$""", re.VERBOSE)
+_BEFORE_COMMAND = re.compile(r"(?!(?i:usage|example)s?:)(?:[A-Z][\w-]*:|[^\w\s$~\"'`/.({!\[\\-]+)\s+")
+_CAPITAL = re.compile(r"[A-Z][a-z]+[ ](?!-|\S*[/=]|\S*\.\w)[^\s|&;<>]+(?:\s|$)")
+_TELLS = re.compile(r"[A-Z][a-z]+(?:ing|ed|ly)\s")  # "Running it", "Verified OK"
+# A line of a table, a number, or `...`, where a shell has a command's name, `./x`, `$x` or `(`.
+_NO_NAME = re.compile(r"\.{3}|\[+[^\s\[]|[^\W_a-zA-Z]|[^\w\s$~\"'`/.({!\[\\]")
+# "xmake all" below "Then:", not "file  The file" below "Options:", nor its "a.b: 1".
+_MAY_RUN = re.compile(r"[a-z][\w.-]*(?: [^\s:]+)+$")
+_HAS_ROWS = re.compile(r"(?:[A-Za-z]+ )?(?i:options|arguments|flags):$|[-=+|*_ ]{4,}$")
+_PROMPT_SIGNS = frozenset("➜❯▶►")
+
+
+def _is_symbol(char: str) -> bool:
+    """`┏`, `✓`, `🎯`"""
+    return unicodedata.category(char) == "So" and char not in _PROMPT_SIGNS
+
+
+def _is_printed(text: str, names: Collection[str], below: bool, after: str) -> bool:
+    """Whether a line is surely no command. `below`: right below another such line; `after`:
+    the line below it."""
+    word, *rest = text.split()
+    if word in KNOWN or word in _WRAPPERS or word.lower() in names:
+        return False
+    if not below and (m := _BEFORE_COMMAND.match(text)) and _is_command(text[m.end():], names):
+        return False  # "Then: demo init": the reader is to run that
+    if _is_symbol(word[0]) or _PRINTED.match(text) or (
+            below and word[0] not in _PROMPT_SIGNS and _NO_NAME.match(text)):
+        return True
+    prose = [w.rstrip(".,:").lower() in _PROSE for w in (word, *rest)]
+    if word[0].isupper():
+        # "Local files created.", but not "Pip install ." or "Task default".
+        text = text.rstrip(" " + "".join(filter(_is_symbol, text)))
+        said = text.rstrip(".!:…")
+        ends = said != text and said.rstrip("\"'`)")[-1:].isalnum() or (
+            any(map(_is_symbol, after[:1])))  # the title of a table
+        typed = word[0].lower() + text[1:]
+        return (_CAPITAL.match(text) is not None or below) and (
+            ends or any(prose) or _TELLS.match(text) is not None) and not is_installer(typed) and (
+            ends or word.lower() not in KNOWN or not _is_command(typed, ()))
+    return below and (prose[0] or sum(prose) > 1)
+
+
+def printed_lines(lines: list[str], names: Collection[str] = ()) -> set[int]:
+    """The lines of a shell-tagged block without prompts that are what a command above them
+    prints: from one that no command looks like, up to what may be a command, a comment or a
+    blank line, or past that if what follows is indented more than the commands, as the
+    lines below a label ("Options:") are."""
+    found: set[int] = set()
+    scan: Scanner | None = None
+    indent: int | None = None
+    printing = rows = False
+    for i, line in enumerate(lines):
+        if scan is not None and scan.needs_more():
+            scan.feed(line)
+            continue
+        text, by = line.strip(), len(line) - len(line.lstrip())
+        if not text:
+            after = next((ln for ln in lines[i:i + 3] if ln.strip()), "")
+            printing = printing and indent is not None and len(after) - len(after.lstrip()) > indent
+            continue
+        if text.startswith("#") or _is_command(text, names):
+            printing = False
+        elif indent is not None and (
+                printing and by > indent and (rows or not _MAY_RUN.match(text)) or _is_printed(
+                    text, names, printing, "".join(lines[i + 1:i + 2]).strip())):
+            rows = printing and rows or _HAS_ROWS.match(text) is not None
+            printing = True
+            found.add(i)
+            continue
+        printing = False
+        if text.startswith("#"):
+            continue
+        indent = by if indent is None else indent
+        scan = Scanner()
+        scan.feed(line)
+    return found
 
 
 _SAYS_OUTPUT = re.compile(r"(?i)\boutput\b")
@@ -255,6 +362,7 @@ def _is_command(command: str, names: Collection[str]) -> bool:
     comment = next((i for i, a in enumerate(args) if a.startswith("#")), len(args))
     args = args[:comment]
     if not (word in KNOWN or word in names or _PYTHON.match(word) or _PATH.match(word)
+            or _WINDOWS_PATH.match(word)
             # my-tool-server, of the package my-tool; a longer word is no name.
             or any(word[:m.start()] in names for m in re.finditer("[-_]", word[:200]) if m.start() > 3)):
         return False

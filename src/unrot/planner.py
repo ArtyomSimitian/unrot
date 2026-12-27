@@ -9,17 +9,19 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_right
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass, replace
 
 from unrot.check import is_installer
+from unrot.check import package_name as _plain
 from unrot.commands import (cannot_be_commands, is_folder_tree, is_shown_output, looks_like_commands,
-                            readme_commands, usage_syntax)
+                            printed_lines, readme_commands, usage_syntax)
 from unrot.installs import (Candidate, LeftOut, alternatives, install_in_blocks, install_in_prose,
                             only_pip_installs, prose_block, slug, without)
 from unrot.parser import Block, first_heading, inline_code
-from unrot.rules import (OTHER_OS, OTHER_SHELL, Exists, Rules, Simple, commands_by_line, for_other_os,
-                         for_other_shell, for_this_os, project_for_other_os, split_by_os)
+from unrot.rules import (OTHER_OS, OTHER_SHELL, OTHER_SHELL_LANGS, WINDOWS_LANGS, Exists, Rules, Simple,
+                         as_on_unix, commands_by_line, for_other_os, for_other_shell, for_this_os,
+                         project_for_other_os, split_by_os, unix_venvs)
 from unrot.script import (PROMPT_LANGS, SHELL_LANGS, Scanner, fence_language, from_prompts, language, prompt,
                           split_lines, statements, with_dollars)
 from unrot.shown import ShownFile
@@ -28,6 +30,7 @@ from unrot.verdict import uses_repo
 IN_PROSE = "install command in prose"
 USAGE = "usage syntax"
 CHAT = "typed in an AI assistant"
+PRINTED = "not a command"
 BY_HAND = "noted by hand"
 UNKNOWN_COMMENT = "unsupported directive"
 RUN, BACKGROUND, SKIP, COULDNT_VERIFY = "run", "background", "skip", "couldn't-verify"
@@ -80,6 +83,14 @@ class Step:
     files: tuple[ShownFile, ...] = ()
     """Files the README shows and tells the reader to make, which the block
     needs: written where it starts."""
+
+    readers_folder: tuple[int, str] | None = None
+    """The README line of a `cd your-project`, and that name, where `script` has a folder
+    of unrot's: what comes next starts something there (rules.READERS_FOLDER)."""
+
+    unix_venv: tuple[tuple[int, int], ...] = ()
+    """README lines whose `.venv\\Scripts\\python` is `.venv/bin/python` in
+    `script`, each with the line whose comment says so."""
 
     in_prose: bool = False
     """Not a code block, but an install command in the README's prose:
@@ -134,16 +145,29 @@ class Step:
         elif lang in PROMPT_LANGS and not any(map(prompt, split_lines(self.block.text))):
             why = "looks like commands (console, no prompts)"
         else:
-            why = f"shell block ({lang})"
+            why = f"shell block ({lang})" if lang in SHELL_LANGS else f"an install command (tagged {lang})"
         if self.files:
             why += ", writes " + ", ".join(f"{f.name} from line {f.line}" for f in self.files)
-        for line, instead in self.left_out:
-            why += f", line {line} left out ({instead})"
+        if self.readers_folder:
+            line, name = self.readers_folder
+            why += f", in a new folder instead of {name} at line {line}"
+        why += "".join(f", {lines} left out ({instead})" for lines, instead in in_a_row(self.left_out))
         if self.server_line is not None:
             return f"{why}, starts a server at line {self.readme_line(self.server_line + 1)}"
         if self.expected:
             return f"{why}, output compared with line {self.expected[0][0]}"
         return why
+
+
+def in_a_row(left_out: Iterable[tuple[int, str]]) -> list[tuple[str, str]]:
+    """Lines left out for one reason, as "line 3" or "lines 3-7"."""
+    runs: list[tuple[int, int, str]] = []
+    for line, why in left_out:
+        first = line
+        if runs and runs[-1][1:] == (line - 1, why):
+            first = runs.pop()[0]
+        runs.append((first, line, why))
+    return [(f"line {a}" if a == b else f"lines {a}-{b}", why) for a, b, why in runs]
 
 
 def _unquote(text: str) -> str:
@@ -178,13 +202,15 @@ _TO_DO = re.compile(r"(?:then,? )?(?:to|get)\b(?!.*\b(?:outputs?|results?|respon
 
 def prepare_all(blocks: list[Block], markdown: str, exists: Exists | None = None,
                 skip_lines: Collection[int] = (), stop_lines: Collection[int] = (),
-                own: Collection[str] = (), has_go: Exists | None = None) -> list[Step]:
+                own: Collection[str] = (), has_go: Exists | None = None,
+                programs: Collection[str] = ()) -> list[Step]:
     """prepare() for every block, then the rules that need more than one
     block, each on what the one before it left. `skip_lines` and `stop_lines`
     are README lines that a person said more about than these rules can tell:
     the block with such a line is skipped, as with a directive, or its script
     ends before the command there, `unverified`. `own` is what the repo's
-    package is called, `has_go` whether a folder of it may hold a Go program.
+    package is called, `has_go` whether a folder of it may hold a Go program, `programs`
+    the commands that it has.
 
     1. blocks for another OS are skipped, or all of them if the project
        itself is for another OS (rules.py), and blocks for another shell;
@@ -206,10 +232,14 @@ def prepare_all(blocks: list[Block], markdown: str, exists: Exists | None = None
     markdown = markdown.replace("\r\n", "\n").replace("\r", "\n")  # the parser's line ends
     blocks = [replace(b, directive=f"skip: {BY_HAND}")
               if any(b.start_line <= line <= b.end_line for line in skip_lines) else b for b in blocks]
+    programs = {p.lower() for name in (*own, *programs) for p in (name, name.replace("-", "_"))}
     # What the shell-tagged blocks run tells which untagged ones are commands.
-    tagged = [s.script for b in blocks if language(b.info) and (s := prepare(b)).script is not None]
+    tagged = [s.script for b in blocks if language(b.info)
+              and (s := prepare(b, programs=programs)).script is not None]
     names = readme_commands(tagged, markdown)
-    steps = [prepare(b, names) for b in blocks]
+    steps = [prepare(b, names, programs) for b in blocks]
+    if venvs := unix_venvs(blocks):
+        steps = [_as_on_unix(s, venvs) for s in steps]
     not_for_us = project_for_other_os(markdown)
     steps = [Step(s.block, None, (), OTHER_OS) if s.script is not None and not s.forced
              and (not_for_us or for_other_os(s.block)) else s for s in steps]
@@ -285,16 +315,6 @@ def _prints_nothing(step: Step) -> bool:
 _RUNS_TESTS = re.compile(r"(?:^|[\s/])(?:py\.?test|tox|nox|unittest|test)(?=\s|$)", re.MULTILINE)
 FOLDER_TREE = "a drawing of folders, not commands"
 _TREE = re.compile(r"\b(?:tree|eza|exa|lsd)\b")
-_USAGE_LEAD_IN = re.compile(r"\b(?:usage|syntax|synopsis)\b", re.IGNORECASE)
-_HELP = re.compile(r"\s(?:--help|-h|help)$")
-_TAKES = re.compile(r"(?i)(?!\s*usage\b).*[\[<](?:options?|flags?|args?|arguments?|commands?)\b")
-
-
-def _shows_usage(step: Step, text: str, lead_in: str) -> bool:
-    """`demo [options] FILE`, how to call a command. Output looks much the
-    same (`INFO [main] started`, or the `Usage:` that --help prints)."""
-    asked = _HELP.search((step.script or "").rstrip())
-    return usage_syntax(text) and not asked and bool(_USAGE_LEAD_IN.search(lead_in) or _TAKES.match(text))
 
 
 def _is_other_option(step: Step, nxt: Step, lead_in: str) -> bool:
@@ -303,8 +323,7 @@ def _is_other_option(step: Step, nxt: Step, lead_in: str) -> bool:
     if _SHOWS_OUTPUT.search(lead_in):
         return False
     reason = nxt.skip_reason or ""
-    return (reason in (OTHER_OS, OTHER_SHELL, USAGE) or _shows_usage(step, nxt.block.text, lead_in)
-            or reason.startswith("alternative to line ")
+    return (reason in (OTHER_OS, OTHER_SHELL, USAGE) or reason.startswith("alternative to line ")
             or (for_other_os(nxt.block) and not for_other_os(step.block)))
 
 
@@ -340,10 +359,6 @@ def _without_uninstalls(steps: list[Step]) -> list[Step]:
         if _runs_next(names, (c for commands in runs[i + 1:] for c in commands)):
             out[i] = Step(s.block, None, (), "uninstalls what later steps use")
     return out
-
-
-def _plain(name: str) -> str:
-    return re.sub(r"[-_.]+", "-", name).lower()
 
 
 def _runs_next(names: Collection[str], commands: Iterator[Simple]) -> bool:
@@ -441,6 +456,15 @@ def notes(steps: list[Step]) -> list[str]:
               "new one, and nothing enters it: a `cd` is missing"
               for s in steps if (s.skip_reason or "").startswith("alternative to line ")
               and (line := _outside_the_clone(s)) is not None]
+    found += [f"for `cd {name}` on line {line}, unrot has a new git repository without any code: what the "
+              "commands after it do in a project with code isn't checked"
+              for line, name in (s.readers_folder for s in steps if s.readers_folder and s.script)]
+    windows = [pair for s in steps for pair in s.unix_venv if s.script and pair[0] in s.line_map]
+    for said in dict.fromkeys(said for _, said in windows):
+        at = [line for line, by in windows if by == said]
+        found.append(f"line{'s' * (len(at) > 1)} {', '.join(map(str, at))} "
+                     f"{'have' if len(at) > 1 else 'has'} the path of a program in a virtual environment on "
+                     f"Windows: unrot takes the one for macOS and Linux, as the comment on line {said} says")
     if (line := apt_without_update(steps)) is not None:
         if (update := _update_not_run(steps, line)) is not None:
             found.append(f"the `apt update` on line {update} isn't run here: unrot runs one before "
@@ -510,6 +534,19 @@ def apt_without_update(steps: list[Step]) -> int | None:
     return None
 
 
+def _as_on_unix(step: Step, venvs: dict[str, int]) -> Step:
+    """With the programs of a venv called as the README says for macOS or Linux
+    (rules.unix_venvs)."""
+    if step.script is None:
+        return step
+    lines = [as_on_unix(line, venvs) for line in split_lines(step.script)]
+    changed = tuple((at, said) for at, (_, said) in zip(step.line_map, lines, strict=True)
+                    if said is not None)
+    if not changed:
+        return step
+    return _with_server(replace(step, script="".join(f"{line}\n" for line, _ in lines), unix_venv=changed))
+
+
 def _for_this_os(step: Step) -> Step:
     """Without the commands for another OS."""
     if step.script is None or step.forced:
@@ -560,6 +597,12 @@ def _until_unverified(rules: Rules, step: Step, stop_lines: Collection[int] = ()
     found = rules.check(step.script, step.line_map, forced=step.forced)
     if rules.files:
         step = replace(step, files=tuple(rules.files.values()))
+    if rules.readers_folder and not step.forced:
+        at, name, instead = rules.readers_folder
+        lines = split_lines(step.script or "")
+        lines[at] = instead
+        step = replace(step, script="".join(f"{ln}\n" for ln in lines),
+                       readers_folder=(step.line_map[at], name))
     if found is not None and step.forced:
         found = None
     # The command with that line in it, which may start above.
@@ -653,9 +696,10 @@ def without_optional(script: str) -> str:
 _ONLY_OR = re.compile(r"[\s*_-]*(?:or|或者?|または)[\s*_:：-]*$", re.IGNORECASE)
 
 
-def prepare(block: Block, names: frozenset[str] = frozenset()) -> Step:
+def prepare(block: Block, names: frozenset[str] = frozenset(), programs: Collection[str] = ()) -> Step:
     """One block on its own. `names`: commands this README is known to use,
-    for blocks with no language to go by (commands.readme_commands)."""
+    for blocks with no language to go by (commands.readme_commands). `programs`:
+    those of the repo, which are no output of another one."""
     forced = None
     if block.directive is not None:
         m = _SKIP.match(block.directive)
@@ -671,7 +715,9 @@ def prepare(block: Block, names: frozenset[str] = frozenset()) -> Step:
     # A directive can't turn Python into shell.
     if lang not in SHELL_LANGS and not (forced and lang in _OUTPUT_LANGS) and block.info.strip() \
             and not only_pip_installs(block):
-        return Step(block, None, (), f"not shell ({lang or block.info.split()[0]})")
+        what = (OTHER_OS if lang in WINDOWS_LANGS else
+                OTHER_SHELL if lang in OTHER_SHELL_LANGS else "not shell")
+        return Step(block, None, (), f"{what} ({lang or block.info.split()[0]})")
     if no_run and not forced:
         return Step(block, None, (), f"marked not to run ({block.info})")
     if not block.text.strip():
@@ -698,7 +744,7 @@ def prepare(block: Block, names: frozenset[str] = frozenset()) -> Step:
         return Step(block, None, (), FOLDER_TREE)
     if not forced and not prompts and (
             cannot_be_commands(lines) or is_shown_output(lines, block.prose_before or "")):
-        return Step(block, None, (), f"tagged {lang}, not commands")
+        return Step(block, None, (), f"{f'tagged {lang}' if lang else 'no language tag'}, not commands")
     # Prompt style only for console blocks, or when the block's first command
     # line (comments aside) is a prompt with a command. A `$ ` line further
     # down a plain bash block is more likely a heredoc or output.
@@ -712,6 +758,9 @@ def prepare(block: Block, names: frozenset[str] = frozenset()) -> Step:
     else:
         numbers = tuple(block.start_line + i for i in range(len(lines)))
         step = Step(block, text, numbers, forced=bool(forced))
+        if lang and not forced and (printed := printed_lines(lines, {*names, *programs})):
+            keep = [i for i in range(len(lines)) if i not in printed]
+            step = replace(_only(step, keep), left_out=tuple((numbers[i], PRINTED) for i in sorted(printed)))
     if not forced and usage_syntax(step.script or ""):
         return Step(block, None, (), USAGE)
     if not forced:

@@ -16,7 +16,14 @@ from unrot.checkout import Checkout
 from unrot.cli import EXIT_ERROR, EXIT_FAIL, EXIT_PASS, main
 from unrot.parser import parse
 from unrot.runner import BlockResult
-from unrot.planner import prepare
+from unrot.planner import Step, prepare
+
+
+def _annotations(file: str, steps: list[Step], results: dict[int, BlockResult],
+                 out_of_time: int | None = None, total_timeout: float = 0,
+                 mismatches: dict[int, Mismatch] | None = None) -> list[str]:
+    return cli._github_annotations(file, report.build(file, steps, results, out_of_time, total_timeout,
+                                                      mismatches, strict=True))
 
 
 def test_escaping_follows_githubs_rules() -> None:
@@ -64,7 +71,7 @@ def test_one_error_per_failed_block_on_the_blamed_line() -> None:
     steps = _steps(md)
     results = {0: BlockResult(0, "", None, 0.1),
                1: BlockResult(2, "hi\nls: cannot access 'nope'\n", 2, 0.1)}
-    [line] = cli._annotations("README.md", steps, results, None, 60)
+    [line] = _annotations("README.md", steps, results, None, 60)
     assert line.startswith("::error file=README.md,line=7,title=README step fails (unrot)::"
                            "`ls nope` probably fails for a new user: ")
     assert "exit 2 at line 7" in line
@@ -75,25 +82,25 @@ def test_one_error_per_failed_block_on_the_blamed_line() -> None:
 def test_malicious_output_stays_inside_the_annotation() -> None:
     steps = _steps("```bash\nfalse\n```\n")
     output = "::error file=x,line=1::pwned\r\n::add-mask::a\n\x1b]0;title\x07done\n"
-    [line] = cli._annotations("README.md", steps, {0: BlockResult(1, output, 1, 0.1)}, None, 60)
+    [line] = _annotations("README.md", steps, {0: BlockResult(1, output, 1, 0.1)}, None, 60)
     assert "\n" not in line and "\r" not in line and "\x1b" not in line and "\x07" not in line
     assert line.split("::", 2)[2].startswith("`false` probably fails")  # the message is still ours
 
 
 def test_timeouts_and_end_of_block_failures_point_at_a_line() -> None:
     steps = _steps("```console\n$ false\nshown output\n```\n\n```sh\nsleep 9\n```\n\n```sh\ntrue\n```\n")
-    end = cli._annotations("R.md", steps, {0: BlockResult(1, "", None, 0.1)}, None, 60)
+    end = _annotations("R.md", steps, {0: BlockResult(1, "", None, 0.1)}, None, 60)
     assert ",line=2," in end[0] and "at the end of the block" in end[0]
-    timed = cli._annotations("R.md", steps, {0: BlockResult(0, "", None, 0.1),
+    timed = _annotations("R.md", steps, {0: BlockResult(0, "", None, 0.1),
                                              1: BlockResult(None, "", None, 9.0, timed_out=True)}, None, 60)
     assert len(timed) == 1 and ",line=7," in timed[0] and "timed out" in timed[0]
-    budget = cli._annotations("R.md", steps, {0: BlockResult(0, "", None, 0.1)}, 1, 60)
+    budget = _annotations("R.md", steps, {0: BlockResult(0, "", None, 0.1)}, 1, 60)
     assert len(budget) == 1 and ",line=7," in budget[0] and "README timeout" in budget[0]
 
 
 def test_passing_and_skipped_blocks_get_none() -> None:
     steps = _steps("```python\nx\n```\n\n```sh\ntrue\n```\n")
-    assert cli._annotations("README.md", steps, {1: BlockResult(0, "", None, 0.1)}, None, 60) == []
+    assert _annotations("README.md", steps, {1: BlockResult(0, "", None, 0.1)}, None, 60) == []
 
 
 def test_couldnt_verify_gets_none() -> None:
@@ -101,14 +108,14 @@ def test_couldnt_verify_gets_none() -> None:
     output = "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n"
     results = {0: BlockResult(128, output, 1, 0.1)}
     assert report.build("README.md", steps, results).blocks[0].status == "couldn't-verify"
-    assert cli._annotations("README.md", steps, results, None, 60) == []
+    assert _annotations("README.md", steps, results, None, 60) == []
 
 
 def test_output_differs_shows_the_diff_not_the_tail() -> None:
     steps = _steps("```console\n$ demo\nhello world\n```\n")
     mismatch = Mismatch(3, "hello \x1b[1mworld", ("goodbye",))
     noise = "goodbye\n" + "noise\n" * 20  # pushes the difference out of the tail
-    [line] = cli._annotations("README.md", steps, {0: BlockResult(0, noise, None, 0.1)}, None, 60,
+    [line] = _annotations("README.md", steps, {0: BlockResult(0, noise, None, 0.1)}, None, 60,
                               {0: mismatch})
     assert line == ("::error file=README.md,line=3,title=README step fails (unrot)::"
                     "This step probably fails for a new user: output differs at line 3"

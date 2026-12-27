@@ -195,6 +195,8 @@ def test_directives_cannot_run_another_language_or_nothing() -> None:
     "demo==0.3.4", "demo[cli]==1.0\nother==2", "import demo as d", "from demo import run\n\nrun(3)",
     "GET    /api/items/   # List them\nPOST   /api/items/", "demo.build(a, 'b')", "[['005', '1C', 0.1], ...]",
     "Does this and that\n\nUsage: demo <COMMAND>\n\nCommands:\n  init  Set it up",
+    "Flushed 10 records from the model.", "Layer times (w/ overlap)\n┏━━━┳━━━┓\n┃ a ┃ 1 ┃",
+    "Chatting with demo:latest\nType x", "Traceback (most recent call last):",
     "%prep\n...\ndemo -a change", "(/home/me/x.py, line 15) :: elapsed 0.01 s", "%expert(Python)",
 ])
 def test_shell_tagged_but_not_commands(text: str) -> None:
@@ -212,6 +214,7 @@ def test_shell_tagged_but_not_commands(text: str) -> None:
     "Install it:\npip install x", "tests/\n$ ls", '"$HOME/x" y', "`which x` y", "", "# only a comment",
     "import shot.png", "import -window root x.png",
     "(/opt/demo/bin/demo --x)", "(/opt/demo/bin/demo)", "%1", "f () { ls; }", "demo x==1", "[[ -f x ]] && ls",
+    "Demo run all", "Demo start\nDemo stop", "Rscript run.R all done.",
     "demo --help\nUsage: demo.py [-h]\n\nOptions:\n  -h", "from demo import x\npip install demo",
 ])
 def test_shell_tagged_and_maybe_commands(text: str) -> None:

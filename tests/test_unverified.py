@@ -135,7 +135,8 @@ def test_table_shows_the_output_of_the_block_that_went_wrong(capsys) -> None:
 
 
 def test_no_annotation_for_what_could_not_be_verified() -> None:
-    assert cli._annotations("README.md", _steps("STOP\n", "echo b\n"), {1: BAD}, None, 60) == []
+    r = report.build("README.md", _steps("STOP\n", "echo b\n"), {1: BAD}, None, 60, strict=True)
+    assert cli._github_annotations("README.md", r) == []
 
 
 @pytest.fixture
@@ -165,7 +166,8 @@ def test_run_goes_on_and_keeps_the_good_lines(tmp_path, base_image, capsys, cut_
     out = capsys.readouterr().out
     assert "README.md:2   console  couldn't-verify  has a blank for the reader to fill in (line 4)" in out
     assert "README.md:9   sh       pass" in out
-    assert "README.md:13  sh       couldn't-verify  may depend on line 4 (exit 2 at line 13)" in out
+    assert ("README.md:13  sh       couldn't-verify  ls: cannot access 'no-such-file': No such file or "
+            "directory (exit 2 at line 13), may depend on line 4") in out
     assert "README.md:17  sh       pass" in out  # it goes on after that, too
 
 

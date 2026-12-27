@@ -201,3 +201,25 @@ def test_planning_has_a_time_limit(tmp_path, monkeypatch, capsys) -> None:
     assert time.monotonic() - start < 5
     assert "planning README.md took longer than 1s" in capsys.readouterr().err
     assert signal.getitimer(signal.ITIMER_REAL)[0] == 0
+
+
+def test_a_plan_that_stops_at_a_blank_agrees_with_itself(tmp_path, capsys) -> None:
+    (tmp_path / "README.md").write_text("```sh\necho a\necho <your name>\n```\n")
+    assert main(["plan", str(tmp_path)]) == EXIT_PASS
+    out, err = capsys.readouterr()
+    assert "1 of 1 blocks to run (1 not to the end)" in err
+    assert "has a blank for the reader to fill in (line 3), runs up to there" in out
+    assert "No block would run" not in out
+
+
+@pytest.mark.parametrize(("fence", "reason"), [
+    ("powershell", "for another system (powershell)"), ("cmd", "for another system (cmd)"),
+    ("fish", "for another shell than bash (fish)"), ("python", "not shell (python)"),
+    ("", "has no language label and doesn't look like commands"),
+])
+def test_a_skipped_block_says_what_it_is(tmp_path, capsys, fence, reason) -> None:
+    (tmp_path / "README.md").write_text(f"```{fence}\nx = 1\n```\n")
+    assert main(["plan", str(tmp_path)]) == EXIT_PASS
+    out = capsys.readouterr().out
+    assert reason in out
+    assert ("unrot runs commands on Linux" in out) is (fence in ("powershell", "cmd"))

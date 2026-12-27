@@ -1,6 +1,7 @@
 """How sure a failure is the README's fault (evidence.py). The errors are the
 ones the study's READMEs ended with."""
 
+import re
 from dataclasses import replace
 
 import pytest
@@ -11,7 +12,7 @@ from unrot.check import Mismatch
 from unrot.evidence import (BUILD, NO_REPO, TOOL, Kind, allows, bad_line, clear_error, comes_otherwise,
                             effects, left_to_reader, may_come_from, misnames, missing_extra, needs_python,
                             not_activated, only_formats, only_tells, pip_beside, pip_does_it_too,
-                            pip_installs, pip_works, python_for, unknown_option, wants_login,
+                            pip_installs, pip_works, python_for, runs_only, unknown_option, wants_login,
                             wants_other_python)
 from unrot.parser import parse
 from unrot.planner import prepare_all
@@ -60,9 +61,6 @@ def _what(output: str, command: str = "x", **kw) -> str | None:
      "pip._vendor.pyproject_hooks._impl.BackendUnavailable: Cannot import 'setuptools.build_meta'",
      "a package doesn't build"),
     ("package github.com/o/r/v4 is not a main package", "what it installs isn't there under that name"),
-    ("■  [SKILLS_NO_MATCHING_SKILLS] No matching skills found for: demo\n│\n│  Available skills:\n"
-     + "│    - other\n" * 20 + "npm notice\nnpm notice New major version of npm available!",
-     "what it installs isn't there under that name"),
     ("no such option: --group", "no such option or command"),
     ("error: too many arguments. Expected 0 arguments but got 3: a, b, c.", "no such option or command"),
     ("error: The lockfile at `uv.lock` needs to be updated, but `--locked` was provided.\n"
@@ -169,6 +167,14 @@ def test_a_missing_script_is_clear_for_npms_own_tests_only() -> None:
     assert _what(error, "pytest") is None and _what("npm error code 1", "npm test") is None
 
 
+def test_a_script_that_the_readme_has_its_reader_write() -> None:
+    error, what = 'npm error Missing script: "odd"', "the project has no such script"
+    for shown, blamed in (('{\n  "scripts": {\n    "odd": "node a.js"\n  }\n}', False),
+                          ('"odd" : "x"', False), ('"scripts": {"even": "node a.js"}', True),
+                          ("`odd`", True), ('{"odd": 3}', True)):
+        assert _what(error, "npm run odd", readme=shown) == (what if blamed else None), shown
+
+
 def test_a_subcommand_that_isnt_there() -> None:
     error = "usage: x [-h] cmd\nx: error: argument cmd: invalid choice: 'cuont' (choose from 'count')"
     assert _what(error, "x cuont a.txt") == "no such option or command"
@@ -241,6 +247,7 @@ def test_effects(script, found) -> None:
     ("It works in a Python 3.8 environment or on Python 3.9+", False),
     ("Benchmarks were run in a Python 3.10 environment.", False),
     ("It can be installed in an existing Python 3.10 environment or newer.", False),
+    ("It can be installed in an existing Python 3.11 conda environment; Python 3.12\nis recommended.", False),
     ("Do not install it in a Python 3.8 environment.", False),
 ])
 def test_wants_other_python(text, other) -> None:
@@ -314,6 +321,39 @@ def test_what_the_projects_own_program_knows_depends_on_its_version_only() -> No
     command = clear_error(["Error: No such command 'gpt'."], "demo gpt hi")
     assert command is not None
     assert may_come_from(command, ["pip install -r plugins.txt"], "demo gpt hi", {"demo"})
+
+
+def test_what_a_server_on_this_machine_has_may_come_from_a_step_before() -> None:
+    for command, output in (
+            ("curl -fO http://localhost:8080/x.zip", "curl: (22) The requested URL returned error: 404"),
+            ("pip install --index-url http://127.0.0.1:3141/simple demo-plug",
+             "ERROR: No matching distribution found for demo-plug")):
+        kind = clear_error([output], command)
+        assert kind is not None and may_come_from(kind, ["demo assets"], command, {"demo"}), command
+        assert not may_come_from(kind, [], command, {"demo"})
+        away = re.sub(r"//[\w.]+(?::\d+)?", "//localhost.example.org", command)
+        assert not may_come_from(kind, ["demo assets"], away, {"demo"}), away
+
+
+@pytest.mark.parametrize(("tool", "text", "told"), [
+    ("uv", "Make sure uv is installed.", True), ("conda", "Make sure that Conda is installed", True),
+    ("conda", "Requires conda or mamba", True), ("conda", "Prerequisites: git, conda", True),
+    ("uv", "**Requirements:** Python 3.12, `uv` 0.5+", True),
+    ("uv", "Requires no uv", False), ("uv", "Requires a uv-like tool", False),
+    ("uv", "Prerequisites: uv (optional)", False), ("uv", "Requires uv for the tests", False),
+    ("uv", "## Contributing\n\nMake sure uv is installed.", False),
+    ("uv", "```sh\n# Requires uv\n```", False),
+])
+def test_a_tool_that_the_text_says_is_needed(tool: str, text: str, told: bool) -> None:
+    assert left_to_reader(tool, f"# demo\n\n{text}\n") is told
+
+
+def test_a_long_line_or_many_empty_ones_take_no_time() -> None:
+    ran = ".venv/bin/pip install demo\n"
+    for text in ("\n" * 20000, " " * 20000, "a && " * 5000):
+        with cpu_limit(2, repr(text[:5])):
+            evidence._wants_other_system(f"# demo\n\n{text}x\n")
+            not_activated("demo", f"{ran}{text}x\n", ran)
 
 
 def test_a_tool_with_its_address_behind_it() -> None:
@@ -718,7 +758,23 @@ def test_an_error_that_the_block_expects_is_a_pass() -> None:
     ("demo run", "Error: API key not found. Run 'demo setup'.", "secret"),
     ("demo check ./site", "[ERROR] File ./site not found.", "needs your file"),
     ("demo-build talkDict", "ERROR    build.py: File talkDict not found.", "needs your file"),
-    ("demo show -f talk", "Error -> No talk detected ! check it !", "needs your file"),
+    ("demo show -f talk.xpm", "Error -> No talk.xpm detected ! check it !", "needs your file"),
+    ("demo show -f talk", "Error -> No talk detected ! check it !", "printed an error"),
+    ("demo list plugins", "ERROR: No plugins found", "printed an error"),
+    ("demo recipe hello", "Error: Not found: hello", "printed an error"),
+    ("demo run examples/a.yaml", "Error: File examples/a.yaml not found.", "printed an error"),
+    ("demo show -f test.xpm", "Error -> No test.xpm detected ! check it !", "needs your file"),
+    ("demo init --template basic", "Error: template folder basic not found", "printed an error"),
+    # What a file says is not what went wrong, but what a program says is.
+    ("grep -i error x.log", "Error: disk full", None), ("cat x.log | tail -n 1", "Error: disk full", None),
+    ("demo run 2>&1 | tail -n 1", "Error: disk full", "printed an error"),
+    ("cat x.log | demo run", "Error: disk full", "printed an error"),
+    # The project's tests have files that are wrong on purpose.
+    ("find . -name '*.md' -exec demo {} \\;", "Error: ./tests/a/b.md: not valid", None),
+    ("find . -name '*.md' -exec demo {} \\;", "Error: ./tests/a/b.md: not valid\nError: ./c.md: not valid",
+     "printed an error"),
+    ("demo tests/a.md", "Error: tests/a.md: not valid", "printed an error"),
+    ("demo .", "Error: ./tests/x.yml not found", "printed an error"),
     ("demo show talk", "Error: talk went wrong", "printed an error"),
     ("demo run", "Reading ...\n2026-01-02 03:04:05,678 - ERROR - Input path not found: ./out",
      "printed an error"),
@@ -739,6 +795,18 @@ def test_an_error_at_the_end_isnt_a_pass(command: str, output: str, reason: str 
     b = _build(_sh(command), BlockResult(0, f"{output}\n", None, 0.1)).blocks[0]
     assert (b.status, b.reason) == (("pass", None) if reason is None else ("couldn't-verify", reason))
     assert b.bad_line == (output.split("\n")[-1] if reason else None)
+
+
+@pytest.mark.parametrize(("says", "error", "reason"), [
+    ("Set `smtp_host` first.", "Could not connect to SMTP server at :0.", "another product"),
+    ("Set `DEMO_MAIL_SERVER` first.", "IMAP: connection refused", "another product"),
+    ("It sends mail with SMTP.", "Could not connect to SMTP server at :0.", "printed an error"),
+    ("Set `smtp_host` first.", "Could not connect to demo at :0.", "printed an error"),
+    ("Set `smtp_host` first.", "SMTP: no sender", "printed an error"),
+])
+def test_a_mail_server_that_the_readme_has_as_a_setting(says: str, error: str, reason: str) -> None:
+    b = _build(f"{says}\n\n{_sh('demo')}", BlockResult(0, f"CRITICAL: {error}\n", None, 0.1)).blocks[0]
+    assert (b.status, b.reason) == ("couldn't-verify", reason)
 
 
 def test_a_file_that_an_earlier_step_was_to_make_is_not_the_readers() -> None:
@@ -1733,7 +1801,7 @@ def test_go_run_in_a_library() -> None:
 
 
 @pytest.mark.parametrize("undone", [
-    "python setup.py install", "python3 install.py --all", "./start-demo.sh", "demo init",
+    "python setup.py install", "python3 install.py --all", "demo init", "hf auth login",
     "sudo apt install ./demo_1_all.deb",
 ])
 def test_what_a_package_index_does_not_depend_on(undone: str) -> None:
@@ -1745,6 +1813,9 @@ def test_what_a_package_index_does_not_depend_on(undone: str) -> None:
 
 @pytest.mark.parametrize("undone", [
     "sudo dpkg -i /tmp/ros2-apt-source.deb", "sudo apt-add-repository ppa:o/x", "npm adduser",
+    "sudo /usr/share/demo/pgdg/apt.demo.org.sh", "sudo ./demo.sh 21", "sudo bash demo.sh 21", "./add-repo",
+    "demo configure --token abc", "demo auth --license abc", "jf pip-config --server <id>",
+    "echo 'machine x.io login me' >> ~/.netrc",
 ])
 def test_what_changes_where_packages_come_from(undone: str) -> None:
     kind = clear_error(["E: Unable to locate package gone"], "apt install gone")
@@ -1767,7 +1838,7 @@ def test_a_package_from_a_folder_may_need_a_build(command: str) -> None:
     for undone in ("python setup.py bdist_wheel", "sh release.sh", "uv build", "python -m build",
                    "pip wheel ."):
         assert may_come_from(kind, [undone], command)
-        assert not may_come_from(kind, [undone], "pip install demo")
+        assert may_come_from(kind, [undone], "pip install demo") is undone.endswith(".sh")
 
 
 @pytest.mark.parametrize(("ran", "to", "between", "clear"), [
@@ -1800,7 +1871,7 @@ _IN_THE_PACKAGE = ['  File "/opt/lib/python3.12/site-packages/demo/a.py", line 3
 @pytest.mark.parametrize(("undone", "may"), [
     # The same package again, in another way: that it doesn't start isn't for want of this.
     ("git clone <url>\ncd demo\npip install -r requirements.txt\npip install -e .", False),
-    ("cd demo/python\npip install -e '.[dev]'", False), ("pip install -r dev-requirements.txt", False),
+    ("cd demo/python\npip install -e '.[dev]'", True), ("pip install -r dev-requirements.txt", True),
     ("python -m venv x\nsource x/bin/activate\npip install -U demo", False),
     ("uv tool install demo", False),
     ("other init -i", False), ("other configure", False),
@@ -1809,20 +1880,24 @@ _IN_THE_PACKAGE = ['  File "/opt/lib/python3.12/site-packages/demo/a.py", line 3
     ("pip install git+https://github.com/o/demo.git", True), ("pip install demo-sdk", True),
     ("virtualenv -p python3.8 x\nsource x/bin/activate", True), ("uv venv -p 3.9", True),
     ("mkvirtualenv -p python3.8 x", True), ("python3.8 -m venv x", True), ("mkdir -p x", False),
-    ("pip install demo[device]", True), ("pip install demo[docs]", False), ("demo self update", True),
+    ("pip install demo[device]", True), ("pip install demo[docs]", True), ("demo self update", True),
+    ("demo install-deps", True), ("pipx inject demo other", True),
     ("cd demo/server\npip install -e .", True), ("cd ../server && pip install .", True),
     ("pip install -r requirements.txt", True),
     ("cd packages/other\npip install -e .", True), ("pip install -e .\npip install other", True),
     ("conda create -n x python=3.10\nconda activate x\npip install -e .", True), ("make install", True),
     ("git clone -b next <url>\ncd demo\npip install -e .", True), ("python3 -m pip install -e .", False),
+    ("demo setup", True), ("demo bootstrap", True), ("engine download x", True), ("buf generate", True),
+    ("maturin develop", True), ("demo runs download-3", False),
     ("other setup", True), ("./other init", True), ("pip install -c constraints.txt demo", True),
 ])
 def test_another_way_to_install_what_is_installed(undone: str, may: bool) -> None:
     crash = clear_error(_IN_THE_PACKAGE, "demo run")
     assert crash is not None and crash.sure
     assert may_come_from(crash, [undone], "demo run", {"demo", "demo-sdk"}, "$ pip install demo") is may
-    if "dev" in undone:  # another program may need it
-        assert may_come_from(crash, [undone], "other run", {"demo"}, "pip install demo")
+    if "dev]" in undone or "dev-" in undone:  # another program may need it, but no user the project's own
+        assert not may_come_from(crash, [undone], "demo run", {"demo"}, "pip install demo", [undone])
+        assert may_come_from(crash, [undone], "other run", {"demo"}, "pip install demo", [undone])
     if "install" in undone and "other" not in undone:  # none of it is there yet
         assert may_come_from(crash, [undone], "demo run", {"demo"}, "pip install else")
 
@@ -1848,7 +1923,19 @@ def test_another_way_to_install_what_is_installed(undone: str, may: bool) -> Non
 def test_what_the_other_way_to_install_it_may_add(ran: str, command: str, undone: str, may: bool) -> None:
     crash = clear_error(_IN_THE_PACKAGE, command)
     assert crash is not None
-    assert may_come_from(crash, [undone], command, {"demo", "demo-sdk"}, ran) is may
+    assert may_come_from(crash, [undone], command, {"demo", "demo-sdk"}, ran, [undone]) is may
+
+
+def test_an_extra_for_developers_that_users_are_offered() -> None:
+    error = "\n".join([_IN_THE_PACKAGE[0], "ModuleNotFoundError: No module named 'gone'"])
+    for title, status in (("Live reload", "couldn't-verify"), ("Contributing", "fail")):
+        md = ("# demo\n\n```sh\npip install demo\n```\n\n"
+              f"## {title}\n\n```sh\npip install 'demo[dev]'\n```\n\n"
+              "## Usage\n\n```sh\ndemo serve --reload\n```\n")
+        steps = prepare_all(parse(md), md, own={"demo"})
+        results = {0: BlockResult(0, "", None, 0.1), 1: BlockResult(1, "boom", 1, 0.1),
+                   2: BlockResult(1, error, 1, 0.1)}
+        assert report.build("README.md", steps, results, markdown=md, own={"demo"}).blocks[2].status == status
 
 
 def test_what_an_error_of_the_installed_program_can_come_from() -> None:
@@ -1859,7 +1946,8 @@ def test_what_an_error_of_the_installed_program_can_come_from() -> None:
     assert mistake and option and command and pipx
     ran = "pip install demo[web]"
     for kind, line, undone, may in (
-            (mistake, "demo run", "pip install demo[all]", False),
+            (mistake, "demo run", "pip install demo[all]", True),  # `torch`, imported only if it's there
+            (mistake, "demo run", "pip install demo[web]", False),
             (mistake, "demo run", "pip install -r requirements.txt", True),
             (option, "demo run --old", "conda env create -f x.yml\nconda activate x", False),
             (option, "demo run --old", "conda create -n x python=3.14", True),
@@ -1890,6 +1978,12 @@ def test_what_an_error_of_the_installed_program_can_come_from() -> None:
     ("Allow `direnv` to load it.", False), ("Prefix them: `uv run demo init`.", False),
     ("Put the folder on your path.", False), ("Give the path to a file.", True),
     ("Choose it as the interpreter in VS Code.", False),
+    ("The commands below are in `.venv/bin`.", False), ("With the environment active, run:", False),
+    ("Inside the venv:", False), ("cd .venv/bin", False), ("Then copy it to /usr/local/bin.", False),
+    ("Or `brew install demo`.", False), ("Set the environment variable DEMO.", True),
+    ("[![x](https://x.io/v.svg)](https://github.com/o/demo/releases)", True), ("#!/bin/sh", True),
+    ('<a href="https://github.com/o/demo/releases">Releases</a>', True),
+    ("Or download it from https://github.com/o/demo/releases.", False),
 ])
 def test_a_command_in_an_environment_that_nothing_activates(readme: str, clear: bool) -> None:
     ran = "python -m venv .venv && .venv/bin/python -m pip install demo"
@@ -1923,6 +2017,7 @@ def test_a_flag_that_a_go_program_does_not_know(out: str, command: str, clear: b
 
 
 def test_only_another_version_would_know_the_flag() -> None:
+    assert runs_only("./dm add --x", {"dm"}) and not runs_only("./other add --x", {"dm"})
     kind = clear_error(["Error: unknown flag: --x"], "dm add --x")
     assert kind is not None and not kind.sure
     assert not may_come_from(kind, ["dm init"], "dm add --x", {"dm"})
