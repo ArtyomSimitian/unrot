@@ -1,12 +1,13 @@
 """What the AI check (second_look.py) may see of a project: read-only, and
-only files that git tracks, so an `.env` that nobody committed never leaves
-the computer. The caller is an AI that has read a stranger's README, so every
-name it asks for is untrusted: it is looked up in git's own list, never
-resolved from the disk.
+only files that git tracks, so it can't open an `.env` that nobody committed
+(what a command prints of one is another matter: private_values). The caller
+is an AI that has read a stranger's README, so every name it asks for is
+untrusted: it is looked up in git's own list, never resolved from the disk.
 """
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import stat
@@ -29,38 +30,80 @@ _SECRET = re.compile(
     r"(?:\.ssh|\.aws|\.gnupg|\.kube|\.env)/.*|\.docker/config\.json"
     r"|secrets?/[^/]*\.(?:json|ya?ml|toml|ini|txt)"
     r"|\.env(?:[-_.](?!(?:py|[jt]s)$)[^/]*)?|[^/]*\.env|\.envrc|\.dev\.vars"
-    r"|\.netrc|_netrc|\.pgpass|\.npmrc|\.pypirc|\.git-credentials|\.htpasswd|\.dockercfg|\.vault-token"
-    r"|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?(?:\.bak|\.old)?|kubeconfig|secring\.gpg"
+    r"|\.env~|\.netrc|_netrc|\.pgpass|\.npmrc|\.pypirc|\.git-credentials|\.htpasswd|\.dockercfg|\.vault-token"
+    r"|id_(?:rsa|dsa|ecdsa|ed25519)(?:_[\w-]+)?(?:\.bak|\.old)?|kubeconfig|secring\.gpg"
     r"|[^/]*credentials(?:\.(?:json|ya?ml|toml|ini|txt))?"
     r"|(?:service[-_]?account|client[-_]?secret)[^/]*\.json"
-    r"|secrets?\.(?:json|ya?ml|toml|ini|txt)"
+    r"|secrets?(?:\.enc)?\.(?:json|ya?ml|toml|ini|txt)(?:\.bak)?"
+    r"|\.terraformrc|\.yarnrc\.yml|\.m2/settings\.xml|wp-config\.php|local_settings\.py"
     r"|[^/]*\.(?:pem|key|p8|p12|pfx|jks|keystore|kdbx|ppk|tfvars|tfstate)(?:\.(?:json|bak|backup|old))?)",
     re.IGNORECASE)
 _EXAMPLE = re.compile(
-    r"(?:example|sample|template)[._-].*|.*[._-](?:example|sample|template|dist)", re.IGNORECASE)
+    r"(?:example|sample|template)\.env|.*[._-](?:example|sample|template|dist)", re.IGNORECASE)
 
-# Keys that can be told by their form, wherever they stand.
+# Well-known kinds of keys, told by their form.
 _KEYS = re.compile(
     # A private key: only what looks like one, so that a file that just names
     # the first line of a key isn't blanked from there on.
     r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"
     r"(?:(?:\\[nrt]|[\s\"',+\\])*+(?:[A-Za-z0-9+/=]{20,}+|(?:Proc-Type|DEK-Info|Version|Comment):[^\n]*+))*+"
     r"(?:(?:\\[nrt]|[\s\"',+\\])*+[A-Za-z0-9+/=]{1,19}(?=(?:\\[nrt]|[\s\"',+\\])*+(?:-----END|=)))?"
+    # With something before each line, as `docker compose logs` and `cat -n` have it.
+    r"(?:(?<=-----)[ \t]*+(?:\n[^\n]{0,60}?[ |>:\t][A-Za-z0-9+/=]{40,}+[ \t]*+)++(?:\n[^\n]{0,60}?=)?)?"
     r"|gh[pousr]_[A-Za-z0-9_]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,}"
     r"|xox[abeprs]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{35}"
-    r"|pypi-[A-Za-z0-9_-]{50,}|npm_[A-Za-z0-9]{36}|hf_[A-Za-z0-9]{30,}|[sr]k_live_[A-Za-z0-9]{20,}"
+    r"|pypi-[A-Za-z0-9_-]{50,}|npm_[A-Za-z0-9]{36}|hf_[A-Za-z0-9]{30,}|[sr]k_(?:live|test)_[A-Za-z0-9]{20,}"
+    r"|glrt-[A-Za-z0-9_-]{20,}|dckr_pat_[A-Za-z0-9_-]{20,}|whsec_[A-Za-z0-9+/=]{20,}|dop_v1_[a-f0-9]{40,}"
+    r"|AGE-SECRET-KEY-1[A-Z0-9]{40,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|GOCSPX-[A-Za-z0-9_-]{20,}"
+    r"|hooks\.slack\.com/services/[A-Za-z0-9/]{20,}"
+    r"|(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}+\.eyJ[A-Za-z0-9_-]{8,}+\.[A-Za-z0-9_-]{8,}"  # a JWT
+    r"|(?<=://)[^\s/:@\"'<>{}$]{0,100}:[^\s/@\"'<>{}$]{1,200}(?=@)"  # user:password@host
+    r"|(?<=[Bb]earer )[A-Za-z0-9._~+/=-]{20,}"
     r"|(?:(?<![A-Za-z0-9_-])|(?<=\\[nrt])|(?<=%[0-9A-F]{2}))sk-[A-Za-z0-9_-]{20,}"
     r"|(?<![A-Z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Z0-9])")
+
+
+REMOVED = "[key removed by unrot]"
 
 
 def redact(text: str) -> str:
     """The text without anything that has the form of a key. Line breaks stay,
     so line numbers still fit."""
-    return _KEYS.sub(lambda m: "[key removed by unrot]" + "\n" * m[0].count("\n"), text)
+    return _KEYS.sub(lambda m: REMOVED + "\n" * m[0].count("\n"), text)
 
 
 def holds_secrets(name: str) -> bool:
     return bool(_SECRET.fullmatch(name)) and not _EXAMPLE.fullmatch(PurePosixPath(name).name)
+
+
+_SETTING = re.compile(r"\s*(?:export\s+)?[A-Za-z_][\w.]*\s*=\s*(.+)")
+_SETTINGS_FILE = re.compile(r"\.env(?:[-_.].*)?|.*\.env|\.envrc|\.dev\.vars", re.IGNORECASE)
+_BIG_FOLDERS = {".git", "node_modules", ".venv", "venv"}
+
+
+def private_values(root: Path) -> list[str]:
+    """What the `.env` files of a folder set, tracked or not, longest first.
+    A local folder is copied into the container as it is, so a command can
+    print them."""
+    found: set[str] = set()
+    for seen, (folder, folders, names) in enumerate(os.walk(root)):
+        if seen > 2000:
+            break
+        folders[:] = [f for f in folders if f not in _BIG_FOLDERS]
+        for name in names:
+            path = os.path.join(folder, name)
+            if not _SETTINGS_FILE.fullmatch(name) or _EXAMPLE.fullmatch(name) or not os.path.isfile(path):
+                continue
+            with contextlib.suppress(OSError), open(path, encoding="utf-8", errors="replace") as f:
+                for line in f.read(MAX_FILE).split("\n"):
+                    if m := _SETTING.match(line):
+                        value = m[1].strip()
+                        quoted = re.match(r"""(["'])(.*?)\1""", value)
+                        value = quoted[2] if quoted else value.split(" #")[0].strip()
+                        # A short one, a number or a plain word such as "production" stands everywhere.
+                        if len(value) >= 8 and not value.isalpha() and not value.isdigit():
+                            found.add(value)
+    return sorted(found, key=len, reverse=True)
 
 
 class ProjectFiles:

@@ -89,6 +89,13 @@ def test_a_folder_that_became_a_link(repo: Path, tmp_path: Path) -> None:
     assert project.text("src/cli.py") is None
 
 
+def test_a_file_git_was_told_to_ignore_changes_in(repo: Path) -> None:
+    """How people keep a secret in a tracked settings file."""
+    git(repo, "update-index", "--skip-worktree", "src/cli.py")
+    git(repo, "update-index", "--assume-unchanged", "README.md")
+    assert ProjectFiles(repo).names == []
+
+
 def test_a_pipe_does_not_hang(repo: Path) -> None:
     project = ProjectFiles(repo)
     (repo / "README.md").unlink()
@@ -100,8 +107,9 @@ def test_a_pipe_does_not_hang(repo: Path) -> None:
     ".env", "app/.env.production", "deploy/server.pem", "id_rsa", ".ssh/config", ".aws/credentials", ".npmrc",
     "config/secrets.yml", "service-account-prod.json", "infra/terraform.tfstate", "TLS.KEY",
     "prod.env", ".env-prod", ".env.example.local", "terraform.tfstate.backup", "prod.tfvars", "AuthKey.p8",
-    "server.pem.bak", "id_ed25519_sk",
-    "google-credentials.json", ".env/prod", "secrets/prod.yaml", ".docker/config.json"])
+    "server.pem.bak", "id_ed25519_sk", "google-credentials.json", ".env/prod", "secrets/prod.yaml",
+    ".docker/config.json", "example.com.pem", "sample.tfstate", ".env~", "id_rsa_work",
+    "secrets.enc.yaml", "wp-config.php"])
 def test_files_that_hold_secrets(repo: Path, name: str) -> None:
     track(repo, name, "hunter2")
     project = ProjectFiles(repo)
@@ -113,7 +121,8 @@ def test_files_that_hold_secrets(repo: Path, name: str) -> None:
 @pytest.mark.parametrize("name", [
     ".env.example", "example.env", "env.py", ".env.ts", "src/secrets.py", "secrets/store.py",
     "credentials.py",
-    "docs/keys.md", "server.pem.sample", ".docker/Dockerfile", "tokens.json"])
+    "docs/keys.md",
+    "server.pem.sample", ".docker/Dockerfile", "tokens.json", "id_token.py"])
 def test_files_that_do_not(name: str) -> None:
     assert not holds_secrets(name)
 
@@ -135,6 +144,26 @@ def test_private_keys_are_taken_out_and_line_numbers_stay(repo: Path, kind: str)
     f'"-----BEGIN PRIVATE KEY-----" +\n  "{BODY}"'])
 def test_a_key_that_is_cut_off_or_in_a_string(text: str) -> None:
     assert "MIIE" not in redact(text)
+
+
+@pytest.mark.parametrize("before", ["app-1  | ", "   12\t", "> "])
+def test_a_key_with_something_before_each_line(before: str) -> None:
+    lines = ["-----BEGIN RSA PRIVATE KEY-----", BODY, BODY, "-----END RSA PRIVATE KEY-----", "next"]
+    out = redact("\n".join(before + ln for ln in lines))
+    assert "MIIE" not in out and out.endswith(before + "next") and out.count("\n") == 4
+
+
+@pytest.mark.parametrize("text", [
+    "postgres://me:hunter2@db/x", "https://:hunter2@host", f"Bearer {'hunter2' * 4}",
+    f"dckr_pat_{'hunter2' * 4}",
+    f"eyJ{'hunter2' * 2}.eyJ{'hunter2' * 2}.hunter2hunter2"])
+def test_passwords_and_more_tokens(text: str) -> None:
+    assert "hunter2" not in redact(text)
+
+
+@pytest.mark.parametrize("text", ["http://localhost:80/a@b", "git@github.com:me/x", "https://{user}:{pw}@host"])
+def test_addresses_stay(text: str) -> None:
+    assert redact(text) == text
 
 
 @pytest.mark.parametrize("before", ["", "\\n", "x_", "%3D", "token="])

@@ -85,6 +85,30 @@ user who can `sudo` inside it. They get a copy of the folder you point at (a
 They can reach the internet, your local network and servers on your machine. For
 a README you don't trust, use a throwaway machine.
 
+## A second look by AI (optional)
+
+When unrot's answer is `couldn't-verify`, `--ai` asks Claude to read the README, the output and
+your project's files, and to point at one command that fails. Install it in the same environment as above:
+
+<!-- unrot: skip "needs an API key" -->
+```sh
+pip install --force-reinstall "unrot[ai] @ git+https://github.com/ArtyomSimitian/unrot"
+export ANTHROPIC_API_KEY=your-key
+unrot run --ai .
+```
+
+If unrot has an answer of its own, Claude isn't asked. With `--strict` that is nearly always so, as an unclear
+error is a failure there: leave it out for a second look at one.
+
+- You need an API key from the [Claude Console](https://platform.claude.com/settings/keys).
+  API use is set up and billed on its own: a Claude Pro or Max plan doesn't include it.
+- It stops at 50 cents per README (`--ai-limit` changes that), and the report shows the cost.
+- The README, what the commands print, file names and the files Claude opens are sent to Anthropic. It can only
+  open files that git tracks, and not those that usually hold secrets, such as `.env`. Well-known kinds of keys
+  are blanked, but if a command prints another secret, that is sent.
+- What it finds is marked as AI, needs a quote as proof, and never changes unrot's own answer or
+  the exit code. It can be wrong, so check it.
+
 ## GitHub Action
 
 unrot marks the README line of a failing step in the pull request:
