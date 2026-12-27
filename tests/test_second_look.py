@@ -13,7 +13,7 @@ import pytest
 from anthropic import Anthropic
 
 from unrot import report, second_look
-from unrot.cli import _github_annotations, main
+from unrot.cli import _find_readme, _github_annotations, _is_link, main
 from unrot.parser import parse
 from unrot.planner import prepare_all
 from unrot.runner import BlockResult
@@ -300,6 +300,75 @@ def test_it_ends_after_a_while(ask: Ask, monkeypatch: pytest.MonkeyPatch) -> Non
     assert "minutes" in ask(FakeClaude(answer())).note
 
 
+def test_the_time_limit_holds_within_a_reply(ask: Ask, monkeypatch: pytest.MonkeyPatch) -> None:
+    now, searches = [0.0], []
+
+    def search(self: Any, text: str, folder: str) -> str:
+        searches.append(text)
+        now[0] += second_look.TOTAL_TIMEOUT / 2
+        return "nothing"
+
+    monkeypatch.setattr("time.monotonic", lambda: now[0])
+    monkeypatch.setattr("unrot.files.ProjectFiles.search", search)
+    reply = use("search_files", text="x", folder="")
+    reply["content"] += [reply["content"][1] | {"id": f"toolu_{n}"} for n in range(2, 9)]
+    assert "minutes" in ask(FakeClaude(reply, answer())).note
+    assert len(searches) == 2
+
+
+def test_too_many_private_values_mean_no_output(ask: Ask, repo: Path) -> None:
+    (repo / ".env").write_text("".join(f"A=value-{n:05}\n" for n in range(3000)))
+    claude = FakeClaude(answer())
+    ask(claude, output="error: value-00001\n")
+    sent = claude.requests[0]["messages"][0]["content"]
+    assert "value-0" not in sent and "error:" not in sent and "Lines 8-8: " in sent
+
+
+@pytest.mark.parametrize("target, file, sent", [
+    ("notes.local.md", None, False), ("notes.local.md", "README.md", False), ("docs/README.md", None, True),
+    ("secrets.yml", None, False)])
+def test_a_readme_that_is_a_link(repo: Path, target: str, file: str | None, sent: bool) -> None:
+    (repo / ".gitignore").write_text("*.local.md\n")
+    (repo / "docs").mkdir()
+    (repo / target).write_text(README)
+    (repo / "README.md").unlink()
+    (repo / "README.md").symlink_to(target)
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    rel = _find_readme(repo, file, "here")
+    assert str(rel) == target and _is_link(repo, file, rel)
+    claude = FakeClaude(answer(problem=False))
+    steps = prepare_all(parse(README), README)
+    found = look(claude.client, 0.5, README, report.build("README.md", steps, {}).blocks, steps, repo,
+                 linked=str(rel))
+    assert bool(claude.requests) == sent
+    assert found.status == (NO_PROBLEM if sent else NO_ANSWER) and (sent or "link to" in found.note)
+
+
+@pytest.mark.parametrize("file", [None, "README.md", "./README.md"])
+def test_a_readme_that_is_no_link(repo: Path, file: str | None) -> None:
+    assert not _is_link(repo, file, _find_readme(repo, file, "here"))
+
+
+def test_a_linked_readme_without_git(repo: Path) -> None:
+    (repo / ".git").rename(repo.parent / "gone")
+    steps = prepare_all(parse(README), README)
+    blocks = report.build("README.md", steps, {}).blocks
+    for linked, status in ("docs/README.md", NO_PROBLEM), ("secrets/README.txt", NO_ANSWER):
+        assert look(FakeClaude(answer(problem=False)).client, 0.5, README, blocks, steps, repo,
+                    linked=linked).status == status
+
+
+def test_the_report_says_when_the_output_was_kept_back(
+        ask: Ask, repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr("unrot.files.MAX_VALUES", 1)
+    (repo / ".env").write_text("A=value-0001\nB=value-0002\n")
+    claude = FakeClaude(answer(problem=False))
+    found = ask(claude, output="it printed value-0001\n")
+    assert "it printed" not in claude.requests[0]["messages"][0]["content"]
+    report.print_table(_report(found))
+    assert "Claude didn't see what the commands printed" in capsys.readouterr().out
+
+
 def test_a_readme_too_long_for_the_limit_costs_nothing(ask: Ask) -> None:
     claude = FakeClaude(answer())
     found = ask(claude, readme=README + "word " * 200_000)
@@ -430,6 +499,15 @@ def test_a_finding_stands_next_to_the_verdict(capsys: pytest.CaptureFixture[str]
 def test_no_finding(ai: Look, said: str, capsys: pytest.CaptureFixture[str]) -> None:
     report.print_table(_report(ai))
     assert said in capsys.readouterr().out
+
+
+def test_a_long_text_starts_no_line_of_its_own(capsys: pytest.CaptureFixture[str]) -> None:
+    """The end of a shortened text stands on a line of its own elsewhere."""
+    evil = ["x" * limit + "::error::forged".ljust(limit - limit // 4 - 6) + "." for limit in (1000, 300, 500)]
+    report.print_table(_report(Look(PROBLEM, 0.1, 8, evil[0], "cli.py", evil[1])))
+    report.print_table(_report(Look(NO_ANSWER, note=evil[2])))
+    out = capsys.readouterr().out
+    assert out.count(" ... ::error::forged") == 3 and "\n::" not in out
 
 
 def test_a_finding_is_a_warning_on_its_line() -> None:
