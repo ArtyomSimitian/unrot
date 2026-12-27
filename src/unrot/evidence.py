@@ -89,7 +89,8 @@ OPTION = _sure("no such option or command", _PYTHON, _VENV, _PACKAGES, _NODE, _S
 NO_OPTION = _sure(OPTION.what, *OPTION.causes)  # not a command, which a plugin or a setup may add
 VALUE = _kind("the option takes no such value", *OPTION.causes)
 SCRIPT = _kind("the project has no such script", _FOLDER, _SETUP)
-TOOL = _sure("the README doesn't install it", _SETUP, _LISTED, _TOOL)
+# Readers disagree whether a README has to say how to get uv, so it isn't sure.
+TOOL = _kind("the README doesn't install it", _SETUP, _LISTED, _TOOL)
 COMMAND = _sure("the installed package has no command of that name", _VENV, _PACKAGES, _NODE, _SETUP, _SYSTEM)
 NO_COMMAND = _kind(COMMAND.what, *COMMAND.causes)  # it has none at all
 NEEDS_OPTION = _kind("the command needs an option that isn't there", *OPTION.causes - {_TOOL})

@@ -1116,10 +1116,10 @@ with `--strict`, or if the error is clear.
 **Broken and probably broken** (both `fail` in the JSON, with `sure` true or false; decided Dec 26). A clear
 failure can still be unrot's mistake, and some kinds of error are far more often than others. So a README
 is "broken" only if a step fails with an error of a kind that proved right again and again when
-READMEs were judged one by one (`Kind.sure`): a well-known tool that the README doesn't install, a
-package that pip doesn't find, an option or command that doesn't exist, a dead link, a repository
+READMEs were judged one by one (`Kind.sure`): a package that pip doesn't find, an option or command that doesn't exist, a dead link, a repository
 that is gone, versions that conflict, and an import that fails inside an installed package. With any
-other failure (a package that doesn't build, code of the project's own folder that doesn't import, a wrong
+other failure (a well-known tool that the README doesn't install, as readers disagree whether it has to say so,
+a package that doesn't build, code of the project's own folder that doesn't import, a wrong
 folder, and with `--strict` an unclear one) it is "probably broken, please check". Both exit with 1, and the
 block's own status is `fail` for both, with a `sure` of its own. A kind moves up only when new READMEs, judged after the rule was written, show that it is
 rarely wrong.
