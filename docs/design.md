@@ -908,7 +908,7 @@ each `fail` says whether its error shows what's wrong with the README:
   that doesn't exist, a build that fails, `uv pip install` without a virtual
   environment, an import that fails right after its install, versions that
   clash, a file that isn't in the repo's folder but in another one, code too
-  old for this Python, a missing system library, a dead link, a download
+  old for this Python, a missing system library, a requirement that pip can't read, a dead link, a download
   address that has moved, a GitHub repository that a stranger can't clone, because it's gone
   or private (GitHub asks for a login, does so again, and serves a public one in between), an option the tool doesn't have, a command that the installed package calls
   something else (`my_demo` for `my-demo`), a crash that is a mistake in the project's own code (a name that isn't

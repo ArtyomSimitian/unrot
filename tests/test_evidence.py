@@ -320,6 +320,16 @@ def test_too_many_arguments_and_a_template_that_nobody_filled_in() -> None:
     assert kind is not None and "template" in kind.what and not kind.sure
 
 
+def test_what_pip_cannot_read() -> None:
+    url = ["ERROR: Could not install packages due to an OSError: Invalid URL '3.1.3': No scheme supplied. "
+           "Perhaps you meant https://3.1.3?"]
+    assert clear_error(url, "pip install demo@3.1.3") is not None
+    bad = ["ERROR: Invalid requirement: 'demo=1.0': Expected semicolon"]
+    assert clear_error(bad, "pip install demo=1.0") is not None
+    for command in ("pip install demo==<version>", "pip install demo==x.y.z", "pip install demo==$VERSION"):
+        assert clear_error(bad, command) is None, command
+
+
 def test_strict_is_as_sure_as_without_when_unrot_brought_the_tool() -> None:
     md = "You need [uv](https://docs.astral.sh/uv/).\n\n```sh\nuv pip install nope\n```\n"
     lacks = BlockResult(127, "bash: line 1: uv: command not found\n", 1, 0.1)
