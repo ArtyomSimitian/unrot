@@ -1347,3 +1347,11 @@ def test_an_install_in_a_sentence_beside_a_container() -> None:
     blocks = _sh("demo run") + "\n" + _sh("docker run --rm me/demo")
     md = f"# Demo\n\nInstall it via pip: `pip install demo`\n\n{blocks}"
     assert [s.block.start_line for s in _steps(md) if s.in_prose] == [3]
+
+
+def test_an_install_in_prose_beside_one_for_contributors() -> None:
+    md = ("# Data Tool\n\nInstall: `uv tool install datatool`\n\n## Usage\n\n```sh\ndatatool run\n```\n\n"
+          "## Development\n\n```sh\nuv sync\n```\n")
+    assert [s.block.start_line for s in prepare_all(parse(md), md) if s.action == "run"][0] == 3
+    users = md.replace("## Development", "## From source")
+    assert [s.block.start_line for s in prepare_all(parse(users), users) if s.action == "run"][0] == 8

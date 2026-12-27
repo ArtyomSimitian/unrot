@@ -624,6 +624,13 @@ class ShellSession:
         self._docker("exec", "-u", "root", cid, "sh", "-c",
                      "! command -v debconf-set-selections >/dev/null || "
                      "echo 'debconf debconf/frontend select Noninteractive' | debconf-set-selections || :")
+        # Git won't commit for somebody it doesn't know, and a reader who works with it has
+        # told it. For the whole system: what the README sets for the user goes first.
+        self._docker("exec", "-u", "root", cid, "sh", "-c",
+                     "umask 022; ! command -v git >/dev/null || "
+                     "git config --system --get user.name >/dev/null || "
+                     "{ git config --system user.name 'New User' && "
+                     "git config --system user.email new.user@example.com; } || :")
         workdir = self.home
         co = self.checkout
         if co is not None:

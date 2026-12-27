@@ -1596,6 +1596,13 @@ def test_a_repository_that_github_hides(monkeypatch, theirs: str, public: str, h
     assert session.hides("https://github.com/x/y") is hidden
 
 
+def test_git_knows_who_the_reader_is(shell: ShellSession) -> None:
+    made = "git init -q x && cd x && touch a && git add a && git commit -qm a"
+    assert shell.run(made + "\n").ok
+    named = "git config --global user.name Me && git commit -q --allow-empty -m b && git log -1 --format=%an"
+    assert shell.run(named + "\n").output.strip() == "Me"
+
+
 def test_the_commands_of_an_installed_package(shell: ShellSession) -> None:
     assert shell.commands_of({"pip"}) and "pip3" in shell.commands_of({"no-such", "pip"})
     assert shell.commands_of(set()) == shell.commands_of({"no-such"}) == ()

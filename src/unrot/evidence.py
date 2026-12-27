@@ -81,6 +81,7 @@ MOVED = _kind("its download address has moved, and the command doesn't follow it
 MISNAMED = _kind("what it installs isn't there under that name")
 LOCKFILE = _kind("its lockfile is out of date", _FOLDER, _PACKAGES, _NODE, _SETUP)
 TEMPLATE = _kind("the template's own text was never filled in")
+NOT_A_NAME = _kind("pip can't read what it should install")
 OPTION = _sure("no such option or command", _PYTHON, _VENV, _PACKAGES, _NODE, _SETUP)
 NO_OPTION = _sure(OPTION.what, *OPTION.causes)  # not a command, which a plugin or a setup may add
 SCRIPT = _kind("the project has no such script", _FOLDER, _SETUP)
@@ -106,6 +107,10 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".j
         r"^\W*(?:cause: )?Because there (?:is|are) no versions? of ",
     )),
     (CONFLICT, (r"^ERROR: ResolutionImpossible: ",)),
+    (NOT_A_NAME, (
+        r"^ERROR: Invalid requirement: ",
+        r"^ERROR: [^\n]*\bInvalid URL '[^'\n]*': No scheme supplied\b",
+    )),
     (BUILD, (
         r"^\W*(?:ERROR|error): Failed (?:to build|building)\b",
         r"^\W*(?:ERROR|error): (?:failed-wheel-build-for-install|metadata-generation-failed)$",
@@ -212,6 +217,7 @@ _TESTS = re.compile(r"(?:^|[\s/])(?:pytest|unittest|tox|nox|mypy|ruff|pre-commit
 
 
 # What OpenAPI's generator writes into each README; no reader has another value for it.
+_FILL_IN = re.compile(r"<\w|\.\.\.|\u2026|[${]|\b[xX]\.[\dxyXY]\b|\bversion\b")
 _UNFILLED = re.compile(r"github\.com/GIT_USER_ID/GIT_REPO_ID\b")
 
 
@@ -258,6 +264,8 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
             _RESTRICTED.search(command) or _IN_YOUR_INSTALL.search(lead_in)):
         return None
     if kind is BUILD and _named_as_needed("\n".join(output), readme):
+        return None
+    if kind is NOT_A_NAME and _FILL_IN.search(command):
         return None
     if kind is SCRIPT and elsewhere:
         return None

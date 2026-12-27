@@ -1923,11 +1923,11 @@ def install_in_blocks(blocks: list[Block], own: str = "") -> bool:
     """Whether any code block for this OS shows how to install something,
     run or not. A file of its own (YAML, a Dockerfile) or a tree of files
     doesn't, and Python does only in a notebook's `!pip install`. With the
-    name of the project: other than what its own command installs
-    (`demo install x`), and a container it starts."""
+    name of the project: other than for those who work on it, what its own
+    command installs (`demo install x`), and a container it starts."""
     for block in blocks:
         lang = language(block.info)
-        if lang in _FILES or for_other_os(block):
+        if lang in _FILES or for_other_os(block) or own and block_for_contributors(block):
             continue
         for line in split_lines(block.text):
             text = line.strip().lstrip("$%!> ")
@@ -1997,8 +1997,8 @@ def install_in_prose(codes: list[InlineCode], markdown: str, only_own: bool = Fa
             continue
         packages = sorted(install.packages)[:20]  # each is looked for in the whole README
         own = any(p.replace("-", "") in title for p in packages)
-        if only_own and (install.tool in _OTHER_WAYS or not any(
-                (name + "-").startswith(p + "-") for p in packages) or _NOT_FOR_US.search(code.prose)
+        named = any((name + "-").startswith(p + "-") or p.replace("-", "") == title for p in packages)
+        if only_own and (install.tool in _OTHER_WAYS or not named or _NOT_FOR_US.search(code.prose)
                 or _OTHER_OS.search(code.prose) and "linux" not in code.prose.lower()
                 or re.search(r"[=<~]=|<", code.text)):
             continue
