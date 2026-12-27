@@ -22,7 +22,7 @@ from unrot.check import Mismatch, is_installer
 from unrot.checkout import wants_branch
 from unrot.evidence import (BUILD, CLEAR, COMMAND, CONFLICT, CUT, EXTRA, IMPORT, INSTALLED_IMPORT,
                             NEEDS_OPTION, NOT_ON_PYPI, NO_REPO, OLD_PYTHON, PACKAGE, SCRIPT, TOOL, UNCLEAR,
-                            WRONG_FOLDER, Kind, asks_extra, bad_line, clear_error, left_to_reader,
+                            WRONG_FOLDER, Kind, asks_extra, bad_line, clear_error, left_to_reader, pip_beside,
                             may_come_from, misnames, missing_extra, names_program, needs_python,
                             no_such_extra, not_pythons, only_formats, pip_does_it_too, pip_works,
                             wants_other_python)
@@ -962,14 +962,21 @@ def _reader_can_do_without(step: Step, b: BlockReport, command: str, markdown: s
     if re.search(r"\bfor example,? (?:with|by running):?\s*$", step.block.prose_before or "") and (
             not _installs(step, b)):
         return True  # one way to do it, with what the reader has
+    by_apt = r"\b(?:apt|apt-get) install [^\n]{0,200}\b"
+    if tool in _BRINGS_ITS_OWN and any(
+            re.search(rf"{by_apt}{re.escape(name)}(?![\w-])", markdown) for name in own):
+        return True  # conda is one way, and Ubuntu's own packages another
     if _REMOVES.match(command):
         return True  # `pipx uninstall x`: for who already has x, and pipx
     if tool not in _SYSTEM_TOOLS and pip_works(markdown, own):
         return True  # a new user has the package without it; what else it is for, they can leave
     if not _installs(step, b) and not _RUNS_PACKAGE.match(command):
         return False
-    line = split_lines(step.block.text)[(b.line or b.start_line) - b.start_line]
-    return pip_does_it_too(line, step.block.prose_before or "")
+    lines = split_lines(step.block.text)
+    at = (b.line or b.start_line) - b.start_line
+    comment = lines[at - 1] if at and lines[at - 1].lstrip().startswith("#") else ""
+    return (pip_does_it_too(lines[at], step.block.prose_before or "")
+            or any(pip_beside(tool, title) for title in (*b.headings[-1:], comment)))
 
 
 def _other_python(kind: Kind | None, result: BlockResult) -> bool:

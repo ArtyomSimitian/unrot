@@ -96,7 +96,7 @@ def test_text_around_the_block(before: str, skipped: bool) -> None:
     "cd <本目录>", "esptool.py --port </dev/ttyUSB0> erase_flash",
     "x peers add --token-file <peer's token>", "mkdir -p /path/to/x", "x init /path/to/x",
     "x --store /abs/path/x", "x --config CONFIG", "x --sheet-id=ID", "x show [RUN_ID]",
-    "x show [PATH] [--all]",
+    "x show [PATH] [--all]", 'IP="the IP address of the other machine"', "export N='your name of the demo'",
 ])
 def test_placeholders(command: str) -> None:
     s = _one(f"make\n{command}")
@@ -114,6 +114,7 @@ def test_placeholders(command: str) -> None:
     "x --style='{based_on: pep8}'", 'curl -d \'{"a": {"b": 1}}\' http://localhost', "awk '{print $1}' f",
     "echo $HOME $PATH $USER", "for f in a b; do echo $f; done", "X=1\necho $X", "export PATH=$PATH:~/bin",
     "read NAME\necho $NAME", "[ -f x ] && make", "export DEBUG=TRUE", "PID=$!\nkill $PID", "x <<< word",
+    'MSG="the best of all"', 'TITLE="the state of affairs"',
     "x run --model SMALL", "x --lang EN", "x show [ab]", "[ALL]", "mkdir -p out/path",
 ])
 def test_not_placeholders(command: str) -> None:

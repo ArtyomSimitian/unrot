@@ -9,7 +9,7 @@ from tests.timing import cpu_limit
 from unrot import evidence, report
 from unrot.check import Mismatch
 from unrot.evidence import (BUILD, NO_REPO, TOOL, Kind, bad_line, clear_error, effects, left_to_reader,
-                            may_come_from, misnames, missing_extra, needs_python, only_formats,
+                            may_come_from, misnames, missing_extra, needs_python, only_formats, pip_beside,
                             pip_does_it_too, pip_installs, pip_works, python_for, unknown_option,
                             wants_login, wants_other_python)
 from unrot.parser import parse
@@ -841,6 +841,21 @@ def test_a_module_that_the_readme_may_bring(module: str, command: str, readme: s
     ("uv", "There is no uv plugin.", False),
     ("uv", "Using [uv][]:\n\n[uv]: https://x.org/uv/\n", True), ("uv", "[uv-docs]: https://x.org\n", False),
     ("nix", "If you have `nix` installed:", True), ("poetry", "If you have trouble with poetry, ask.", False),
+    ("uvx", "### Prerequisites\n\n1. **uv** installed ([guide](https://x.org))\n", True),
+    ("pipx", "## Requirements\n\nThe only thing you *always* need is **Python 3.9+ with `pipx`**:\n", True),
+    ("uv", "## Requirements\n\n| Tool | For |\n|--|--|\n| **uv** | installing |\n", True),
+    ("uv", "## Requirements\n\n- Python 3.12+\n\n## Usage\n\n- `uv` runs it\n", False),
+    ("uv", "## Requirements\n\n- Python 3.12+ (`uv` brings it)\n- ffmpeg\n", False),
+    ("uv", "## Requirements\n\n- Python 3.12+: `uv` handles it\n- `uv sync` installs the rest\n", False),
+    ("uv", "## Requirements\n\n- uv (for development)\n- no uv\n- uv is optional\n", False),
+    ("uv", "## Development\n\n### Requirements\n\n- uv\n", False),
+    ("just", "## Requirements\n\n- just Python\n", False), ("just", "## Requirements\n\n- `just`\n", True),
+    ("uv", "需要已安装的 uv 和 CPython 3.11。", True), ("uv", "不需要 uv。", False),
+    ("uv", "uv が必要です。", True), ("uv", "uv 是可选的。", False),
+    ("mamba", "Install it into an existing conda environment with `mamba install x`.", True),
+    ("mamba", "It makes a conda environment.", False),
+    ("uv", '<img alt="install uv" src="https://x.org/a">', True),
+    ("uv", '<img alt="uv" src="https://x.org/a">', False),
 ])
 def test_what_tells_a_reader_about_a_tool(tool: str, readme: str, told: bool) -> None:
     assert left_to_reader(tool, readme) is told
@@ -849,6 +864,96 @@ def test_what_tells_a_reader_about_a_tool(tool: str, readme: str, told: bool) ->
 @pytest.mark.parametrize("lead_in", ["Do not use pip or conda, use uv:", "Much faster than pip or poetry:"])
 def test_a_readme_that_warns_of_pip(lead_in: str) -> None:
     assert not pip_does_it_too("uv add demo", lead_in)
+
+
+@pytest.mark.parametrize(("title", "names"), [
+    ("### pipx / pip (any distro)", True), ("# with pip/pipx, pipx recommended:", True),
+    ("Using **pip** or **pipx**", True), ("### pipx", False), ("### pipx, not pip", False),
+    ("### uv pip or pipx", False), ("### pip", False), ("### pipx (faster than pip or pipx)", False),
+])
+def test_a_title_that_names_pip_beside_a_tool(title: str, names: bool) -> None:
+    assert pip_beside("pipx", title) is names
+
+
+def _kind_of(error: str, command: str = "pip install demo", lead_in: str = "", readme: str = "",
+             path: str = "") -> Kind | None:
+    output = _crash(error, path) if path else error.split("\n")
+    return clear_error(output, command, readme=readme, own={"demo"}, lead_in=lead_in)
+
+
+def test_a_system_that_the_reader_was_told_of() -> None:
+    build = "ERROR: Failed to build 'demo'"
+    needs = "# Demo\n\n## Requirements\n\n- Python 3.12\n- {}\n\n## Install\n"
+    for item in ("macOS 26.0+ (Sequoia or later)", "**macOS** with the app", "Windows 11",
+                 "macOS 14 or later"):
+        assert _kind_of(build, readme=needs.format(item)) is None, item
+    for item in ("macOS, Linux", "**macOS**: `brew install x`", "Windows users: see below"):
+        assert _kind_of(build, readme=needs.format(item)), item
+    assert _kind_of(build, readme=needs.format("macOS 26.0+") + "On Linux, ...")
+    assert _kind_of(build, readme="# Demo\n\n## Tested\n\n- macOS 14\n")
+    assert _kind_of("Error: No such command 'x'", "demo x", readme=needs.format("macOS 14"))
+
+
+def test_a_package_of_a_newer_release() -> None:
+    gone = "E: Unable to locate package python3-demo"
+    for lead_in, clear in (("- Ubuntu 26.04 LTS (`resolute`) from `universe`:", False),
+                           ("On Ubuntu 24.04:", True), ("- Debian unstable (`sid`):", False),
+                           ("Ubuntu 24.04 or 26.04", True),
+                           ("Debian and Ubuntu", True), ("Ubuntu 22.04", True)):
+        assert (_kind_of(gone, "sudo apt install python3-demo", lead_in) is not None) is clear, lead_in
+    assert _kind_of("ERROR: No matching distribution found for x", lead_in="Ubuntu 26.04:")
+
+
+def test_a_package_that_the_reader_is_to_make() -> None:
+    gone = "ERROR: No matching distribution found for team-demos"
+    for toml, clear in (('[project]\nname = "team-demos"', False), ('team_demos = "team_demos"', False),
+                        ('team_demos = "team_demos.main:run"', False), ('[deps]\nteam-demos = "^1.0"', True),
+                        ('dependencies = ["team-demos"]', True), ('name = "team-demos-x"', True)):
+        assert (_kind_of(gone, readme=f"Yours:\n\n```toml\n{toml}\n```\n") is not None) is clear, toml
+    assert _kind_of(gone.replace("team-demos", "demo"), readme='```toml\nname = "demo"\n```\n')
+
+
+def test_what_stands_for_the_readers_own() -> None:
+    assert _kind_of("Error: No such command 'COMMAND'.", "demo COMMAND --help") is None
+    assert _kind_of("Error: No such command 'TIDY'.", "demo TIDY --help")
+    no_path = ["ERROR: Invalid requirement: './{0}': Expected package name at the start",
+               "Hint: It looks like a path. File './{0}' does not exist."]
+    assert _kind_of("\n".join(no_path).format("demo"), "pip install ./demo") is None
+    assert _kind_of("\n".join(no_path).format("<!-- x -->1"), "pip install demo==<!-- x -->1")
+
+
+def test_a_library_to_install_before_a_build() -> None:
+    error = "x.i:1: Error: Unable to find 'zork/zork.h'\nERROR: Failed to build 'demo'"
+    assert _kind_of(error, readme="To build from source, install Zork first, then run") is None
+    assert _kind_of(error, readme="It calls Zork.")
+
+
+def test_a_module_that_the_text_above_brings() -> None:
+    gone, script = "ModuleNotFoundError: No module named 'cv2'", "/home/ubuntu/demo/x.py"
+    says = "Run it (needs `pip install -r src/x/requirements.txt`):"
+    assert _kind_of(gone, "python x.py", says, path=script) is None
+    assert _kind_of(gone, "python x.py", says, path="/x/site-packages/demo/cli.py")
+    assert _kind_of(gone, "python x.py", says, "```sh\npip install -r src/x/requirements.txt\n```\n", script)
+    assert _kind_of(gone, "python x.py", "After `pip install demo`:", path=script)
+
+
+def test_errors_from_somewhere_else_than_the_package() -> None:
+    gone = "ModuleNotFoundError: No module named 'other_app'"
+    assert _kind_of(gone, "demo --all", path="<string>") is None
+    assert _kind_of(gone, 'python -c "import other_app"', path="<string>")
+    part = "ImportError: cannot import name 'fast' from 'demo.parts' ({}/demo/parts/__init__.py)"
+    checkout, installed = "/home/ubuntu/demo", "/opt/lib/python3.12/site-packages"
+    readme = "```sh\npip install demo\n```\n"
+    own_code = f"{checkout}/demo/a.py"
+    assert _kind_of(part.format(checkout), "python -m demo", readme=readme, path=own_code) is None
+    assert _kind_of(part.format(checkout), "python -m demo", path=own_code)
+    assert _kind_of(part.format(installed), "demo", readme=readme, path="/opt/bin/demo")
+
+
+def test_uv_without_an_environment_beside_plain_pip() -> None:
+    error = "error: No virtual environment found; run `uv venv` to create an environment"
+    assert _kind_of(error, "uv pip install demo", readme="```sh\nuv pip install demo\n```\n")
+    assert _kind_of(error, "uv pip install demo", readme="```sh\npip install demo\n```\n") is None
 
 
 def test_a_lockfile_that_an_earlier_step_would_have_updated() -> None:
@@ -864,7 +969,8 @@ def test_a_lockfile_that_an_earlier_step_would_have_updated() -> None:
 
 def test_patterns_are_fast_on_a_long_line() -> None:
     with cpu_limit(10):
-        for text in ("pip install ", "pip install a ", "[a ", "you need a ", "no `uv "):
+        for text in ("pip install ", "pip install a ", "[a ", "you need a ", "no `uv ",
+                     "## Requirements\n- a ", "- macOS 1", "install x", "```toml\n"):
             left_to_reader("uv", text * 8000)
             pip_installs("demo", text * 8000)
             only_formats("jq", text * 8000)

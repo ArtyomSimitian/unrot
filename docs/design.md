@@ -1058,7 +1058,9 @@ each `fail` says whether its error shows what's wrong with the README:
   or private (GitHub asks for a login, does so again, and serves a public one in between), an option the tool doesn't have, a command that the installed package calls
   something else (`my_demo` for `my-demo`), a crash that is a mistake in the project's own code (a name that isn't
   defined), a command that a missing backslash cuts in two, a lockfile that is out
-  of date, a well-known tool the README doesn't install. Not a build that stops for want of a
+  of date, a well-known tool the README doesn't install. Not where the README's "Requirements" list
+  macOS or Windows and it never names Linux, nor a package from apt under "Ubuntu 26.04", nor one that the
+  README has the reader make themselves. Not a build that stops for want of a
   program that the README's text says is needed. Not under a heading for contributors, unless the
   command installs the published package itself, or it is an npm script that `package.json` doesn't have: that is
   said for a contributor's step, too, though that only fails with `--strict`. A missing npm script or `python -m`
@@ -1150,7 +1152,8 @@ the like), it does so outside the README's shell, runs the block again from the
 command that failed (`retry.py`; `cd app &&` in front of it has worked), and goes on.
 Not if commands after that one ran already, as they would run twice. What the block came to then decides about later
 blocks, not about its own status, unless the README isn't to blame for the tool:
-it links to it, it shows a plain `pip install` of its own package (a note still names the tool), or the step is for
+it links to it or lists it as needed, it has an "existing conda environment" in mind, its heading is
+"pipx / pip", it shows a plain `pip install` of its own package (a note still names the tool), or the step is for
 contributors. With the pip way a new user has the package, and what else needs uv or `just`
 (a demo, a checkout, a web page to build) they can leave: that isn't what makes a README
 broken. It doesn't excuse a program that does part of the work, like ffmpeg or cmake. `jq` at the
@@ -1317,7 +1320,8 @@ stopped and started at any time.
 - Decided (Dec 23): a README that runs `uv pip install` without making a virtual
   environment is a failure, as uv stops with an error on any machine. The
   write-up says how many failures are this one, so that they can be subtracted
-  (`fail_for_no_virtual_environment` in `summary.json`).
+  (`fail_for_no_virtual_environment` in `summary.json`). Not where the README shows a plain
+  `pip install` of its package, too: as with a missing uv, a new user has the package then.
 - **Missing tools are a number of their own.** Decided (Dec 23), after a pilot
   in which most failures were a missing tool. A
   README that stops for want of one of the usual tools (`TOOLS` in `batch.py`:

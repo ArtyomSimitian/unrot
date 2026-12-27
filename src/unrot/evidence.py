@@ -22,13 +22,13 @@ them in.
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass
 from urllib.parse import unquote
 
 from unrot.check import not_installs
 from unrot.needs import error_lines
-from unrot.rules import Simple, commands_by_line
+from unrot.rules import Simple, commands_by_line, names_ours
 from unrot.script import split_lines
 from unrot.runner import BLOCK_DIR
 from unrot.verdict import COMMON_TOOLS, installs
@@ -283,11 +283,20 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
     if kind in (PACKAGE, BUILD, LIBRARY, IMPORT) and (
             _RESTRICTED.search(command) or _IN_YOUR_INSTALL.search(lead_in)):
         return None
-    if kind is NO_VENV and _MAKES_A_VENV.search(readme):
+    if kind is NO_VENV and (_MAKES_A_VENV.search(readme) or pip_works(readme, own)):
+        return None  # with plain pip a new user has it, and doesn't need uv
+    if kind in (PACKAGE, BUILD, LIBRARY, IMPORT) and _wants_other_system(readme):
+        return None  # "Requirements: macOS 26 or newer"
+    if kind is PACKAGE and _APT.search(text) and _newer_release(lead_in):
         return None
+    if kind is PACKAGE and (m := _PIP_FINDS_NONE.search(text)) and _shown_as_yours(
+            re.split(r"[^\w.-]", text[m.end():], maxsplit=1)[0], readme, own):
+        return None
+    if kind is OPTION and _SAMPLE_COMMAND.search(text):
+        return None  # `demo COMMAND --help`
     if kind is BUILD and _named_as_needed("\n".join(output), readme):
         return None
-    if kind is NOT_A_NAME and _FILL_IN.search(command):
+    if kind is NOT_A_NAME and (_FILL_IN.search(command) or _NO_SUCH_PATH.search(near)):
         return None
     if kind is SCRIPT and elsewhere:
         return None
@@ -330,6 +339,15 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
         frames = _FRAME.findall(near)
         if "\nException ignored in" in f"\n{near}":
             return None  # from cleaning up after another error
+        if kind is IMPORT and not (frames and _INSTALLED.search(frames[-1])) and (
+                _others_installed(lead_in, readme, own)):
+            return None  # "It needs `pip install -r x/requirements.txt`:"
+        if frames and frames[-1] == "<string>" and not re.search(r"\s-\w*c\s|<<", command):
+            return None  # what a program tried with a Python of its own, before it said what is wrong
+        if kind is IMPORT and frames and not _INSTALLED.search(frames[-1]) and (
+                m := _FROM_CHECKOUT.search(text)) and _plain(m[1]) in map(_plain, own) and (
+                any(pip_installs(name, readme) for name in own)):
+            return None  # the checkout's folder, whose parts aren't built, hides the installed package
         if kind is not CRASH and frames and _INSTALLED.search(frames[-1]):
             return INSTALLED_IMPORT if kind is IMPORT else INSTALLED_CLASH
         if kind is CLASH and _OF_OBJECT.search(text):
@@ -340,6 +358,53 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
     if kind is PACKAGE and _PIP_FINDS_NONE.search(text):
         return NOT_ON_PYPI
     return NO_OPTION if kind is OPTION and _NO_SUCH_OPTION.search(text) else kind
+
+
+# "- macOS 26.0+ (Sequoia or later)", in a list of what is needed.
+_OTHER_SYSTEM = re.compile(
+    r"[ \t]*[-*+] +(?:\*\*)?(?:macOS|Mac OS X|Windows)(?: [\d.]+\+?)?(?:\*\*)?"
+    r"(?: or (?:later|newer|higher)\b| with\b| on Apple\b| *\(|[ \t]*$)", re.IGNORECASE)
+_RELEASE = re.compile(r"\bUbuntu (\d\d)\.(\d\d)\b"
+                      r"|\bDebian (?:\w+ )?\W*(?:unstable|testing|sid)\b", re.IGNORECASE)
+_IMAGE_RELEASE = (24, 4)
+_SAMPLE_COMMAND = re.compile(r"\bNo such command '(?:SUB)?(?:COMMAND|CMD)'")
+_NO_SUCH_PATH = re.compile(r"^Hint: It looks like a path\. File '[\w./-]+' does not exist\.$", re.MULTILINE)
+_FROM_CHECKOUT = re.compile(r"^ImportError: cannot import name '\w+' from '([\w-]+)\.[\w.]+' "
+                            r"\((?![^\n]*/(?:site|dist)-packages/)", re.MULTILINE)
+_TOML = re.compile(r"^[ \t]*```toml\b[^\n]*\n(.*?)^[ \t]*```", re.MULTILINE | re.DOTALL)
+
+
+def _newer_release(lead_in: str) -> bool:
+    """Whether the text above a command says it is for a newer Ubuntu than
+    the image's, or for a Debian that isn't out: "- Ubuntu 26.04 LTS:"."""
+    releases = list(_RELEASE.finditer(lead_in))
+    return bool(releases) and all(m[1] is None or (int(m[1]), int(m[2])) > _IMAGE_RELEASE for m in releases)
+
+
+def _shown_as_yours(package: str, readme: str, own: Collection[str]) -> bool:
+    """Whether a package is one that the README has the reader make: its
+    name is in a `pyproject.toml` that the README shows."""
+    if not package or _plain(package) in map(_plain, own):
+        return False
+    name = re.sub(r"[-_.]+", "[-_.]", package)
+    made = re.compile(rf"^[ \t]*(?:name *= *[\"']{name}[\"']|[\"']?{name}[\"']? *= *[\"']{name}(?=[\"'.:]))",
+                      re.MULTILINE | re.IGNORECASE)
+    return any(made.search(m[1]) for m in _TOML.finditer(readme))
+
+
+def _others_installed(lead_in: str, readme: str, own: Collection[str]) -> bool:
+    """Whether the text right above a block says to install something else
+    than the project first, which unrot doesn't do from prose."""
+    by_pip = re.compile(r"`((?:python3? -m )?pip3? install (?:-r )?[\"']?(\w[\w./-]*)[^`\n]*)`")
+    return any(_plain(m[2]) not in map(_plain, own)
+               and not any(m[1] in block[0] for block in _FENCED.finditer(readme))
+               for m in by_pip.finditer(lead_in))
+
+
+def _wants_other_system(readme: str) -> bool:
+    """Whether the README lists macOS or Windows itself as what is needed,
+    and never speaks of Linux."""
+    return any(map(_OTHER_SYSTEM.match, _what_is_needed(_FENCED.sub("", readme)))) and not names_ours(readme)
 
 
 _NO_SUCH_OPTION = re.compile(
@@ -410,7 +475,8 @@ _BUILD_LACKS = re.compile(
 
 
 _NEEDS_WORD = re.compile(
-    r"\b(?:require[sd]?|requirements?|prerequisites?|dependenc(?:y|ies)|needs?|uses)\b", re.IGNORECASE)
+    r"\b(?:require[sd]?|requirements?|prerequisites?|dependenc(?:y|ies)|needs?|uses"
+    r"|install [^.\n]{1,40} first)\b", re.IGNORECASE)
 
 
 _LOGIN = r"^[ \t]*(?:\S+ )?fatal: could not read Username for 'https://github\.com'"
@@ -432,7 +498,8 @@ def _line(text: str, at: int) -> str:
     return text[text.rfind("\n", 0, at) + 1:].split("\n", 1)[0]
 
 
-_NO_HEADER = re.compile(r"\bfatal error: ([\w./-]{1,80}\.h(?:pp)?): No such file or directory")
+_NO_HEADER = re.compile(r"\bfatal error: ([\w./-]{1,80}\.h(?:pp)?)(?=: No such file or directory)"
+                        r"|\bError: Unable to find '([\w./-]{1,80}\.h(?:pp)?)'")  # SWIG's
 
 
 # CMake and setup.py, of a library: "Could NOT find X_INCLUDE_DIR using the following files: x.h".
@@ -460,7 +527,7 @@ def _named_as_needed(output: str, readme: str) -> bool:
              if m["sh"] or starts or not _line(output, m.start()).lstrip().startswith("FileNotFoundError")}
     text = _FENCED.sub("", readme)
     # "It also needs the PortAudio library", and portaudio.h isn't there. Python.h isn't Python.
-    libraries = {part.lower() for header in _NO_HEADER.findall(output)
+    libraries = {part.lower() for found in _NO_HEADER.findall(output) for header in found
                  for part in re.split(r"[/.]", header)[:-1] if len(part) > 3} - {"python"}
     libraries |= {name.lower() for name in _NO_LIBRARY.findall(output)}
     if not lacks and not libraries:
@@ -602,6 +669,15 @@ _NOT_PIP = re.compile(r"\b(?:not|never|than|instead of|unlike|without|no)\b[^.\n
                       r"|n['\u2019]t\b[^.\n]{0,60}?\bpip\b", re.IGNORECASE)
 
 
+def pip_beside(tool: str, title: str) -> bool:
+    """Whether a heading, or a comment above a command, names pip as just
+    another way beside a tool: "### pipx / pip (any distro)"."""
+    either = r"[*`]* *(?:/|,|\bor\b) *[*`]*"
+    return _NOT_PIP.search(title) is None and re.search(
+        rf"(?<![\w-])(?:{re.escape(tool)}{either}pip|(?<!uv )pip3?{either}{re.escape(tool)})(?![\w-])",
+        title, re.IGNORECASE) is not None
+
+
 def pip_does_it_too(line: str, lead_in: str) -> bool:
     """Whether the README says right at a command that pip does the same:
     "Install this via pip or pipx", `uv add x  # or: pip install x`."""
@@ -681,15 +757,22 @@ def left_to_reader(tool: str, readme: str) -> bool:
     they don't: it links to it ("Prerequisites: [Poetry](...)"), says it ("You
     need CMake 3.22 or newer", "If you used pipx to install Poetry"), what to
     do without it ("No uv? Use pip"), or conda is one way to install and pip
-    another."""
+    another. A list of what is needed tells, too, and so does "into an existing
+    conda environment"."""
     name = _LINKED_AS.get(tool) or re.escape(tool)
     if tool in _CONDA and re.search(r"\bpip3? install\b", readme):
+        return True
+    text = _FENCED.sub("", readme)
+    if tool in _CONDA and _HAS_CONDA.search(text) or _listed(name, tool in _ALSO_WORDS, text):
         return True
     link = (rf"\[[^\]\n]{{0,200}}(?<![\w-]){name}(?![\w-])[^\]\n]{{0,200}}\]\(http"
             rf"|^ {{0,3}}\[`?{name}`?\]: *<?http")
     plain = r"(?<=[*`])" if tool == "just" else ""  # "You need just one command"
     said = (rf"{_YOU_NEED}[ *`]+(?:(?!uv pip|(?:pip3?|not?|neither|without)\b)[\w-]+[ *`]+){{0,2}}"
             rf"{plain}{name}(?![\w-])"
+            rf"|(?<!不)(?:需要|必须|必須)(?:先)?(?:已)?(?:安装|安裝)?(?:的)?[ *`]*{plain}{name}(?![\w-])"
+            rf"|(?<![\w-]){name}[*`]* ?(?:が必要|をインストール)"
+            rf"|<img [^>\n]{{0,300}}\balt=[\"']install {name}[\"']|!\[install {name}\]"
             rf"|\binstalling [*`]*{name}[*`]*[^\w\n]{{1,3}}\w*\]\(http"
             rf"|\binstall [*`]*{name}[*`]*(?::| from| at)? *<?https?://")
     built = rf"\b(?:built|compiled) with[ *`]+{name}[*`]* \(?[>=]*\s?\d"
@@ -699,7 +782,45 @@ def left_to_reader(tool: str, readme: str) -> bool:
              rf"|(?:omit|drop|skip|leave out|remove)(?: the)? `{name}(?: run)?`)"
              rf"|`{name}x?: command not found")
     return (re.search(f"{link}|{built}|{lacks}", readme, re.IGNORECASE | re.MULTILINE) is not None
-            or re.search(said, _FENCED.sub("", readme), re.IGNORECASE) is not None)
+            or re.search(said, text, re.IGNORECASE) is not None)
+
+
+# "It can be installed into an existing conda environment"
+_HAS_CONDA = re.compile(r"\b(?:existing|current|activated) (?:conda|mamba) env", re.IGNORECASE)
+_NEEDS_TITLE = re.compile(
+    r"\b(?:requirements?|prerequisites?|what you(?:'ll)? need)\b|前提|必要な|环境要求|系统要求|環境要求"
+    r"|\b(?:requisitos|pré-requisitos|prérequis|voraussetzungen|требования)\b", re.IGNORECASE)
+
+
+def _what_is_needed(text: str) -> Iterator[str]:
+    """The lines below a README's headings such as "Requirements", but for
+    what only people who work on the project need."""
+    titles: list[tuple[int, str]] = []  # the headings that a line is under
+    for line in text.split("\n"):
+        if m := re.match(r"(#+) (.*)", line):
+            titles = [t for t in titles if t[0] < len(m[1])] + [(len(m[1]), m[2])]
+        elif titles and _NEEDS_TITLE.search(titles[-1][1]) and not (
+                any(_FOR_THE_TEAM.search(title) for _, title in titles) or _FOR_THE_TEAM.search(line)):
+            yield line
+
+
+# An item of a list or table up to where it explains itself: "`uv` (or pip)", "**uv**: runs it".
+_ITEM = re.compile(r"[ \t]*(?:[-*+]|\d+[.)]|\|)[ \t]+((?:[^\n.:;(|\u2014\u2013]|[.:](?=\S)){1,120})")
+_NEED = re.compile(r"\b(?:needs?|requires?)\b((?:[^\n.:;(|\u2014\u2013]|[.:](?=\S)){1,80})", re.IGNORECASE)
+
+
+def _listed(name: str, backticks: bool, text: str) -> bool:
+    """Whether a README's text (without its code blocks) names a tool in its
+    list of what is needed: "## Requirements", then "- `uv` (package manager)"."""
+    named = re.compile(rf"{'(?<=[*`])' if backticks else ''}(?<![\w-]){name}(?![\w-])"
+                       r"(?![*`]* (?:is |are )?(?:not|optional)\b)", re.IGNORECASE)
+    for line in _what_is_needed(text):
+        line = re.sub(r"`[^`]*\s[^`]*`", "``", line)  # `uv sync` only uses it
+        item = _ITEM.match(line) or _NEED.search(line)
+        if item and any(_COMPARES.search(item[1][max(0, m.start() - 40):m.start()]) is None
+                        for m in named.finditer(item[1])):
+            return True
+    return False
 
 
 # -- what a command that wasn't run would have done -----------------------------------

@@ -770,6 +770,19 @@ def test_shown_above_its_own_install() -> None:
     assert _judged(md, crash, GOOD).blocks[0].reason == "installed further down"
 
 
+def test_ways_to_install_beside_conda_or_pipx() -> None:
+    def ends(tool: str, heading: str, more: str = "") -> str:
+        lacks = BlockResult(127, f"/tmp/unrot/block_1.sh: line 1: {tool}: command not found\n", 1, 0.1)
+        md = f"# Demo\n\n## {heading}\n\n```sh\n{tool} install demo\n```\n{more}"
+        return _judged(md, lacks).blocks[0].status
+    apt = "\n### Ubuntu\n\n```sh\nsudo apt install {}\n```\n"
+    assert ends("conda", "Conda", apt.format("py3-demo")) == "couldn't-verify"
+    assert ends("conda", "Conda", apt.format("gcc")) == "fail"
+    assert ends("pipx", "pipx", apt.format("py3-demo")) == "fail"
+    assert ends("pipx", "pipx / pip") == "couldn't-verify"
+    assert ends("pipx", "Install") == "fail"
+
+
 def test_a_tool_run_as_a_module() -> None:
     no = BlockResult(1, "/usr/bin/python3: No module named pipx\n", 1, 0.1)
     for first, status in ((FIRST, "couldn't-verify"), ("# Demo\n\n", "fail")):

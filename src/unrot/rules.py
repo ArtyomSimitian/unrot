@@ -593,6 +593,8 @@ _VERSION = re.compile(r"(?<![A-Za-z0-9])[vV]?X\.[XY]\.[XZ](?![A-Za-z0-9])")
 _CLOSING_TAG = re.compile(r"</([\w-]+)>")
 _YOUR_WORDS = re.compile(
     r"(?i)^(?:your|enter) (?:\w+ ){0,3}(?:key|token|secret|password|path|url|name|id|email|username)\b")
+# IP="the IP address of the other machine"
+_IN_WORDS = re.compile(r"(?i)^(?:the|your) (?:[\w-]+ ){1,4}(?:of|for) (?:the|your) [\w-]+(?: [\w-]+){0,4}$")
 _DOTS = re.compile(r"(?:^|[\w=:?&-])(?:\.\.\.|…)$")
 _BRACKETS = re.compile(
     r"(?i)^\[(?:--?[\w-]+|(?:[-\w]{1,40}[-_ ])?(?:options?|args?|arguments?|flags?|commands?|files?|paths?"
@@ -875,7 +877,7 @@ class Rules:
             if _is_placeholder(w, c, makes, flag):
                 return PLACEHOLDER
             flag = w.text
-        if c.name == "curl" and _no_host(c.args()):
+        if any(_IN_WORDS.match(w.text) for _, w in c.assigns) or c.name == "curl" and _no_host(c.args()):
             return PLACEHOLDER
         own = {name for name, _ in c.assigns}
         for w in [*(w for _, w in c.assigns), *c.words]:
