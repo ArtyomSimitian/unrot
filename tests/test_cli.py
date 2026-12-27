@@ -1278,6 +1278,18 @@ def test_what_a_file_that_unrot_wrote_cannot_cause(
     assert (blocks[1]["reason"] == "needs your file") is (status != "fail")
 
 
+def test_what_fails_after_a_dotenv_file_may_come_from_it(fake_run) -> None:
+    md = ("Create a `.env` file:\n\n```\nA=1\n```\n\n```sh\ndemo setup\n```\n\n"
+          "```sh\n{}\n```\n")
+    lost = BlockResult(1, "ModuleNotFoundError: No module named 'x'\n", 1, 0.1)
+    _, blocks, _ = fake_run(md.format("demo run"), OK, lost)
+    assert (blocks[2]["status"], blocks[2]["detail"]) == (
+        "couldn't-verify", "may come from what unrot wrote: .env from line 4 (exit 1 at line 12)")
+    gone = BlockResult(22, "curl: (22) The requested URL returned error: 404\n", 1, 0.1)
+    for host, status in (("x.dev", "fail"), ("localhost:8000", "couldn't-verify")):
+        assert fake_run(md.format(f"curl -f http://{host}/a"), OK, gone)[1][2]["status"] == status
+
+
 def test_a_question_of_the_shell_gets_enter(fake_run) -> None:
     md = "```sh\nls\nread -p 'Name: ' NAME  # yours\nread X\necho $NAME\n```\n"
     first, second = (BlockResult(1, "", line, 0.1) for line in (2, 3))
@@ -1881,27 +1893,41 @@ def test_only_what_did_not_run_above_an_install_runs_late(fake_run) -> None:
         assert (code, blocks[0]["status"]) == (EXIT_PASS, status)
 
 
-def test_a_script_that_the_project_should_have(tmp_path, fake_run) -> None:
-    (_make_repo(tmp_path) / "main.py").touch()
-    lost = BlockResult(2, "python: can't open file '/x/quiz.py': [Errno 2] No such file or directory", 1, 0.1)
-    md = "# Demo\n\nA quiz.\n\n```sh\npython quiz.py\n```\n"
-    for strict in (True, False):
-        code, [b], _ = fake_run(md, lost, strict=strict)
-        assert (code, b["status"], b["sure"]) == (EXIT_FAIL, "fail", False)
-        assert b["evidence_reason"] == "there is no such file in the project"
-    # It started, and misses something else.
-    other = BlockResult(1, "FileNotFoundError: [Errno 2] No such file or directory: 'a.txt'", 1, 0.1)
-    code, [b], _ = fake_run(md, other, strict=False)
-    assert (code, b["status"]) == (EXIT_PASS, "couldn't-verify")
-    code, [b], _ = fake_run(md.replace("quiz.py", "my_script.py"))
-    assert (code, b["reason"]) == (EXIT_PASS, "needs your file")
+def test_whether_a_folder_has_a_go_program(tmp_path) -> None:
+    for name, code in (("lib.go", "// x\npackage demo\n"), ("cmd/a.go", "package main\n"), ("odd/b.go", "")):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(code)
+    has_go = cli._go_programs(tmp_path)
+    assert [has_go(folder) for folder in ("", "cmd", "odd", "gone")] == [False, True, True, True]
+    (tmp_path / "link.go").symlink_to("lib.go")
+    assert cli._go_programs(tmp_path)("")
 
 
-def test_the_scripts_of_a_project(tmp_path) -> None:
-    for name in ("main.py", "web/app.js", "node_modules/x/index.js", ".venv/a.py", "notes.txt"):
-        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / name).touch()
-    (tmp_path / ".gitignore").write_text("*.py\n/local.py\n*.log\n")
-    assert cli._scripts(tmp_path) == {"main.py", "web/app.js", "ignored/*.py", "ignored/local.py"}
-    (tmp_path / "PKG-INFO").touch()  # not all of the project is in a package
-    assert cli._scripts(tmp_path) == set()
+def test_a_clone_with_sudo_does_not_get_your_copy(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    monkeypatch.setattr(cli, "shares_history", lambda path, slug: True)
+    repo = _make_repo(tmp_path)
+    subprocess.run(["git", "-C", str(repo), "remote", "set-url", "origin", "https://github.com/me/demo"],
+                   check=True)
+    for owner, notes in (("me", 0), ("org", 1)):
+        _write(repo, f"```sh\nsudo git clone https://github.com/{owner}/demo\n```\n")
+        FakeShell.results, FakeShell.calls = [OK], []
+        assert main(["run", str(repo), "--json"]) == EXIT_PASS
+        printed = capsys.readouterr()
+        assert "your copy" not in printed.err.split("running README.md")[1]
+        told = [n for n in json.loads(printed.out)["notes"] if "clones" in n]
+        assert len(told) == notes and all("not in your copy" in n for n in told)
+
+
+def test_a_sudo_that_only_the_late_run_needed_is_told(fake_run, monkeypatch) -> None:
+    md = ("```console\n$ demo -x\none\n$ apt-get install -y sl\n```\n\n"
+          "```sh\nsudo apt-get update\nsudo apt-get install demo\n```\n")
+    missing = BlockResult(127, "bash: line 1: demo: command not found", 1, 0.1)
+    root = BlockResult(100, "one\nE: Unable to acquire the dpkg frontend lock, are you root?", 2, 0.1)
+    told: list[str] = []
+    as_json = cli.report.to_json
+    monkeypatch.setattr(cli.report, "to_json", lambda r: told.extend(r.notes) or as_json(r))
+    code, blocks, _ = fake_run(md, missing, OK, root, BlockResult(0, "", None, 0.1))
+    assert (code, blocks[0]["status"]) == (EXIT_PASS, "pass")
+    assert "line 4 only works as root: unrot put `sudo` in front" in told

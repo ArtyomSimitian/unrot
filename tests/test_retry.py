@@ -232,6 +232,19 @@ def test_apt_without_sudo_runs_again_as_root(script: str, line: int | None, erro
     assert ran.result.ok and ran.as_root == (3 + (line or 2),)
 
 
+def test_a_line_that_fails_as_root_too_did_not_only_need_that() -> None:
+    root = "E: Unable to acquire the dpkg frontend lock, are you root?"
+    lost = "E: Unable to locate package demo"
+    script = "apt update\napt install demo\ndemo"
+    for line, last, lines in ((2, BlockResult(100, lost, 2, 0.1), ()),
+                              (2, BlockResult(1, "", 3, 0.1), (5,)),
+                              (1, BlockResult(100, lost, 2, 0.1), (4,)),
+                              (2, BlockResult(1, "", None, 0.1), (5,)),
+                              (2, BlockResult(100, lost, None, 0.1, shell_exited=True), ())):
+        _, ran = _run(script, BlockResult(100, root, line, 0.1), last)
+        assert ran.as_root == lines, (line, last)
+
+
 @pytest.mark.parametrize(("script", "error"), [
     ("sudo apt install demo", "E: Unable to acquire the dpkg frontend lock, are you root?"),
     ("apt install demo", "E: Unable to locate package demo"),

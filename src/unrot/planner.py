@@ -81,10 +81,6 @@ class Step:
     """Files the README shows and tells the reader to make, which the block
     needs: written where it starts."""
 
-    absent: str | None = None
-    """A script that the block runs, and that isn't in the project, though it
-    should be (Rules.absent)."""
-
     in_prose: bool = False
     """Not a code block, but an install command in the README's prose:
     `block` is made up around it (installs.prose_block)."""
@@ -182,13 +178,13 @@ _TO_DO = re.compile(r"(?:then,? )?(?:to|get)\b(?!.*\b(?:outputs?|results?|respon
 
 def prepare_all(blocks: list[Block], markdown: str, exists: Exists | None = None,
                 skip_lines: Collection[int] = (), stop_lines: Collection[int] = (),
-                own: Collection[str] = (), scripts: Collection[str] = ()) -> list[Step]:
+                own: Collection[str] = (), has_go: Exists | None = None) -> list[Step]:
     """prepare() for every block, then the rules that need more than one
     block, each on what the one before it left. `skip_lines` and `stop_lines`
     are README lines that a person said more about than these rules can tell:
     the block with such a line is skipped, as with a directive, or its script
     ends before the command there, `unverified`. `own` is what the repo's
-    package is called, `scripts` the paths of the scripts in it.
+    package is called, `has_go` whether a folder of it may hold a Go program.
 
     1. blocks for another OS are skipped, or all of them if the project
        itself is for another OS (rules.py), and blocks for another shell;
@@ -217,12 +213,14 @@ def prepare_all(blocks: list[Block], markdown: str, exists: Exists | None = None
     not_for_us = project_for_other_os(markdown)
     steps = [Step(s.block, None, (), OTHER_OS) if s.script is not None and not s.forced
              and (not_for_us or for_other_os(s.block)) else s for s in steps]
+    title = first_heading(markdown, "h1")
     steps = [Step(s.block, None, (), OTHER_SHELL) if s.script is not None and not s.forced
-             and for_other_shell(s.block) else s for s in steps]
+             and for_other_shell(s.block, above, title) else s
+             for above, s in zip([None, *blocks], steps, strict=False)]
     steps = [_for_this_os(s) for s in _without_uninstalls(_without_alternatives(steps, exists))]
     lines_md = split_lines(markdown)
     steps = [_with_told_server(s, lines_md) for s in steps]  # server patterns are in prepare()
-    rules = Rules(blocks, markdown, exists, uses_repo(markdown), own, scripts)
+    rules = Rules(blocks, markdown, exists, uses_repo(markdown), own, has_go)
     steps = [_until_unverified(rules, s, stop_lines) for s in steps]
     steps = _with_shown_output(steps, lines_md)
     if not not_for_us:
@@ -541,8 +539,6 @@ def _until_unverified(rules: Rules, step: Step, stop_lines: Collection[int] = ()
     found = rules.check(step.script, step.line_map, forced=step.forced)
     if rules.files:
         step = replace(step, files=tuple(rules.files.values()))
-    if rules.absent is not None:
-        step = replace(step, absent=rules.absent)
     if found is not None and step.forced:
         found = None
     # The command with that line in it, which may start above.
@@ -616,7 +612,7 @@ _MORE_USAGE = re.compile(r"\s\[+-|\|\s*-")
 def without_optional(script: str) -> str:
     """Without its options in square brackets, which a shell takes for a
     pattern of file names, and passes on as they are."""
-    if "<<" in script or re.search(r"(?im)^\s*(?:usage:|\[[-<])", script):
+    if "<<" in script or re.search(r"(?im)^[^\S\n]*(?:usage:|\[[-<])", script):
         return script
     lines = []
     for line in script.split("\n"):

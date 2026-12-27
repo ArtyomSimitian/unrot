@@ -293,3 +293,5 @@ def test_git_lfs_is_a_tool_of_its_own() -> None:
 def test_who_works_in_the_repo() -> None:
     assert uses_repo("git clone https://x.dev/demo") and uses_repo("git clone URL --bare\n\npip install -e .")
     assert not uses_repo("As in `git clone URL --bare`.")  # it has no files to work with
+    with cpu_limit(2):
+        assert not uses_repo("git clone x --bare " * 40_000)

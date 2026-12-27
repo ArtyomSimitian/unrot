@@ -11,6 +11,7 @@ import posixpath
 import re
 import tomllib
 import warnings
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
@@ -35,7 +36,7 @@ class ShownFile:
     def certain(self) -> bool:
         """Whether this is all there is to the file. Of a config, there's no
         telling what else it needs."""
-        return not self.guessed and (_extension(self.name) in _PROGRAMS or self.is_env)
+        return not self.guessed and _extension(self.name) in _PROGRAMS
 
     @property
     def is_env(self) -> bool:
@@ -59,8 +60,14 @@ _ENV_NAME = re.compile(r"(?<![\w./~\\-])\.env(?:\.local)?(?![\w/-]|\.\w)")
 _ENV_LINE = re.compile(r"\s*(?:#.*)?|([A-Z][A-Z0-9_]*)\s*=\s*(.*)")
 # "Create a `.env` file:", "Now edit `.env` and set:", not "`.env` is what people already write:".
 _FILL_ENV = re.compile(
-    r"(?i)(?:^|[^\w\s]\s*|\b(?:and|or|then|to|now|next|first|please|must|should|can|just|let's)\s+)"
+    r"(?i)(?:^|[^\w\s]\s*|\b(?:and|or|then|to|now|next|first|please|must|should|just|let's)\s+)"
     r"(?:create|save|write|paste|put|add|edit|open|update|change|fill|set)\b")
+# "If you want to use Postgres, set this in `.env`:": not every reader does it.
+_NOT_FOR_ALL = re.compile(
+    r"(?i)(?<![.\w-])(?:if|option(?:al|ally|s)?|can|could|may|might|want|prefer|overrid(?:e|es|ing)"
+    r"|production|examples?|e\.g|instead|alternative(?:ly|s)?"
+    r"|to (?:use|enable|disable|change|customi[sz]e))(?![\w-])")
+_PART_NOT_FOR_ALL = re.compile(r"(?i)\b(?:optional(?:ly)?|production|alternatives?|if)\b")
 _TO_ENV = re.compile(r"(?:cp|mv|copy)\s+\S+\s+(?:\./)?(\.env(?:\.local)?)\s*(?:#.*)?")
 # What the reader is to fill in: `KEY=`, `KEY=...`, `KEY=<key>`, `ORG="ORG"`.
 _FILL_IN = re.compile(
@@ -94,6 +101,7 @@ _NOT_WHOLE = re.compile(
     r"|app|src|project|services|handlers|routes|models|utils|settings|config)\b"
     r"|<your\b|\bYOUR_|\bsk-|\bxxx+|path/to/|\b(?:api_?key|token|password|secret)\s*[=:]\s*[\"']")
 _MAX_CHARS = 100_000
+_MOST_LINES = 200  # to look through for "Save the code above as ..."
 
 
 def _extension(name: str) -> str:
@@ -111,6 +119,9 @@ def _names_env(b: Block, above: Block | None) -> str | None:
     if language(b.info) not in _ENV_LANGS or not _sets_only(b.text):
         return None
     prose = b.prose_before or ""
+    parts = [h for h, level in zip(b.headings, b.heading_levels, strict=True) if level > 1]
+    if _NOT_FOR_ALL.search(prose) or any(_PART_NOT_FOR_ALL.search(text) for text in (*parts, *b.summary)):
+        return None
     if not prose and above is not None and above.headings == b.headings:
         ran = [ln.strip().removeprefix("$ ") for ln in split_lines(above.text) if ln.strip()]
         if ran and (m := _TO_ENV.fullmatch(ran[-1])):
@@ -127,13 +138,22 @@ def _sets_only(text: str) -> bool:
     return all(found) and any(m is not None and m[1] for m in found)
 
 
+def _env_value(value: str) -> str:
+    return re.sub(r"\s+#.*", "", value[:2000]).strip().strip("\"'")
+
+
+def _env_values(text: str) -> dict[str, str]:
+    found = (_ENV_LINE.fullmatch(ln) for ln in split_lines(text))
+    return {m[1]: _env_value(m[2]) for m in found if m is not None and m[1]}
+
+
 def _is_whole_env(text: str) -> bool:
     for line in split_lines(text):
         m = _ENV_LINE.fullmatch(line)
         if m is None or len(line) > 2000:
             return False
         if m[1]:
-            value = re.sub(r"\s+#.*", "", m[2]).strip().strip("\"'")
+            value = _env_value(m[2])
             if _FILL_IN.search(value) or value == m[1] or (
                     _KEY_NAME.search(m[1]) and _KEY_VALUE.fullmatch(value)):
                 return False
@@ -221,21 +241,37 @@ class ShownFiles:
         self._lines = split_lines(markdown)
         self._blocks = [b for b in blocks if not b.indented]
         self._told = {b.index: told_name(b) for b in self._blocks}
-        self._env = [(b, name) for above, b in zip([None, *self._blocks], self._blocks, strict=False)
-                     if (name := _names_env(b, above)) is not None]
+        self._env = self._env_files()
+        self._fitting: dict[str, list[Block]] = {}  # by extension
+
+    def _env_files(self) -> list[tuple[int, ShownFile]]:
+        """What to put in a `.env`, and where the README is done with it. Not if
+        another block sets the same name to something else: one for each provider, say."""
+        found = [(b, name) for above, b in zip([None, *self._blocks], self._blocks, strict=False)
+                 if (name := _names_env(b, above)) is not None]
+        values: dict[tuple[str, str], set[str]] = {}
+        for b, name in found:
+            for key, value in _env_values(b.text).items():
+                values.setdefault((name, key), set()).add(value)
+        return [(b.end_line, ShownFile(name, text, b.start_line, made=True)) for b, name in found
+                if is_whole(name, text := b.text.replace("\r\n", "\n"))
+                and all(len(values[name, key]) == 1 for key in _env_values(b.text))]
 
     def _before(self, line: int) -> list[Block]:
-        return [b for b in self._blocks if b.end_line < line]
+        return self._blocks[:bisect_left(self._blocks, line, key=lambda b: b.end_line)]
 
     def file(self, name: str, line: int) -> ShownFile | None:
         """The file `name` as a reader has it at README line `line`, where a
         command needs it; None if the README doesn't show it."""
         before = self._before(line)
-        here = next((b for b in self._blocks if b.start_line <= line <= b.end_line), None)
-        told = next((b for b in reversed(before) if self._told[b.index] == name), None)
+        here = next((b for b in self._blocks[len(before):][:1] if b.start_line <= line), None)
+        ext = _extension(name)
+        if ext not in self._fitting:
+            self._fitting[ext] = [b for b in self._blocks if _fits(b, name)]
+        fitting = self._fitting[ext][:bisect_left(self._fitting[ext], line, key=lambda b: b.end_line)]
+        told = next((b for b in reversed(fitting) if self._told[b.index] == name), None)
         # The newest code of that kind that isn't said to be another file.
-        last = next((b for b in reversed(before)
-                     if _fits(b, name) and self._told[b.index] in (None, name)
+        last = next((b for b in reversed(fitting) if self._told[b.index] in (None, name)
                      and not _MADE.search((b.prose_before or "")[-300:])), None)
         if last is None:
             return None
@@ -247,10 +283,12 @@ class ShownFiles:
             # Code further up: an example of something else, if the file is known.
             return self._shown(name, told, guessed=True) if told else None
         # Also in a list: "1. Save the code above as `main.go`", "2. Run it:".
-        lines = [here.prose_before or "", *self._lines[last.end_line + 1:here.start_line - 1]]
+        start = here.start_line - 1
+        lines = [here.prose_before or "", *self._lines[max(last.end_line + 1, start - _MOST_LINES):start]]
         says = any(_SAVE_ABOVE.search(p) and _names(p) == {name} for p in (ln[:1000] for ln in lines))
         # Only an install may come in between.
-        between = [b for b in before if b.start_line > last.end_line and language(b.info) not in SHELL_LANGS]
+        between = any(language(b.info) not in SHELL_LANGS
+                      for b in before[bisect_right(before, last.end_line, key=lambda b: b.start_line):])
         if between or not (says or last.text.count("\n") >= 3):
             return None
         if says:
@@ -274,10 +312,9 @@ class ShownFiles:
     def env(self, line: int) -> Iterator[ShownFile]:
         """What the README had its reader put in a `.env` before README line
         `line`, in order. One with a key to fill in isn't written."""
-        for b, name in self._env:
-            text = b.text.replace("\r\n", "\n")
-            if b.end_line < line and is_whole(name, text):
-                yield ShownFile(name, text, b.start_line, made=True)
+        for end, shown in self._env:
+            if end < line:
+                yield shown
 
     def _shown(self, name: str, b: Block, guessed: bool, said: bool = False) -> ShownFile | None:
         text = b.text.replace("\r\n", "\n")

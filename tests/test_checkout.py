@@ -418,6 +418,12 @@ def test_cloned_slugs(script: str, slugs: list[str]) -> None:
     assert cloned_slugs(script) == slugs
 
 
+def test_a_clone_with_sudo_is_the_real_gits() -> None:
+    script = "sudo -E git clone https://github.com/a/demo\ngit clone https://github.com/b/c sudo"
+    assert cloned_slugs(script) == ["a/demo", "b/c"]
+    assert cloned_slugs(script, as_root=False) == ["b/c"]
+
+
 def test_shares_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def git(folder: str, *args: str) -> None:
         me = ["-c", "user.name=t", "-c", "user.email=t@x.invalid"]

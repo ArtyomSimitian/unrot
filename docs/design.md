@@ -157,7 +157,11 @@ Rules run in order; the first match wins, and the match is the reason:
    names Linux doesn't count.
    A block for another shell (fish, zsh, Nushell, Elvish, Xonsh, tcsh, PowerShell) is
    `skip: other shell`: the line above it, the `<summary>` it is under or its heading
-   names that shell, and not bash too, or the line above names its settings file.
+   names that shell, and not bash too, or the line above names its settings file. A heading
+   covers the first block under it, and later ones only if they have no text of their own or
+   name a shell or its completions; the README's title covers none. Of what is for zsh, only
+   its own is skipped (`.zshrc`, `fpath`, completions), never an `export` or an install,
+   which bash may need too.
    If the README's first sentence says the project itself is for another OS
    ("... on Apple silicon", "Arch Linux installer", "the Windows operating
    system"), every block is skipped.
@@ -202,24 +206,18 @@ Rules run in order; the first match wins, and the match is the reason:
      after `export`, `dump`, `backup` or `screenshot`). Also to `cat notes.txt | x`, if `x` is the project's
      own tool and no command before it could have made the file. A file that
      only a command that didn't run would have written is missing too.
-     A bare script name runs all the same, and is a "probably broken" `fail` if
-     it isn't there, when it can't be the reader's to write: `python app.py` in
-     a project with a `main.py` (or `app`, `run`, `server`, ...) in its top
-     folder. Not if the README shows code in that language, says to make or
-     save the file, or starts by calling itself a library, a plugin or the
-     like; nor for a sample name (`script.py`), after a command that may write
-     it, or if not all of the project may be here (`PKG-INFO`, submodules, a
-     name in `.gitignore`).
      If the README shows the whole file, unrot makes it, as the reader would, and
      runs the command (`shown.py`): "create `main.py` with:", a fence titled
      `main.py` or beginning with `# main.py`, "save the code as `main.py`". The
      newest version counts, and the README's other files are written with it, over
      one that a command made, but never over the repo's. `go run .` gets the
      `package main` that the README shows right above it as `main.go`, unless the
-     README has its reader work in the repo; in the reader's own folder unrot adds
+     README has its reader work in the repo, or that has a Go program in that folder; in the reader's own folder unrot adds
      the `go.mod`. "Create a `.env` file:", or a block right below `cp .env.example
      .env`, adds its `NAME=value` lines to the `.env` where the next program runs,
-     unless one is for the reader to fill in. In a
+     unless one is for the reader to fill in, not every reader needs them ("if",
+     "optionally", "can", "override", "for production", "for example"), or another such block
+     sets the same name to something else. What fails from then on couldn't be verified. In a
      README that only installs the package they go to a new folder, not into the
      repo, unless the command needs something else from the repo. Not if the code
      has something to fill in, or can't be all of the file (`# ...`, a syntax error,
@@ -677,8 +675,9 @@ nothing before it in the block could have said that). If the output has no word 
 something, and nothing comes after the command in its block, those are `couldn't-verify: runs until
 stopped`: they started, and the rest is for the reader to try. Commands after it didn't run, so the
 README can't come to `works-so-far` on them. With `--strict` they are `timed out`, like any other.
-A program that has loaded SDL (pygame, most games) where there is no display draws to nothing, for ever.
+A Python program that has loaded SDL (pygame, most games) where there is no display draws to nothing, for ever.
 After 60 s without output it is stopped, `couldn't-verify: display`, and the run goes on.
+Not any other program, nor one with FFmpeg's libraries, which may be at work on a film.
 Variables that weren't exported, functions and aliases are lost, so whatever fails after that may
 depend on that block, however clear its error is.
 
@@ -1064,11 +1063,11 @@ More kinds of missing things are `couldn't-verify` (Dec 24):
   was the block's first command, an install that fails later doesn't "depend" on it.
   At the end, a block whose tool is there by then runs again, whatever installed it: all of it, or from
   the failed line on if what is above that worked.
-- `secret`, also when a service answers 401 and the README tells of a key. Not for a server on the
-  reader's own computer, and not for 403.
+- `secret`, also when a service answers 401 and the README tells of a key
+  ("No API key needed" doesn't). Not for a server on the reader's own computer, and not for 403.
 
 `apt install x` or `dpkg -i x` without `sudo`, which says itself that it needs root, runs again with it
-(`retry._with_sudo`), and a note names the line: a reader has `sudo` or is root.
+(`retry._with_sudo`), and a note names the line if it then worked: a reader has `sudo` or is root.
 
 `port taken` is a command that couldn't listen on a port, after an earlier block
 of the README started a server that still runs. A reader stops the first one,

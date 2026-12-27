@@ -22,6 +22,7 @@ import tomllib
 from collections.abc import Callable, Collection, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import replace
+from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple, NoReturn
 
@@ -475,7 +476,7 @@ def _load(args: argparse.Namespace, tmp: str) -> _Loaded:
         try:
             steps = prepare_all(parse(markdown), markdown, _repo_files(checkout.path, checkout.ignored),
                                 args.skip_line, args.stop_line, _package_names(checkout),
-                                _scripts(checkout.path) if rel.parent == Path() else ())
+                                _go_programs(checkout.path))
         except ValueError as e:
             raise UnrotError(f"{_clean(str(rel))}: {e}") from None
     cloned = checkout.path.is_relative_to(tmp)  # else a local folder, which may have a slug too
@@ -494,7 +495,7 @@ def _load(args: argparse.Namespace, tmp: str) -> _Loaded:
         f"the README clones {other} from GitHub, so what comes after that is tested there, not in {mine}"
         + (f"; if this is a fork of it, it may be behind: update it (git pull https://github.com/{other}), "
            f"and unrot takes {mine} instead" if behind else "")
-        if tested is checkout else
+        if tested is checkout or not any(cloned_slugs(s.script or "", as_root=False) for s in steps) else
         f"the README clones {other}: that is the same project, so unrot takes {mine} instead")
     return _Loaded(tested, target, rel, markdown, steps, _start_in_repo(steps, tested.slug), note)
 
@@ -583,7 +584,7 @@ def _run(args: argparse.Namespace) -> int:
                 r.notes.append(f"ran with Python 3.{python}, which the README asks for")
             r.notes += ran_late
             if as_root:
-                r.notes.append(f"line{'s' * (len(as_root) > 1)} {', '.join(map(str, as_root))} only "
+                r.notes.append(f"line{'s' * (len(as_root) > 1)} {', '.join(map(str, sorted(as_root)))} only "
                                f"work{'s' * (len(as_root) == 1)} as root: unrot put `sudo` in front")
             r.notes += [note for note in (inside, _left_behind(checkout)) if note]
             if r.failed and target.kind == "local" and (released := _released(own, runnable)):
@@ -657,7 +658,7 @@ def _run(args: argparse.Namespace) -> int:
                     out_of_time = step.block.index
                     break
                 yours = target.kind == "local" and not {checkout.slug, checkout.also}.isdisjoint(
-                    cloned_slugs(step.script or ""))
+                    cloned_slugs(step.script or "", as_root=False))
                 print(f"unrot: running {rel}:{step.block.start_line}: {_first_command(step)} ..."
                       + (" (it gets your copy, not GitHub's)" if yours else ""), file=sys.stderr)
                 if checkout.slug and (name := clones_into(step.script or "", checkout.slug)):
@@ -737,6 +738,7 @@ def _run(args: argparse.Namespace) -> int:
                     if ((works or after[step.block.index].reason in ONLY_THE_READER) and not ran.lacked
                             and not any(b.status == "fail" != before[i].status for i, b in after.items())):
                         results = late
+                        as_root += ran.as_root
                         ran_late.append(f"line {step.block.start_line} uses {tool} before the README "
                                         "installs it, so it ran again at the end")
 
@@ -1094,36 +1096,27 @@ def _repo_files(root: Path, ignored: Collection[str] = ()) -> Callable[[str], bo
     return exists
 
 
-_MOST_FILES = 20_000
-_NOT_THEIRS = {"node_modules", "venv", "env", "site-packages", "__pycache__"}
+def _go_programs(root: Path) -> Callable[[str], bool]:
+    """Whether one of the repo's folders has a Go program, or may have one."""
+    def has_go(folder: str) -> bool:
+        try:
+            files = [p for p in (root / folder).iterdir() if p.suffix == ".go"]
+            if len(files) > _MOST_GO_FILES or any(p.is_symlink() or not p.is_file() for p in files):
+                return True
+            for p in files:
+                with open(p, encoding="utf-8", errors="replace") as f:
+                    package = _GO_PACKAGE.search(f.read(_MOST_OF_GO))
+                if package is None or package[1] == "main":
+                    return True
+        except (OSError, ValueError):
+            return True
+        return False
+
+    return lru_cache(has_go)
 
 
-def _scripts(root: Path) -> set[str]:
-    """The paths of a project's scripts, with the names that its .gitignore has,
-    which are the reader's own. None if not all of the project may be here:
-    a package's source archive, submodules, or too many files to look at."""
-    if any(os.path.lexists(root / name) for name in ("PKG-INFO", ".gitmodules")):
-        return set()
-    found: set[str] = set()
-    seen = 0
-    for folder, folders, files in os.walk(root):
-        folders[:] = [d for d in folders if not d.startswith(".") and d not in _NOT_THEIRS]
-        seen += len(files) + 1
-        if seen > _MOST_FILES:
-            return set()
-        at = Path(folder).relative_to(root)
-        found.update((at / name).as_posix() for name in files if _SCRIPT_NAME.search(name))
-    try:
-        if not (root / ".gitignore").is_symlink():
-            with open(root / ".gitignore", encoding="utf-8", errors="replace") as f:
-                found.update(f"ignored/{name}" for line in f.read(MAX_README_BYTES).split("\n")
-                             if _SCRIPT_NAME.search(name := line.strip().rpartition("/")[2]))
-    except OSError:
-        pass  # there is none
-    return found
-
-
-_SCRIPT_NAME = re.compile(r"\.(?:py|js|mjs|ts|sh|rb)$")
+_MOST_GO_FILES, _MOST_OF_GO = 1000, 20_000
+_GO_PACKAGE = re.compile(r"^package (\w+)", re.MULTILINE)
 
 
 def _inside(root: Path, path: Path, label: str) -> Path:

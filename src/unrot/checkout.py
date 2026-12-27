@@ -413,12 +413,15 @@ def clones_itself(block_text: str, slug: str | None) -> bool:
     return False
 
 
-def cloned_slugs(block_text: str) -> list[str]:
+def cloned_slugs(block_text: str, as_root: bool = True) -> list[str]:
     """The GitHub repos that the block clones in a way that the git wrapper
-    (runner.py) can stand in for: over https, and not a branch of them."""
+    (runner.py) can stand in for: over https, and not a branch of them.
+    With `sudo` the real git does it all the same: not those, unless `as_root`."""
     found = []
     for words in _commands(block_text):
         args = _clone_args(words) or []
+        if not as_root and "sudo" in words[:len(words) - len(args)]:
+            continue
         if not any(a.startswith(("-b", "--branch", "--revision")) for a in args):
             found += [s for a in args if a.lower().startswith(("https:", "http:")) and (s := github_slug(a))]
     return found

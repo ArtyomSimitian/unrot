@@ -536,24 +536,48 @@ _SHELL_LAST = re.compile(
     rf"\b(?:for|in|on|with)\s+[^\w\s]*{_SHELL}[^\w\s]*(?:\s+shell)?\W*$|\({_SHELL}\)\W*$", re.I)
 _SHELL_FILE = re.compile(
     r"\bconfig\.fish\b|\brc\.elv\b|\b(?:config|env)\.nu\b|\$nu\.|\.xonshrc\b|\.t?cshrc\b")
+# What only zsh reads: most of what is for "zsh users" works in bash too, which may need it.
+_ZSH_ONLY = re.compile(r"\b(?:compinit|autoload|setopt|bindkey|zstyle)\b|\bfpath\+?=")
+_ZSH_OWN = re.compile(r"\.z(?:shrc|shenv|profile|func)\b|\.zsh\b|\bfpath\b"
+                      r"|\bcompletions?\b|_COMPLETE=|\bargcomplete\b", re.I)
+_SHELL_NAME = re.compile(rf"\b{_SHELL}\b", re.I)
+_EXPORTS = re.compile(r"^\s*(?:\$ )?export\b")
 _BASH = re.compile(r"\b(?:ba|da)?sh\b(?!\.)|\bposix\b|\bbashrc\b|\bany shell\b", re.I)
 
 
-def for_other_shell(block: Block) -> bool:
+def _is_for(shell: str, block: Block) -> bool:
+    """Whether a block that is said to be for a shell is no use in bash: all of
+    them, but of zsh's only its settings and completions."""
+    if "zsh" not in shell.lower() or _ZSH_ONLY.search(block.text):
+        return True
+    own = _ZSH_OWN.search(shell) or _ZSH_OWN.search(block.text) or _SHELL_NAME.search(block.text)
+    return own is not None and not any(
+        _EXPORTS.match(line) or is_installer(line) for line in split_lines(block.text))
+
+
+def for_other_shell(block: Block, above: Block | None = None, title: str = "") -> bool:
     """Whether a block is for readers of fish, zsh, Nushell and the like: the
-    paragraph above it, the summary it is under, or the innermost heading that
-    names any shell says so. bash can't run most of it."""
+    paragraph over it, the summary it is under, or the innermost heading that
+    names any shell says so. bash can't run most of it. A heading speaks for the
+    first block under it (`above` is the block before this one), and for others
+    that have no text of their own or name a shell; the README's `title` for none."""
     prose = (block.prose_before or "").strip()
     if _BASH.search(prose) or names_ours(prose):
         return False
     if len(prose) <= 300 and (_SHELL_FILE.search(prose) or _SHELL_LABEL.match(prose) and (
             len(prose) <= 60 or prose.endswith((":", "：")))):
-        return True
-    for title in (*block.summary, *reversed(block.headings)):
-        if _BASH.search(title) or names_ours(title):
+        return _is_for(prose, block)
+    places = [(text, True) for text in block.summary]
+    alone = not prose or _SHELL_NAME.search(block.text) or _ZSH_OWN.search(block.text)
+    for n in range(len(block.headings), 0, -1):
+        if block.heading_levels[n - 1] > 1 or block.headings[n - 1] != title:
+            first = above is None or above.headings[:n] != block.headings[:n]
+            places.append((block.headings[n - 1], first or bool(alone)))
+    for text, speaks in places:
+        if _BASH.search(text) or names_ours(text):
             return False
-        if len(title) <= 60 and (_SHELL_LABEL.match(title) or _SHELL_LAST.search(title)):
-            return True
+        if speaks and len(text) <= 60 and (_SHELL_LABEL.match(text) or _SHELL_LAST.search(text)):
+            return _is_for(text, block)
     return False
 
 
@@ -797,37 +821,6 @@ _GENERATES = {"init", "new", "create", "startproject", "startapp", "generate", "
 _UNPACKS = {"tar", "unzip", "cookiecutter", "copier", "7z", "gunzip"}
 
 
-# Names in a sample: `python script.py`, `python example_app.py`.
-_SAMPLE_SCRIPT = re.compile(
-    r"(?i)(?:(?:example|sample|script|hello|some|your|my|foo|bar|test|demo)\w*|file(?:name)?|program|module"
-    r"|code|[a-z]|quick_?start|usage|snippet)$")
-# What a project is run by, in its top folder.
-_RUN_BY_NAME = re.compile(r"(?i)(?:main|app|run|server|index|start|bot|game|cli|gui)\.\w+")
-_WRITES_CODE = re.compile(r"(?i)gen|creat|build|init|set_?up|make|scaffold|convert|compile|write|download")
-_FENCES = re.compile(r"^[ \t]*(`{3,}|~{3,}).*?(?:^[ \t]*\1|\Z)", re.MULTILINE | re.DOTALL)
-# A README that starts so is about something that other projects use.
-_PART_OF_ANOTHER = re.compile(
-    r"(?i)\b(?:plug-?ins?|extensions?|custom[ _-]nodes?|add-?ons?|templates?|librar(?:y|ies)|sdk|framework"
-    r"|package|middleware|wrapper)\b")
-_TO_RUN = re.compile(r"(?i)\b(?:run|start|launch|execute)(?:s|ning|ing)?\b")
-_TO_MAKE = re.compile(
-    r"(?i)\b(?:your|own|mak\w+|creat\w+|writ\w+|sav\w+|add\w*|put|cop(?:y|ies)|renam\w+|download\w*|generat\w+"
-    r"|past\w+|for example|e\.g|like|such as|replac\w+|called|named|if you)\b")
-_LANGUAGES = {"py": {"python", "py", "python3", "pycon"}, "rb": {"ruby", "rb"},
-              **dict.fromkeys(("js", "mjs", "ts"),
-                              {"js", "javascript", "jsx", "mjs", "ts", "typescript", "tsx"})}
-_LOOKS_LIKE_CODE = re.compile(
-    r"^(?:import \w|from [\w.]+ import |def \w+\(|class \w|(?:const|let|var) \w+ = |require |#!)",
-    re.MULTILINE)
-
-
-def _is_code(block: Block, ext: str) -> bool:
-    """Whether a block shows what could be in a script of that kind."""
-    lang = language(block.info)
-    return lang in _LANGUAGES.get(ext, ()) or (not lang or ext == "sh") and bool(
-        _LOOKS_LIKE_CODE.search(block.text))
-
-
 def _plain_name(name: str) -> str:
     return re.sub(r"[-_.]+", "", name).lower()  # `mytool` is what my-tool installs
 
@@ -859,22 +852,14 @@ class Rules:
     earlier blocks set, write and download decides about later ones."""
 
     def __init__(self, blocks: list[Block], markdown: str, exists: Exists | None = None,
-                 in_repo: bool = True, own: Collection[str] = (), scripts: Collection[str] = ()) -> None:
+                 in_repo: bool = True, own: Collection[str] = (), has_go: Exists | None = None) -> None:
         """`in_repo`: the README has its reader work in a copy of the repo. `own`:
-        what the repo's package is called. `scripts`: the paths of its scripts."""
+        what the repo's package is called. `has_go`: whether a folder of the repo
+        may hold a Go program."""
         self._exists = exists
+        self._has_go = has_go
         self._in_repo = in_repo
         self._own = {_plain_name(name) for name in own}
-        self._markdown = markdown
-        self._scripts = {posixpath.basename(p) for p in scripts}
-        self._run_by = {_extension(p) for p in scripts if _RUN_BY_NAME.fullmatch(p)}
-        self._code = {ext for ext in self._run_by if any(_is_code(b, ext) for b in blocks)}
-        self._only_run: dict[str, bool] = {}
-        self._other_repo = False
-        self._may_write = False
-        """Whether a command ran that may have written a script."""
-        self.absent: str | None = None
-        """A script that the block runs, and that the project should have."""
         self._may_make = False
         """Whether a command ran that may have written any file."""
         self._set_at: dict[str, int] = {}
@@ -1001,10 +986,13 @@ class Rules:
 
     def _go_program(self, c: Simple, line: int) -> None:
         """Have the program that the README shows written for `go run main.go`,
-        or for `go run .` if the README isn't about working in the repo."""
+        or for `go run .` if the README isn't about working in the repo, and
+        that has no program of its own there."""
         args = c.args()
         target = next((a for a in args[1:] if not a.startswith("-")), "")
         if c.name != "go" or args[:1] != ["run"] or self._in_repo and target == ".":
+            return
+        if target == "." and (self._has_go is None or self._has_go(self._folder)):
             return
         name = "main.go" if target == "." else target.removeprefix("./")
         if not name.endswith(".go"):
@@ -1138,31 +1126,10 @@ class Rules:
             guess = bare and (self._exists is not None or not self._elsewhere)
         else:
             guess = bare and self._exists is not None and not self._elsewhere and not self._cloned
-        if bare and not self._elsewhere and self._should_be_there(name):
-            self.absent = self.absent or name
-            return False
         if asked or guess:
             self._yours.add(name)
             return True
         return False
-
-    def _should_be_there(self, name: str) -> bool:
-        """Whether a missing script is the README's mistake, not the reader's to
-        write: `python app.py`, in a project that has a `main.py` in its top folder.
-        Not in a library's README, which shows code, or a plugin's; nor if the name
-        is a sample's, or the text speaks of the file other than to run it."""
-        stem, ext = posixpath.splitext(name)[0], _extension(name)
-        if (ext not in _SCRIPTS or ext in self._code or name == "manage.py" or _SAMPLE_SCRIPT.match(stem)
-                or name in self._asked or self._other_repo or self._may_write
-                or name in self._scripts or ext not in self._run_by
-                or self._exists is None):
-            return False
-        if name not in self._only_run:
-            text = _FENCES.sub("", self._markdown)
-            intro = "\n#".join(text.split("\n#")[:2])
-            self._only_run[name] = not _PART_OF_ANOTHER.search(intro) and all(
-                _TO_RUN.search(ln) and not _TO_MAKE.search(ln) for ln in text.split("\n") if name in ln)
-        return self._only_run[name]
 
     def _is_there(self, path: str) -> bool:
         """Whether the repo has it, seen from its root or the current folder."""
@@ -1224,11 +1191,8 @@ class Rules:
         """The files a command makes and uses."""
         args = c.args()
         self._may_make |= not _makes_nothing(c)
-        self._may_write |= not (_makes_nothing(c) or c.name in ("git", "apt", "apt-get")
-                                or c.name in _RUNS_A_FILE | _APPS and not _WRITES_CODE.search(" ".join(args)))
         if c.name == "git" and "clone" in args:
             names = {posixpath.basename(a.rstrip("/")).removesuffix(".git") for a in args}
-            self._other_repo |= not any(_plain_name(name) in self._own for name in names)
             self._change(self._cloned, names, add=True)
         elif self._makes_files(c):
             self._elsewhere = True
@@ -1258,7 +1222,7 @@ class Rules:
         lines = split_lines(script)
         stop: tuple[int, str] | None = None
         needs_key = copied = False
-        self._went, self.files, self.absent = False, {}, None
+        self._went, self.files = False, {}
         for first, last in _spans(lines):
             if last == first:
                 text = lines[first][:300]

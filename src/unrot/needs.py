@@ -611,13 +611,20 @@ _REFUSED = re.compile(
 _TELLS_OF_KEYS = re.compile(
     r"(?i)\bapi[ _-]?(?:keys?|tokens?)(?![a-z])|\b(?:access|auth|bearer|personal)[ _-]tokens?\b"
     r"|_(?:key|token|secret)\b|\bcredentials\b|(?<![\w/])\.env\b")
+# "No API key needed", "runs without an API key" (not "won't run without"), "an API key isn't required".
+_NO_KEY = re.compile(
+    r"(?i)(?<![\w-])(?:no|zero|(?:not|never|\w+n['’]t) (?:need|requir|us|ask)\w*"
+    r"|(?<!not work )(?<!n['’]t work )(?<!not run )(?<!n['’]t run )without)\b(?:[^.!?;:,—\n]{0,30}|\s+)$")
+_NOT_REQUIRED = re.compile(r"(?i)[^.!?;\n]{0,25}(?:\bnot|n['’]t) (?:needed|required|necessary)\b")
 _HERE = re.compile(r"\blocalhost\b|\b127\.0\.0\.1\b|\b0\.0\.0\.0\b")
 
 
 def refuses_key(lines: list[str], command: str, readme: str) -> bool:
     """Whether someone's service turned a failed command down for want of the
     reader's own key (401), which the README tells about. Not the README's own server."""
-    return (_HERE.search(command) is None and _TELLS_OF_KEYS.search(readme) is not None
+    tells = any(not _NO_KEY.search(readme[max(0, m.start() - 60):m.start()])
+                and not _NOT_REQUIRED.match(readme, m.end()) for m in _TELLS_OF_KEYS.finditer(readme))
+    return (tells and _HERE.search(command) is None
             and any(_REFUSED.search(line[:_LINE_CHARS]) and not _HERE.search(line[:_LINE_CHARS])
                     and not _NOT_IT.search(line[:_LINE_CHARS]) for line in error_lines(lines)))
 

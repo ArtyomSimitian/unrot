@@ -2,15 +2,17 @@
 
 import pytest
 
+from tests.timing import cpu_limit
 from unrot.parser import parse
 from unrot.planner import prepare_all
 
 APP = "import os\n\nprint(os.name)\nprint(1)\n"
 
 
-def _files(md: str, exists=lambda _: False) -> list[tuple[str, int, bool]]:
+def _files(md: str, exists=lambda _: False, has_go=lambda _: False) -> list[tuple[str, int, bool]]:
     """(name, line, guessed) of what the last block needs written."""
-    return [(f.name, f.line, f.guessed) for f in prepare_all(parse(md), md, exists)[-1].files]
+    steps = prepare_all(parse(md), md, exists, has_go=has_go)
+    return [(f.name, f.line, f.guessed) for f in steps[-1].files]
 
 
 def _md(lead_in: str, info: str = "python", code: str = APP, then: str = "Run it:",
@@ -125,7 +127,8 @@ def test_what_a_command_makes_is_not_written() -> None:
 def test_what_fails_with_a_config_may_need_more_than_the_readme_shows() -> None:
     config = prepare_all(parse(md := _md("Create `c.yaml`:", "yaml", "a: 1\n", "", "demo c.yaml")), md)[-1]
     program = prepare_all(parse(md := _md("Create `main.py`:")), md)[-1]
-    assert [f.certain for f in (*config.files, *program.files)] == [False, True]
+    env = prepare_all(parse(md := _md("Create `.env`:", "", "A=1\n", command="demo up")), md)[-1]
+    assert [f.certain for f in (*config.files, *program.files, *env.files)] == [False, True, False]
 
 
 def test_an_excerpt_of_a_script_that_the_repo_has() -> None:
@@ -169,6 +172,14 @@ def test_a_go_program() -> None:
     # A bare clone is no place to work in.
     assert _files(clone.replace("demo\n", "demo --bare\n") + dot) == [("main.go", 10, True)]
     assert _files(dot, lambda path: path == "main.go") == []
+    # The repo has a program of its own there, or nobody looked.
+    assert _files(dot, has_go=lambda folder: folder == "") == _files(dot, has_go=None) == []
+
+
+def test_many_programs_with_the_same_code() -> None:
+    md = f"# D\n\n```go\n{GO}```\n\n" + "Run it:\n\n```sh\ngo run main.go\n```\n\n" * 1000
+    with cpu_limit(4):
+        assert _files(md) == [("main.go", 4, True)]
 
 
 @pytest.mark.parametrize(("command", "code", "written"), [
@@ -207,12 +218,32 @@ ENV = "PORT=3000\nDEBUG=true  # or false\n"
     ("`.env` is the shape people already write:", "", ENV, "npm start", False),
     ("The demo creates a `.env`:", "", ENV, "npm start", False),
     ("Settings, also in `.env`:", "", ENV, "npm start", False),
+    ("SQLite is the default. If you want to use Postgres, set this in `.env`:", "", ENV, "npm start", False),
+    ("You can create a `.env` file to override the default port:", "", ENV, "npm start", False),
+    ("Optionally, create a `.env` file:", "", ENV, "npm start", False),
+    ("For production, create a `.env` file:", "", ENV, "npm start", False),
+    ("For example, add to `.env`:", "", ENV, "npm start", False),
+    ("Copy .env.example, then edit `.env`:", "", ENV, "npm start", True),
+    ("## Production\n\nCreate a `.env` file:", "", ENV, "npm start", False),
+    ("## Example\n\nCreate a `.env` file:", "", ENV, "npm start", True),
 ])
 def test_a_dotenv_file(lead_in: str, info: str, code: str, command: str, written: bool) -> None:
     # Whether or not the repo has one, as its lines are added.
     for exists in (lambda _: False, lambda path: path == ".env"):
         assert _files(_md(lead_in, info, code, command=command), exists) == (
-            [(".env", 6, False)] if written else [])
+            [(".env", 6 + lead_in.count("\n"), False)] if written else [])
+
+
+@pytest.mark.parametrize(("other", "lines"), [
+    ("PROVIDER=local\n", []), ("PROVIDER=local\nAPI_KEY=your-key\n", []),
+    ("PROVIDER='openai'  # the same\n", [8, 16]), ("PORT=1\n", [8, 16]),
+])
+def test_dotenv_files_for_one_or_the_other(other: str, lines: list[int]) -> None:
+    md = "# Demo\n\n" + "".join(f"### {name}\n\nCreate a `.env` file:\n\n```\n{env}```\n\n" for name, env in (
+        ("OpenAI", "PROVIDER=openai\n"), ("Local", other))) + "## Run\n\n```sh\ndemo run\n```\n"
+    assert [line for _, line, _ in _files(md)] == lines
+    with cpu_limit(2):
+        _files(md.replace("=openai", "=x" + " " * 200_000 + "y"))
 
 
 def test_each_part_of_a_dotenv_file_once() -> None:

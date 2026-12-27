@@ -119,11 +119,14 @@ _ASK_HTTP = (
     "  timeout 5 head -c 5 <&3) 2>/dev/null; done | grep -a HTTP/ && exit; "
     "code=$(curl -qks --noproxy '*' --max-time 5 -o /dev/null -w '%{http_code}' \"https://localhost:$1/\"); "
     "[ \"${code:-000}\" = 000 ] || echo HTTP/")
-# The processes that have loaded SDL, which pygame and most small games draw with. Without
+# The Python processes that have loaded SDL, which pygame and most small games draw with. Without
 # a screen it doesn't fail, as other toolkits do, but goes on with one of its own.
 _HAS_SDL = r"""
 [ -z "$DISPLAY$WAYLAND_DISPLAY" ] || exit 0
-for m in $(grep -lsE '/libSDL[23]?-[^/]*\.so' /proc/[0-9]*/maps); do m=${m#/proc/}; echo "${m%/maps}"; done
+for m in $(grep -lsE '/libSDL[23]?-[^/]*\.so' /proc/[0-9]*/maps); do
+  p=${m%/maps}; exe=$(readlink "$p/exe")
+  case ${exe##*/} in python*) grep -qsE '/libav(codec|format)[-.]' "$m" || echo "${p#/proc/}" ;; esac
+done
 """
 # The shell $1 and the programs it runs, except for these: what earlier blocks left running.
 _PAUSE = r"""

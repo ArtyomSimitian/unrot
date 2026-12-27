@@ -136,6 +136,11 @@ def test_options_in_brackets_may_be_left_out(command: str, script: str | None) -
     assert _one(command).script == script
 
 
+def test_many_blank_lines_are_fast() -> None:
+    with cpu_limit(5):
+        assert _one("x a" + "\n" * 40_000 + "x b [-c]").script == "x a" + "\n" * 40_000 + "x b\n"
+
+
 def test_variables_may_be_set_in_an_earlier_block() -> None:
     use = "```bash\ncurl $BASE_URL\n```\n"
     assert _steps(use)[0].unverified == "placeholder"
@@ -615,7 +620,7 @@ def test_a_subshell_keeps_its_folder() -> None:
 
 @pytest.mark.parametrize(("above", "skipped"), [
     ("### Fish", True), ("**Fish:**", True), ("For zsh users, add to `~/.zshrc`:", True), ("fish:", True),
-    ("or for `zsh` add this line to `~/.zshrc`:", True), ("zsh (the default on a Mac):", True),
+    ("or for `zsh` add this line to `~/.zshrc`:", True), ("zsh (the default on a Mac):", False),
     ("### Nushell setup", True), ("### Completion (zsh)", True), ("### Setup for Elvish", True),
     ("Add this to `~/.config/fish/config.fish`:", True), ("Add this to `$nu.config-path`:", True),
     ("<details>\n<summary>Fish</summary>\n\n> Add this to the end of your config file:", True),
@@ -630,6 +635,39 @@ def test_blocks_for_another_shell(above: str, skipped: bool) -> None:
     [s] = _steps(md)
     assert (s.reason == "other shell") is skipped
     assert _steps(md.replace("```sh", "<!-- unrot: run -->\n```sh"))[0].action == "run"
+
+
+@pytest.mark.parametrize(("above", "code", "skipped"), [
+    ("For zsh (the macOS default), add it to your PATH:", 'export PATH="$HOME/.demo/bin:$PATH"', False),
+    ("For zsh, add to `~/.zshrc`:", 'export PATH="$HOME/.demo/bin:$PATH"', False),
+    ("If you use zsh, quote the extra:", "pip install 'demo[cli]'", False),
+    ("If you use zsh, quote the extra:", "sh install.sh 'demo[cli]'", False),
+    ("**Zsh**", "demo completion > ~/.demo", True), ("### Zsh", "eval \"$(demo init zsh)\"", True),
+    ("**Zsh**", "export FPATH=~/x:$FPATH\nautoload -U compinit && compinit", True),
+    ("**Zsh**", "fpath=(~/x $fpath)", True), ("**Zsh**", "echo 'eval x' >> ~/.zshrc", True),
+])
+def test_what_is_only_for_zsh(above: str, code: str, skipped: bool) -> None:
+    [s] = _steps(f"# Demo\n\n{above}\n\n```sh\n{code}\n```\n")
+    assert (s.reason == "other shell") is skipped
+
+
+@pytest.mark.parametrize("shell", ["Zsh", "Fish"])
+def test_what_a_heading_for_another_shell_covers(shell: str) -> None:
+    def reasons(*parts: str) -> list[bool]:
+        return [s.reason == "other shell" for s in _steps("# Demo\n\n" + "\n\n".join(parts) + "\n")]
+
+    completion, run = "```sh\n./demo completion\n```", "```sh\n./demo go\n```"
+    assert reasons(f"### {shell}", completion, "Now run it:", run) == [True, False]
+    assert reasons(f"### {shell}", "Add this:", completion, completion) == [True, True]
+    assert reasons(f"### {shell}", completion, "Then:", completion) == [True, True]
+
+
+@pytest.mark.parametrize("title", ["Fish", "Autosuggestions for zsh", "Nushell"])
+def test_the_title_is_not_a_heading_for_another_shell(title: str) -> None:
+    code = "```sh\ndemo completion\n```\n"
+    assert _steps(f"# {title}\n\nA tool.\n\n{code}\n## Use\n\n{code}\n# License\n\n{code}")[0].action == "run"
+    assert _steps(f"### Sponsors\n\n# {title}\n\n{code}")[0].action == "run"
+    assert _steps(f"# Demo\n\n# {title}\n\n{code}")[0].reason == "other shell"
 
 
 # -- notes about another OS -----------------------------------------------------------
@@ -999,41 +1037,3 @@ def test_a_projects_own_editor_is_run() -> None:
     md = "# Micro\n\n```sh\nmicro a.txt\n```\n"
     [s] = prepare_all(parse(md), md, own={"micro"})
     assert s.unverified != EDITOR
-
-
-def _absent(text: str, commands: str = "python app.py",
-            scripts: tuple[str, ...] = ("main.py", "create_app.py")) -> str | None:
-    md = f"# Demo\n\n{text}\n\n```bash\n{commands}\n```\n"
-    return prepare_all(parse(md), md, scripts.__contains__, own={"demo"}, scripts=scripts)[-1].absent
-
-
-@pytest.mark.parametrize("commands", [
-    "python app.py", "uvicorn app:app", "streamlit run app.py", "python main.py\npython app.py",
-    "git clone https://github.com/x/demo\ncd demo\npip install -r requirements.txt\npython app.py",
-    "python -m venv .venv\nsource .venv/bin/activate\npython app.py --port 1"])
-def test_a_script_that_is_missing_is_the_readmes_mistake(commands: str) -> None:
-    assert _absent("A quiz.", commands) == "app.py"
-    assert _absent("A quiz.\n\n## Use\n\nRun `app.py`:", commands) == "app.py"
-
-
-@pytest.mark.parametrize("commands", [
-    # A sample's, made here, elsewhere.
-    "python your_script.py", "python script.py", "python example.py", "python manage.py migrate",
-    "make app\npython app.py", "python create_app.py\npython app.py", "demo init\npython app.py",
-    "git clone https://github.com/x/other\ncd other\npython app.py", "cd web\npython app.py",
-    "python tools/app.py", "node app.js", "python main.py"])
-def test_a_script_that_may_be_the_readers_or_elsewhere(commands: str) -> None:
-    assert _absent("A quiz.", commands) is None
-
-
-@pytest.mark.parametrize("text", [
-    "A quiz library.", "A plugin for x.", "A quiz.\n\nSave this as `app.py`.", "A quiz.\n\nIn your `app.py`:",
-    "A quiz.\n\n```python\nimport demo\n```", "A quiz.\n\n```\nfrom demo import x\n```"])
-def test_a_script_that_the_text_leaves_to_the_reader(text: str) -> None:
-    assert _absent(text) is None
-
-
-@pytest.mark.parametrize("scripts", [
-    (), ("setup.py", "demo/a.py"), ("index.js",), ("main.py", "src/app.py")])
-def test_a_script_that_the_project_may_have(scripts: tuple[str, ...]) -> None:
-    assert _absent("A quiz.", scripts=scripts) is None

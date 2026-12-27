@@ -641,7 +641,13 @@ def test_what_a_new_shell_has_too(before: str, script: str) -> None:
     ("Error: 401 Unauthorized: http://127.0.0.1:80/a", "demo ask", "Set your API key", False),
     ("Error: 404 Not Found", "demo ask", "Set your API key", False),
     ("Warning: 401 Unauthorized\nError: no such file", "demo ask", "Set your API key", False),
-    ("Error: 401 tests failed", "demo ask", "Set your API key", False)])
+    ("Error: 401 tests failed", "demo ask", "Set your API key", False),
+    *(("Error: 401 Unauthorized", "demo ask", readme, False) for readme in (
+        "No API key needed! Just run it.", "It works without any API key.", "You don't need an API key",
+        "No account or `.env` needed", "Zero API keys", "An API key isn't required.", "**No\nAPI key**")),
+    *(("Error: 401 Unauthorized", "demo ask", readme, True) for readme in (
+        "No API key needed with Ollama. For others, set your API key:", "It won't work without an API key",
+        "No installation: set your API key", "demo --no-cache\nexport DEMO_API_KEY=x"))])
 def test_a_key_that_is_refused_is_the_readers(output: str, command: str, readme: str, theirs: bool) -> None:
     assert refuses_key(output.split("\n"), command, readme) == theirs
 

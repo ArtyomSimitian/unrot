@@ -1743,3 +1743,8 @@ def test_a_game_that_draws_on_no_screen_is_stopped_soon(shell: ShellSession, qui
     assert shell.run("echo on\n").output == "on\n"
     r = shell.run("sleep 8\n", timeout=60)  # it draws nothing
     assert r.ok and not r.no_screen
+    # ffmpeg has it too, and may be at work on a film.
+    work = game.replace("python3 -c", "PYTHONHOME=$home /tmp/ffmpeg -c").replace("sleep(99)", "sleep(8)")
+    r = shell.run('cp "$(readlink -f "$(command -v python3)")" /tmp/ffmpeg\n'
+                  "home=$(python3 -c 'import sys; print(sys.base_prefix)')\n" + work, timeout=60)
+    assert r.ok and not r.no_screen, r

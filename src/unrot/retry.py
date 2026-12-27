@@ -61,7 +61,7 @@ class Ran:
     lacked: list[BlockResult]
     """How the step failed before unrot installed a tool, for each of them."""
     as_root: tuple[int, ...] = ()
-    """README lines whose apt or dpkg needs root, and worked or got further with sudo."""
+    """README lines whose apt or dpkg needs root, and worked with sudo."""
     since: int = 0
     """The README line where it was run again last: the result only has the
     output from there on."""
@@ -71,7 +71,7 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
              own: Collection[str]) -> Ran:
     result = _run(shell, step, step.script or "", budget)
     lacked: list[BlockResult] = []
-    as_root: list[int] = []
+    as_root: list[tuple[int, int]] = []  # the script lines, from 0, and where the command ends
     tried: set[str] = set()
     since, way = 0, 0
     behind: tuple[int, int | None] | None = None  # the server that the rest runs next to, and its line
@@ -105,7 +105,7 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
         elif step.server_line is None and (sudo := _with_sudo(step, result)) is not None:
             # The reader is root, or has sudo and knows it.
             step, rest = sudo
-            as_root.append(step.readme_line(rest[1] + 1))
+            as_root.append(next((a, b) for a, b in statements(step.script or "") if a == rest[1]))
             print("unrot: apt needs root; again, with sudo ...", file=sys.stderr)
         elif result.exit_code == 1 and result.failed_line is not None and only_reads(
                 command_at((step.script or "").split("\n"), result.failed_line)[1]):
@@ -165,7 +165,12 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
             result = replace(result, own_commands=shell.commands_of(own))
             if result.exit_code == 127 and not result.own_commands:
                 result = replace(result, own_packages=shell.packages_of(own))
-    return Ran(result, lacked, tuple(as_root), since)
+    # Not one that failed all the same: apt has no such package, say.
+    got_to = result.failed_line or result.at_line or 0
+    if as_root and not got_to and result.exit_code is not None and not result.shell_exited:
+        got_to = statements(step.script or "")[-1][0] + 1  # bash names no line for its last command
+    worked = tuple(step.readme_line(at + 1) for at, end in as_root if result.ok or got_to > end)
+    return Ran(result, lacked, worked, since)
 
 
 _NEEDS_ROOT = re.compile(

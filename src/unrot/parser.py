@@ -331,11 +331,12 @@ def _plain_text(inline: Token) -> str:
     return " ".join("".join(parts).split())[:_HEADING_CHARS]
 
 
-def first_heading(text: str) -> str:
-    """The README's title, or "" if it has no heading near its top."""
+def first_heading(text: str, tag: str = "h") -> str:
+    """The README's title, or "" if it has no heading near its top. With `tag`
+    "h1", the first of that level."""
     tokens = _md.parse(text.removeprefix("\ufeff")[:20_000])
     return next((_plain_text(tokens[i + 1]) for i, tok in enumerate(tokens)
-                 if tok.type == "heading_open" and tok.level == 0), "")
+                 if tok.type == "heading_open" and tok.level == 0 and tok.tag.startswith(tag)), "")
 
 
 def _spans(content: str, codes: list[Token]) -> Iterator[int]:
