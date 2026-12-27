@@ -23,6 +23,10 @@ dependencies = [
     "markdown-it-py>=3",
 ]
 
+# For `unrot run --ai` only; plain unrot doesn't need it.
+[project.optional-dependencies]
+ai = ["anthropic>=2.25,<3"]
+
 [project.urls]
 Repository = "https://github.com/ArtyomSimitian/unrot"
 Issues = "https://github.com/ArtyomSimitian/unrot/issues"
@@ -33,6 +37,7 @@ unrot = "unrot.cli:main"
 
 [dependency-groups]
 dev = [
+    "anthropic>=2.25,<3",
     "mypy>=2.5.0",
     "pytest>=8",
     "ruff>=0.17.8",

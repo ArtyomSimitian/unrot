@@ -36,6 +36,7 @@ from unrot.needs import ONLY_THE_READER, missing_need
 from unrot.planner import COULDNT_VERIFY, Step, apt_without_update, prepare_all
 from unrot.rules import paths_here
 from unrot.retry import BLOCK_TIMEOUT, Budget, Ran, run_step
+from unrot.second_look import DEFAULT_LIMIT, KEY, MODEL_NAME, AiError, connect, look, take_key
 from unrot.verdict import uses_repo
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
@@ -61,6 +62,8 @@ def main(argv: list[str] | None = None) -> int:
             if signal.getsignal(s) != signal.SIG_IGN:  # as under nohup
                 previous[s] = signal.signal(s, _interrupt)
     find_docker()
+    if args.command == "plan":
+        take_key(False)
     if isinstance(sys.stdout, io.TextIOWrapper):
         sys.stdout.reconfigure(errors="backslashreplace")  # a locale without é, say
     try:
@@ -71,7 +74,7 @@ def main(argv: list[str] | None = None) -> int:
         with contextlib.suppress(OSError, ValueError):  # or Python complains when it exits
             os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         return EXIT_ERROR
-    except (UnrotError, CheckoutError, SessionError, ImageError) as e:
+    except (UnrotError, CheckoutError, SessionError, ImageError, AiError) as e:
         error = str(e)
     except FileNotFoundError as e:
         hint = f" (is {e.filename} installed?)" if e.filename in ("docker", "git") else ""
@@ -138,6 +141,12 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--strict", action="store_true",
                      help="for your own README: every step that goes wrong is a failure, also when its error "
                           "doesn't show whether the README or unrot is at fault")
+    run.add_argument("--ai", action="store_true",
+                     help="when unrot couldn't verify the README, ask Claude for a second look: sends the "
+                          f"README, output and project files to Anthropic, needs an API key in {KEY} "
+                          "(billed on its own: a Claude Pro or Max plan doesn't include it)")
+    run.add_argument("--ai-limit", type=_dollars, default=DEFAULT_LIMIT, metavar="DOLLARS",
+                     help=f"the most --ai may spend on the README (default: {DEFAULT_LIMIT:.2f})")
     run.add_argument("--json", action="store_true",
                      help="print the plan and results as one JSON object on stdout, instead of the table")
     run.add_argument(
@@ -167,6 +176,16 @@ def _seconds(text: str) -> float:
         raise argparse.ArgumentTypeError(f"not a number: {text!r}") from None
     if not math.isfinite(value) or value <= 0:
         raise argparse.ArgumentTypeError(f"must be a positive number of seconds: {text!r}")
+    return value
+
+
+def _dollars(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        value = 0
+    if not math.isfinite(value) or value < 0.01:
+        raise argparse.ArgumentTypeError(f"not an amount in dollars, such as 0.50: {text!r}")
     return value
 
 
@@ -330,6 +349,8 @@ def _plan(args: argparse.Namespace) -> int:
 
 def _run(args: argparse.Namespace) -> int:
     started = time.monotonic()
+    key = take_key(args.ai)
+    claude = connect(key) if key is not None else None
     with tempfile.TemporaryDirectory(prefix="unrot-") as tmp:
         checkout, target, rel, markdown, steps, start_in_repo = _load(args, tmp)
         runnable = [s for s in steps if s.script is not None]
@@ -358,6 +379,10 @@ def _run(args: argparse.Namespace) -> int:
             if python is not None and python != IMAGE_PYTHON:
                 r.notes.append(f"ran with Python 3.{python}, which the README asks for")
             r.notes += ran_late
+            if claude is not None and r.verdict == COULDNT_VERIFY:
+                print(f"unrot: asking {MODEL_NAME} for a second look; this sends the README, the commands' "
+                      "output and the project files it opens to Anthropic ...", file=sys.stderr)
+                r.ai = look(claude, args.ai_limit, markdown, r.blocks, steps, checkout.path)
             r.target, r.duration = target, time.monotonic() - started
             if args.json:
                 report.print_json(report.to_json(r))

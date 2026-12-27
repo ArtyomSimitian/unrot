@@ -43,7 +43,8 @@ Goals for the MVP:
    decisions before anything runs.
 3. **Credible at scale.** Deterministic, cheap and reproducible enough to run on
    500 repos and publish the numbers without embarrassing false positives.
-4. **Lightweight.** Small codebase, one Docker image, no LLM needed.
+4. **Lightweight.** Small codebase, one Docker image, no LLM needed (an
+   optional one can take a second look, 3.6).
 
 Non-goals for the MVP:
 
@@ -96,9 +97,8 @@ blocks with Windows line endings. Both need fixture tests.
 ### 3.2 Planner (block classifier)
 
 Decided: **deterministic rules first**. An LLM is optional and only for blocks
-the rules can't decide, with answers cached by block hash. With no API key,
-those blocks are reported as `couldn't-verify: ambiguous`. The MVP ships with
-rules only.
+the rules can't decide. The planner uses rules only; what was built is a second
+look after the run (3.6).
 
 Each block gets one action and one reason:
 
@@ -713,7 +713,7 @@ what counts as shown output):
   `status`, `detail`, `reason`, `line` and `output_tail`, else null), `timed_out`, `shell_exited`, `duration`, `port` (a background dev server's port, else null), `answered` (a command got Enter for an answer, 3.3), `output_diff` (for `output differs`: the missing shown line and nearby real lines) and `output_tail` (last 50
   lines, at most 8000 characters, control characters stripped). Beside `notes`, `only_installs` says
   that a `pass` (or `works-so-far`) only proves the install, and `import` (`module` and `error`, or null)
-  what importing the package came to (section 4). When unrot
+  what importing the package came to (section 4). `ai` is what the AI check found (3.6), null if Claude wasn't asked. When unrot
   itself fails (exit 2), stdout is `{"schema", "unrot", "error",
   "exit_code"}`. Both the table and the JSON render from one `RunReport`
   (`report.py`).
@@ -777,6 +777,46 @@ what counts as shown output):
   inject GitHub workflow commands. The runner also takes the older
   `##[command]` form, in the middle of a line too (checked in its source,
   Dec 22), so `##[` is printed as `## [`, and as `##\u005b` in the JSON.
+
+### 3.6 AI check (optional)
+
+With `unrot run --ai`, Claude takes a second look at a README, but only when
+the rules' verdict is `couldn't-verify`. It is no way around weak rules: the
+verdict, the exit code and every number about unrot's accuracy come from the
+rules alone, and the AI's answer stands next to them, marked as AI.
+
+- **What it does.** Claude (`claude-sonnet-5-6`) gets the README, what each
+  block did and the end of its output, and can list, read and search the
+  project's files. It can't run, fetch or change anything, so a README that
+  talks it into something gains nothing.
+- **What counts.** At most one finding, never more than "probably broken". It
+  needs a README line, a reason and a quote as proof. unrot checks that the
+  line is a shell command for users, and that the quote stands in
+  the README, the output or the file it names. If not, the finding is dropped.
+  Python and other code examples are left out: in a trial those findings
+  often didn't come back when asked again.
+- **What leaves the computer.** The README, the end of each block's output and
+  the files Claude opens go to Anthropic; unrot says so before it asks. Files are only those
+  git tracks, never through a link, without those that usually hold secrets
+  (`.env`, private keys), and keys that can be told by their form are blanked
+  everywhere (`files.py`).
+- **The key.** Only from the environment variable `ANTHROPIC_API_KEY`, and only
+  with `--ai`. unrot takes it out of its environment first, so git, Docker and
+  the container never get it, and it isn't saved or printed. Without a key,
+  `--ai` stops before anything runs. All of that is in `take_key`, so another
+  way to give a key can be added there.
+- **Cost.** At most `--ai-limit` dollars per README (default 0.50). Before each
+  request unrot works out the most it can cost, with nothing cached and the longest reply, and
+  doesn't send it if that goes over. The report shows the cost, from the token
+  counts the API returns. A request whose reply got lost may have cost
+  something too: that isn't in the shown cost, but counts in full toward the limit.
+- **When it goes wrong** (no network, a refused key, the limit, 15 minutes, Ctrl-C), the report says
+  "no answer" and why, and the rest stays as it is.
+- `ai` in the JSON: `model`, `status` (`problem`, `no problem`, `no answer`),
+  `line`, `reason`, `source` (`README`, `output` or a file), `quote`, `note`
+  (why there is no answer) and `cost_usd`.
+
+Anthropic's Python package is an optional dependency (the `ai` extra).
 
 ## 4. Verdicts
 
@@ -1272,7 +1312,8 @@ src/unrot/
   report.py      # one run report -> table, JSON
   annotate.py    # GitHub ::error lines, escaped
   checkout.py    # repo on the host + "does this block clone it?"
-  files.py       # what the optional AI check may read of a project
+  second_look.py # the optional AI check: Claude's answer, and what counts as proof
+  files.py       # what the AI check may read of a project
   image.py       # download or build unrot-base on first use
   cli.py         # `unrot plan`, `unrot run`
   docker/Dockerfile  # the unrot-base image, shipped inside the package

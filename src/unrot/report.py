@@ -31,6 +31,7 @@ from unrot.runner import BlockResult, unhandled
 from unrot.planner import BACKGROUND, IN_PROSE, RUN, SKIP, Step, notes
 from unrot.rules import PLACEHOLDER, SECRET, YOUR_FILE, commands_by_line
 from unrot.script import language, split_lines, statements
+from unrot.second_look import MODEL, MODEL_NAME, NO_ANSWER, OUTPUT, PROBLEM, README, Look
 from unrot.supply import install_command
 from unrot.usage import Import, does_something, only_installs
 from unrot.verdict import (ASSUMES_TOOL, COMMON_TOOLS, COULDNT_VERIFY, DOWNLOAD, MAY_DEPEND, PORT_TAKEN,
@@ -149,6 +150,8 @@ class RunReport:
     """It passed, but nothing it ran uses what it installed (usage.py)."""
     imported: Import | None = None
     """What importing the installed package came to, if that was tried."""
+    ai: Look | None = None
+    """What Claude found, if it was asked. It never changes the verdict."""
 
     @property
     def failed(self) -> bool:
@@ -968,6 +971,24 @@ def print_table(report: RunReport) -> None:
             print(f"\nShown output not found in the real output (from {rel}:{failure.line}):")
             for line in failure.diff:
                 print(f"  {clean(line)}")
+    if report.ai is not None:
+        print()
+        for line in _ai_lines(report.ai, rel):
+            print(line)
+
+
+def _ai_lines(ai: Look, rel: str) -> list[str]:
+    """What the AI check adds. `rel` is the README, cleaned."""
+    by = f"AI check ({MODEL_NAME}, ${ai.cost:.2f}): "
+    if ai.status == NO_ANSWER:
+        return [f"{by}no answer. {shorten(clean(ai.note), 500)}"]
+    if ai.status != PROBLEM:
+        return [f"{by}found no command that fails. That is no proof that they all work."]
+    where = {README: "the README", OUTPUT: "the output"}.get(ai.source, clean(ai.source))
+    return [f"{by}line {ai.line} is probably broken, please check",
+            f"  Why: {shorten(clean(ai.reason), 1000)}",
+            f"  Proof, from {where}: {shorten(clean(ai.quote), 300)}",
+            f"Found by AI in {rel}, not by unrot's rules, whose answer stays as it is above."]
 
 
 # -- JSON ----------------------------------------------------------------------
@@ -1021,6 +1042,11 @@ def to_json(report: RunReport) -> dict[str, Any]:
         "only_installs": report.only_installs,
         "import": None if report.imported is None else {
             "module": _plain(report.imported.module), "error": text(report.imported.error)},
+        "ai": None if report.ai is None else {
+            "model": MODEL, "status": report.ai.status, "line": report.ai.line,
+            "reason": _plain(report.ai.reason), "source": _plain(report.ai.source),
+            "quote": _plain(report.ai.quote), "note": _plain(report.ai.note),
+            "cost_usd": round(report.ai.cost, 4)},
         "blocks": [{
             "index": b.index,
             "start_line": b.start_line,

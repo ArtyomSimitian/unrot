@@ -53,10 +53,13 @@ _KEYS = re.compile(
     r"|(?<![A-Z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Z0-9])")
 
 
+REMOVED = "[key removed by unrot]"
+
+
 def redact(text: str) -> str:
     """The text without anything that has the form of a key. Line breaks stay,
     so line numbers still fit."""
-    return _KEYS.sub(lambda m: "[key removed by unrot]" + "\n" * m[0].count("\n"), text)
+    return _KEYS.sub(lambda m: REMOVED + "\n" * m[0].count("\n"), text)
 
 
 def holds_secrets(name: str) -> bool:
