@@ -48,6 +48,10 @@ class Checkout:
     inside: str | None = None
     """For a subfolder of a repo from GitHub: that repo's slug. Its own is None."""
 
+    ignored: frozenset[str] = frozenset()
+    """Files and folders of a local folder that git ignores, relative to it: a
+    reader's clone doesn't have them, so the container doesn't get them."""
+
 
 # Every way a README or a CLI argument might name a GitHub repo. Only the
 # https/http forms are ever intercepted (see _GIT_WRAPPER in runner.py):
@@ -125,8 +129,18 @@ def from_local(path: str | Path) -> Checkout:
     origin = _git(p, "remote", "get-url", "origin")
     slug = github_slug(origin) if origin else None
     if top != p:
-        return Checkout(path=p, name=p.name, slug=None, sha=None, inside=slug)
-    return Checkout(path=p, name=p.name, slug=slug, sha=_git(p, "rev-parse", "HEAD"), partial=_partial(p))
+        return Checkout(path=p, name=p.name, slug=None, sha=None, inside=slug, ignored=_ignored(p))
+    return Checkout(path=p, name=p.name, slug=slug, sha=_git(p, "rev-parse", "HEAD"), partial=_partial(p),
+                    ignored=_ignored(p))
+
+
+def _ignored(path: Path) -> frozenset[str]:
+    """What the repo's own .gitignore files leave out, a whole folder as one
+    name. A tracked file is never in it. None for a folder that is ignored
+    itself: whoever points unrot at it wants it as it is."""
+    listed = _git_bytes(path, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
+    names = {os.fsdecode(name).rstrip("/") for name in (listed or b"").split(b"\0") if name}
+    return frozenset() if "." in names else frozenset(names)
 
 
 def _partial(path: Path) -> bool:

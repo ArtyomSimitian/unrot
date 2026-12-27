@@ -18,7 +18,7 @@ import sys
 import tempfile
 import time
 import tomllib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple, NoReturn
@@ -421,7 +421,7 @@ def _load(args: argparse.Namespace, tmp: str) -> _Loaded:
     markdown = _read_markdown(checkout.path, rel)
     with _time_limit(PLAN_TIMEOUT, f"planning {rel} took longer than {PLAN_TIMEOUT}s"):
         try:
-            steps = prepare_all(parse(markdown), markdown, _repo_files(checkout.path),
+            steps = prepare_all(parse(markdown), markdown, _repo_files(checkout.path, checkout.ignored),
                                 args.skip_line, args.stop_line, _package_names(checkout))
         except ValueError as e:
             raise UnrotError(f"{rel}: {e}") from None
@@ -446,6 +446,19 @@ def _clones_the_original(checkout: Checkout, steps: list[Step]) -> str | None:
             "not your copy; to test your copy, run unrot on the repo's top folder with --file")
 
 
+# Leftovers of tools, which no README step is about.
+_CACHES = re.compile(r"__pycache__|\..*_cache|\.DS_Store|\.idea|\.vscode|\.coverage|.*\.(?:pyc|log|egg-info)")
+
+
+def _left_behind(checkout: Checkout) -> str | None:
+    """What of the folder a new user doesn't have, so the README didn't get it."""
+    names = sorted(n for n in checkout.ignored if not _CACHES.fullmatch(n.rpartition("/")[2]))
+    if not names:
+        return None
+    shown = ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+    return f"left out what git ignores in your folder, as a new user doesn't have it: {shown}"
+
+
 def _released(own: set[str], steps: list[Step]) -> str | None:
     """What to know if a step fails after the README installed the project
     from PyPI: the README may be about a version that isn't out yet."""
@@ -458,8 +471,8 @@ def _plan(args: argparse.Namespace) -> int:
     """Always exit 0: a plan has no verdict."""
     with tempfile.TemporaryDirectory(prefix="unrot-") as tmp:
         loaded = _load(args, tmp)
-        inside = _clones_the_original(loaded.checkout, loaded.steps)
-        more = [inside] if inside else []
+        more = [note for note in (_clones_the_original(loaded.checkout, loaded.steps),
+                                  _left_behind(loaded.checkout)) if note]
         if args.json:
             report.print_json(report.plan_json(loaded.rel, loaded.steps, loaded.target, loaded.start_in_repo,
                                                more))
@@ -503,8 +516,7 @@ def _run(args: argparse.Namespace) -> int:
             if python is not None and python != IMAGE_PYTHON:
                 r.notes.append(f"ran with Python 3.{python}, which the README asks for")
             r.notes += ran_late
-            if inside:
-                r.notes.append(inside)
+            r.notes += [note for note in (inside, _left_behind(checkout)) if note]
             if r.failed and target.kind == "local" and (released := _released(own, runnable)):
                 r.notes.append(released)
             if target.kind == "local" and not (checkout.slug or checkout.inside) and any(
@@ -936,8 +948,9 @@ def _nearest_file(root: Path, name: str) -> str | None:
 _MAX_PATH = 4096  # Linux's; resolving a path takes quadratic time
 
 
-def _repo_files(root: Path) -> Callable[[str], bool]:
-    """Whether the repo has a path a README names; never looks outside it."""
+def _repo_files(root: Path, ignored: Collection[str] = ()) -> Callable[[str], bool]:
+    """Whether the repo has a path a README names, but for those that git
+    ignores; never looks outside it."""
     root = root.resolve()
 
     def exists(name: str) -> bool:
@@ -945,7 +958,8 @@ def _repo_files(root: Path) -> Callable[[str], bool]:
             return False
         try:
             p = (root / name).resolve()
-            return p.is_relative_to(root) and p.exists()
+            inside = p.relative_to(root)
+            return p.exists() and not any(str(part) in ignored for part in (inside, *inside.parents))
         except (OSError, RuntimeError, ValueError):  # a link loop, a NUL byte, a name too long
             return False
 

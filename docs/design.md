@@ -495,9 +495,9 @@ files and proxies, `credential.*`, `include*`, `url.*` rules
 (`insteadOf`) and `[http "<url>"]` sections whose URL has a user in it, keys named like a password, token or
 secret, and `user:token@` and `?private_token=...` in any URL. The reflog's
 URLs get the same, and `FETCH_HEAD` and `.git/credentials` files are deleted.
-Not touched: hooks and commit messages, which are the repo's own text, like
-a `.env` in the folder (run unrot on a clean clone if it has secrets), and a
-`.git/config` that is a symlink. unrot's own clone on the host ignores the
+Not touched: hooks and commit messages, which are the repo's own text, and a
+`.git/config` that is a symlink. Files that git ignores aren't copied (since Dec 27): a new user doesn't have
+them, a forgotten `npm install` or `.env` step passed because of them, and they may hold secrets. unrot's own clone on the host ignores the
 user's git config, credential helpers, hooks and SSH agent.
 
 **The git wrapper.** `/opt/unrot/bin/git`, first on `PATH`, turns a
@@ -809,9 +809,9 @@ rules alone, and the AI's answer stands next to them, marked as AI.
 - **What leaves the computer.** The README, the end of each block's output and
   the files Claude opens go to Anthropic; unrot says so before it asks. Files are only those
   git tracks, as they are on the disk, never through a link, without those that usually hold secrets
-  (`.env`, private keys). Well-known kinds of keys are blanked in all that is sent. A local folder is
-  copied into the container as it is, so a command can print what an untracked `.env` holds: its
-  values are blanked in the output too. Another secret that a command prints is sent (`files.py`).
+  (`.env`, private keys). Well-known kinds of keys are blanked in all that is sent. What git ignores isn't
+  copied into the container, but a command can print what a `.env` holds that git doesn't ignore, or in a
+  folder without git: its values are blanked in the output too. Another secret that a command prints is sent (`files.py`).
 - **The key.** Only from the environment variable `ANTHROPIC_API_KEY`, and only
   with `--ai`. unrot takes it out of its environment first, so it isn't passed on to git, Docker or
   the container, and it isn't saved or printed. (On Linux another program of the same user can
