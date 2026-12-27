@@ -275,9 +275,12 @@ def sets_up_repo(text: str) -> bool:
     return installs_repo(text) or _SETS_UP_REPO.search(text) is not None
 
 
+_CLONES = re.compile(r"git clone(?![^\n]*\s--(?:bare|mirror)\b)")  # those have no files to work with
+
+
 def uses_repo(readme: str) -> bool:
     """Whether a reader of this README works in a copy of the repo."""
-    return "git clone" in readme or sets_up_repo(readme)
+    return _CLONES.search(readme) is not None or sets_up_repo(readme)
 
 
 def downloads(tool: str, text: str) -> bool:

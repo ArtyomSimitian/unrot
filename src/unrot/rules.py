@@ -27,6 +27,7 @@ from unrot.shown import ShownFile, ShownFiles
 PLACEHOLDER, SECRET, GPU, DOCKER, YOUR_FILE = (
     "placeholder", "secret", "GPU", "needs Docker", "needs your file")
 OTHER_OS = "other OS"
+OTHER_SHELL = "other shell"
 
 Exists = Callable[[str], bool]
 """Whether the repo has this path, relative to its root."""
@@ -515,6 +516,38 @@ def for_other_os(block: Block) -> bool:
     return False
 
 
+_SHELL = r"(?:fish|elvish|nushell|nu shell|xonsh|powershell|pwsh|t?csh|zsh)"
+# "Fish", "**For zsh users**, add", "Zsh (`~/.zshrc`):", but not "zsh: no matches found".
+_SHELL_LABEL = re.compile(
+    r"[^\w<]*(?:\d+[.)]\s*)?(?:or\s+)?"
+    r"(?:(?:for|in|on|with|using|(?:if|when) you(?: are|'re)? us(?:e|ing))\s+(?:the\s+)?)?"
+    rf"[^\w<\s]*{_SHELL}(?![-\w./])[^\w\s:]*(?:\s+(?:shell|users?|(?:tab[- ])?completions?|setup))?[^\w\s:]*"
+    r"(?:[\s:]*[^\w\s]*$|\s*[(,—–]|\s+(?:add|run|use|put)\b)", re.I)
+_SHELL_LAST = re.compile(
+    rf"\b(?:for|in|on|with)\s+[^\w\s]*{_SHELL}[^\w\s]*(?:\s+shell)?\W*$|\({_SHELL}\)\W*$", re.I)
+_SHELL_FILE = re.compile(
+    r"\bconfig\.fish\b|\brc\.elv\b|\b(?:config|env)\.nu\b|\$nu\.|\.xonshrc\b|\.t?cshrc\b")
+_BASH = re.compile(r"\b(?:ba|da)?sh\b(?!\.)|\bposix\b|\bbashrc\b|\bany shell\b", re.I)
+
+
+def for_other_shell(block: Block) -> bool:
+    """Whether a block is for readers of fish, zsh, Nushell and the like: the
+    paragraph above it, the summary it is under, or the innermost heading that
+    names any shell says so. bash can't run most of it."""
+    prose = (block.prose_before or "").strip()
+    if _BASH.search(prose) or names_ours(prose):
+        return False
+    if len(prose) <= 300 and (_SHELL_FILE.search(prose) or _SHELL_LABEL.match(prose) and (
+            len(prose) <= 60 or prose.endswith((":", "：")))):
+        return True
+    for title in (*block.summary, *reversed(block.headings)):
+        if _BASH.search(title) or names_ours(title):
+            return False
+        if len(title) <= 60 and (_SHELL_LABEL.match(title) or _SHELL_LAST.search(title)):
+            return True
+    return False
+
+
 def _needs_other_os(command: Simple) -> bool:
     name = command.name.lower()
     if name in _OTHER_OS_COMMANDS:
@@ -798,8 +831,9 @@ class Rules:
         self._changes: list[tuple[set[str], set[str], bool]] = []
         """What `ran` added to a set (True) or took out, to undo it."""
         self._asked = self._asked_for(blocks, markdown)
-        self._shown = ShownFiles(blocks)
+        self._shown = ShownFiles(blocks, markdown.replace("\r\n", "\n"))
         self._wrote: set[str] = set()
+        self._env_lines: set[int] = set()  # of what is in the `.env` by now
         self._went = False  # to another folder, in this block
         self.files: dict[str, ShownFile] = {}
         """What the block that `check` looked at last needs written first."""
@@ -895,12 +929,32 @@ class Rules:
         if any(self._is_yours(name, line) and not self._write(name, line) for name in _files(c)) or any(
                 self._not_there(name) and not self._write(name, line) for name in self._inputs(c, into)):
             return YOUR_FILE
+        self._go_program(c, line)
         return YOUR_FILE if self._needs_unmade(c) else None
+
+    def _go_program(self, c: Simple, line: int) -> None:
+        """Have the program that the README shows written for `go run main.go`,
+        or for `go run .` if the README isn't about working in the repo."""
+        args = c.args()
+        target = next((a for a in args[1:] if not a.startswith("-")), "")
+        if c.name != "go" or args[:1] != ["run"] or self._in_repo and target == ".":
+            return
+        name = "main.go" if target == "." else target.removeprefix("./")
+        if not name.endswith(".go"):
+            return
+        shown = self._shown.file(name, line)
+        if shown is None or not re.search(r"^package main\b", shown.text, re.MULTILINE):
+            return
+        if self._is_there(name) and (self._in_repo or shown.guessed or not shown.made):
+            return  # the repo's own
+        self._write(name, line)
 
     def _write(self, path: str, line: int) -> bool:
         """Whether the README shows that file, so that unrot can write it
         where the block starts."""
         name = path.removeprefix("./")
+        if self._give_env(line, name) or name in self._wrote and name.startswith(".env"):
+            return True
         if "/" in name or self._went or (shown := self._shown.file(name, line)) is None:
             return False
         beside = [f for f in self._shown.beside(line) if f is None or f.name != name]
@@ -914,7 +968,10 @@ class Rules:
 
     def _give(self, commands: list[Simple], line: int) -> None:
         """What the README had its reader make for a tool that finds it by
-        itself: `demo.yml`, then `demo generate`."""
+        itself: `demo.yml`, then `demo generate`. Any program may read a `.env`."""
+        if any(c.name in _SHOWS or c.name != "git" and not _makes_nothing(c)
+               or c.name in (".", "source") and _extension("".join(c.args()[:1])) == "env" for c in commands):
+            self._give_env(line)
         if self._went or self._cloned or not any(
                 _installed_tool([w.text for w in c.words if w.text != "generate"]) for c in commands):
             return
@@ -922,6 +979,17 @@ class Rules:
             if f.name not in self.files and f.name not in self._wrote and not self._is_there(f.name):
                 self.files[f.name] = f
                 self._wrote.add(f.name)
+
+    def _give_env(self, line: int, name: str | None = None) -> bool:
+        """Whether there is something for the `.env` that isn't in it yet."""
+        if self._went:
+            return False
+        given = [f for f in self._shown.env(line) if f.line not in self._env_lines and name in (None, f.name)]
+        for f in given:
+            self.files[f"{f.name}:{f.line}"] = f
+            self._env_lines.add(f.line)
+            self._wrote.add(f.name)
+        return bool(given)
 
     def _unset(self, name: str, line: int) -> bool:
         return not (self._sourced or name in _STANDARD or name.startswith(("XDG_", "BASH_", "LC_"))

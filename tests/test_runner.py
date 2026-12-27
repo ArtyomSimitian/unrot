@@ -1533,6 +1533,22 @@ def test_files_the_readme_shows(base_image: str, tmp_path) -> None:
         assert shell.run("pwd\n").output == "/home/ubuntu/demo\n"
 
 
+def test_lines_for_a_dotenv_file(base_image: str, tmp_path) -> None:
+    with ShellSession(base_image, checkout=_repo(tmp_path)) as shell:
+        shell.write_files([_shown(".env", "A=1\n")], outside=True)  # beside what reads it
+        assert shell.run("pwd\ncat .env\nprintf B=2 > .env\n").output == "/home/ubuntu/demo\nA=1\n"
+        shell.write_files([_shown(".env", "A=3\n"), _shown(".env", "C=4\n")])
+        assert shell.run("grep . .env\n").output == "B=2\nA=3\nC=4\n"
+
+
+def test_a_go_program_gets_a_module(base_image: str, tmp_path) -> None:
+    program = 'package main\n\nimport "rsc.io/quote/v3"\n\nfunc main() { println(quote.HelloV3()) }\n'
+    with ShellSession(base_image, checkout=_repo(tmp_path)) as shell:
+        shell.write_files([_shown("main.go", program)], outside=True)
+        r = shell.run("go run . && grep -c rsc.io/quote go.mod\n")
+        assert r.ok and "Ahoy, world!" in r.output, r
+
+
 def test_a_script_for_node_finds_what_the_readme_installed(base_image: str, tmp_path) -> None:
     with ShellSession(base_image, checkout=_repo(tmp_path)) as shell:
         shell.write_files([_shown("a.py", "1\n")], outside=True)

@@ -106,7 +106,7 @@ Each block gets one action and one reason:
 |---|---|
 | `run` | Run it in the shell and check it |
 | `background` | Start it, wait until ready, keep going (dev servers) |
-| `skip` | Don't run, and no verdict; reason says why (not shell, illustrative, output, other OS, ...) |
+| `skip` | Don't run, and no verdict; reason says why (not shell, illustrative, output, other OS, other shell, ...) |
 | `couldn't-verify` | Run only the commands before the one that can't run here, if any; it counts toward the README's verdict (placeholder, secret, GPU, ...) |
 
 Rules run in order; the first match wins, and the match is the reason:
@@ -154,6 +154,9 @@ Rules run in order; the first match wins, and the match is the reason:
    comment after a command with text after a colon (`x  # Windows: y`), and a
    sentence about a system ("Windows is not supported."). Text that also
    names Linux doesn't count.
+   A block for another shell (fish, zsh, Nushell, Elvish, Xonsh, tcsh, PowerShell) is
+   `skip: other shell`: the line above it, the `<summary>` it is under or its heading
+   names that shell, and not bash too, or the line above names its settings file.
    If the README's first sentence says the project itself is for another OS
    ("... on Apple silicon", "Arch Linux installer", "the Windows operating
    system"), every block is skipped.
@@ -200,7 +203,12 @@ Rules run in order; the first match wins, and the match is the reason:
      runs the command (`shown.py`): "create `main.py` with:", a fence titled
      `main.py` or beginning with `# main.py`, "save the code as `main.py`". The
      newest version counts, and the README's other files are written with it, over
-     one that a command made, but never over the repo's. In a
+     one that a command made, but never over the repo's. `go run .` gets the
+     `package main` that the README shows right above it as `main.go`, unless the
+     README has its reader work in the repo; in the reader's own folder unrot adds
+     the `go.mod`. "Create a `.env` file:", or a block right below `cp .env.example
+     .env`, adds its `NAME=value` lines to the `.env` where the next program runs,
+     unless one is for the reader to fill in. In a
      README that only installs the package they go to a new folder, not into the
      repo, unless the command needs something else from the repo. Not if the code
      has something to fill in, or can't be all of the file (`# ...`, a syntax error,
@@ -208,7 +216,7 @@ Rules run in order; the first match wins, and the match is the reason:
      command makes it ("This creates a `config.yaml`:"). Code that isn't said to be
      that file, but comes right before the command, is tried too; what fails with
      it, or with a config file, which may need more than the README shows, couldn't
-     be verified.
+     be verified ("may come from what unrot wrote: main.py from line 9").
 
    The commands of one line are checked in order, so `cd x && python y.py`
    looks for `y.py` in `x`; if one of them can't run, none of the line does.
@@ -704,7 +712,7 @@ what counts as shown output):
   list item, a quote, a table or HTML. Nor may the fence be a drawing of
   folders (`├── src/`), unless "Output:" is right above it or the command is
   `tree`: it shows what the command made. The fence is then listed as
-  `skipped: output shown for line N`. A fence that is skipped as another OS,
+  `skipped: output shown for line N`. Not below a block that prints nothing (`cp a b`, `cd x`). A fence that is skipped as another OS,
   another install option or usage syntax isn't output, unless its lead-in
   says so (`Output on macOS:`).
 - **A `json` fence isn't compared**, also right after a `curl` or a `demo --json`, so a pass says nothing

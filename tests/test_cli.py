@@ -1251,6 +1251,9 @@ def test_what_fails_with_a_guessed_file_is_not_the_readmes_fault(fake_run) -> No
         _, blocks, _ = fake_run(f"{lead_in}\n\n```python\n{code}```\n\n```sh\npython go.py\n```\n", lost)
         assert blocks[1]["status"] == status
         assert blocks[1]["reason"] == ("needs your file" if status != "fail" else "exit code")
+        assert blocks[1]["detail"] == ("exit 1 at line 10" if status == "fail" else
+                                       "may come from what unrot wrote: go.py from line 4 "
+                                       "(exit 1 at line 10)")
 
 
 def test_a_question_of_the_shell_gets_enter(fake_run) -> None:

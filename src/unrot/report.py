@@ -33,7 +33,8 @@ from unrot.needs import (DISPLAY, GIT_REPO, ONLY_THE_READER, PRODUCT, PROMPT, PY
                          made_above, missing_need, needs_first_shell, only_reads, readers_file, stays)
 from unrot.runner import BLOCK_DIR, BlockResult, unhandled
 from unrot.planner import BACKGROUND, BY_HAND, IN_PROSE, RUN, SKIP, UNKNOWN_COMMENT, Step, notes
-from unrot.rules import DOCKER, GPU, OTHER_OS, PLACEHOLDER, SECRET, YOUR_FILE, commands_by_line, is_tool
+from unrot.rules import (DOCKER, GPU, OTHER_OS, OTHER_SHELL, PLACEHOLDER, SECRET, YOUR_FILE,
+                         commands_by_line, is_tool)
 from unrot.script import language, prompt, split_lines, statements
 from unrot.second_look import MODEL, MODEL_NAME, NO_ANSWER, NOT_ASKED, OUTPUT, PROBLEM, README, Look
 from unrot.supply import install_command
@@ -517,7 +518,9 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                 need = assumed_product(program.lower()) or PRODUCT
                 b = replace(b, status=COULDNT_VERIFY, reason=need, detail=f"{need}: {program} ({b.detail})")
             if b.status == "fail" and any(not f.certain for f in s.files):
-                b = replace(b, status=COULDNT_VERIFY, reason=YOUR_FILE, detail=f"{YOUR_FILE} ({b.detail})")
+                wrote = ", ".join(f"{f.name} from line {f.line}" for f in s.files if not f.certain)
+                b = replace(b, status=COULDNT_VERIFY, reason=YOUR_FILE,
+                            detail=f"may come from what unrot wrote: {wrote} ({b.detail})")
             if partial and wants_branch(_failed_command(s, b), result.output):
                 b = replace(b, status=COULDNT_VERIFY, reason=PARTIAL, detail=f"{PARTIAL} ({b.detail})")
         if b.status in ("fail", COULDNT_VERIFY) and b.line is not None and b.line in s.line_map and (
@@ -1141,6 +1144,7 @@ _IN_WORDS = {
     GPU: "needs a GPU",
     DOCKER: "needs Docker, which unrot's container doesn't have",
     OTHER_OS: "for another system",
+    OTHER_SHELL: "for another shell than bash",
     SSH_KEY: "needs an SSH key",
     DISPLAY: "needs a screen",
     PROMPT: "asks a question",

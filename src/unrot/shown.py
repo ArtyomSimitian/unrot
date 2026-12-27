@@ -35,7 +35,13 @@ class ShownFile:
     def certain(self) -> bool:
         """Whether this is all there is to the file. Of a config, there's no
         telling what else it needs."""
-        return not self.guessed and _extension(self.name) in _PROGRAMS
+        return not self.guessed and (_extension(self.name) in _PROGRAMS or self.is_env)
+
+    @property
+    def is_env(self) -> bool:
+        """A `.env`: it belongs where the commands run, and what the README
+        shows is added to one that is there."""
+        return self.name in _ENV_FILES
 
 
 # The languages a fence may name for a file with this extension.
@@ -44,12 +50,31 @@ _LANGS = {
     "ts": {"typescript", "ts"}, "rb": {"ruby", "rb"}, "yaml": {"yaml", "yml"}, "yml": {"yaml", "yml"},
     "json": {"json", "jsonc", "json5"}, "toml": {"toml"}, "ini": {"ini", "cfg", "conf"},
     "cfg": {"ini", "cfg", "conf"}, "html": {"html"}, "sql": {"sql"}, "csv": {"csv"},
+    "go": {"go", "golang"},
 }
-_PROGRAMS = {"py", "js", "mjs", "ts", "rb"}
+_PROGRAMS = {"py", "js", "mjs", "ts", "rb", "go"}
+_ENV_FILES = {".env", ".env.local"}
+_ENV_LANGS = {"", "env", "dotenv", "ini", "properties", "conf", "text", "txt", "plaintext"} | SHELL_LANGS
+_ENV_NAME = re.compile(r"(?<![\w./~\\-])\.env(?:\.local)?(?![\w/-]|\.\w)")
+_ENV_LINE = re.compile(r"\s*(?:#.*)?|([A-Z][A-Z0-9_]*)\s*=\s*(.*)")
+# "Create a `.env` file:", "Now edit `.env` and set:", not "`.env` is what people already write:".
+_FILL_ENV = re.compile(
+    r"(?i)(?:^|[^\w\s]\s*|\b(?:and|or|then|to|now|next|first|please|must|should|can|just|let's)\s+)"
+    r"(?:create|save|write|paste|put|add|edit|open|update|change|fill|set)\b")
+_TO_ENV = re.compile(r"(?:cp|mv|copy)\s+\S+\s+(?:\./)?(\.env(?:\.local)?)\s*(?:#.*)?")
+# What the reader is to fill in: `KEY=`, `KEY=...`, `KEY=<key>`, `ORG="ORG"`.
+_FILL_IN = re.compile(
+    r"(?i)\.\.\.|…|\*\*\*|<[^<>]+>|\$\(|`|x{3,}|(?<![a-z])you(?:r(?:user|name)?)?(?![a-z])"
+    r"|change[-_ ]?(?:me|this)|replace|(?<![a-z])example\.|_here\b|/path/|path[-_]to")
+_KEY_NAME = re.compile(r"(?:KEY|TOKEN|SECRET|PASSWORD|PASS|CREDENTIALS?|ID)S?$")
+_KEY_VALUE = re.compile(
+    r"(?i)\W*|(?:sk|pk|ghp|gho|hf|key|token|api[-_]?key|secret|github_pat|nvapi|gsk)[-_]?\w{0,12}")
 _NAME = re.compile(r"(?<![\w./\\-])[A-Za-z][\w-]*(?:\.[\w-]+)*\.(?:" + "|".join(_LANGS) + r")(?![\w/-]|\.\w)",
                    re.ASCII)
 _COMMENT = re.compile(
-    r"\s*(?:#|//|<!--|/\*)\s*(?:file(?:name)?\s*[:=]\s*)?[`'\"]?([\w.-]+)[`'\"]?\s*(?:-->|\*/)?\s*",
+    r"\s*(?:#|//|<!--|/\*)\s*"
+    r"(?:file(?:name)?\s*[:=]\s*|(?:save|put|store) (?:this|it)(?: code| file)? (?:as|in|to) )?"
+    r"[`'\"]?([\w.-]+)[`'\"]?\s*(?:-->|\*/)?\s*",
     re.IGNORECASE)
 _WITH = re.compile(
     r"(?i)\b(?:creat|sav|writ|past|put|updat|chang|edit|add|make|new file|named|called|contents?)")
@@ -80,6 +105,47 @@ def _fits(b: Block, name: str) -> bool:
     return not b.indented and lang not in SHELL_LANGS and lang in _LANGS.get(_extension(name), ())
 
 
+def _names_env(b: Block, above: Block | None) -> str | None:
+    """`.env`, if the README has its reader put these lines in one: it says
+    so, or the block right above is `cp .env.example .env`."""
+    if language(b.info) not in _ENV_LANGS or not _sets_only(b.text):
+        return None
+    prose = b.prose_before or ""
+    if not prose and above is not None and above.headings == b.headings:
+        ran = [ln.strip().removeprefix("$ ") for ln in split_lines(above.text) if ln.strip()]
+        if ran and (m := _TO_ENV.fullmatch(ran[-1])):
+            return str(m[1])
+    names = set(_ENV_NAME.findall(prose))
+    if len(names) != 1 or len(prose) > 300 or _MADE.search(prose) or not _FILL_ENV.search(prose):
+        return None
+    return str(names.pop())
+
+
+def _sets_only(text: str) -> bool:
+    """Whether every line is a comment or `NAME=value`."""
+    found = [_ENV_LINE.fullmatch(ln) for ln in split_lines(text)]
+    return all(found) and any(m is not None and m[1] for m in found)
+
+
+def _is_whole_env(text: str) -> bool:
+    for line in split_lines(text):
+        m = _ENV_LINE.fullmatch(line)
+        if m is None or len(line) > 2000:
+            return False
+        if m[1]:
+            value = re.sub(r"\s+#.*", "", m[2]).strip().strip("\"'")
+            if _FILL_IN.search(value) or value == m[1] or (
+                    _KEY_NAME.search(m[1]) and _KEY_VALUE.fullmatch(value)):
+                return False
+    return True
+
+
+def _is_whole_go(text: str) -> bool:
+    package = re.search(r"^package (\w+)", text, re.MULTILINE)
+    return package is not None and text.count("{") == text.count("}") and (
+        package[1] != "main" or re.search(r"^func main\(\)", text, re.MULTILINE) is not None)
+
+
 def _undefined(tree: ast.AST) -> bool:
     """Whether Python code uses a name that it never sets: a part of a file."""
     used: set[str] = set()
@@ -101,8 +167,14 @@ def _undefined(tree: ast.AST) -> bool:
 @lru_cache(maxsize=2000)
 def is_whole(name: str, text: str) -> bool:
     """Whether this can be all of the file, with nothing left to fill in."""
-    if not text.strip() or len(text) > _MAX_CHARS or _NOT_WHOLE.search(text):
+    if not text.strip() or len(text) > _MAX_CHARS:
         return False
+    if name in _ENV_FILES:
+        return _is_whole_env(text)
+    if _NOT_WHOLE.search(text):
+        return False
+    if _extension(name) == "go":
+        return _is_whole_go(text)
     try:
         if _extension(name) == "py":
             with warnings.catch_warnings():
@@ -145,9 +217,12 @@ def told_name(b: Block) -> str | None:
 class ShownFiles:
     """The files that one README shows."""
 
-    def __init__(self, blocks: Sequence[Block]) -> None:
+    def __init__(self, blocks: Sequence[Block], markdown: str = "") -> None:
+        self._lines = split_lines(markdown)
         self._blocks = [b for b in blocks if not b.indented]
         self._told = {b.index: told_name(b) for b in self._blocks}
+        self._env = [(b, name) for above, b in zip([None, *self._blocks], self._blocks, strict=False)
+                     if (name := _names_env(b, above)) is not None]
 
     def _before(self, line: int) -> list[Block]:
         return [b for b in self._blocks if b.end_line < line]
@@ -171,8 +246,9 @@ class ShownFiles:
         if here is None or last.headings != here.headings:
             # Code further up: an example of something else, if the file is known.
             return self._shown(name, told, guessed=True) if told else None
-        prose = here.prose_before or ""
-        says = _SAVE_ABOVE.search(prose) is not None and _names(prose) == {name}
+        # Also in a list: "1. Save the code above as `main.go`", "2. Run it:".
+        lines = [here.prose_before or "", *self._lines[last.end_line + 1:here.start_line - 1]]
+        says = any(_SAVE_ABOVE.search(p) and _names(p) == {name} for p in (ln[:1000] for ln in lines))
         # Only an install may come in between.
         between = [b for b in before if b.start_line > last.end_line and language(b.info) not in SHELL_LANGS]
         if between or not (says or last.text.count("\n") >= 3):
@@ -188,14 +264,26 @@ class ShownFiles:
         here = next((b for b in self._blocks if b.start_line <= line <= b.end_line), None)
         newest = {name: b for b in self._before(line) if (name := self._told[b.index]) is not None}
         for name, b in newest.items():
-            if here is not None and (b.headings == here.headings or here.headings[2:] and (
-                    b.headings[:-1] == here.headings[:-1])) and (
+            # "Create it" and "Run it" under "Example", but not two parts of the whole README.
+            beside = here is not None and here.headings[1:] and (
+                here.headings[2:] or here.heading_levels[-2] > 1) and b.headings[:-1] == here.headings[:-1]
+            if here is not None and (b.headings == here.headings or beside) and (
                     shown := self._shown(name, b, guessed=True)) is not None and shown.made:
                 yield shown
 
+    def env(self, line: int) -> Iterator[ShownFile]:
+        """What the README had its reader put in a `.env` before README line
+        `line`, in order. One with a key to fill in isn't written."""
+        for b, name in self._env:
+            text = b.text.replace("\r\n", "\n")
+            if b.end_line < line and is_whole(name, text):
+                yield ShownFile(name, text, b.start_line, made=True)
+
     def _shown(self, name: str, b: Block, guessed: bool, said: bool = False) -> ShownFile | None:
         text = b.text.replace("\r\n", "\n")
-        made = said or _MAKE.search(b.prose_before or "") is not None
+        first = text.partition("\n")[0][:300]
+        made = said or _MAKE.search(b.prose_before or "") is not None or (
+            _COMMENT.fullmatch(first) is not None and _MAKE.search(first) is not None)
         return ShownFile(name, text, b.start_line, guessed, made) if is_whole(name, text) else None
 
     def beside(self, line: int) -> Iterator[ShownFile | None]:

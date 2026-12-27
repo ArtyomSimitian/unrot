@@ -257,6 +257,10 @@ _FILL_IN = re.compile(r"<\w|\.\.\.|\u2026|[${]|\b[xX]\.[\dxyXY]\b|\bversion\b")
 _UNFILLED = re.compile(r"github\.com/GIT_USER_ID/GIT_REPO_ID\b")
 
 
+_GO_RUN = re.compile(r"\bgo run\b")
+_GO_PROGRAM = re.compile(r"^[ \t]*package main\b", re.MULTILINE)
+
+
 def clear_error(output: list[str], command: str, above: str = "", readme: str = "",
                 own: Collection[str] = (), lead_in: str = "", ran: str = "") -> Kind | None:
     """What went wrong, if the error of a failed command (as screen lines)
@@ -285,6 +289,8 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
     kind = next((kind for kind, pattern in _KINDS if pattern.search(text)), None)
     if (lack := _own_module(text, command, readme, own, f"{ran}\n{above}")) is not None:
         return lack
+    if kind is MISNAMED and _GO_RUN.search(command) and _GO_PROGRAM.search(readme):
+        return None  # `go run .` is for the program that the README shows, not for the repo
     if kind is None and _NO_SKILL.search(near):
         return MISNAMED  # followed by the ones that there are
     if kind is None and (m := _NO_CHOICE.search(text)) and (

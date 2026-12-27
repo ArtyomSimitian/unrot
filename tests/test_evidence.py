@@ -1406,3 +1406,11 @@ def test_what_an_import_error_can_come_from() -> None:
 ])
 def test_commands_that_only_tell_something(script: str, only: bool) -> None:
     assert only_tells(script) is only
+
+
+def test_go_run_in_a_library() -> None:
+    error = ["package example.com/demo is not a main package"]
+    shows = "```go\npackage main\n```\n"
+    assert clear_error(error, "go run .") is not None
+    assert clear_error(error, "go run .", readme=shows) is None  # it is for that program
+    assert clear_error(error, "go install example.com/demo@latest", readme=shows) is not None

@@ -26,6 +26,8 @@ def test_fixture(case: str) -> None:
 
     got = [asdict(b) | {"headings": list(b.headings), "heading_levels": list(b.heading_levels)}
            for b in parse(source)]
+    for b in got:
+        del b["summary"]  # see test_the_summaries_around_a_block
 
     assert got == expected
 
@@ -300,3 +302,13 @@ def test_the_last_item_of_a_list_may_introduce_a_block(before: str, prose: str |
 
 def test_a_directive_in_a_list_ends_with_it() -> None:
     assert _one("- a:\n  <!-- unrot: skip -->\n\n```bash\na\n```\n").directive is None
+
+
+def test_the_summaries_around_a_block() -> None:
+    fence = "\n\n```sh\na\n```\n\n"
+    md = (f"{fence}<details>\n<summary>One <b>x</b></summary>{fence}Text.{fence}<details>"
+          f"<summary>Two</summary>\n\n> Quoted.{fence}</details>"
+          f"{fence}</details>{fence}</details>\n<details>{fence}")
+    assert [b.summary for b in parse(md)] == [
+        (), ("One x",), ("One x",), ("Two", "One x"), ("One x",), (), ()]
+    assert parse("<details><summary>x</summary>\n\n" * 9 + fence)[0].summary == ("x",) * 5

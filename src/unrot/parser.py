@@ -60,6 +60,9 @@ class Block:
     indented: bool
     """True for 4-space indented code blocks, False for fenced ones."""
 
+    summary: tuple[str, ...] = ()
+    """The <summary> of each <details> that the block is in, innermost first."""
+
 
 @dataclass(frozen=True)
 class InlineCode:
@@ -245,6 +248,24 @@ def _text_above(html: str) -> str | None:
     return html_lib.unescape(" ".join(said.split())) or None
 
 
+def _enter_details(html: str, inside: list[str]) -> None:
+    """Note which <details> an HTML block opens and closes, by their summaries."""
+    text: list[str] | None = None
+    for kind, value, closing, _ in _tags(html):
+        if kind == "text":
+            if text is not None:
+                text.append(value)
+        elif value == "details" and closing:
+            text = None
+            del inside[-1:]
+        elif value == "details":
+            inside.append("")
+        elif value == "summary":
+            if closing and text is not None and inside:
+                inside[-1] = " ".join("".join(text).split())[:_HEADING_CHARS]
+            text = None if closing else []
+
+
 def _html_shape(html: str) -> tuple[bool, str | None, bool]:
     """(only opens elements, text of a trailing <summary>, opens <details>).
 
@@ -293,6 +314,7 @@ def _html_shape(html: str) -> tuple[bool, str | None, bool]:
 
 
 _HEADING_CHARS = 500  # each block under it gets a copy
+_MOST_DETAILS = 5
 
 
 def _plain_text(inline: Token) -> str:
@@ -395,6 +417,7 @@ def parse(text: str) -> list[Block]:
     headings: list[tuple[int, str]] = []  # (level, text)
     prev_para: str | None = None  # set only while the last block token was a paragraph
     directive: str | None = None  # set only while the last block token was a directive
+    details: list[str] = []  # the summaries of the open <details>
 
     def add(text: str, info: str, start: int, fenced: bool, prose: str | None, says: str | None) -> None:
         # Count "\n" only: splitlines() would also split on \f, \u2028
@@ -415,6 +438,7 @@ def parse(text: str) -> list[Block]:
                 heading_levels=tuple(n for n, _ in path),
                 directive=says,
                 indented=not fenced,
+                summary=tuple(s for s in reversed(details[-_MOST_DETAILS:]) if s),
             )
         )
 
@@ -449,13 +473,14 @@ def parse(text: str) -> list[Block]:
                 if found:
                     directive = found[-1]
                 continue
-            only_opens, summary, details = _html_shape(html)
+            _enter_details(html, details)
+            only_opens, summary, opens = _html_shape(html)
             if only_opens:
                 # Opening tags let the paragraph above reach the block inside
                 # them, or a <summary> takes its place; a <details> with an
                 # empty one starts afresh. A directive just above the
                 # wrapper, or inside it, still applies to the fence inside.
-                prev_para = summary if (summary or details) else prev_para
+                prev_para = summary if (summary or opens) else prev_para
                 directive = found[-1] if found else directive
             else:
                 # The section ends; a <summary> or a directive at the very

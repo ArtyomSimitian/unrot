@@ -65,6 +65,7 @@ BG_DIR = "/tmp/unrot-bg"
 DEFAULT_MEMORY = "8g"
 DEFAULT_PIDS = 4096
 SERVER_WAIT = 300.0  # seconds a server gets to start listening; `npm run dev` may install first (3.3)
+_GO_WAIT = 120  # seconds to download what a Go program of the README imports
 SETTLE = 10.0  # seconds a guessed one must stay up: `./start.sh` may start a second one that fails
 # A command that keeps the terminal, says nothing for HOLDS seconds and has the
 # same new port open all that time, which answers HTTP, is a server the plan didn't see.
@@ -947,15 +948,15 @@ class ShellSession:
                     needs: Collection[str] = ()) -> None:
         """Write the files that the README shows where the shell is, each
         version once. Never over one of the repo, and over another that
-        something else made only if the README says that this is the file. With
-        `outside`, not in the repo, unless that has one of the other paths the
-        block `needs`: a reader who only installs the package has a folder of
-        their own."""
+        something else made only if the README says that this is the file. Lines
+        for a `.env` are added to it. With `outside`, not in the repo, unless
+        that has one of the other paths the block `needs`: a reader who only
+        installs the package has a folder of their own."""
         assert self.container_id is not None
         if self._dead or not files:
             return
         repo = self._repo_folder()
-        if outside:
+        if outside and not all(f.is_env for f in files):
             mine = shlex.quote(self._files_folder())
             others = {p for p in needs if p.removeprefix("./") not in {f.name for f in files}}
             alone = "".join(f" && ! -e {shlex.quote(p)}" for p in sorted(others)[:_MAX_NEEDS])
@@ -978,6 +979,10 @@ class ShellSession:
                     raise
                 return  # the block itself finds that out
             here = shlex.quote(f"./{f.name}")
+            if f.is_env:
+                self._go(rf"{{ if [[ -s {here} ]]; then \builtin echo >>{here}; fi && "
+                         rf"\builtin command cat {new} >>{here}; }} 2>/dev/null")
+                continue
             same, copy = r"\builtin command cmp -s", r"\builtin command cp -f"
             theirs = (rf"\builtin command git ls-files --error-unmatch -- {here} >/dev/null || "
                       f"[[ $PWD/ == {shlex.quote(repo)}/* && "
@@ -985,6 +990,11 @@ class ShellSession:
             replaces = f" || ! {{ {same} {new} {last} || {theirs}; }}" if not f.guessed else ""
             self._go(f"{{ if [[ ! -e {here} ]] || {same} {here} {last}{replaces}; then "
                      f"{copy} {new} {here} && {copy} {new} {last}; fi; }} 2>/dev/null")
+        if outside and any(f.name.endswith(".go") for f in files):
+            # Go runs a file with imports only in a module that lists them, which its writer has.
+            self._go(rf"if [[ $PWD == {shlex.quote(self._files_folder())} ]]; then "
+                     r"{ [[ -e go.mod ]] || \builtin command go mod init example.com/my-files; } && "
+                     rf"\builtin command timeout {_GO_WAIT} go mod tidy; fi >/dev/null 2>&1", _GO_WAIT + 30)
 
     def leave_files(self, needs: Collection[str], anyway: bool) -> None:
         """Back to the repo from the reader's own folder, if only the repo has
@@ -1100,12 +1110,12 @@ class ShellSession:
         home = self.home.rstrip("/")
         return f"{home}/{self.checkout.name}" if self.checkout and self.start_in_repo else home
 
-    def _go(self, command: str) -> None:
+    def _go(self, command: str, timeout: float = 30) -> None:
         """As in leave_repo(), whatever the README has done to the shell."""
         if self._dead:
             return
         try:
-            self._ask(command)
+            self._ask(command, timeout)
         except _ShellGone:
             pass
 
@@ -1674,10 +1684,10 @@ class ShellSession:
             # Reaped here, so bash doesn't report "Killed" in a later block.
             r"\builtin wait $__unrot_bg; fi; } 2>/dev/null")
 
-    def _ask(self, command: str) -> tuple[str, bytes]:
+    def _ask(self, command: str, timeout: float = 30) -> tuple[str, bytes]:
         """Plumbing between blocks: (exit status, output) of a command that
         answers at once, with a time limit of its own."""
-        rc, out, _, ended = self._control(command, timeout=30)
+        rc, out, _, ended = self._control(command, timeout=timeout)
         if ended:
             raise _ShellGone
         if rc is None:

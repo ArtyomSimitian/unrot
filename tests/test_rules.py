@@ -609,6 +609,28 @@ def test_a_subshell_keeps_its_folder() -> None:
     assert _why("(tar xf a.tgz)\npython main.py", files) is None
 
 
+# -- another shell -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("above", "skipped"), [
+    ("### Fish", True), ("**Fish:**", True), ("For zsh users, add to `~/.zshrc`:", True), ("fish:", True),
+    ("or for `zsh` add this line to `~/.zshrc`:", True), ("zsh (the default on a Mac):", True),
+    ("### Nushell setup", True), ("### Completion (zsh)", True), ("### Setup for Elvish", True),
+    ("Add this to `~/.config/fish/config.fish`:", True), ("Add this to `$nu.config-path`:", True),
+    ("<details>\n<summary>Fish</summary>\n\n> Add this to the end of your config file:", True),
+    ("<details>\n<summary><b>Xonsh</b></summary>\n\nAdd this:\n\n</details>\n\nThen:", False),
+    ("**Bash / Zsh**", False), ("zsh or bash:", False), ("### Zsh\n\n#### Linux", False),
+    ("### zsh: no matches found: demo[x]", False), ("Quote it, as zsh reads the brackets:", False),
+    ("Demo completes commands in bash, zsh and fish:", False), ("### Fishing", False),
+    ("### Fish\n\nIn bash:", False), ("Now start your shell again:", False), ("### fish.py", False),
+])
+def test_blocks_for_another_shell(above: str, skipped: bool) -> None:
+    md = f"# Demo\n\n{above}\n\n```sh\ndemo init | source\n```\n".replace("\n\n```sh", "\n\n```sh")
+    [s] = _steps(md)
+    assert (s.reason == "other shell") is skipped
+    assert _steps(md.replace("```sh", "<!-- unrot: run -->\n```sh"))[0].action == "run"
+
+
 # -- notes about another OS -----------------------------------------------------------
 
 @pytest.mark.parametrize("note", [

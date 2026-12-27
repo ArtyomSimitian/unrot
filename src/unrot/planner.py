@@ -18,8 +18,8 @@ from unrot.commands import (cannot_be_commands, is_folder_tree, is_shown_output,
 from unrot.installs import (Candidate, LeftOut, alternatives, install_in_blocks, install_in_prose,
                             only_pip_installs, prose_block, slug, without)
 from unrot.parser import Block, first_heading, inline_code
-from unrot.rules import (OTHER_OS, Exists, Rules, Simple, commands_by_line, for_other_os, for_this_os,
-                         project_for_other_os, split_by_os)
+from unrot.rules import (OTHER_OS, OTHER_SHELL, Exists, Rules, Simple, commands_by_line, for_other_os,
+                         for_other_shell, for_this_os, project_for_other_os, split_by_os)
 from unrot.script import (PROMPT_LANGS, SHELL_LANGS, Scanner, fence_language, from_prompts, language, prompt,
                           split_lines, statements, with_dollars)
 from unrot.shown import ShownFile
@@ -187,7 +187,7 @@ def prepare_all(blocks: list[Block], markdown: str, exists: Exists | None = None
     package is called.
 
     1. blocks for another OS are skipped, or all of them if the project
-       itself is for another OS (rules.py);
+       itself is for another OS (rules.py), and blocks for another shell;
     2. of several ways to install a package, one is kept (installs.py);
        before 3 and 4, so that `brew install x` can give way to a later
        `pip install x` where the block needs x, and `docker run x` can be
@@ -213,6 +213,8 @@ def prepare_all(blocks: list[Block], markdown: str, exists: Exists | None = None
     not_for_us = project_for_other_os(markdown)
     steps = [Step(s.block, None, (), OTHER_OS) if s.script is not None and not s.forced
              and (not_for_us or for_other_os(s.block)) else s for s in steps]
+    steps = [Step(s.block, None, (), OTHER_SHELL) if s.script is not None and not s.forced
+             and for_other_shell(s.block) else s for s in steps]
     steps = [_for_this_os(s) for s in _without_uninstalls(_without_alternatives(steps, exists))]
     lines_md = split_lines(markdown)
     steps = [_with_told_server(s, lines_md) for s in steps]  # server patterns are in prepare()
@@ -234,7 +236,7 @@ def _with_shown_output(steps: list[Step], lines_md: list[str]) -> list[Step]:
     steps = list(steps)
     for i in range(len(steps) - 1):
         step, nxt = steps[i], steps[i + 1]
-        if (step.script is None and step.unverified is None) or step.expected:
+        if (step.script is None and step.unverified is None) or step.expected or _prints_nothing(step):
             continue
         lead_in = _output_fence_lead_in(step.block, nxt.block, lines_md)
         if lead_in is None or _is_other_option(step, nxt, lead_in) or (
@@ -267,6 +269,17 @@ def _with_shown_output(steps: list[Step], lines_md: list[str]) -> list[Step]:
     return steps
 
 
+_SILENT = {"", "cd", "chmod", "cp", "export", "ln", "mkdir", "mv", "touch"}
+
+
+def _prints_nothing(step: Step) -> bool:
+    """`cp .env.example .env`: a fence below it isn't what it prints, but what to
+    put in the file, say."""
+    commands = [c for _, line in commands_by_line(split_lines(step.script or "")) for c in line]
+    return bool(commands) and all(c.name in _SILENT and not any(
+        re.match(r"-\w*v|--verbose", a) for a in c.args()) for c in commands)
+
+
 _RUNS_TESTS = re.compile(r"(?:^|[\s/])(?:py\.?test|tox|nox|unittest|test)(?=\s|$)", re.MULTILINE)
 FOLDER_TREE = "a drawing of folders, not commands"
 _TREE = re.compile(r"\b(?:tree|eza|exa|lsd)\b")
@@ -288,7 +301,7 @@ def _is_other_option(step: Step, nxt: Step, lead_in: str) -> bool:
     if _SHOWS_OUTPUT.search(lead_in):
         return False
     reason = nxt.skip_reason or ""
-    return (reason in (OTHER_OS, USAGE) or _shows_usage(step, nxt.block.text, lead_in)
+    return (reason in (OTHER_OS, OTHER_SHELL, USAGE) or _shows_usage(step, nxt.block.text, lead_in)
             or reason.startswith("alternative to line ")
             or (for_other_os(nxt.block) and not for_other_os(step.block)))
 
