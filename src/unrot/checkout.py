@@ -61,7 +61,7 @@ _GITHUB_URL = re.compile(
     r"|git://github\.com/"
     r"|ssh://git@github\.com(?::22)?/"
     r"|git@github\.com:"
-    r"|github\.com/)"
+    r"|(?:www\.)?github\.com/)"
     r"(?P<owner>[a-z0-9][a-z0-9-]*)/(?P<repo>[a-z0-9._-]+?)(?:\.git)?/*(?P<extra>[?#][^\s]*)?",
     re.IGNORECASE,
 )
@@ -99,6 +99,12 @@ def github_page(url: str) -> tuple[str, str, str] | None:
     return m[1], m[2].lower(), unquote(m[3] or "").strip("/")
 
 
+def top_folder(folder: Path) -> Path | None:
+    """The top of the git repo that a folder is in."""
+    top = _git(folder, "rev-parse", "--show-toplevel")
+    return Path(top).resolve() if top else None
+
+
 def from_local(path: str | Path) -> Checkout:
     """Use a folder as it is, uncommitted changes included."""
     p = Path(path).resolve()
@@ -113,12 +119,12 @@ def from_local(path: str | Path) -> Checkout:
     # Only trust git if the folder is the top of its own repo. Otherwise a
     # plain folder inside some other checkout would get that repo's slug
     # and commit, and its README's clone of that repo would be intercepted.
-    top = _git(p, "rev-parse", "--show-toplevel")
+    top = top_folder(p)
     if top is None:
         return Checkout(path=p, name=p.name, slug=None, sha=None)
     origin = _git(p, "remote", "get-url", "origin")
     slug = github_slug(origin) if origin else None
-    if Path(top).resolve() != p:
+    if top != p:
         return Checkout(path=p, name=p.name, slug=None, sha=None, inside=slug)
     return Checkout(path=p, name=p.name, slug=slug, sha=_git(p, "rev-parse", "HEAD"), partial=_partial(p))
 

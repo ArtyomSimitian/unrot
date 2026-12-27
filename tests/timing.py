@@ -1,5 +1,6 @@
 """A limit on CPU time that allows for a slow machine."""
 
+import gc
 import re
 import time
 from collections.abc import Iterator
@@ -23,9 +24,17 @@ def _work() -> float:
 @contextmanager
 def cpu_limit(seconds: float, what: str = "") -> Iterator[None]:
     """Fail if the block takes longer. A GitHub runner is sometimes four times
-    slower than another, so over the limit, the machine is measured too."""
+    slower than another, so over the limit, the machine is measured too.
+    Without the garbage collector: it goes through what thousands of earlier
+    tests left in memory, again and again, and can take as long as the block."""
+    collects = gc.isenabled()
+    gc.disable()
     start = time.process_time()
-    yield
+    try:
+        yield
+    finally:
+        if collects:
+            gc.enable()
     used = time.process_time() - start
     if used >= seconds:
         slower = min(max(_work() / USUAL, 1), MOST)

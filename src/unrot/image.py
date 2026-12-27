@@ -103,11 +103,11 @@ def ensure_image(tag: str | None = None, docker: str = "docker") -> str:
     args = ["build", "--progress=plain", "-t", tag]
     if base := os.environ.get(BASE_ENV):
         args += ["--build-arg", f"BASE={base}"]
-    with as_file(files("unrot") / "docker") as context, _still("building"):
+    with as_file(files("unrot") / "docker") as context, still("building"):
         r = _docker(docker, [*args, str(context)], BUILD_TIMEOUT)
     if r.returncode != 0:
         log = (r.stderr.strip() + "\n" + r.stdout.strip()).strip()  # the legacy builder logs to stdout
-        advice = causes.docker(log)
+        advice = causes.failed_build(log)
         raise ImageError("building the image that READMEs run in failed, which isn't your README's fault"
                          + (f": {advice}" if advice else ".")
                          + f"\nThe step that failed said:\n{causes.failed_step(log)}")
@@ -124,7 +124,7 @@ def _pull_published(tag: str, docker: str) -> bool:
     print(f"unrot: downloading the image that READMEs run in, {published} "
           "(first run only, a few minutes) ...", file=sys.stderr)
     try:
-        with _still("downloading"):
+        with still("downloading"):
             r = _docker(docker, ["pull", "-q", published], PUBLISHED_TIMEOUT)
         if r.returncode == 0:
             r = _docker(docker, ["tag", published, tag], INSPECT_TIMEOUT)
@@ -143,7 +143,7 @@ def _pull_published(tag: str, docker: str) -> bool:
 
 
 @contextmanager
-def _still(doing: str, every: float = 30) -> Iterator[None]:
+def still(doing: str, every: float = 30) -> Iterator[None]:
     """Say now and then that the code inside is still busy."""
     done = threading.Event()
 

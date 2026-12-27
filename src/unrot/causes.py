@@ -30,7 +30,7 @@ _DOCKER: list[tuple[str, str]] = [
      "Docker no longer uses."),
     (r"toomanyrequests|429 too many requests",
      "Docker Hub's download limit is reached. Wait an hour, or run `docker login`, and try again."),
-    (r"unsupported architecture",
+    (r"^(?:#\d+ [\d.]+ )?unrot-base: unsupported architecture",  # not where docker repeats the command
      "unrot's image needs an x86_64 or arm64 processor."),
     (r"buildx component is missing",
      "Docker can't build images without buildx: https://docs.docker.com/go/buildx/"),
@@ -42,7 +42,15 @@ _DOCKER: list[tuple[str, str]] = [
 
 def docker(said: str) -> str | None:
     """What to do about an error of docker's."""
-    return next((advice for error, advice in _DOCKER if re.search(error, said, re.IGNORECASE)), None)
+    return next((advice for error, advice in _DOCKER
+                 if re.search(error, said, re.IGNORECASE | re.MULTILINE)), None)
+
+
+def failed_build(log: str) -> str | None:
+    """What to do about a `docker build` that failed: by its failing step, as
+    an earlier one may have had trouble of its own and got over it."""
+    errors = "\n".join(re.findall(r"^(?:#\d+ )?ERROR: .*", log, re.MULTILINE))
+    return docker(failed_step(log)) or docker(errors)
 
 
 def last_line(said: str) -> str:

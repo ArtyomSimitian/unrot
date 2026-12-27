@@ -11,8 +11,9 @@ you trust it.
 
 ## Try it
 
-You need Linux, Python 3.11 or newer, and git. `unrot run` also needs Docker.
-(It was tried on one Mac with Docker Desktop, and never on Windows.)
+You need Linux, Python 3.11 or newer, git, and for `unrot run` also
+[Docker](https://docs.docker.com/get-docker/). (It was tried on one Mac with
+Docker Desktop, and never on Windows.)
 
 ```sh
 python3 -m venv ~/.unrot
@@ -22,68 +23,86 @@ unrot plan ArtyomSimitian/unrot
 ```
 
 `plan` shows what would run, what wouldn't, and why. It runs nothing. `run` is
-the real thing, on a folder, `owner/repo` or a GitHub URL. From your repo's
-folder:
+the real thing. In your project's folder:
 
 <!-- unrot: skip "needs Docker" -->
 ```sh
 unrot run --strict .
 ```
 
-With `--strict`, every step that goes wrong counts as a failure. Leave it out for
-someone else's README: a step then counts only if its error shows that the README
-is wrong, such as a package that doesn't exist. Anything less clear, which can just as
-well be unrot's mistake, is `couldn't-verify`.
-
-The first run gets the image it runs in, which takes a few minutes: Ubuntu
-24.04 with git, Python, Node, Go and Rust, about 2.8 GB on disk.
-
-For a README whose second command is broken, it prints:
+It prints a line for each code block, then what the failing one said:
 
 ```text
 BLOCK         LANG  STATUS       DETAIL
-README.md:6   bash  pass         1.6s
-README.md:11  bash  fail         exit 1 at line 11 [unclear]
-README.md:17  bash  not reached  an earlier block failed
+README.md:6   bash  pass         1.9s
+README.md:12  bash  fail         exit 1 at line 12
+README.md:18  bash  not reached  an earlier block failed
 
 1 pass, 1 fail, 1 not reached
 README: probably broken, please check
 An error like this can be the README's mistake or unrot's: read the output to tell.
 
-Output from README.md:11 (last 20 lines):
+Output from README.md:12 (last 20 lines):
   | cp: cannot stat '.env.example': No such file or directory
+
+If the README is right, put <!-- unrot: skip "why" --> on a line of its own above line 11, where the code block starts.
 ```
 
-A block can pass, fail, be skipped (not a command, or for another system), or
-be `couldn't-verify`: it needs something the container doesn't have, such as an
-API key or a GPU, or its error doesn't show whose mistake it is. When the
-README shows a command's output, that has to appear too, though versions,
-dates, paths and extra lines may differ. unrot stops at the first failure, as a
-new user would, but usually carries on after a `couldn't-verify`. If everything it could check
-works and only such steps are left, the README "works as far as unrot can check",
-with a list of those steps. If something
-fails, the README is "broken" when the error is of a kind that unrot rarely gets wrong,
-such as a package or an option that doesn't exist, and "probably broken, please check"
-when it could also be unrot's own mistake, such as a package that doesn't build. A README that
-uses a tool such as uv without saying how to get it fails too; unrot then installs
-the tool and runs the rest. When a command
-asks something, unrot presses Enter for the default. A web server stays up for the
-steps after it.
+- **The first run takes a few minutes longer**, as it gets the image that READMEs
+  run in: Ubuntu 24.04 with git, Python, Node, Go and Rust, about 2.8 GB on disk.
+- **For somebody else's README**, give `owner/repo` or a GitHub link, and leave out
+  `--strict`. With it, any step that goes wrong counts as a failure. Without it, a
+  step only fails if its error shows that the README is wrong, such as a package
+  that doesn't exist.
+- **To update unrot**, add `--force-reinstall` to the `pip install` line.
 
-The exit code is 0 if nothing failed (even if some of it couldn't be verified),
-1 if the README is broken or probably broken, and 2 if unrot itself couldn't do the job. `--json` prints everything for a script to read, and
-`unrot run --help` lists the limits you can change: by default 10 minutes per
-block (longer while it is still installing something), 30 minutes in total and 8 GB of
-memory.
+## Reading the report
 
-A folder is copied as it is, files that git ignores included. To see what a new
-user gets, run unrot on a clean clone or on `owner/repo`.
+| A block's status | What it means |
+|---|---|
+| `pass` | Its commands worked. If the README shows their output, that appeared too (versions, dates, paths and extra lines may differ; [some isn't compared](#what-it-cant-check)). |
+| `fail` | It went wrong. unrot stops there, as a new user would, so fix it and run again to see what comes next. |
+| `couldn't-verify` | It needs something the container doesn't have, such as an API key, or its error doesn't show whose mistake it is. The next blocks still run. |
+| `skipped` | Not a shell command, only for another system, a second way to do the same, or left out by [a comment](#when-unrot-guesses-wrong). |
+| `not reached` | An earlier block failed. |
 
-**Is it safe?** The commands run in a container that is deleted afterwards, as a
-user who can `sudo` inside it. They get a copy of the folder you point at (a
-`.env` file in it too), but not your other files or your environment variables.
-They can reach the internet, your local network and servers on your machine. For
-a README you don't trust, use a throwaway machine.
+| The README is | What it means | Exit code |
+|---|---|---|
+| `pass` | Every step for users works. A step for contributors that couldn't be checked is in a note. | 0 |
+| `works as far as unrot can check` | The same, but for a list of steps that only you can check, such as one with an API key. | 0 |
+| `couldn't-verify` | Nothing failed for certain, but some steps went wrong or couldn't be checked. | 0 |
+| `probably broken, please check` | A step failed, with an error that could also be unrot's own mistake. | 1 |
+| `broken` | A step failed with an error that unrot rarely gets wrong, such as a package that doesn't exist. | 1 |
+
+Exit code 2 means that unrot couldn't do its job, for example because Docker isn't running.
+
+unrot presses Enter when a program such as an installer asks something, and keeps a
+web server running for the steps after it. If the README uses a tool such as uv without
+saying how to get it, that is a failure (not in a section for contributors), but unrot
+installs the tool and runs the rest as well. `--json` prints everything for a script to read, and `unrot run --help`
+lists the limits: 10 minutes for a block (longer while it still installs
+something), 30 minutes in total and 8 GB of memory.
+
+## What it can't check
+
+- **Steps that need Docker, a GPU, a screen or an account.** They come out as
+  `couldn't-verify`. unrot never passes your API keys on to a README.
+- **A repo that isn't public yet**, except your own: if the README clones the repo that is the folder's
+  `origin`, it gets your copy, with what you haven't pushed.
+- **Output that the README shows** for a block that installs something, in a comment, or as JSON.
+- **Code that isn't a shell command**, such as a Python example.
+- **READMEs that aren't Markdown.** For another Markdown file, use `--file docs/INSTALL.md`.
+
+## Is it safe?
+
+The commands run in a container that is deleted afterwards, as a user who can
+`sudo` inside it. They get a copy of the folder you point at, but not your other
+files or your environment variables. They can reach the internet, your local
+network and servers on your machine. For a README you don't trust, use a
+throwaway machine.
+
+The folder is copied as it is, with files that git ignores, such as `.env`. To see
+what a new user gets, run unrot on a clean clone or on `owner/repo`.
 
 ## A second look by AI (optional)
 
@@ -111,24 +130,33 @@ error is a failure there: leave it out for a second look at one.
 
 ## GitHub Action
 
-unrot marks the README line of a failing step in the pull request:
+unrot marks the README line of a failing step in the pull request, and puts its report on the
+page of the run. Save this as `.github/workflows/readme.yml`:
 
 ```yaml
 name: README
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]  # your default branch
+  pull_request:
+  schedule:
+    - cron: "17 6 * * 1"  # every Monday: a README also breaks when something it installs changes
+  workflow_dispatch:      # a button to run it by hand
 permissions:
   contents: read
 jobs:
   unrot:
     runs-on: ubuntu-latest  # Linux: unrot needs Docker
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false  # keep the token out of the container
-      - uses: ArtyomSimitian/unrot@main  # pin a commit SHA for real use
+      - uses: ArtyomSimitian/unrot@main  # there is no release yet: for real use, put main's newest commit SHA here
+        # continue-on-error: true  # at first, if a failure shouldn't turn the job red
         # with:
-        #   path: .             # repo folder, relative to the workspace
-        #   file: docs/INSTALL.md  # relative to path; default README.md
+        #   path: .             # the folder that a reader starts in
+        #   file: docs/INSTALL.md  # relative to path; default README.md. For two files, use the step twice
         #   block-timeout: 600  # seconds per block, installs included; default 600, longer while it installs
         #   total-timeout: 1800 # seconds per README
         #   ai: true            # a second look by AI, see above
@@ -137,7 +165,11 @@ jobs:
 ```
 
 The action uses `--strict`. The job fails when a README step fails, or when unrot can't run. The action's
-`exit-code` output (1 or 2) says which.
+`exit-code` output (1 or 2) says which. A step that unrot couldn't verify doesn't fail the job: the report on the
+run's page lists it. Getting the image adds about a minute to each run.
+
+If your README clones your repo, it gets the code of the pull request. If it installs your project from PyPI
+(`pip install your-project`), that is what is tested: your last release, not the code in the pull request. A step that needs an unreleased version fails until you release it.
 
 For `ai`, add your API key as a repository secret (Settings, then Secrets and variables, then Actions). What
 the AI finds is a warning on the README line and doesn't fail the job. As the action uses `--strict`, unrot
@@ -157,7 +189,8 @@ rendered page:
 ```
 
 `run` runs a shell block that unrot would leave out. `background` is for a server that
-the next blocks talk to. If unrot blames a README that is fine, please
+the next blocks talk to. A comment that unrot doesn't know leaves the block out, and the
+report says so. If unrot blames a README that is fine, please
 [open an issue](https://github.com/ArtyomSimitian/unrot/issues).
 
 ## More

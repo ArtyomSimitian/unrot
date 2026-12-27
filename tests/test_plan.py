@@ -46,7 +46,7 @@ def test_table_lists_every_block_with_action_and_reason(repo, capsys) -> None:
         "README.md:19  sh       background  shell block (sh), starts a server at line 20",
         "",
         "2 run, 1 background, 1 skip",
-        "The shell starts inside the repo.",
+        "The commands start in the project's folder.",
     ]
 
 
@@ -67,13 +67,13 @@ def test_says_when_the_shell_starts_in_the_home_folder(repo, capsys) -> None:
                    cwd=repo, check=False)
     (repo / "README.md").write_text("```bash\ngit clone https://github.com/example/demo\n```\n")
     assert main(["plan", str(repo)]) == EXIT_PASS
-    assert "starts in the home folder" in capsys.readouterr().out
+    assert "start in the home folder" in capsys.readouterr().out
 
 
 def test_readme_without_blocks(repo, capsys) -> None:
     (repo / "README.md").write_text("# Demo\n")
     assert main(["plan", str(repo)]) == EXIT_PASS
-    assert capsys.readouterr().out == "No code blocks in README.md.\n"
+    assert capsys.readouterr().out == "README.md has no code blocks, so there is nothing to check.\n"
 
 
 def test_files_are_looked_up_in_the_repo_only(repo, tmp_path) -> None:
