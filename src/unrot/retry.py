@@ -25,6 +25,7 @@ from unrot.verdict import installs
 
 BLOCK_TIMEOUT = 600  # seconds
 _MAX_TRIES = 10  # of one step
+MAX_PAUSED = 600  # seconds in all that don't count: the README can make unrot's own commands slow too
 
 
 class Budget:
@@ -33,6 +34,7 @@ class Budget:
     def __init__(self, total: float, block: float | None) -> None:
         self._deadline = time.monotonic() + total
         self._block = block
+        self._may_pause: float = MAX_PAUSED
 
     def left(self) -> float:
         return self._deadline - time.monotonic()
@@ -47,7 +49,9 @@ class Budget:
     def paused(self) -> Iterator[None]:
         since = time.monotonic()
         yield
-        self._deadline += time.monotonic() - since
+        took = min(time.monotonic() - since, self._may_pause)
+        self._may_pause -= took
+        self._deadline += took
 
 
 @dataclass(frozen=True)

@@ -15,7 +15,7 @@ import pytest
 from tests.test_checkout import _make_repo
 from tests.timing import cpu_limit
 from unrot import cli, runner
-from unrot.checkout import Checkout
+from unrot.checkout import from_local, Checkout
 from unrot.cli import EXIT_ERROR, EXIT_FAIL, EXIT_PASS, main
 from unrot.parser import parse
 from unrot.planner import prepare_all
@@ -1265,7 +1265,7 @@ def test_what_was_only_taken_for_a_server(fake_run, guessed: bool, result: Block
 def _fake_docker(tmp_path, run: str) -> tuple[str, Path]:
     """A `docker` whose `run` is the given shell script, and its log."""
     docker, log = tmp_path / "docker", tmp_path / "log"
-    docker.write_text(f'#!/bin/sh\necho "$1" "$2" "$3" >> {log}\n[ "$1" != run ] || {{ {run}; }}\n')
+    docker.write_text(f'#!/bin/sh\necho "$*" >> {log}\n[ "$1" != run ] || {{ {run}; }}\n')
     docker.chmod(0o755)
     return str(docker), log
 
@@ -1292,7 +1292,7 @@ def test_interrupted_while_the_container_starts_still_removes_it(tmp_path) -> No
     group = tmp_path / "group"
     docker, log = _fake_docker(tmp_path, f"ps -o pgid= -p $$ > {group}; sleep 1; echo c0ffee")
     _interrupted_start(docker, 0.4)
-    assert log.read_text().splitlines()[-1] == "rm -f c0ffee"
+    assert log.read_text().splitlines()[-1] == "rm -f -v c0ffee"  # with the volumes of an --image
     assert int(group.read_text()) != os.getpgrp()  # where a real Ctrl-C goes
 
 
@@ -1645,3 +1645,52 @@ def test_the_home_folder_is_not_copied(tmp_path, monkeypatch, capsys) -> None:
     (tmp_path / "project").mkdir()
     (tmp_path / "project" / "README.md").write_text("```python\nx\n```\n")
     assert main(["run", str(tmp_path / "project")]) == EXIT_PASS
+
+
+def test_only_so_much_of_what_docker_prints_is_kept(tmp_path, monkeypatch) -> None:
+    # A README can put anything in place of the container's `cat`.
+    monkeypatch.setattr(runner, "MAX_ANSWER", 1 << 20)
+    for where in ("", " >&2"):
+        shell = _session(tmp_path / "docker", f"exec head -c 3000000 /dev/zero{where}")
+        with pytest.raises(SessionError, match="docker exec printed more than 1 MB"):
+            shell._docker("exec")
+    endless = _session(tmp_path / "docker", "exec timeout 20 yes")
+    start = time.monotonic()
+    with pytest.raises(SessionError, match="printed more than 1 MB"):
+        endless._docker("exec")
+    assert time.monotonic() - start < 10
+
+
+def test_what_docker_prints(tmp_path) -> None:
+    shell = _session(tmp_path / "docker", "cat; echo no >&2; exit $1")
+    big = "x" * 3_000_000  # more than a pipe holds
+    assert shell._docker("0", input=big.encode()) == big
+    with pytest.raises(SessionError, match=r"docker 3 failed \(exit 3\): no"):
+        shell._docker("3", input=big.encode())
+    with pytest.raises(SessionError, match="docker exec did not finish within 0s"):
+        _session(tmp_path / "docker", "exec sleep 60")._docker("exec", timeout=0.3)
+
+
+def test_a_file_outside_the_repo_is_not_looked_up(tmp_path) -> None:
+    (tmp_path / "home").mkdir()
+    (tmp_path / "home" / "tax.pdf").write_text("x")
+    repo = tmp_path / "demo"
+    (repo / "sub").mkdir(parents=True)
+    (repo / "sub" / "a.py").write_text("x")
+    (repo / "h").symlink_to(tmp_path / "home")
+    (repo / "s").symlink_to("sub")
+
+    def found(path: str) -> bool:
+        md = f"```sh\npython {path}\n```\n"
+        steps = prepare_all(parse(md), md)
+        return cli._in_a_folder_of(from_local(repo), steps[0], steps)
+    assert found("sub/a.py") and found("s/a.py")
+    assert not found("h/tax.pdf") and not found("sub/b.py") and not found("./sub")
+
+
+def test_judging_has_a_time_limit(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(cli, "PLAN_TIMEOUT", 1)
+    start = time.monotonic()
+    with pytest.raises(cli.UnrotError, match="judging the results took longer than 1s"), cli._judging():
+        time.sleep(10)
+    assert time.monotonic() - start < 5

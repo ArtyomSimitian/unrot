@@ -19,7 +19,7 @@ import tempfile
 import time
 import tomllib
 from collections.abc import Callable, Collection, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from typing import NamedTuple, NoReturn
 
@@ -364,8 +364,9 @@ def _in_a_folder_of(checkout: Checkout, step: Step, steps: list[Step]) -> bool:
     README has them write a file of that name."""
     paths = {p.removeprefix("./") for p in paths_here(step.script or "")}
     paths -= {f.name.removeprefix("./") for s in steps for f in s.files}
+    ours = _repo_files(checkout.path)  # not through a link that leads out of the repo
     try:
-        return any("/" in p and ".." not in p and (checkout.path / p).is_file() for p in paths)
+        return any("/" in p and ".." not in p and ours(p) and (checkout.path / p).is_file() for p in paths)
     except OSError:
         return False  # a name that is too long, say
 
@@ -412,6 +413,11 @@ def _time_limit(seconds: int, message: str) -> Iterator[None]:
     finally:
         signal.alarm(0)
         signal.signal(signal.SIGALRM, previous or signal.SIG_DFL)
+
+
+def _judging() -> AbstractContextManager[None]:
+    """For report.build(), which a README or its output may be built to slow down too."""
+    return _time_limit(PLAN_TIMEOUT, f"judging the results took longer than {PLAN_TIMEOUT}s")
 
 
 def _load(args: argparse.Namespace, tmp: str) -> _Loaded:
@@ -505,8 +511,9 @@ def _run(args: argparse.Namespace) -> int:
 
         def finish(results: dict[int, BlockResult], out_of_time: int | None = None,
                    mismatches: dict[int, Mismatch] | None = None, shell: ShellSession | None = None) -> int:
-            r = report.build(rel, steps, results, out_of_time, args.total_timeout, mismatches, markdown,
-                             own, python, args.strict, partial, lacking)
+            with _judging():
+                r = report.build(rel, steps, results, out_of_time, args.total_timeout, mismatches, markdown,
+                                 own, python, args.strict, partial, lacking)
             if shell is not None and r.only_installs:
                 print("unrot: checking that what the README installs can be imported ...", file=sys.stderr)
                 tried = shell.try_import(own)
@@ -569,8 +576,9 @@ def _run(args: argparse.Namespace) -> int:
                 return still(f"running {rel}:{step.block.start_line}", STILL_RUNNING, budget.step()[0])
 
             def judged(results: dict[int, BlockResult]) -> dict[int, report.BlockReport]:
-                r = report.build(rel, steps, results, mismatches=mismatches, markdown=markdown, own=own,
-                                 python=python, strict=args.strict, partial=partial, lacking=lacking)
+                with _judging():
+                    r = report.build(rel, steps, results, mismatches=mismatches, markdown=markdown, own=own,
+                                     python=python, strict=args.strict, partial=partial, lacking=lacking)
                 return {b.index: b for b in r.blocks}
 
             in_project = in_files = False
@@ -616,8 +624,10 @@ def _run(args: argparse.Namespace) -> int:
                     mismatches[step.block.index] = mismatch
                 if result.ok and step.block.index not in mismatches:
                     continue
-                so_far = report.build(rel, steps, results, mismatches=mismatches, markdown=markdown, own=own,
-                                      python=python, strict=args.strict, partial=partial, lacking=lacking)
+                with _judging():
+                    so_far = report.build(
+                        rel, steps, results, mismatches=mismatches, markdown=markdown, own=own,
+                        python=python, strict=args.strict, partial=partial, lacking=lacking)
                 b = next(b for b in so_far.blocks if b.index == step.block.index)
                 b = b.supplied or b
                 if (b.status != COULDNT_VERIFY or result.shell_exited

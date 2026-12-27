@@ -482,14 +482,14 @@ How a block runs (accepted Dec 21, revised after the second audit):
    that block fails with `shell exited` and the run stops.
 8. Planning has a limit of its own, 60 s (a real README takes well under
    one), so that a README built to be slow can't hang the study: unrot
-   exits 2.
+   exits 2. So does putting the report together from the results.
 
 **The repo in the container.** The host's checkout (a local folder as it
 is, or unrot's own blobless clone at a pinned commit) is copied to
 `/opt/unrot/repo`, as a tar stream into `docker exec`: `docker cp` can't
 see the files of a container on gVisor. Before any block runs, every git config in it (the
 repo's, `config.worktree`, each submodule's under `.git/modules`, and those
-of other clones inside the folder) is scrubbed of credentials:
+of other clones inside the folder, bare ones too) is scrubbed of credentials:
 `http.*.extraheader` (where `actions/checkout` keeps its token), cookie
 files and proxies, `credential.*`, `include*`, `url.*` rules
 (`insteadOf`) and `[http "<url>"]` sections whose URL has a user in it, keys named like a password, token or

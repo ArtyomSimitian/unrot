@@ -45,7 +45,7 @@ _SSH_URL = re.compile(r"^(?:ssh|git\+ssh|ssh\+git)://|^[\w.-]+@[\w.-]+:(?!//)")
 
 # What ssh prints when there is no key for the host, or no way to reach it.
 _SSH_REFUSED = re.compile(
-    r"Permission denied \([\w,-]*publickey|^\s*Host key verification failed|^\s*ssh: ", re.MULTILINE)
+    r"Permission denied \([\w,-]*publickey|^[^\S\n]*(?:Host key verification failed|ssh: )", re.MULTILINE)
 # git's own line after any ssh failure, but also after a bad local path.
 _NO_REMOTE = "Could not read from remote repository"
 

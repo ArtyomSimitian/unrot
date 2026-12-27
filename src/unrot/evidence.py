@@ -138,7 +138,7 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".j
     # GitHub asks who you are for a repository that you can't see, whether it's gone or private.
     (NO_REPO, (r"^[ \t]*(?:\S+ )?fatal: could not read Username for 'https://github\.com'",)),
     (LINK, (
-        r"^curl: \(22\) [^\n]* 404$|^\S* ?[\d: -]*ERROR 404: Not Found\.$",
+        r"^curl: \(22\) [^\n]* 404$|^\S*(?: [\d: -]*)?ERROR 404: Not Found\.$",
         r"^ERROR: HTTP error 404 while getting ",
         r"^fatal: Remote branch [^\n]+ not found in upstream origin$",
         r"^Error: File not found in (?:model|dataset|space) '",
@@ -208,7 +208,9 @@ _NO_CHOICE = re.compile(
     r"^[\w. -]+: error: argument [^-\s][^:\n]*: invalid choice: '([^'\n]+)'", re.MULTILINE)
 # "Please install pytorch manually": it knows that the README leaves it to the reader.
 _TOLD = re.compile(r"\b(?:please|you (?:need|have) to) (?:\w+ )?install\b", re.IGNORECASE)
-_PYTORCH = re.compile(r"\bpytorch\b[^\n]*(?:\d|\binstall)|\binstall[^\n]*\bpytorch\b", re.IGNORECASE)
+# In one line. From the first of the two on (`?>`), or a line with thousands of them takes minutes.
+_PYTORCH = re.compile(r"^(?>[^\n]*?\bpytorch\b)[^\n]*(?:\d|\binstall)|^(?>[^\n]*?\binstall)[^\n]*\bpytorch\b",
+                      re.IGNORECASE | re.MULTILINE)
 _NOT_THERE = re.compile(
     r": cd: [^\n]*: No such file or directory$|^ERROR: Could not open requirements file: "
     r"|^ERROR: (?:File \"setup\.py\"|Directory '[^'\n]*' is not installable"
@@ -233,7 +235,7 @@ _TESTS = re.compile(r"(?:^|[\s/])(?:pytest|unittest|tox|nox|mypy|ruff|pre-commit
 # What OpenAPI's generator writes into each README; no reader has another value for it.
 # "1. Set up the operator's Python virtual environment (>= 3.10)."
 _MAKES_A_VENV = re.compile(
-    r"^(?!\s*#)[^\n]*\b(?:set(?:ting)? up|create|make|activate)\b(?:(?! without)[^\n.]){0,40}"
+    r"^(?![^\S\n]*#)[^\n]*\b(?:set(?:ting)? up|create|make|activate)\b(?:(?! without)[^\n.]){0,40}"
     r"\b(?:virtual ?env(?:ironment)?|venv)\b", re.IGNORECASE | re.MULTILINE)
 _FILL_IN = re.compile(r"<\w|\.\.\.|\u2026|[${]|\b[xX]\.[\dxyXY]\b|\bversion\b")
 _UNFILLED = re.compile(r"github\.com/GIT_USER_ID/GIT_REPO_ID\b")

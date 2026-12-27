@@ -135,3 +135,13 @@ def test_time_that_does_not_count() -> None:
     with budget.paused():
         sum(range(200_000))
     assert left - budget.left() < 0.001
+
+
+def test_only_so_much_time_does_not_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [0.0]
+    monkeypatch.setattr("unrot.retry.time.monotonic", lambda: now[0])
+    budget = Budget(1000, None)
+    for took, left in ((400, 1000), (150, 1000), (100, 950), (300, 650)):  # 600 s in all are free
+        with budget.paused():
+            now[0] += took
+        assert budget.left() == left
