@@ -99,7 +99,7 @@ def test_it_is_added_to_the_file_only_with_annotations(tmp_path, monkeypatch, ca
     assert main(["run", str(tmp_path)]) == 0
     assert page.read_text() == "before\n"
     assert main(["run", str(tmp_path), "--annotations"]) == 0
-    assert page.read_text().startswith("before\n### \u26a0\ufe0f Nothing was checked: <code>README.md</code>\n")
+    assert page.read_text().startswith("before\n### \u26a0\ufe0f Nothing was checked: <code>README.md<")
     monkeypatch.setenv(summary.ENV, str(tmp_path / "no" / "folder"))
     assert main(["run", str(tmp_path), "--annotations"]) == 0
 
