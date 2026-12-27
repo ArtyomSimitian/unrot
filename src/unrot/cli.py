@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import difflib
+import errno
 import io
 import math
 import os
@@ -1133,6 +1134,20 @@ def _file_as_target(args: argparse.Namespace, file: Path) -> Path:
     return top
 
 
+def _is_there(path: Path) -> bool:
+    """path.exists(), but a folder we may not look into is an OSError. From
+    Python 3.14 on, exists() just says no."""
+    try:
+        path.stat()
+    except ValueError:  # a NUL in the name
+        return False
+    except OSError as e:
+        if e.errno in (errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP):
+            return False
+        raise
+    return True
+
+
 def _resolve(args: argparse.Namespace, tmp: Path) -> Checkout:
     if not args.target.strip():
         raise UnrotError("no target given: pass a folder, owner/repo, or GitHub URL")
@@ -1140,7 +1155,7 @@ def _resolve(args: argparse.Namespace, tmp: Path) -> Checkout:
     try:
         if local.is_symlink() and not local.exists():
             raise UnrotError(f"'{args.target}' is a broken link")
-        if local.exists():
+        if _is_there(local):
             if not local.is_dir():
                 local = _file_as_target(args, local)
             if args.ref is not None:
