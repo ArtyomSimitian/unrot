@@ -5,7 +5,7 @@ import pytest
 from tests.timing import cpu_limit
 from unrot.check import is_installer
 from unrot.verdict import (COULDNT_VERIFY, before_tool, command_at, installs, installs_repo, is_ssh_git,
-                           missing_tool, readme_verdict, ssh_key_missing)
+                           missing_tool, readme_verdict, ssh_key_missing, uses_repo)
 
 
 @pytest.mark.parametrize("command", [
@@ -288,3 +288,10 @@ def test_git_lfs_is_a_tool_of_its_own() -> None:
     assert missing_tool(error, 1, 1) == "git-lfs"
     assert missing_tool(error + "\nThe most similar command is\n\tlog\n", 1, 1) == "git-lfs"
     assert missing_tool(error + "boom\n", 2, 1) is None  # an earlier line, handled
+
+
+def test_who_works_in_the_repo() -> None:
+    assert uses_repo("git clone https://x.dev/demo") and uses_repo("git clone URL --bare\n\npip install -e .")
+    assert not uses_repo("As in `git clone URL --bare`.")  # it has no files to work with
+    with cpu_limit(2):
+        assert not uses_repo("git clone x --bare " * 40_000)

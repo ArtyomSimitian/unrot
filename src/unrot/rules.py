@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import posixpath
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass, field, replace
 from itertools import pairwise
 
@@ -27,6 +27,8 @@ from unrot.shown import ShownFile, ShownFiles
 PLACEHOLDER, SECRET, GPU, DOCKER, YOUR_FILE = (
     "placeholder", "secret", "GPU", "needs Docker", "needs your file")
 OTHER_OS = "other OS"
+OTHER_SHELL = "other shell"
+EDITOR = "opens an editor"
 
 Exists = Callable[[str], bool]
 """Whether the repo has this path, relative to its root."""
@@ -57,6 +59,8 @@ class Simple:
     """`<file`."""
     subshell: bool = False
     """In `(...)`, `$(...)` or backquotes: its `cd` ends there."""
+    piped: bool = False
+    """Its output goes to the next command."""
 
     @property
     def name(self) -> str:
@@ -313,7 +317,10 @@ def simple_commands(text: str) -> tuple[list[Simple], str]:
             i += 1
             continue
         if c in ";&|":
+            before = len(out)
             at.end_command(out)
+            if c == "|" and len(out) > before and text[i + 1 : i + 2] != "|":
+                out[-1].piped = True
             if text.startswith((";;", ";&"), i):
                 at.pattern = True
                 i += 1
@@ -399,8 +406,8 @@ _IN_HEADING = re.compile(
 
 _OTHER_OS_COMMANDS = {
     "brew", "choco", "winget", "scoop", "port", "pacman", "yay", "paru", "dnf", "yum", "zypper", "apk",
-    "pacman-key", "makepkg", "urpmi", "emerge", "nix", "nix-env", "nix-shell", "xbps-install", "pkg", "rpm",
-    "xcode-select",
+    "pacman-key", "makepkg", "urpmi", "emerge", "eopkg", "nix", "nix-env", "nix-shell", "xbps-install", "pkg",
+    "rpm", "xcode-select",
     "softwareupdate", "launchctl", "defaults", "powershell", "pwsh",
     "irm", "iwr", "invoke-webrequest",
     "invoke-restmethod", "set-executionpolicy", "new-item", "remove-item", "copy-item", "setx",
@@ -470,6 +477,13 @@ def project_for_other_os(markdown: str) -> bool:
 _ABOUT = re.compile(r"(?i)\s+(?:is|isn't|are|aren't|support\w*|users? (?:may|can) skip)\b")
 
 
+# "Windows: download it from python.org.", which is all there is to do there.
+_GET_IT = re.compile(
+    r"(?i)(?: users?)?[^\w\n]{1,6}(?:please |you can )?(?:download|get|grab|install|visit|see|go to)\b"
+    r"(?!.*\b(?:run|then|type|execute|open|use|in)\b)"
+    r".*(?:https?://|\b[\w-]+\.(?:org|com|net|io|dev|sh)\b|\binstaller\b|\bMicrosoft Store\b)[^:\n]*$")
+
+
 # "foo is built for macOS, and it needs Chrome.", "It requires macOS and approval:"
 _REQUIRES_OS = re.compile(
     r"(?:^|[.!:]\s+)(?!If\b|When\b)(?:[\w`*-]+ ){1,3}(?:is (?:built|made|only) for"
@@ -498,7 +512,8 @@ def for_other_os(block: Block) -> bool:
     # starts, with the OS. "On macOS, MPS was tested with 2.3." isn't one.
     if len(prose) <= 60 or prose.endswith((":", "：")):
         last = re.split(r"[.!?]\s+", prose)[-1]
-        if any((m := _LABEL.match(p)) and not _ABOUT.match(p, m.end()) for p in (prose, last)):
+        if any((m := _LABEL.match(p)) and not _ABOUT.match(p, m.end()) and not _GET_IT.match(p, m.end())
+               for p in (prose, last)):
             return True
         if _DO_IT_ON.match(last):
             return True
@@ -507,6 +522,62 @@ def for_other_os(block: Block) -> bool:
             return False
         if _LABEL.match(h) or _IN_HEADING.search(h):
             return True
+    return False
+
+
+_SHELL = r"(?:fish|elvish|nushell|nu shell|xonsh|powershell|pwsh|t?csh|zsh)"
+# "Fish", "**For zsh users**, add", "Zsh (`~/.zshrc`):", but not "zsh: no matches found".
+_SHELL_LABEL = re.compile(
+    r"[^\w<]*(?:\d+[.)]\s*)?(?:or\s+)?"
+    r"(?:(?:for|in|on|with|using|(?:if|when) you(?: are|'re)? us(?:e|ing))\s+(?:the\s+)?)?"
+    rf"[^\w<\s]*{_SHELL}(?![-\w./])[^\w\s:]*(?:\s+(?:shell|users?|(?:tab[- ])?completions?|setup))?[^\w\s:]*"
+    r"(?:[\s:]*[^\w\s]*$|\s*[(,—–]|\s+(?:add|run|use|put)\b)", re.I)
+_SHELL_LAST = re.compile(
+    rf"\b(?:for|in|on|with)\s+[^\w\s]*{_SHELL}[^\w\s]*(?:\s+shell)?\W*$|\({_SHELL}\)\W*$", re.I)
+_SHELL_FILE = re.compile(
+    r"\bconfig\.fish\b|\brc\.elv\b|\b(?:config|env)\.nu\b|\$nu\.|\.xonshrc\b|\.t?cshrc\b")
+# What only zsh reads: most of what is for "zsh users" works in bash too, which may need it.
+_ZSH_ONLY = re.compile(r"\b(?:compinit|autoload|setopt|bindkey|zstyle)\b|\bfpath\+?=")
+_ZSH_OWN = re.compile(r"\.z(?:shrc|shenv|profile|func)\b|\.zsh\b|\bfpath\b"
+                      r"|\bcompletions?\b|_COMPLETE=|\bargcomplete\b", re.I)
+_SHELL_NAME = re.compile(rf"\b{_SHELL}\b", re.I)
+_EXPORTS = re.compile(r"^\s*(?:\$ )?export\b")
+_BASH = re.compile(r"\b(?:ba|da)?sh\b(?!\.)|\bposix\b|\bbashrc\b|\bany shell\b", re.I)
+
+
+def _is_for(shell: str, block: Block) -> bool:
+    """Whether a block that is said to be for a shell is no use in bash: all of
+    them, but of zsh's only its settings and completions."""
+    if "zsh" not in shell.lower() or _ZSH_ONLY.search(block.text):
+        return True
+    own = _ZSH_OWN.search(shell) or _ZSH_OWN.search(block.text) or _SHELL_NAME.search(block.text)
+    return own is not None and not any(
+        _EXPORTS.match(line) or is_installer(line) for line in split_lines(block.text))
+
+
+def for_other_shell(block: Block, above: Block | None = None, title: str = "") -> bool:
+    """Whether a block is for readers of fish, zsh, Nushell and the like: the
+    paragraph over it, the summary it is under, or the innermost heading that
+    names any shell says so. bash can't run most of it. A heading speaks for the
+    first block under it (`above` is the block before this one), and for others
+    that have no text of their own or name a shell; the README's `title` for none."""
+    prose = (block.prose_before or "").strip()
+    if _BASH.search(prose) or names_ours(prose):
+        return False
+    if len(prose) <= 300 and (_SHELL_FILE.search(prose) or _SHELL_LABEL.match(prose) and (
+            len(prose) <= 60 or prose.endswith((":", "：")))):
+        return _is_for(prose, block)
+    places = [(text, True) for text in block.summary]
+    alone = not prose or _SHELL_NAME.search(block.text) or _ZSH_OWN.search(block.text)
+    for n in range(len(block.headings), 0, -1):
+        if block.heading_levels[n - 1] > 1 or block.headings[n - 1] != title:
+            first = above is None or above.headings[:n] != block.headings[:n]
+            places.append((block.headings[n - 1], first or bool(alone)))
+    for text, speaks in places:
+        if _BASH.search(text) or names_ours(text):
+            return False
+        if speaks and len(text) <= 60 and (_SHELL_LABEL.match(text) or _SHELL_LAST.search(text)):
+            return _is_for(text, block)
     return False
 
 
@@ -588,6 +659,9 @@ _VERSION = re.compile(r"(?<![A-Za-z0-9])[vV]?X\.[XY]\.[XZ](?![A-Za-z0-9])")
 _CLOSING_TAG = re.compile(r"</([\w-]+)>")
 _YOUR_WORDS = re.compile(
     r"(?i)^(?:your|enter) (?:\w+ ){0,3}(?:key|token|secret|password|path|url|name|id|email|username)\b")
+# IP="the IP address of the other machine", but not TITLE="The Lord of the Rings"
+_IN_WORDS = re.compile(r"^(?:the|your) (?:[\w-]+ ){0,3}(?:address|name|path|key|token|password|url|URL|id|ID)"
+                       r" (?:of|for) (?:the|your) [\w-]+(?: [\w-]+){0,4}$")
 _DOTS = re.compile(r"(?:^|[\w=:?&-])(?:\.\.\.|…)$")
 _BRACKETS = re.compile(
     r"(?i)^\[(?:--?[\w-]+|(?:[-\w]{1,40}[-_ ])?(?:options?|args?|arguments?|flags?|commands?|files?|paths?"
@@ -681,6 +755,20 @@ def _no_host(args: list[str]) -> bool:
     return len(urls) == 1 and re.match(r"/\w", urls[0]) is not None
 
 
+_EDITORS = {"nano", "pico", "vi", "vim", "nvim", "emacs", "micro", "gedit", "kate", "code", "subl", "mate",
+            "notepad", "notepad.exe"}
+
+
+def _opens_editor(c: Simple) -> bool:
+    """`nano .env`, `code .`, `$EDITOR config.py`, which a reader works in and
+    closes. Not with an option: `code --install-extension x`, `vim -es`."""
+    args = c.args()
+    if c.name == "crontab":
+        return args[:1] == ["-e"]
+    return ((c.name in _EDITORS or re.fullmatch(r"\$\{?(?:EDITOR|VISUAL)\b.*", c.name) is not None)
+            and not any(re.match(r"-(?!nw$|w$)|\+(?!\d*$)", a) for a in args) and not c.reads and not c.piped)
+
+
 # -- files the reader writes
 
 _FILE_NAME = re.compile(r"[\w./-]+")
@@ -733,6 +821,20 @@ _GENERATES = {"init", "new", "create", "startproject", "startapp", "generate", "
 _UNPACKS = {"tar", "unzip", "cookiecutter", "copier", "7z", "gunzip"}
 
 
+def _plain_name(name: str) -> str:
+    return re.sub(r"[-_.]+", "", name).lower()  # `mytool` is what my-tool installs
+
+
+def _makes_nothing(c: Simple) -> bool:
+    """Whether a command makes no file but those that it names: it shows
+    something, or installs a package."""
+    args = c.args()
+    return (c.name in _SHOWS | {"", ".", "cd", "cp", "echo", "export", "mkdir", "mv", "source", "touch",
+                                "which"}
+            or any(a in ("install", "add", "sync", "ci", "i", "venv") for a in args[:2])
+            or bool(args) and all(a in ("--help", "--version", "-h", "-V") for a in args))
+
+
 def _stands_for_yours(name: str) -> bool:
     stem, ext = posixpath.splitext(name)[0], _extension(name)
     if ext in _BROUGHT and _BRING.match(stem):
@@ -750,10 +852,16 @@ class Rules:
     earlier blocks set, write and download decides about later ones."""
 
     def __init__(self, blocks: list[Block], markdown: str, exists: Exists | None = None,
-                 in_repo: bool = True) -> None:
-        """`in_repo`: the README has its reader work in a copy of the repo."""
+                 in_repo: bool = True, own: Collection[str] = (), has_go: Exists | None = None) -> None:
+        """`in_repo`: the README has its reader work in a copy of the repo. `own`:
+        what the repo's package is called. `has_go`: whether a folder of the repo
+        may hold a Go program."""
         self._exists = exists
+        self._has_go = has_go
         self._in_repo = in_repo
+        self._own = {_plain_name(name) for name in own}
+        self._may_make = False
+        """Whether a command ran that may have written any file."""
         self._set_at: dict[str, int] = {}
         for b in blocks:
             for j, line in enumerate(split_lines(b.text)):
@@ -773,8 +881,9 @@ class Rules:
         self._changes: list[tuple[set[str], set[str], bool]] = []
         """What `ran` added to a set (True) or took out, to undo it."""
         self._asked = self._asked_for(blocks, markdown)
-        self._shown = ShownFiles(blocks)
+        self._shown = ShownFiles(blocks, markdown.replace("\r\n", "\n"))
         self._wrote: set[str] = set()
+        self._env_lines: set[int] = set()  # of what is in the `.env` by now
         self._went = False  # to another folder, in this block
         self.files: dict[str, ShownFile] = {}
         """What the block that `check` looked at last needs written first."""
@@ -818,8 +927,8 @@ class Rules:
         before = self._sourced, self._elsewhere, self._folder
         yours = self._yours
         self._changes = []
-        for c in commands:
-            if reason := self._missing(c, line):
+        for c, after in zip(commands, [*commands[1:], None], strict=False):
+            if reason := self._missing(c, line, after if c.piped else None):
                 self._sourced, self._elsewhere, self._folder = before
                 for group, names, added in reversed(self._changes):
                     (group.difference_update if added else group.update)(names)
@@ -840,9 +949,12 @@ class Rules:
         (group.update if add else group.difference_update)(names)
         self._changes.append((group, names, add))
 
-    def _missing(self, c: Simple, line: int) -> str | None:
+    def _missing(self, c: Simple, line: int, into: Simple | None = None) -> str | None:
+        """`into`: the command that its output goes to."""
         if c.name in _DOCKER:
             return DOCKER
+        if _opens_editor(c) and _plain_name(c.name) not in self._own:
+            return EDITOR
         if self._secret(c, line):
             return SECRET
         makes = any(w in _MAKES for w in [c.name, *c.args()[:2]])
@@ -851,7 +963,7 @@ class Rules:
             if _is_placeholder(w, c, makes, flag):
                 return PLACEHOLDER
             flag = w.text
-        if c.name == "curl" and _no_host(c.args()):
+        if any(_IN_WORDS.match(w.text) for _, w in c.assigns) or c.name == "curl" and _no_host(c.args()):
             return PLACEHOLDER
         own = {name for name, _ in c.assigns}
         for w in [*(w for _, w in c.assigns), *c.words]:
@@ -867,14 +979,37 @@ class Rules:
         if c.name not in _BUILDS and _deploys(c.args()):
             return SECRET
         if any(self._is_yours(name, line) and not self._write(name, line) for name in _files(c)) or any(
-                self._not_there(name) and not self._write(name, line) for name in _inputs(c)):
+                self._not_there(name) and not self._write(name, line) for name in self._inputs(c, into)):
             return YOUR_FILE
+        self._go_program(c, line)
         return YOUR_FILE if self._needs_unmade(c) else None
+
+    def _go_program(self, c: Simple, line: int) -> None:
+        """Have the program that the README shows written for `go run main.go`,
+        or for `go run .` if the README isn't about working in the repo, and
+        that has no program of its own there."""
+        args = c.args()
+        target = next((a for a in args[1:] if not a.startswith("-")), "")
+        if c.name != "go" or args[:1] != ["run"] or self._in_repo and target == ".":
+            return
+        if target == "." and (self._has_go is None or self._has_go(self._folder)):
+            return
+        name = "main.go" if target == "." else target.removeprefix("./")
+        if not name.endswith(".go"):
+            return
+        shown = self._shown.file(name, line)
+        if shown is None or not re.search(r"^package main\b", shown.text, re.MULTILINE):
+            return
+        if self._is_there(name) and (self._in_repo or shown.guessed or not shown.made):
+            return  # the repo's own
+        self._write(name, line)
 
     def _write(self, path: str, line: int) -> bool:
         """Whether the README shows that file, so that unrot can write it
         where the block starts."""
         name = path.removeprefix("./")
+        if self._give_env(line, name) or name in self._wrote and name.startswith(".env"):
+            return True
         if "/" in name or self._went or (shown := self._shown.file(name, line)) is None:
             return False
         beside = [f for f in self._shown.beside(line) if f is None or f.name != name]
@@ -885,6 +1020,31 @@ class Rules:
                 self.files[f.name] = f
                 self._wrote.add(f.name)
         return True
+
+    def _give(self, commands: list[Simple], line: int) -> None:
+        """What the README had its reader make for a tool that finds it by
+        itself: `demo.yml`, then `demo generate`. Any program may read a `.env`."""
+        if any(c.name in _SHOWS or c.name != "git" and not _makes_nothing(c)
+               or c.name in (".", "source") and _extension("".join(c.args()[:1])) == "env" for c in commands):
+            self._give_env(line)
+        if self._went or self._cloned or not any(
+                _installed_tool([w.text for w in c.words if w.text != "generate"]) for c in commands):
+            return
+        for f in self._shown.made_before(line):
+            if f.name not in self.files and f.name not in self._wrote and not self._is_there(f.name):
+                self.files[f.name] = f
+                self._wrote.add(f.name)
+
+    def _give_env(self, line: int, name: str | None = None) -> bool:
+        """Whether there is something for the `.env` that isn't in it yet."""
+        if self._went:
+            return False
+        given = [f for f in self._shown.env(line) if f.line not in self._env_lines and name in (None, f.name)]
+        for f in given:
+            self.files[f"{f.name}:{f.line}"] = f
+            self._env_lines.add(f.line)
+            self._wrote.add(f.name)
+        return bool(given)
 
     def _unset(self, name: str, line: int) -> bool:
         return not (self._sourced or name in _STANDARD or name.startswith(("XDG_", "BASH_", "LC_"))
@@ -933,6 +1093,15 @@ class Rules:
                 return True
             flag = w.text
         return False
+
+    def _inputs(self, c: Simple, into: Simple | None) -> Iterator[str]:
+        yield from _inputs(c)
+        # `cat x.html | demo` is `demo < x.html`, for the project's own tool. A script
+        # that ran before it may be what makes the file.
+        if c.name == "cat" and into is not None and not self._may_make:
+            tool = _installed_tool([w.text for w in into.words])
+            if tool and _plain_name(tool[0]) in self._own:
+                yield from (a for a in c.args() if _extension(a) in _DATA and _BARE.fullmatch(a))
 
     def _is_yours(self, path: str, line: int) -> bool:
         name = posixpath.basename(path)
@@ -1021,6 +1190,7 @@ class Rules:
     def _left(self, c: Simple, stopped: bool = False) -> None:
         """The files a command makes and uses."""
         args = c.args()
+        self._may_make |= not _makes_nothing(c)
         if c.name == "git" and "clone" in args:
             names = {posixpath.basename(a.rstrip("/")).removesuffix(".git") for a in args}
             self._change(self._cloned, names, add=True)
@@ -1071,6 +1241,7 @@ class Rules:
                 # The last line, as the command may set a variable on the way.
                 reason = self.missing(commands, line_map[last - 1])
                 if reason is None:
+                    self._give(commands, line_map[last - 1])
                     continue
                 stop = first, reason
             self.ran(commands, stopped=not forced)
@@ -1211,27 +1382,50 @@ _PROJECT_FILES = {
 _HERE = re.compile(r"(?:\./)?[\w-][\w.-]*(?:/[\w.-]+)*/?")
 
 
-def paths_here(script: str) -> list[str]:
+def paths_here(script: str, after_cd: bool = False) -> list[str]:
     """What a script's commands may need to find in the folder it starts in:
     the files and folders they name, up to the first `cd`. Generous, as the
-    caller looks whether they are there."""
+    caller looks whether they are there. `after_cd`: in the folder that its
+    first command, a `cd`, goes to, but not what the script writes there, and nothing
+    if it says what is above that folder (`cp ../a.toml .`)."""
     found: list[str] = []
-    for _, commands in commands_by_line(split_lines(script)):
-        for c in commands:
-            args = c.args()
-            if c.name in ("cd", "pushd"):
-                return found + [a for a in args[:1] if _HERE.fullmatch(a)]
-            if c.name.startswith("./"):
-                found.append(c.name)
-            alone = all(a.startswith("-") for a in args[1:]) or c.name == "make" or args[:1] == ["run"]
-            if alone:
-                found += _PROJECT_FILES.get((c.name, *args[:1]), _PROJECT_FILES.get((c.name,), ()))
-            if "install" in args and any(re.fullmatch(r"\.(?:\[[\w,. -]+\])?", a) for a in args):
-                found += _PYTHON_PROJECT
-            for a in args:
-                name = a.partition("=")[2] if a.startswith("--") else a
-                if _HERE.fullmatch(name) and ("/" in name or _extension(name) in _EXTENSIONS):
-                    found.append(name)
+    commands = [c for _, line in commands_by_line(split_lines(script)) for c in line][after_cd:]
+    if after_cd and any(re.search(r"(?:^|=)\.\.(?:/|$)", p) for c in commands
+                        for p in [c.name, *c.args(), *c.reads, *c.writes]):
+        return []
+    written = {p.removeprefix("./") for c in commands for p in _written(c)} if after_cd else set()
+    for c in commands:
+        args = c.args()
+        if c.name in ("cd", "pushd"):
+            found += [a for a in args[:1] if _HERE.fullmatch(a)]
+            break
+        if c.name.startswith("./"):
+            found.append(c.name)
+        alone = all(a.startswith("-") for a in args[1:]) or c.name == "make" or args[:1] == ["run"]
+        if alone:
+            found += _PROJECT_FILES.get((c.name, *args[:1]), _PROJECT_FILES.get((c.name,), ()))
+        if "install" in args and any(re.fullmatch(r"\.(?:\[[\w,. -]+\])?", a) for a in args):
+            found += _PYTHON_PROJECT
+        for a in args:
+            name = a.partition("=")[2] if a.startswith("--") else a
+            if _HERE.fullmatch(name) and ("/" in name or _extension(name) in _EXTENSIONS):
+                found.append(name)
+    return [p for p in found if p.removeprefix("./") not in written]
+
+
+def _written(c: Simple) -> set[str]:
+    """The files that a command says it writes."""
+    args = c.args()
+    found = {*c.writes, *(args if c.name in ("touch", "mkdir", "tee") else ()),
+             *(args[-1:] if c.name in ("cp", "mv", "ln") else ())}
+    if c.name in ("curl", "wget"):
+        found.update(posixpath.basename(a) for a in args if "://" in a)
+    for flag, a in pairwise([c.name, *args]):
+        name, eq, value = a.partition("=")
+        if eq and _OUTPUT_FLAG.match(name):
+            found.add(value)
+        elif _OUTPUT_FLAG.match(flag) or c.name == "wget" and flag == "-O":
+            found.add(a)
     return found
 
 
@@ -1288,6 +1482,12 @@ def _installed_tool(words: list[str]) -> list[str]:
     if not words or not re.fullmatch(r"[A-Za-z][\w.-]*", words[0]) or words[0] in _PLAIN | _RUNS_A_FILE:
         return []
     return [] if any(w in _WRITES or w in _GENERATES for w in words[1:3]) else words
+
+
+def is_tool(c: Simple) -> bool:
+    """Whether it runs an installed program by its name, not a standard one,
+    nor one that `uvx` would bring."""
+    return _installed_tool([w.text for w in c.words])[:1] == [c.name]
 
 
 def _inputs(c: Simple) -> Iterator[str]:

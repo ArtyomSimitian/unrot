@@ -5,7 +5,7 @@ import pytest
 from tests.timing import cpu_limit
 from unrot.parser import parse
 from unrot.planner import Step, prepare_all
-from unrot.rules import paths_here, simple_commands
+from unrot.rules import EDITOR, paths_here, simple_commands
 
 
 def _steps(md: str, files: set[str] | None = None) -> list[Step]:
@@ -27,6 +27,7 @@ def _why(commands: str, files: set[str] | None = None) -> str | None:
     "brew install x", "winget install x", "choco install x", "sudo pacman -S x", "sudo dnf install x",
     "nix run nixpkgs#x", "irm https://x.dev/i.ps1 | iex", r".\venv\Scripts\activate",
     r"venv\Scripts\activate.bat", "$env:X='1'", "brew update && brew install x", "sudo port install x",
+    "sudo eopkg install x",
     "HOMEBREW_X=1 \\\n  brew install x", "pip install x  # Windows", "open x.html  # on macOS",
 ])
 def test_commands_for_another_os_are_skipped(command: str) -> None:
@@ -95,7 +96,7 @@ def test_text_around_the_block(before: str, skipped: bool) -> None:
     "cd <本目录>", "esptool.py --port </dev/ttyUSB0> erase_flash",
     "x peers add --token-file <peer's token>", "mkdir -p /path/to/x", "x init /path/to/x",
     "x --store /abs/path/x", "x --config CONFIG", "x --sheet-id=ID", "x show [RUN_ID]",
-    "x show [PATH] [--all]",
+    "x show [PATH] [--all]", 'IP="the IP address of the other machine"', "export N='your name of the demo'",
 ])
 def test_placeholders(command: str) -> None:
     s = _one(f"make\n{command}")
@@ -113,6 +114,8 @@ def test_placeholders(command: str) -> None:
     "x --style='{based_on: pep8}'", 'curl -d \'{"a": {"b": 1}}\' http://localhost', "awk '{print $1}' f",
     "echo $HOME $PATH $USER", "for f in a b; do echo $f; done", "X=1\necho $X", "export PATH=$PATH:~/bin",
     "read NAME\necho $NAME", "[ -f x ] && make", "export DEBUG=TRUE", "PID=$!\nkill $PID", "x <<< word",
+    'TITLE="The Lord of the Rings"', 'MSG="the best part of the show"',
+    'MSG="the best of all"', 'TITLE="the state of affairs"',
     "x run --model SMALL", "x --lang EN", "x show [ab]", "[ALL]", "mkdir -p out/path",
 ])
 def test_not_placeholders(command: str) -> None:
@@ -131,6 +134,11 @@ def test_not_placeholders(command: str) -> None:
 ])
 def test_options_in_brackets_may_be_left_out(command: str, script: str | None) -> None:
     assert _one(command).script == script
+
+
+def test_many_blank_lines_are_fast() -> None:
+    with cpu_limit(5):
+        assert _one("x a" + "\n" * 40_000 + "x b [-c]").script == "x a" + "\n" * 40_000 + "x b\n"
 
 
 def test_variables_may_be_set_in_an_earlier_block() -> None:
@@ -607,6 +615,61 @@ def test_a_subshell_keeps_its_folder() -> None:
     assert _why("(tar xf a.tgz)\npython main.py", files) is None
 
 
+# -- another shell -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("above", "skipped"), [
+    ("### Fish", True), ("**Fish:**", True), ("For zsh users, add to `~/.zshrc`:", True), ("fish:", True),
+    ("or for `zsh` add this line to `~/.zshrc`:", True), ("zsh (the default on a Mac):", False),
+    ("### Nushell setup", True), ("### Completion (zsh)", True), ("### Setup for Elvish", True),
+    ("Add this to `~/.config/fish/config.fish`:", True), ("Add this to `$nu.config-path`:", True),
+    ("<details>\n<summary>Fish</summary>\n\n> Add this to the end of your config file:", True),
+    ("<details>\n<summary><b>Xonsh</b></summary>\n\nAdd this:\n\n</details>\n\nThen:", False),
+    ("**Bash / Zsh**", False), ("zsh or bash:", False), ("### Zsh\n\n#### Linux", False),
+    ("### zsh: no matches found: demo[x]", False), ("Quote it, as zsh reads the brackets:", False),
+    ("Demo completes commands in bash, zsh and fish:", False), ("### Fishing", False),
+    ("### Fish\n\nIn bash:", False), ("Now start your shell again:", False), ("### fish.py", False),
+])
+def test_blocks_for_another_shell(above: str, skipped: bool) -> None:
+    md = f"# Demo\n\n{above}\n\n```sh\ndemo init | source\n```\n".replace("\n\n```sh", "\n\n```sh")
+    [s] = _steps(md)
+    assert (s.reason == "other shell") is skipped
+    assert _steps(md.replace("```sh", "<!-- unrot: run -->\n```sh"))[0].action == "run"
+
+
+@pytest.mark.parametrize(("above", "code", "skipped"), [
+    ("For zsh (the macOS default), add it to your PATH:", 'export PATH="$HOME/.demo/bin:$PATH"', False),
+    ("For zsh, add to `~/.zshrc`:", 'export PATH="$HOME/.demo/bin:$PATH"', False),
+    ("If you use zsh, quote the extra:", "pip install 'demo[cli]'", False),
+    ("If you use zsh, quote the extra:", "sh install.sh 'demo[cli]'", False),
+    ("**Zsh**", "demo completion > ~/.demo", True), ("### Zsh", "eval \"$(demo init zsh)\"", True),
+    ("**Zsh**", "export FPATH=~/x:$FPATH\nautoload -U compinit && compinit", True),
+    ("**Zsh**", "fpath=(~/x $fpath)", True), ("**Zsh**", "echo 'eval x' >> ~/.zshrc", True),
+])
+def test_what_is_only_for_zsh(above: str, code: str, skipped: bool) -> None:
+    [s] = _steps(f"# Demo\n\n{above}\n\n```sh\n{code}\n```\n")
+    assert (s.reason == "other shell") is skipped
+
+
+@pytest.mark.parametrize("shell", ["Zsh", "Fish"])
+def test_what_a_heading_for_another_shell_covers(shell: str) -> None:
+    def reasons(*parts: str) -> list[bool]:
+        return [s.reason == "other shell" for s in _steps("# Demo\n\n" + "\n\n".join(parts) + "\n")]
+
+    completion, run = "```sh\n./demo completion\n```", "```sh\n./demo go\n```"
+    assert reasons(f"### {shell}", completion, "Now run it:", run) == [True, False]
+    assert reasons(f"### {shell}", "Add this:", completion, completion) == [True, True]
+    assert reasons(f"### {shell}", completion, "Then:", completion) == [True, True]
+
+
+@pytest.mark.parametrize("title", ["Fish", "Autosuggestions for zsh", "Nushell"])
+def test_the_title_is_not_a_heading_for_another_shell(title: str) -> None:
+    code = "```sh\ndemo completion\n```\n"
+    assert _steps(f"# {title}\n\nA tool.\n\n{code}\n## Use\n\n{code}\n# License\n\n{code}")[0].action == "run"
+    assert _steps(f"### Sponsors\n\n# {title}\n\n{code}")[0].action == "run"
+    assert _steps(f"# Demo\n\n# {title}\n\n{code}")[0].reason == "other shell"
+
+
 # -- notes about another OS -----------------------------------------------------------
 
 @pytest.mark.parametrize("note", [
@@ -800,6 +863,22 @@ def test_a_package_with_a_version_provides_the_command(name: str, package: str) 
 ])
 def test_paths_here(script: str, paths: set[str]) -> None:
     assert set(paths_here(script)) == paths
+    assert set(paths_here(f"cd demo && {script}", after_cd=True)) == paths
+    assert paths_here(f"cd demo && {script}") == ["demo"]
+
+
+@pytest.mark.parametrize(("script", "paths"), [
+    # What the block writes isn't needed.
+    ("cp a.toml b.toml", {"a.toml"}), ("curl -o data/x.csv https://x.dev", set()), ("touch a.json", set()),
+    ("python a.py --output out/b.json", {"a.py"}), ("python a.py --output=out/b.json", {"a.py"}),
+    ("echo x > a.txt\ncat a.txt", set()), ("wget https://x.dev/a.csv\ndemo a.csv b.csv", {"b.csv"}),
+    ("wget https://x.dev/d -O a.csv", set()), ("mkdir src/a\ncd src/a", set()),
+    # Nor is anything sure if the block names what is above.
+    ("cp ../a.toml b.toml\npython a.py", set()), ("pip install -r ../a.txt\nmake", set()),
+    ("make\ncd ..", set()), ("demo --config=../a.toml b.json", set()),
+])
+def test_paths_after_cd(script: str, paths: set[str]) -> None:
+    assert set(paths_here(f"cd demo\n{script}", after_cd=True)) == paths
 
 
 # -- fourth audit -----------------------------------------------------------------
@@ -862,6 +941,36 @@ def test_showing_the_readers_file_does_not_make_it() -> None:
     assert _why("tool run\ncat report.json\ntool -i report.json", files=set()) is None
 
 
+@pytest.mark.parametrize(("command", "reason"), [
+    ("cat input.html | tool", "needs your file"), ("tool < input.html", "needs your file"),
+    ("cat input.html | tool > out.txt && ls", "needs your file"),
+    ("cat scan.csv |tool --all | head", "needs your file"),
+    # Not given to another command, there, or no file of theirs.
+    ("cat input.html", None), ("cat input.html || true", None), ("ls | cat input.html", None),
+    ("cat there.txt | tool", None), ("cat src/a.html | tool", None), ("cat Makefile | tool", None),
+    ("echo x > scan.csv\ncat scan.csv | tool", None),
+])
+def test_a_file_that_is_piped_into_a_tool(command: str, reason: str | None) -> None:
+    assert _piped(command) == reason
+
+
+def _piped(commands: str, own: tuple[str, ...] = ("Tool",)) -> str | None:
+    md = f"# X\n\n```sh\n{commands}\n```\n"
+    return prepare_all(parse(md), md, {"there.txt", "gen.py"}.__contains__, own=own)[0].unverified
+
+
+def test_a_file_that_is_piped_into_another_tool_or_that_a_script_may_make() -> None:
+    pipe = "cat scan.csv | tool"
+    assert _piped(pipe, own=("demo",)) is None and _piped(pipe, own=()) is None
+    for tool in ("wc -l", "head -1", "grep x", "python3 -c x"):  # the README's own file, which it lacks
+        assert _piped(f"cat data.json | {tool}") is None
+    for made in ("python3 gen.py", "tool pages/a.pdf", "bash -c 'echo a > scan.csv'", "make"):
+        assert _piped(f"{made}\n{pipe}") is None
+        assert _piped(f"{made} && {pipe}") is None
+    for no in ("pip install tool", "tool --version", "ls", "npm install -g tool", "echo hi"):
+        assert _piped(f"{no}\n{pipe}") == "needs your file"
+
+
 def test_a_key_step_that_copies_the_env_file() -> None:
     s = _one("# Add your API keys\ncp .env.example .env\n# Install\nuv sync\ntool run")
     assert (s.unverified, s.stop_line) == ("secret", 8)
@@ -900,3 +1009,31 @@ def test_the_number_of_a_process_is_the_readers(command: str, why: str | None) -
 def test_django_makes_manage_py_for_each_project() -> None:
     assert _why("./manage.py doctor", set()) == "needs your file"
     assert _why("./manage.py doctor", {"./manage.py", "manage.py"}) is None
+
+
+@pytest.mark.parametrize(("note", "skipped"), [
+    ("Windows: download from python.org", False), ("On Windows, install it from https://x.dev/get.", False),
+    ("**Windows:** [download the installer](https://x.dev/a)", False), ("- Mac: get it from x.org", False),
+    ("Windows: open cmd and run", True), ("Windows: install it from x.dev and then run", True),
+    ("Windows: install it from x.dev:", True), ("Windows: install", True), ("Windows (PowerShell)", True)])
+def test_where_to_get_it_on_another_system_is_no_label(note: str, skipped: bool) -> None:
+    [s] = _steps(f"# X\n\n{note}\n\n```bash\npython main.py\n```\n")
+    assert (s.reason == "other OS") == skipped
+
+
+@pytest.mark.parametrize(("command", "opens"), [
+    ("nano config.py", True), ("sudo vim /etc/demo.conf", True), ("$EDITOR .env", True), ("code .", True),
+    ("${EDITOR:-vi} .env", True), ("vim +12 a.py", True), ("emacs -nw a.py", True), ("crontab -e", True),
+    ("code --install-extension x", False), ("vim -es +q a.py", False), ("nvim --headless +qa", False),
+    ("vim +PlugInstall +qall", False), ("nano --version", False), ("crontab a.txt", False)])
+def test_an_editor_waits_for_the_reader(command: str, opens: bool) -> None:
+    s = _one(f"pip install x\n{command}\ndemo run")
+    assert (s.unverified == EDITOR) == opens
+    if opens:
+        assert (s.script, s.stop_line) == ("pip install x\n", 5)
+
+
+def test_a_projects_own_editor_is_run() -> None:
+    md = "# Micro\n\n```sh\nmicro a.txt\n```\n"
+    [s] = prepare_all(parse(md), md, own={"micro"})
+    assert s.unverified != EDITOR

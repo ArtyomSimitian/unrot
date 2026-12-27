@@ -8,8 +8,10 @@ import pytest
 from tests.timing import cpu_limit
 from unrot import evidence, report
 from unrot.check import Mismatch
-from unrot.evidence import (BUILD, NO_REPO, TOOL, Kind, bad_line, clear_error, effects, left_to_reader,
+from unrot.evidence import (BUILD, NO_REPO, TOOL, Kind, bad_line, clear_error, comes_otherwise, effects,
+                            left_to_reader,
                             may_come_from, misnames, missing_extra, needs_python, only_formats,
+                            only_tells, pip_beside,
                             pip_does_it_too, pip_installs, pip_works, python_for, unknown_option,
                             wants_login, wants_other_python)
 from unrot.parser import parse
@@ -159,6 +161,13 @@ def test_a_folder_that_only_the_text_names(lead_in, script, status, command, err
     script = script.format(command)
     failed = BlockResult(1, error, len(script.split("\n")), 0.1)
     assert _build(f"{lead_in}\n\n{_sh(script)}", failed).blocks[0].status == status
+
+
+def test_a_missing_script_is_clear_for_npms_own_tests_only() -> None:
+    error = 'npm error Missing script: "test"'
+    for command in ("npm test", "npm run lint"):
+        assert _what(error, command) == "the project has no such script"
+    assert _what(error, "pytest") is None and _what("npm error code 1", "npm test") is None
 
 
 def test_a_subcommand_that_isnt_there() -> None:
@@ -841,6 +850,27 @@ def test_a_module_that_the_readme_may_bring(module: str, command: str, readme: s
     ("uv", "There is no uv plugin.", False),
     ("uv", "Using [uv][]:\n\n[uv]: https://x.org/uv/\n", True), ("uv", "[uv-docs]: https://x.org\n", False),
     ("nix", "If you have `nix` installed:", True), ("poetry", "If you have trouble with poetry, ask.", False),
+    ("uvx", "### Prerequisites\n\n1. **uv** installed ([guide](https://x.org))\n", True),
+    ("pipx", "## Requirements\n\nThe only thing you *always* need is **Python 3.9+ with `pipx`**:\n", True),
+    ("uv", "## Requirements\n\n| Tool | For |\n|--|--|\n| **uv** | installing |\n", True),
+    ("uv", "## Requirements\n\n- Python 3.12+\n\n## Usage\n\n- `uv` runs it\n", False),
+    ("uv", "## Requirements\n\n- Python 3.12+ (`uv` brings it)\n- ffmpeg\n", False),
+    ("uv", "## Requirements\n\n- Python 3.12+: `uv` handles it\n- `uv sync` installs the rest\n", False),
+    ("uv", "## Requirements\n\n- uv (for development)\n- no uv\n- uv is optional\n", False),
+    ("uv", "## Development\n\n### Requirements\n\n- uv\n", False),
+    ("uv", "## Requirements and installation\n\n- Install with uv:\n- Works with uv\n", False),
+    ("uv", "## Requirements\n\n1. Install `uv` from its site\n", True),
+    ("uv", "## Requirements\n\n**Installation**\n\n- uv\n", False),
+    ("uv", "## Requirements\n\n**Always required**\n\n- uv\n", True),
+    ("uv", "# requirements-tidy\n\n- Reads uv lockfiles\n", False),
+    ("uv", "# Demo\n\n# Requirements\n\n- uv\n", True),
+    ("just", "## Requirements\n\n- just Python\n", False), ("just", "## Requirements\n\n- `just`\n", True),
+    ("uv", "需要已安装的 uv 和 CPython 3.11。", True), ("uv", "不需要 uv。", False),
+    ("uv", "uv が必要です。", True), ("uv", "uv 是可选的。", False),
+    ("mamba", "Install it into an existing conda environment with `mamba install x`.", True),
+    ("mamba", "It makes a conda environment.", False),
+    ("uv", '<img alt="install uv" src="https://x.org/a">', True),
+    ("uv", '<img alt="uv" src="https://x.org/a">', False),
 ])
 def test_what_tells_a_reader_about_a_tool(tool: str, readme: str, told: bool) -> None:
     assert left_to_reader(tool, readme) is told
@@ -849,6 +879,110 @@ def test_what_tells_a_reader_about_a_tool(tool: str, readme: str, told: bool) ->
 @pytest.mark.parametrize("lead_in", ["Do not use pip or conda, use uv:", "Much faster than pip or poetry:"])
 def test_a_readme_that_warns_of_pip(lead_in: str) -> None:
     assert not pip_does_it_too("uv add demo", lead_in)
+
+
+@pytest.mark.parametrize(("title", "names"), [
+    ("### pipx / pip (any distro)", True), ("# with pip/pipx, pipx recommended:", True),
+    ("Using **pip** or **pipx**", True), ("### pipx", False), ("### pipx, not pip", False),
+    ("### uv pip or pipx", False), ("### pip", False), ("### pipx (faster than pip or pipx)", False),
+])
+def test_a_title_that_names_pip_beside_a_tool(title: str, names: bool) -> None:
+    assert pip_beside("pipx", title) is names
+
+
+def _kind_of(error: str, command: str = "pip install demo", lead_in: str = "", readme: str = "",
+             path: str = "") -> Kind | None:
+    output = _crash(error, path) if path else error.split("\n")
+    return clear_error(output, command, readme=readme, own={"demo"}, lead_in=lead_in)
+
+
+def test_a_system_that_the_reader_was_told_of() -> None:
+    build = "ERROR: Failed to build 'demo'"
+    needs = "# Demo\n\n## Requirements\n\n- Python 3.12\n- {}\n\n## Install\n"
+    for item in ("macOS 26.0+ (Sequoia or later)", "**macOS** with the app", "Windows 11",
+                 "macOS 14 or later"):
+        assert _kind_of(build, readme=needs.format(item)) is None, item
+    for item in ("macOS, Linux", "**macOS**: `brew install x`", "Windows users: see below",
+                 "macOS (optional, for the tray icon)", "macOS 14 or later (for the tray icon)",
+                 "macOS\n- Fedora or Arch"):
+        assert _kind_of(build, readme=needs.format(item)), item
+    assert _kind_of(build, readme=needs.format("macOS 26.0+") + "On Linux, ...")
+    assert _kind_of(build, readme="# Demo\n\n## Tested\n\n- macOS 14\n")
+    assert _kind_of("Error: No such command 'x'", "demo x", readme=needs.format("macOS 14"))
+    none = ("ERROR: Could not find a version that satisfies the requirement x==9 (from versions: {})\n"
+            "ERROR: No matching distribution found for x==9")
+    assert _kind_of(none.format("none"), readme=needs.format("macOS 14")) is None
+    assert _kind_of(none.format("0.1, 0.2"), readme=needs.format("macOS 14"))
+
+
+def test_a_package_of_a_newer_release() -> None:
+    gone = "E: Unable to locate package python3-demo"
+    for lead_in, clear in (("- Ubuntu 26.04 LTS (`resolute`) from `universe`:", False),
+                           ("On Ubuntu 24.04:", True), ("- Debian unstable (`sid`):", False),
+                           ("On Debian for testing:", True),
+                           ("Ubuntu 24.04 or 26.04", True),
+                           ("Debian and Ubuntu", True), ("Ubuntu 22.04", True)):
+        assert (_kind_of(gone, "sudo apt install python3-demo", lead_in) is not None) is clear, lead_in
+    assert _kind_of("ERROR: No matching distribution found for x", lead_in="Ubuntu 26.04:")
+
+
+def test_a_package_that_the_reader_is_to_make() -> None:
+    gone = "ERROR: No matching distribution found for team-demos"
+    for toml, clear in (('[project]\nname = "team-demos"', False), ('team_demos = "team_demos"', True),
+                        ('[project.entry-points."x.y"]\nteam_demos = "team_demos"', False),
+                        ('[project.scripts]\nteam-demos = "team_demos.main:run"', True),
+                        ('[deps]\nteam-demos = "^1.0"', True),
+                        ('dependencies = ["team-demos"]', True), ('name = "team-demos-x"', True)):
+        assert (_kind_of(gone, readme=f"Yours:\n\n```toml\n{toml}\n```\n") is not None) is clear, toml
+    assert _kind_of(gone.replace("team-demos", "demo"), readme='```toml\nname = "demo"\n```\n')
+
+
+def test_what_stands_for_the_readers_own() -> None:
+    assert _kind_of("Error: No such command 'COMMAND'.", "demo COMMAND --help") is None
+    assert _kind_of("Error: No such command 'TIDY'.", "demo TIDY --help")
+    no_path = ["ERROR: Invalid requirement: './{0}': Expected package name at the start",
+               "Hint: It looks like a path. File './{0}' does not exist."]
+    assert _kind_of("\n".join(no_path).format("demo"), "pip install ./demo") is None
+    assert clear_error("\n".join(no_path).format("demo").split("\n"), "pip install ./demo",
+                       "git clone https://x.org/a/demo && cd demo")
+    assert _kind_of("\n".join(no_path).replace("./{0}", "acme/demo"), "pip install acme/demo")
+    assert _kind_of("\n".join(no_path).format("<!-- x -->1"), "pip install demo==<!-- x -->1")
+
+
+def test_a_library_to_install_before_a_build() -> None:
+    error = "x.i:1: Error: Unable to find 'zork/zork.h'\nERROR: Failed to build 'demo'"
+    assert _kind_of(error, readme="To build from source, install Zork first, then run") is None
+    assert _kind_of(error, readme="It calls Zork.")
+
+
+def test_a_module_that_the_text_above_brings() -> None:
+    gone, script = "ModuleNotFoundError: No module named 'cv2'", "/home/ubuntu/demo/x.py"
+    says = "Run it (needs `pip install -r src/x/requirements.txt`):"
+    assert _kind_of(gone, "python x.py", says, path=script) is None
+    assert _kind_of(gone, "python x.py", says, path="/x/site-packages/demo/cli.py")
+    assert _kind_of(gone, "python x.py", says, "```sh\npip install -r src/x/requirements.txt\n```\n", script)
+    for says in ("After `pip install demo`:", "Run it (for plots, also `pip install matplotlib`):"):
+        assert _kind_of(gone, "python x.py", says, path=script), says
+
+
+def test_errors_from_somewhere_else_than_the_package() -> None:
+    gone = "ModuleNotFoundError: No module named 'other_app'"
+    assert _kind_of(gone, "demo --all", path="<string>") is None
+    assert _kind_of(gone, 'python -c "import other_app"', path="<string>")
+    assert _kind_of(gone, "python -c'import other_app'", path="<string>")
+    part = "ImportError: cannot import name 'fast' from 'demo.parts' ({}/demo/parts/__init__.py)"
+    checkout, installed = "/home/ubuntu/demo", "/opt/lib/python3.12/site-packages"
+    readme = "```sh\npip install demo\n```\n"
+    own_code = f"{checkout}/demo/a.py"
+    assert _kind_of(part.format(checkout), "python -m demo", readme=readme, path=own_code) is None
+    assert _kind_of(part.format(checkout), "python -m demo", path=own_code)
+    assert _kind_of(part.format(installed), "demo", readme=readme, path="/opt/bin/demo")
+
+
+def test_uv_without_an_environment_beside_plain_pip() -> None:
+    error = "error: No virtual environment found; run `uv venv` to create an environment"
+    assert _kind_of(error, "uv pip install demo", readme="```sh\nuv pip install demo\n```\n")
+    assert _kind_of(error, "uv pip install demo", readme="```sh\npip install demo\n```\n") is None
 
 
 def test_a_lockfile_that_an_earlier_step_would_have_updated() -> None:
@@ -864,7 +998,10 @@ def test_a_lockfile_that_an_earlier_step_would_have_updated() -> None:
 
 def test_patterns_are_fast_on_a_long_line() -> None:
     with cpu_limit(10):
-        for text in ("pip install ", "pip install a ", "[a ", "you need a ", "no `uv "):
+        for text in ("pip install ", "pip install a ", "[a ", "you need a ", "no `uv ",
+                     "## Requirements\n- a ", "- macOS 1", "install x", "```toml\n",
+                     "```toml\n[project.entry-points.x]\n", "## Requirements\n**install ",
+                     "## Requirements\n- install with "):
             left_to_reader("uv", text * 8000)
             pip_installs("demo", text * 8000)
             only_formats("jq", text * 8000)
@@ -1166,3 +1303,210 @@ def test_the_words_about_pytorch_and_a_venv() -> None:
     for text, found in (("\n \nCreate a venv", True), ("\n \n # Create a venv", False),
                         ("#\nmake a venv", True)):
         assert (evidence._MAKES_A_VENV.search(text) is not None) is found, text
+
+
+@pytest.mark.parametrize(("output", "command", "what"), [
+    ("error: unknown option '--limit'\n(Did you mean --lines?)", "demo count --limit 5",
+     "no such option or command"),
+    ("error: unknown command 'cuont'", "demo cuont", "no such option or command"),
+    ("error: 'tokens.Reader' object has no attribute 'cut'", "demo x",
+     "the installed versions don't fit together"),
+    ("AttributeError: 'tokens.Reader' object has no attribute 'cut'. Did you mean: 'uncut'?", "demo x",
+     "the installed versions don't fit together"),
+    ("error: 'NoneType' object has no attribute 'cut'", "demo x", None),
+    ("error: Failed to parse: `demo[a,`\n  cause: Missing closing bracket (expected ']', found end)",
+     "uv add demo[a, b]", "pip can't read what it should install"),
+    ("Usage: demo init [OPTIONS] NAME\n\nError: Missing argument 'NAME'.", "demo init",
+     "the command needs an argument that isn't there"),
+    ("\u2502 Missing argument 'name'.  \u2502", "uv run demo init",
+     "the command needs an argument that isn't there"),
+    ("error: missing required argument 'name'", "demo init",
+     "the command needs an argument that isn't there"),
+    # Only what the program is called.
+    ("demo: error: the following arguments are required: command", "demo", None),
+    ("demo: error: the following arguments are required: command", "pipx run demo", None),
+    ("demo: error: the following arguments are required: command", "uvx demo  # its commands", None),
+])
+def test_errors_that_name_the_mistake(output: str, command: str, what: str | None) -> None:
+    assert _what(output, command) == what
+
+
+def test_a_command_that_is_shown_in_full_elsewhere_lacks_nothing() -> None:
+    lacks = "Error: Missing argument 'NAME'."
+    assert _what(lacks, "demo init", readme="demo init\ndemo init  # asks for more\n") is not None
+    assert _what(lacks, "demo init", readme="demo init\n\nThen `demo init my-app`.\n") is None
+
+
+@pytest.mark.parametrize(("command", "readme", "clear"), [
+    ("demo get $(demo list | head -1)", "", False),
+    ("demo list | xargs demo get", "", False),
+    ("python train.py", "", False),
+    ("uv run python3 train.py  # train it", "", False),
+    ("python train.py small", "", True),
+    ("demo show  # show one", "demo new  # make one\n$ demo show  # show one\n", False),
+    ("demo show", "demo new\ndemo show\ndemo rm\n", False),
+    ("demo show", "demo new\ndemo show\n", True),
+    ("demo show  # show one", "demo show  # show one\n\ndemo rm  # delete one\n", True),
+    ("demo show  # show one", "cd x  # there\ndemo show  # show one\n", True),
+])
+def test_an_argument_that_is_left_out_on_purpose(command: str, readme: str, clear: bool) -> None:
+    lacks = "demo: error: the following arguments are required: name"
+    assert (_what(lacks, command, readme=readme) is not None) is clear
+
+
+@pytest.mark.parametrize(("error", "file", "clear"), [
+    ("TypeError: Engine.run() missing 2 required positional arguments: 'a' and 'b'", "demo_x/cli.py", True),
+    ("TypeError: Engine.run() missing 2 required positional arguments: 'a' and 'b'", "other/cli.py", False),
+    ("NotImplementedError", "demo_x/jobs.py", True),
+    ("NotImplementedError", "other/jobs.py", False),
+    ("NotImplementedError: CUDA is not available", "demo_x/jobs.py", False),
+])
+def test_a_call_that_can_never_work(error: str, file: str, clear: bool) -> None:
+    out = ("Traceback (most recent call last):\n"
+           f'  File "/opt/lib/python3.12/site-packages/{file}", line 3, in run\n    go()\n{error}')
+    assert (_what(out, "demo-x go", own={"demo-x"}) == "its own code has a mistake") is clear
+
+
+@pytest.mark.parametrize(("file", "clear"), [
+    ("/home/me/demo/demo/cli.py", True),
+    ("/home/me/demo/src/demo/jobs/cli.py", True),
+    ("/home/me/demo/.venv/lib/python3.12/site-packages/demo/cli.py", True),
+    ("/home/me/demo/.venv/lib/python3.12/site-packages/other/x.py", False),
+    ("/home/me/demo/.venv/lib/python3.12/site-packages/demo_other/demo/x.py", False),
+    ("/home/me/demo/x.py", False),
+    ("/home/me/demo/examples/x.py", False),
+])
+def test_whose_code_a_call_is_in(file: str, clear: bool) -> None:
+    out = ('Traceback (most recent call last):\n'
+           '  File "/home/me/demo/demo/cli.py", line 9, in main\n    x()\n'
+           f'  File "{file}", line 3, in run\n    go()\nNotImplementedError')
+    assert (_what(out, "demo go", own={"demo"}) == "its own code has a mistake") is clear
+
+
+@pytest.mark.parametrize(("text", "ran", "found"), [
+    ("pip install demo\nuv tool install -U demo\npip install 'demo>=1.0'", "", False),
+    ("$ pip install 'demo[all]'", "pip install 'demo[all]'", False),
+    ("pip install 'demo[cli]'", "", True),
+    ("pip install demo-cli", "", True),
+    ("`pip install demo` or `brew install demo`", "", True),
+    ("conda install -c conda-forge demo", "", True),
+    ("npm install -g @x/demo", "", True),
+    ("curl -fsSL https://demo.dev/install.sh | sh", "", True),
+    ("Get it from [here](https://github.com/x/demo/releases).", "", True),
+    ("The program is a separate Rust binary.", "", True),
+    ("alias demo='x run'", "", True),
+    ("demo() { x run \"$@\"; }", "", True),
+    ("cd demo\nmake install", "", True),
+    ("brew install other\ndemo run -o demo.json", "", False),
+])
+def test_other_ways_to_get_a_command(text: str, ran: str, found: bool) -> None:
+    assert comes_otherwise("demo", text, ran) is found
+
+
+def test_long_lines_take_no_time() -> None:
+    n = 20_000
+    gone = ["ModuleNotFoundError: No module named 'demo'"]
+    with cpu_limit(10):
+        for text in ("npm install ", "pip install -x ", "separate a b ", "-o "):
+            assert not comes_otherwise("demo", text * n)
+        for text in ("A=;", "A=b;A=b "):
+            assert clear_error(gone, text * n, own={"demo"}) is None
+        assert clear_error([f"error: Failed to parse: `{'a[' * n}"], "uv add x") is None
+        assert clear_error([f'  File "{"/site-packages/" * n}", line 3, in x', "NotImplementedError"],
+                           "demo x", own={"demo"}) is None
+
+
+_NO_MODULE = ("/opt/bin/python: Error while finding module specification for 'demo.cli' "
+              "(ModuleNotFoundError: No module named '{}')")
+
+
+@pytest.mark.parametrize(("output", "command", "ran", "readme", "what"), [
+    (_NO_MODULE.format("demo"), "python -m demo.cli", "pip install demo", "",
+     "the installed package has no module of that name"),
+    (_NO_MODULE.format("demo.cli"), "python -m demo.cli",
+     "$ python -m pip install 'demo[x]'", "",
+     "the installed package has no module of that name"),
+    ("ModuleNotFoundError: No module named 'demo'", 'python -c "import demo"', "pip install -U demo", "",
+     "the installed package has no module of that name"),
+    # It isn't installed, or not where this Python is.
+    (_NO_MODULE.format("demo"), "uv run python -m demo.cli", "pip install demo", "", None),
+    (_NO_MODULE.format("demo"), "python -m demo.cli", "pip install other", "", None),
+    (_NO_MODULE.format("demo"), "python -m demo.cli", "v/bin/pip install demo", "", None),
+    (_NO_MODULE.format("demo"), "python -m demo.cli", "pip install demo\ndeactivate", "", None),
+    # A part that is compiled, a folder of the repo, and an error that the README shows.
+    (_NO_MODULE.format("demo._core"), "python -m demo.cli", "pip install demo", "", None),
+    (_NO_MODULE.format("demo.cli"), "python -m demo.cli", "pip install demo",
+     "see `demo/cli.py`", None),
+    ("ModuleNotFoundError: No module named 'demo'", 'python -c "import demo"', "uv tool install demo",
+     "ModuleNotFoundError: No module named 'demo'", None),
+    ("ModuleNotFoundError: No module named 'demo'", 'python -c "import demo"', "uv tool install demo", "",
+     "installed only as a tool of its own, where Python doesn't find it"),
+    ("ModuleNotFoundError: No module named 'demo'", 'python -c "import demo"', "pipx install demo",
+     "Or `pip install demo`.", None),
+    ("ModuleNotFoundError: No module named 'demo'", 'python -c "import demo"', "pipx install demo",
+     "uv sync", None),
+    ("ModuleNotFoundError: No module named 'demo'", "python app.py", "pip install demo", "", None),
+])
+def test_the_projects_own_module_isnt_there(output, command, ran, readme, what) -> None:
+    assert _what(output, command, ran=ran, readme=readme, own={"demo"}) == what
+
+
+def test_a_make_target_that_a_clone_does_not_have() -> None:
+    gone = "Cloning into 'tools'...\nmake: *** No rule to make target 'setup'.  Stop."
+    clone = "git clone --depth 1 https://github.com/o/tools.git\ncd tools\n# then"
+    what = "the project that it clones has no such make target"
+    assert _what(gone, "make setup", above=clone) == what
+    for above in ("cd tools", "git clone https://github.com/o/tools", clone.replace('cd tools', 'cd ..')):
+        assert _what(gone, "make setup", above=above) != what
+    assert _what(gone, "make setup", above=clone, own={"tools"}) != what
+
+
+@pytest.mark.parametrize(("target", "readme", "clear"), [
+    ("~/.bash_completion.d/demo", "", True),
+    ("$HOME/.local/share/bash-completion/completions/demo  # bash", "", True),
+    ("~/.bash_completion.d/demo", "mkdir -p ~/.bash_completion.d", False),
+    ("~/.config/fish/completions/demo.fish", "", False),  # fish makes it
+    ("out/demo", "", False),
+])
+def test_a_folder_that_nobody_has_made(target: str, readme: str, clear: bool) -> None:
+    path = target.split(" ")[0].replace("~", "/home/me").replace("$HOME", "/home/me")
+    out = f"/tmp/unrot/block_1.sh: line 1: {path}: No such file or directory"
+    what = _what(out, f"demo completions bash > {target}", readme=readme)
+    assert (what == "it writes into a folder that nobody has made") is clear
+
+
+def test_what_an_import_error_can_come_from() -> None:
+    crash = clear_error(['  File "/opt/lib/python3.12/site-packages/demo/a.py", line 3, in <module>',
+                         "ModuleNotFoundError: No module named 'gone.x'"], "demo")
+    assert crash is not None and crash.sure
+    for undone, may in (("sudo apt install demod\nsudo systemctl start demod", False),
+                        ("uvx tool install demo", False), ("cargo install tectonic", False),
+                        ("sudo apt install python3-gone", True),
+                        ("uvx pip install gone", True), ("pip install gone", True)):
+        assert may_come_from(crash, [undone], "demo") is may, undone
+    assert not may_come_from(crash, ["demo build ."], "uv run --extra web demo serve")
+    assert not may_come_from(crash, ["demo build ."], "python -m demo serve")
+    assert may_come_from(BUILD, ["sudo apt install libdemo-dev"])
+
+
+@pytest.mark.parametrize(("script", "only"), [
+    ("demo count path/to/file.txt", True),
+    ("$ uv run demo list --json\n$ cat x.txt", True),
+    ("demo build path/to/dir", False),
+    ("demo count x > counts.txt", False),
+    ("demo list --output x.json", False),
+    ("demo count x\ncd web", False),
+    ("export A=1", False),
+    ("pip list", False),
+    ("", False),
+])
+def test_commands_that_only_tell_something(script: str, only: bool) -> None:
+    assert only_tells(script) is only
+
+
+def test_go_run_in_a_library() -> None:
+    error = ["package example.com/demo is not a main package"]
+    shows = "```go\npackage main\n```\n"
+    assert clear_error(error, "go run .") is not None
+    assert clear_error(error, "go run .", readme=shows) is None  # it is for that program
+    assert clear_error(error, "go install example.com/demo@latest", readme=shows) is not None

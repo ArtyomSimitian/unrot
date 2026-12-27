@@ -48,7 +48,7 @@ def test_cut_block_that_passes_is_unverified_at_its_stop_line() -> None:
     assert (first.status, first.reason, first.line, first.detail) == (
         "couldn't-verify", "placeholder", 3, "placeholder at line 3")
     assert (first.exit_code, second.status) == (0, "pass")
-    assert (r.verdict, r.exit_code) == ("couldn't-verify", 0)
+    assert (r.verdict, r.exit_code) == ("works-so-far", 0)
 
 
 def test_cut_block_that_fails_before_the_stop_is_a_failure() -> None:

@@ -639,6 +639,31 @@ def test_a_step_that_only_sets_a_key(code: str, verdict: str) -> None:
     assert noted is (verdict == "pass")
 
 
+@pytest.mark.parametrize(("above", "code", "result", "verdict"), [
+    ("### From source", "maturin develop", BAD, "works-so-far"),
+    ("Or from a local checkout:", "maturin develop", BAD, "works-so-far"),
+    ("Then:", "maturin develop", BAD, "couldn't-verify"),
+    ("Copy the files from source to target:", "maturin develop", BAD, "couldn't-verify"),
+    ("Install it from source, or not: `uv tool install ./demo`.", "maturin develop", BAD, "couldn't-verify"),
+    ("### From source", "demo run", BAD, "couldn't-verify"),
+    ("### From source", "git clone https://x.org/a/other", BAD, "couldn't-verify"),
+    ("### From source", "pip install 'other @ https://x.org/a/other/archive/1.zip'", BAD, "couldn't-verify"),
+    ("### From source", "pip install git+https://x.org/a/other", BAD, "couldn't-verify"),
+    ("### From source", "pip install other", BAD, "couldn't-verify"),
+    ("### From source", "pip install maturin && maturin develop", BAD, "works-so-far"),
+])
+def test_building_it_from_source_is_left_to_the_reader(
+        above: str, code: str, result: BlockResult, verdict: str) -> None:
+    r = _judged(f"{FIRST}{above}\n\n```sh\n{code}\n```\n", GOOD, result)
+    assert (r.blocks[1].status, r.verdict) == ("couldn't-verify", verdict)
+    noted = any(n.startswith("left for the reader to check: line 12") for n in report.to_json(r)["notes"])
+    assert noted is (verdict == "works-so-far")
+    # Only where the published package was installed.
+    r = _judged(f"{FIRST}{above}\n\n```sh\n{code}\n```\n".replace("install demo", "install acme"),
+                GOOD, result)
+    assert r.verdict == "couldn't-verify"
+
+
 def test_a_key_does_not_hide_that_the_install_went_wrong() -> None:
     md = "# Demo\n\n```sh\npip install 'demo[gui]'\nexport DEMO_KEY=your-key\n```\n"
     warns = dataclasses.replace(GOOD, output="WARNING: demo 1.0 does not provide the extra 'gui'\n")
@@ -770,6 +795,19 @@ def test_shown_above_its_own_install() -> None:
     assert _judged(md, crash, GOOD).blocks[0].reason == "installed further down"
 
 
+def test_ways_to_install_beside_conda_or_pipx() -> None:
+    def ends(tool: str, heading: str, more: str = "") -> str:
+        lacks = BlockResult(127, f"/tmp/unrot/block_1.sh: line 1: {tool}: command not found\n", 1, 0.1)
+        md = f"# Demo\n\n## {heading}\n\n```sh\n{tool} install demo\n```\n{more}"
+        return _judged(md, lacks).blocks[0].status
+    apt = "\n### Ubuntu\n\n```sh\nsudo apt install {}\n```\n"
+    assert ends("conda", "Conda", apt.format("py3-demo")) == "couldn't-verify"
+    assert ends("conda", "Conda", apt.format("gcc")) == "fail"
+    assert ends("pipx", "pipx", apt.format("py3-demo")) == "fail"
+    assert ends("pipx", "pipx / pip") == "couldn't-verify"
+    assert ends("pipx", "Install") == "fail"
+
+
 def test_a_tool_run_as_a_module() -> None:
     no = BlockResult(1, "/usr/bin/python3: No module named pipx\n", 1, 0.1)
     for first, status in ((FIRST, "couldn't-verify"), ("# Demo\n\n", "fail")):
@@ -859,6 +897,73 @@ def test_an_install_and_a_key_in_one_block() -> None:
     # What needs the key is still a step that couldn't be verified.
     assert _judged(f"{md}\n```sh\ndemo run\n```\n", GOOD, BAD).verdict == "couldn't-verify"
     assert _judged("# Demo\n\n```sh\nexport DEMO_KEY=your-key\n```\n").verdict == "couldn't-verify"
+
+
+def test_an_install_and_a_step_for_the_reader_in_one_block() -> None:
+    install = "# Demo\n\n```sh\npip install demo\n"
+    asks = BlockResult(1, "KeyError: 'DEMO_API_KEY'\n", 2, 0.1)
+    one = _judged(f"{install}demo run\n```\n", asks)
+    two = _judged(f"{install}```\n\n```sh\ndemo run\n```\n", GOOD, dataclasses.replace(asks, failed_line=1))
+    assert one.verdict == two.verdict == "works-so-far" and one.only_installs and two.only_installs
+    for r in (one, two):
+        assert "no command that unrot could check does more" in report.to_json(r)["notes"][-1]
+    trace = 'Traceback (most recent call last):\n  File "ask.py", line 2, in <module>\n' + asks.output
+    traced = dataclasses.replace(asks, output=trace)
+    assert _judged(f"{install}demo run\n```\n", traced).verdict == one.verdict
+    # Also where unrot stopped before it, or in the background.
+    assert _judged(f"{install}demo run <file>\n```\n", GOOD).verdict == "works-so-far"
+    serve = dataclasses.replace(asks, server_error="exited with 1 before listening", failed_line=None)
+    assert _judged(f"{install}demo serve --port 8000\n```\n", serve).verdict == "works-so-far"
+    # Not if nothing worked before it, something went wrong there, or it's something else that failed.
+    for md, result in ((f"{install}demo run\n```\n", dataclasses.replace(asks, failed_line=1)),
+                       (f"{install}demo run\n```\n", dataclasses.replace(asks, earlier_error=1)),
+                       (f"{install}demo run\n```\n", dataclasses.replace(BAD, failed_line=2)),
+                       ("# Demo\n\n```sh\ncd /tmp\ndemo run\n```\n", asks),
+                       (f"## Contributing\n\n{install[8:]}demo run\n```\n", asks)):
+        assert _judged(md, result).verdict == "couldn't-verify"
+    # `python -m build` in a section for contributors is no use of what users install.
+    more = "\n## Development\n\n```sh\npython -m build\ntwine upload dist/*\n```\n"
+    assert _judged(f"{install}```\n{more}", GOOD, GOOD).only_installs
+
+
+def test_a_script_that_package_json_does_not_have(capsys) -> None:
+    md = "# Demo\n\n```sh\nnpm install\nnpm start\n```\n\n## {}\n\n```sh\nnpm run test:unit\n```\n"
+    none = BlockResult(1, 'npm error Missing script: "test:unit"\n', 1, 0.1)
+    dev = md.format("Development")
+    r = _judged(dev, GOOD, none)
+    assert (r.verdict, r.blocks[1].status, r.blocks[1].reason) == ("pass", "couldn't-verify", "exit code")
+    report.print_table(r)
+    out = capsys.readouterr().out
+    assert "exit 1 at line 11: the project has no such script" in out and "unrot's" not in out
+    strict = _judged(dev, GOOD, none, strict=True)
+    assert (strict.verdict, strict.sure, strict.blocks[1].evidence) == ("fail", False, "clear")
+    assert _judged(md.format("Use"), GOOD, none).verdict == "fail"
+    assert _judged(md.format("Use").replace("run test:unit", "test"), GOOD,
+                   dataclasses.replace(none, output='npm error Missing script: "test"\n')).verdict == "fail"
+    # Any other error of such a step stays as open as it was.
+    assert _judged(dev, GOOD, dataclasses.replace(none, output="npm error code E404\n")
+                   ).blocks[1].reason == "unclear error"
+
+
+def test_an_install_script_that_got_no_network() -> None:
+    md = "# Demo\n\n```sh\ncurl -LsSf https://astral.sh/uv/install.sh | sh\nuv --version\n```\n"
+    for said, status, reason in (("Could not resolve host: astral.sh", "couldn't-verify", "no network"),
+                                 ("Could not resolve host: astrl.sh", "fail", "exit code")):
+        lost = BlockResult(127, f"curl: (6) {said}\nbash: line 2: uv: command not found\n", 2, 0.1)
+        b = _judged(md, lost, strict=True).blocks[0]
+        assert (b.status, b.reason) == (status, reason)
+    # A tool that the README never installs is missing with a network, too.
+    said = "curl: (6) Could not resolve host: astral.sh\nbash: line 2: jq: command not found\n"
+    b = _judged(md.replace("uv --version", "jq ."), BlockResult(127, said, 2, 0.1)).blocks[0]
+    assert (b.status, b.reason) == ("fail", "assumes a tool")
+
+
+def test_no_network_is_never_the_readmes_fault() -> None:
+    lost = BlockResult(6, "curl: (6) Could not resolve host: {}\n", 1, 0.1)
+    for host, status in (("pypi.org", "couldn't-verify"), ("pipy.org", "fail")):
+        r = _judged("```sh\ncurl -fsS https://x\n```\n",
+                    dataclasses.replace(lost, output=lost.output.format(host)), strict=True)
+        assert r.blocks[0].status == status
 
 
 def test_a_step_for_users_that_was_not_reached_keeps_a_readme_from_passing() -> None:
@@ -1080,3 +1185,117 @@ def test_a_long_language_name_does_not_pad_every_row(capsys: pytest.CaptureFixtu
     md = f"```{'x' * 5000}\na\n```\n" + "```sh\nls\n```\n" * 50
     report.print_plan("README.md", prepare_all(parse(md), md), True)
     assert len(capsys.readouterr().out) < 10_000
+
+
+def test_a_tool_that_an_extra_was_to_bring() -> None:
+    warns = "WARNING: demo 1.0 does not provide the extra 'dev'\n"
+    lost = BlockResult(127, f"{warns}bash: line 2: pytest: command not found\n", 2, 0.1)
+    md = "# Demo\n\n```sh\npip install -e '.[dev]'\npytest\n```\n"
+    [b] = _judged(md, lost).blocks
+    assert b.detail == "pytest is missing, and the package has no extra 'dev' (exit 127 at line 5)"
+    assert (b.status, b.missing_tool) == ("couldn't-verify", "pytest")
+    # Also from an earlier block, and with the tool installed by unrot.
+    later = md.replace("pytest", "```\n\n```sh\npytest", 1)
+    alone = BlockResult(127, "bash: line 1: pytest: command not found\n", 1, 0.1)
+    b = _judged(later, dataclasses.replace(GOOD, output=warns), GOOD, strict=True,
+                lacking={1: [alone]}).blocks[1]
+    assert b.detail.startswith("pytest is missing, and") and b.supplied is not None
+    # Not if the README asks for no such extra, or for a tool that no extra brings.
+    assert "assumes a tool" in _judged(md.replace("[dev]", ""), lost).blocks[0].detail
+    uv = dataclasses.replace(lost, output=lost.output.replace("pytest", "uv"))
+    assert "assumes a tool" in _judged(md.replace("pytest", "uv sync"), uv).blocks[0].detail
+
+
+def test_all_tools_that_a_block_lacks_are_named() -> None:
+    lacks = [BlockResult(127, f"bash: line {n}: {tool}: command not found\n", n, 0.1)
+             for n, tool in ((1, "jq"), (2, "tox"))]
+    md = "# Demo\n\n```sh\njq . x.json\ntox\n```\n"
+    [b] = _judged(md, GOOD, lacking={0: lacks}).blocks
+    assert b.missing_tool == "jq" and b.detail.endswith("jq (exit 127 at line 4), also without tox (line 5)")
+    dev = _judged(f"# Demo\n\n## Contributing\n\n{md[8:]}", GOOD, lacking={0: lacks})
+    assert dev.blocks[0].detail == "0.1s (with jq and tox installed by unrot)"
+    third = BlockResult(127, "bash: line 3: uv: command not found\n", 3, 0.1)
+    [b] = _judged(md.replace("tox\n", "tox\nuv sync\n"), GOOD, lacking={0: [*lacks, third]}).blocks
+    assert "; with jq, tox and uv installed by unrot, the rest" in report.table_detail(b)
+    assert "also" not in _judged(md, GOOD, lacking={0: lacks[:1]}).blocks[0].detail
+
+
+def test_a_server_on_another_port_than_the_one_asked() -> None:
+    md = "# Demo\n\n```sh\npython -m http.server\n```\n\n```sh\ncurl -s localhost:5000/x\n```\n"
+    up = dataclasses.replace(GOOD, port=8000)
+    said = "curl: (7) Failed to connect to localhost port {} after 0 ms\n"
+    ports = "nothing is on port 5000, and line 4's server is on port 8000"
+    for output, there in ((said.format(5000), True), ("", True), (said.format(8000), False)):
+        b = _judged(md, up, BlockResult(7, output, 1, 0.1)).blocks[1]
+        assert (ports in b.detail) == there and b.status == "couldn't-verify"
+    assert "port" not in _judged(md, up, BlockResult(22, "", 1, 0.1)).blocks[1].detail
+    assert "port" not in _judged(md.replace("python -m http.server", "ls"), GOOD, BlockResult(7, "", 1, 0.1)
+                                 ).blocks[1].detail
+    node = BlockResult(1, "Error: connect ECONNREFUSED 127.0.0.1:5000\n", 1, 0.1)
+    assert ports in _judged(md.replace("curl -s localhost:5000/x", "node a.js"), up, node).blocks[1].detail
+
+
+def test_a_server_that_never_listens_says_so() -> None:
+    md = "# Demo\n\n```sh\npython app.py\n```\n\nOpen http://localhost:8000.\n"
+    slow = BlockResult(None, "", None, 600.0, timed_out=True, went_on=True, at_line=1)
+    assert _judged(md, slow).blocks[0].detail == "timed out after 600s at line 4, without opening a port"
+    [b] = _judged("# Demo\n\n```sh\nmake all\n```\n", slow).blocks
+    assert "port" not in b.detail
+
+
+def test_a_key_that_the_readme_does_not_mention_is_named() -> None:
+    no_key = BlockResult(1, "Error: ACME_API_KEY is not set\n", 1, 0.1)
+    use = f"{FIRST}```sh\ndemo run\n```\n"
+    r = _judged(use, GOOD, no_key)
+    assert (r.verdict, r.blocks[1].detail) == (
+        "couldn't-verify", "secret: ACME_API_KEY, which the README doesn't mention (exit 1 at line 10)")
+    r = _judged(f"{use}\nGet a key from Acme.\n", GOOD, no_key)
+    assert (r.verdict, r.blocks[1].detail) == ("works-so-far", "secret (exit 1 at line 10)")
+
+
+def test_only_a_step_that_can_leave_something_is_an_excuse() -> None:
+    def later(skipped: str, *more: BlockResult) -> report.BlockReport:
+        md = f"{FIRST}```sh\n{skipped}\n```\n\nThen:\n\n```sh\ndemo run\n```\n"
+        return _judged(md, GOOD, *(more or (BAD,))).blocks[2]
+    b = later("demo count path/to/file.txt")
+    assert (b.reason, b.detail) == ("unclear error", "unclear error (exit 1 at line 16)")
+    b = later("demo build path/to/file.txt")
+    assert b.detail == "may depend on line 10 (exit 1 at line 16)"
+    option = BlockResult(1, "error: unknown option '--limit'\n", 1, 0.1)
+    assert later("demo count path/to/file.txt", option).status == "fail"
+
+
+def test_the_line_that_only_tells_is_not_the_one_to_look_at() -> None:
+    def last(*blocks: str, results: tuple[BlockResult, ...]) -> str:
+        md = "\n\nThen:\n\n".join(f"```sh\n{b}\n```" for b in blocks)
+        return _judged(f"# demo\n\n{md}\n", *results).blocks[len(blocks) - 1].detail
+    tells = "demo count path/to/file.txt"
+    # Its shell is gone, whatever it was that never ended.
+    hangs = BlockResult(None, "still\n", 1, 180.0, timed_out=True, went_on=True)
+    assert "line 4 " in last("demo status", tells, "demo run", results=(hangs, BAD))
+    up = BlockResult(0, "up\n", None, 30.0, port=8000, kept_terminal=True, at_line=2)
+    dead = BlockResult(1, "ERROR: No matching distribution found for demo-x\n", 1, 0.1)
+    assert "line 11 " in last(tells, "NAME=x\npython3 run.py", "pip install demo-x$NAME", results=(up, dead))
+    first = BlockResult(127, "/tmp/unrot/block_1.sh: line 1: demo: command not found\n", 1, 0.1)
+    gone = BlockResult(1, "cd: out: No such file or directory\n", 1, 0.1)
+    md = f"```sh\ndemo x\n```\n\n```sh\n{tells}\n```\n\n```sh\ncd out\n```\n\n```sh\npip install demo\n```\n"
+    assert "may depend on line 2 " in _judged(md, first, gone).blocks[2].detail
+
+
+def test_the_package_has_no_command_at_all() -> None:
+    gone = BlockResult(127, "/tmp/unrot/block_9.sh: line 1: demo: command not found\n", 1, 0.1,
+                       own_packages=("demo",))
+    md = f"{FIRST}```sh\ndemo run\n```\n"
+    b = _judged(md, GOOD, gone).blocks[1]
+    assert (b.status, b.detail) == ("fail", "the package has no command demo (exit 127 at line 10)")
+    way = "\nOr `curl -fsSL https://demo.dev/install.sh | sh`.\n"
+    both = f"# demo\n\n```sh\npip install demo\ndemo run\n```\n{way}"  # who follows this has only pip's
+    assert _judged(both, dataclasses.replace(gone, failed_line=2, output=gone.output.replace(
+        "line 1", "line 2"))).blocks[0].status == "fail"
+    for text, result in ((f"{md}{way}", gone), (f"{md}\nOr `cargo install demo`.\n", gone),
+                         (f"{md}\nYou need `demo`.\n", gone),
+                         (md, dataclasses.replace(gone, own_packages=())),
+                         (md, dataclasses.replace(gone, own_packages=("other",)))):
+        assert _judged(text, GOOD, result).blocks[1].status == "couldn't-verify"
+
+

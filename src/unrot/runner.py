@@ -45,8 +45,8 @@ from unrot.image import IMAGE_PYTHON, check_name, default_tag
 from unrot.script import Scanner, statements
 from unrot.shown import ShownFile
 from unrot.supply import install_command, python_command
-from unrot.usage import (IMPORT_TIMEOUT, Import, commands_command, import_command, installs, read_commands,
-                         read_import)
+from unrot.usage import (IMPORT_TIMEOUT, Import, commands_command,
+                         import_command, installs, read_commands, read_import, read_packages)
 
 BLOCK_DIR = "/tmp/unrot"
 TEMPLATE_DIR = "/opt/unrot/repo"  # clean copy of the repo under test; never modified
@@ -65,10 +65,12 @@ BG_DIR = "/tmp/unrot-bg"
 DEFAULT_MEMORY = "8g"
 DEFAULT_PIDS = 4096
 SERVER_WAIT = 300.0  # seconds a server gets to start listening; `npm run dev` may install first (3.3)
+_GO_WAIT = 120  # seconds to download what a Go program of the README imports
 SETTLE = 10.0  # seconds a guessed one must stay up: `./start.sh` may start a second one that fails
 # A command that keeps the terminal, says nothing for HOLDS seconds and has the
 # same new port open all that time, which answers HTTP, is a server the plan didn't see.
 HOLDS = 30.0
+DRAWS = 60.0  # the same for a game or an animation, which draws where nobody sees it
 _POLL = 10.0
 # How a full-screen program gets the terminal to itself, and how it gives it back.
 _SCREEN_ON, _SCREEN_OFF = b"\x1b[?1049h", b"\x1b[?1049l"
@@ -110,11 +112,22 @@ _CHANGES_SHELL = re.compile(
 _OF_BASH = re.compile(r"BASH\w*|E?UID|HOSTNAME|HOSTTYPE|MACHTYPE|OSTYPE|PPID|RANDOM|SECONDS|SHELL|TERM")
 # Functions that only pass on to the program of the same name, except for `activate`.
 _CONDA = {"conda", "mamba", "micromamba"}
-# Both addresses: some servers listen on only one of them.
+# Both addresses: some servers listen on only one of them. Then over TLS, with any certificate.
 _ASK_HTTP = (
     "for a in 127.0.0.1 ::1; do ("
     "  exec 3<>/dev/tcp/$a/$1 && printf 'GET / HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 &&"
-    "  timeout 5 head -c 5 <&3) 2>/dev/null; done; :")
+    "  timeout 5 head -c 5 <&3) 2>/dev/null; done | grep -a HTTP/ && exit; "
+    "code=$(curl -qks --noproxy '*' --max-time 5 -o /dev/null -w '%{http_code}' \"https://localhost:$1/\"); "
+    "[ \"${code:-000}\" = 000 ] || echo HTTP/")
+# The Python processes that have loaded SDL, which pygame and most small games draw with. Without
+# a screen it doesn't fail, as other toolkits do, but goes on with one of its own.
+_HAS_SDL = r"""
+[ -z "$DISPLAY$WAYLAND_DISPLAY" ] || exit 0
+for m in $(grep -lsE '/libSDL[23]?-[^/]*\.so' /proc/[0-9]*/maps); do
+  p=${m%/maps}; exe=$(readlink "$p/exe")
+  case ${exe##*/} in python*) grep -qsE '/libav(codec|format)[-.]' "$m" || echo "${p#/proc/}" ;; esac
+done
+"""
 # The shell $1 and the programs it runs, except for these: what earlier blocks left running.
 _PAUSE = r"""
 old=$1; shift
@@ -250,7 +263,8 @@ _RUN_BLOCK = (
 
 # Installed as an executable at WRAPPER_DIR/git, first on PATH, when the repo
 # has a GitHub slug. A `git clone` of this same repo over https/http becomes
-# a copy of TEMPLATE_DIR, so the README is tested at the pinned commit.
+# a copy of TEMPLATE_DIR, so the README is tested at the pinned commit. So does
+# one of the same project under another owner (Checkout.also).
 # Anything else (other repos, -b, unknown flags, extra arguments) runs the
 # real git. Being a file rather than a shell function, it also covers clones
 # from scripts, `sh -c`, `make` and `git -C dir clone`; `sudo git clone`
@@ -262,7 +276,7 @@ _RUN_BLOCK = (
 WRAPPER_DIR = "/opt/unrot/bin"
 # The installer writes "#!/bin/bash", then real=<path of the real git>,
 # quoted with printf %q, then this.
-_GIT_WRAPPER = r"""slug=@SLUG@
+_GIT_WRAPPER = r"""slug=@SLUG@ also=@ALSO@
 all=("$@")
 cd_to=()
 # git's own options before the subcommand: -C dir (repeatable), -c k=v,
@@ -325,7 +339,7 @@ esac
 host=${u%%/*}; u=${u#*/}
 host=${host##*@}; host=${host%:443}; host=${host#www.}
 [[ $host == github.com ]] || exec "$real" "${all[@]}"
-[[ $u == "$slug" ]] || exec "$real" "${all[@]}"
+[[ $u == "$slug" || $u == "$also" ]] || exec "$real" "${all[@]}"
 
 if (( !have_dest )); then
   dest=${trimmed##*/}
@@ -480,6 +494,10 @@ class BlockResult:
     """For a command that wasn't found: the ones that the README's own
     package has, if the README installed it."""
 
+    own_packages: tuple[str, ...] = ()
+    """For the same: which of the README's own packages it installed for its
+    Python, with or without a command."""
+
     lines_left: bool = False
     """With `kept_terminal`: it isn't the last command, so the block's other
     ones didn't run."""
@@ -491,6 +509,9 @@ class BlockResult:
     full_screen: bool = False
     """With `timed_out`: it is a program that has taken over the whole
     terminal, and waits for its keys."""
+
+    no_screen: bool = False
+    """With `timed_out`: it draws with SDL, on a screen that isn't there."""
 
     answered: bool = False
     """A command of the block asked something, and passed once unrot pressed
@@ -608,6 +629,9 @@ def _check_seconds(name: str, value: float) -> float:
     return float(value)
 
 
+_FOR_NODE = re.compile(r"\.[cm]?[jt]sx?$")
+
+
 class ShellSession:
     """A container with one long-lived bash. Use as a context manager.
 
@@ -649,6 +673,7 @@ class ShellSession:
         self._kept: list[tuple[subprocess.Popen[bytes], threading.Thread]] = []
         self._last_output = 0.0
         self._kept_pids: set[int] = set()  # their shells, in the container
+        self._draws = False  # whether the running block turned out to be a game, say
         self._serves: int | None = None  # the port, if the running block turned out to be a web server
         self._port_since: dict[int, float] = {}  # when each new port was seen first, or asked last
         # Filled by the reader thread, bounded to _BUFFER_LIMIT; _cond guards
@@ -746,7 +771,7 @@ class ShellSession:
             # that `cp -a` and later `pip install -e .` work without sudo.
             self._docker("exec", "-u", "root", cid, "chown", "-R", owner, TEMPLATE_DIR, timeout=600)
             if co.slug:
-                self._install_wrapper(co.slug)
+                self._install_wrapper(co.slug, co.also or "")
             if self.start_in_repo:
                 workdir = f"{self.home.rstrip('/')}/{co.name}"
                 # Done here, synchronously and checked, so a failure is a
@@ -896,9 +921,9 @@ class ShellSession:
         if p.returncode != 0:
             raise SessionError(f"copying the repo into the container failed (exit {p.returncode}): {said}")
 
-    def _install_wrapper(self, slug: str) -> None:
+    def _install_wrapper(self, slug: str, also: str) -> None:
         assert self.container_id is not None
-        script = _GIT_WRAPPER.replace("@SLUG@", shlex.quote(slug))
+        script = _GIT_WRAPPER.replace("@SLUG@", shlex.quote(slug)).replace("@ALSO@", shlex.quote(also))
         # The real git's path is found inside the image; an image without
         # git gets no wrapper, and the README's clone fails as it should.
         self._docker(
@@ -940,20 +965,25 @@ class ShellSession:
                     needs: Collection[str] = ()) -> None:
         """Write the files that the README shows where the shell is, each
         version once. Never over one of the repo, and over another that
-        something else made only if the README says that this is the file. With
-        `outside`, not in the repo, unless that has one of the other paths the
-        block `needs`: a reader who only installs the package has a folder of
-        their own."""
+        something else made only if the README says that this is the file. Lines
+        for a `.env` are added to it. With `outside`, not in the repo, unless
+        that has one of the other paths the block `needs`: a reader who only
+        installs the package has a folder of their own."""
         assert self.container_id is not None
         if self._dead or not files:
             return
         repo = self._repo_folder()
-        if outside:
+        if outside and not all(f.is_env for f in files):
             mine = shlex.quote(self._files_folder())
             others = {p for p in needs if p.removeprefix("./") not in {f.name for f in files}}
             alone = "".join(f" && ! -e {shlex.quote(p)}" for p in sorted(others)[:_MAX_NEEDS])
+            # Node.js looks for what `npm install x` put into the repo from where the file is.
+            modules = shlex.quote(f"{repo}/node_modules")
+            link = (f" && {{ [[ ! -d {modules} || -e node_modules ]] || "
+                    rf"\builtin command ln -s {modules} .; }}"
+                    if any(_FOR_NODE.search(f.name) for f in files) else "")
             self._go(rf"if [[ $PWD == {shlex.quote(repo)}{alone} ]]; then "
-                     rf"\builtin command mkdir -p {mine} && \builtin cd -- {mine}; fi 2>/dev/null")
+                     rf"\builtin command mkdir -p {mine} && \builtin cd -- {mine}{link}; fi 2>/dev/null")
         for f in files:
             self._written += 1
             new, last = (shlex.quote(f"{BG_DIR}/shown_{n}") for n in (self._written, f.name))
@@ -966,6 +996,10 @@ class ShellSession:
                     raise
                 return  # the block itself finds that out
             here = shlex.quote(f"./{f.name}")
+            if f.is_env:
+                self._go(rf"{{ if [[ -s {here} ]]; then \builtin echo >>{here}; fi && "
+                         rf"\builtin command cat {new} >>{here}; }} 2>/dev/null")
+                continue
             same, copy = r"\builtin command cmp -s", r"\builtin command cp -f"
             theirs = (rf"\builtin command git ls-files --error-unmatch -- {here} >/dev/null || "
                       f"[[ $PWD/ == {shlex.quote(repo)}/* && "
@@ -973,6 +1007,11 @@ class ShellSession:
             replaces = f" || ! {{ {same} {new} {last} || {theirs}; }}" if not f.guessed else ""
             self._go(f"{{ if [[ ! -e {here} ]] || {same} {here} {last}{replaces}; then "
                      f"{copy} {new} {here} && {copy} {new} {last}; fi; }} 2>/dev/null")
+        if outside and any(f.name.endswith(".go") for f in files):
+            # Go runs a file with imports only in a module that lists them, which its writer has.
+            self._go(rf"if [[ $PWD == {shlex.quote(self._files_folder())} ]]; then "
+                     r"{ [[ -e go.mod ]] || \builtin command go mod init example.com/my-files; } && "
+                     rf"\builtin command timeout {_GO_WAIT} go mod tidy; fi >/dev/null 2>&1", _GO_WAIT + 30)
 
     def leave_files(self, needs: Collection[str], anyway: bool) -> None:
         """Back to the repo from the reader's own folder, if only the repo has
@@ -1008,11 +1047,17 @@ class ShellSession:
             self._go(rf"if [[ -e {shlex.quote(f'{name}/.git')} && ( {tests} ) ]]; then "
                      rf"\builtin cd -- {shlex.quote(name)}; fi 2>/dev/null")
 
-    def leave_for(self, name: str) -> None:
-        """Go to the folder above if the shell is in the repo and that has no
-        `name`: the next block begins with `cd <repo>`, as if from there."""
-        self._go(rf"if [[ $PWD == {shlex.quote(self._repo_folder())} && ! -e {shlex.quote(name)} "
-                 rf"&& ! -L {shlex.quote(name)} ]]; then \builtin cd ..; fi 2>/dev/null")
+    def leave_for(self, name: str, needs: Collection[str]) -> None:
+        """Go to the folder above if the shell is in the repo and the next
+        block begins with `cd <repo>`, as if from there: the repo has no
+        `name`, or one (its package) without any of the paths in `needs`,
+        while the repo itself has one of them: `cd demo`, `pip install .`."""
+        paths = list(dict.fromkeys(needs))[:_MAX_NEEDS]
+        here = " || ".join(f"-e {shlex.quote(p)}" for p in paths) or "-n ''"
+        there = " || ".join(f"-e {shlex.quote(f'{name}/{p}')}" for p in paths) or "-n ''"
+        self._go(rf"if [[ $PWD == {shlex.quote(self._repo_folder())} && ( ! -e {shlex.quote(name)} "
+                 rf"&& ! -L {shlex.quote(name)} || ( {here} ) && ! ( {there} ) ) ]]; then "
+                 r"\builtin cd ..; fi 2>/dev/null")
 
     def enter_project(self) -> None:
         """Go to a new, empty Python project if the shell is in the repo, or
@@ -1042,6 +1087,29 @@ class ShellSession:
             return ()
         return read_commands(_decode(out))
 
+    def lacks(self, names: Collection[str]) -> set[str]:
+        """The names that are no command in the shell; none if it is gone."""
+        if self._dead:
+            return set()
+        words = " ".join(shlex.quote(name) for name in names)
+        try:
+            _, out = self._ask(rf"for __unrot_n in {words}; do "
+                               r'\builtin type -- "$__unrot_n" >/dev/null 2>&1 || '
+                               r'\builtin printf "%s\n" "$__unrot_n"; done; \builtin unset __unrot_n')
+        except _ShellGone:
+            return set()
+        return set(names) & set(_decode(out).split("\n"))
+
+    def packages_of(self, names: Collection[str]) -> tuple[str, ...]:
+        """Those of these packages that the README installed for its Python."""
+        if self._dead or not names:
+            return ()
+        try:
+            return read_packages(_decode(self._control(commands_command(names), timeout=30)[1]))
+        except (SessionError, _ShellGone):
+            self._dead = True
+            return ()
+
     def try_import(self, names: Collection[str]) -> Import | None:
         """Import the first of these packages that the README installed for
         its Python, in the shell as the README left it. None if there is
@@ -1059,12 +1127,12 @@ class ShellSession:
         home = self.home.rstrip("/")
         return f"{home}/{self.checkout.name}" if self.checkout and self.start_in_repo else home
 
-    def _go(self, command: str) -> None:
+    def _go(self, command: str, timeout: float = 30) -> None:
         """As in leave_repo(), whatever the README has done to the shell."""
         if self._dead:
             return
         try:
-            self._ask(command)
+            self._ask(command, timeout)
         except _ShellGone:
             pass
 
@@ -1125,7 +1193,7 @@ class ShellSession:
         path = self._path = f"{BLOCK_DIR}/block_{self._count}_{secrets.token_hex(4)}.sh"
         at_last, at_now = f"{BG_DIR}/{self._count}.last", f"{BG_DIR}/{self._count}.at"
         start = time.monotonic()
-        self._serves, self._port_since, self._screen_since = None, {}, None
+        self._serves, self._port_since, self._screen_since, self._draws = None, {}, None, False
         text = text.replace("\r\n", "\n")
         downloader = _pipes_download(text)
         marker = _marker(at_last)
@@ -1155,7 +1223,8 @@ class ShellSession:
                                start + install_timeout if install_timeout is not None else None,
                                lambda: self._installing(before)),
                 status='"$__unrot_rc $__unrot_line/$__unrot_pipe"',
-                serving=lambda: self._web_server(before),
+                serving=lambda: self._web_server(before) or self._draws_unseen(
+                    before, time.monotonic() - max(start, self._last_output)),
             )
         except _ShellGone:
             with self._cond:
@@ -1199,7 +1268,7 @@ class ShellSession:
                 self.close()
             return BlockResult(None, output, real[0] if real else None, duration, timed_out=True,
                                truncated=truncated, port=port, went_on=went_on, at_line=at_line,
-                               full_screen=screen)
+                               full_screen=screen, no_screen=self._draws)
         rc, _, pipe = rc.partition("/")
         if downloader and pipe in _STOPPED_READING[downloader]:
             rc = "0 "  # the script had what it needed before its end
@@ -1278,6 +1347,19 @@ class ShellSession:
             return True
         self._port_since[port] = time.monotonic()  # ask again later
         return False
+
+    def _draws_unseen(self, before: _Before, quiet: float) -> bool:
+        """Whether something that started since draws with SDL, and says nothing."""
+        if quiet < DRAWS:
+            return False
+        try:
+            # As in _processes: not even root may look into another user's.
+            told = "".join(self._docker("exec", *user, self.container_id or "", "sh", "-c", _HAS_SDL,
+                                        timeout=30) for user in ((), ("-u", "root")))
+        except SessionError:
+            return False
+        self._draws = any(int(pid) not in before.pids for pid in told.split() if pid.isdecimal())
+        return self._draws
 
     def _new_terminal(self, at_last: str) -> bool | None:
         """Leave the shell to the server that it runs, and go on in a new one,
@@ -1465,7 +1547,8 @@ class ShellSession:
         if not allowed and last is not None:  # the lines before it took longer, as they installed something
             allowed = max(0.0, min(timeout, last - now))
         try:
-            port, code, error = self._await_server(allowed if guessed else min(wait, allowed), guessed, last)
+            port, code, error = self._await_server(allowed if guessed else min(wait, allowed), guessed,
+                                                   last, log)
             if port is not None:
                 pid = self._ask(r'\builtin echo "$__unrot_bg"')[1].decode().strip()
                 self._servers[port] = pid
@@ -1497,12 +1580,12 @@ class ShellSession:
         if still_at is not None:
             self._stop_server()
             return BlockResult(None, output, None, duration, timed_out=True, truncated=truncated,
-                               went_on=True, at_line=still_at)
+                               went_on=True, at_line=still_at, no_screen=self._draws)
         # Exit 0, but bash may have printed an error about the command.
         errors = _bash_errors(self._path, raw)
         return replace(_result("0", text, errors, output, duration), truncated=truncated)
 
-    def _await_server(self, allowed: float, guessed: bool, last: float | None,
+    def _await_server(self, allowed: float, guessed: bool, last: float | None, log: str,
                       ) -> tuple[int | None, int | None, str | None]:
         """Wait for the server just launched: (port, exit code, error).
         Until `last`, if it is still installing something.
@@ -1519,6 +1602,7 @@ class ShellSession:
         limit = _Limit(allowed, last, lambda: self._installing(before))
         seen: set[int] = set()
         since: float | None = None  # when the first port was seen
+        look_at = time.monotonic() + DRAWS
         while True:
             # Ports first, then the server: if it is up now, it was up when
             # the port was read.
@@ -1546,6 +1630,12 @@ class ShellSession:
                 since = time.monotonic()
             if not new and limit.due():
                 limit.look()
+            if guessed and not new and time.monotonic() >= look_at:
+                _, age = self._ask(rf'\builtin command stat -c %Y {log}; \builtin command date +%s')
+                times = [int(t) for t in age.split() if t.isdigit()]
+                if len(times) == 2 and self._draws_unseen(before, times[1] - times[0]):
+                    return None, None, None
+                look_at = time.monotonic() + LOOK_AGAIN
             settled = not guessed or (since is not None and time.monotonic() - since >= SETTLE)
             if new & seen and (settled or limit.left() <= 0):
                 return min(new & seen), 0, None
@@ -1633,10 +1723,10 @@ class ShellSession:
             # Reaped here, so bash doesn't report "Killed" in a later block.
             r"\builtin wait $__unrot_bg; fi; } 2>/dev/null")
 
-    def _ask(self, command: str) -> tuple[str, bytes]:
+    def _ask(self, command: str, timeout: float = 30) -> tuple[str, bytes]:
         """Plumbing between blocks: (exit status, output) of a command that
         answers at once, with a time limit of its own."""
-        rc, out, _, ended = self._control(command, timeout=30)
+        rc, out, _, ended = self._control(command, timeout=timeout)
         if ended:
             raise _ShellGone
         if rc is None:

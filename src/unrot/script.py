@@ -22,7 +22,7 @@ PROMPT_LANGS = {"console", "shell-session", "shellsession", "sh-session"}
 # names and not shell. In Pandoc's braces ("{.bash}", "{#id .numberLines
 # .bash}") it is a class, the first shell one if any; R Markdown's "{bash}"
 # writes it bare.
-_LANG = re.compile(r"^([\w+#-]+)(?=$|[\s,{])")
+_LANG = re.compile(r"^([\w+#-]+)(?=$|[\s,{]|=\d*(?:$|\s))")
 _BRACES = re.compile(r"^\{([^}]*)\}?")
 _CLASS = re.compile(r"(?:^|\s)\.([\w+#-]+)(?=$|\s)")
 _BARE = re.compile(r"^\s*([\w+#-]+)(?=$|[\s,])")

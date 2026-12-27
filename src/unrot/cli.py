@@ -7,6 +7,7 @@ import argparse
 import contextlib
 import difflib
 import io
+import json
 import math
 import os
 import re
@@ -20,13 +21,16 @@ import time
 import tomllib
 from collections.abc import Callable, Collection, Iterator
 from contextlib import AbstractContextManager, contextmanager
+from dataclasses import replace
+from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple, NoReturn
 
 from unrot import causes
 from unrot.annotate import command
-from unrot.checkout import (Checkout, CheckoutError, clone, clone_folder, clones_another, clones_into,
-                            clones_itself, enters, from_local, github_page, github_path, top_folder)
+from unrot.checkout import (Checkout, CheckoutError, clone, clone_folder, cloned_slugs, clones_another,
+                            clones_into, clones_itself, enters, from_local, github_page, github_path,
+                            has_remote, shares_history, top_folder)
 from unrot.image import IMAGE_PYTHON, ImageError, ensure_image, find_docker, still
 from unrot.installs import adds_to_project, said_for_contributors
 from unrot.parser import parse
@@ -38,10 +42,10 @@ from unrot.evidence import NO_REPO, pip_installs, python_for
 from unrot.needs import ONLY_THE_READER, missing_need
 from unrot.planner import COULDNT_VERIFY, Step, apt_without_update, prepare_all
 from unrot.rules import paths_here
-from unrot.retry import BLOCK_TIMEOUT, Budget, Ran, run_step
+from unrot.retry import BLOCK_TIMEOUT, Budget, Ran, from_failure, run_step
 from unrot.second_look import (DEFAULT_LIMIT, KEY, MODEL_NAME, NO_ANSWER, NOT_ASKED, PROBLEM, AiError, Look,
                                connect, look, take_key)
-from unrot.verdict import WORKS_SO_FAR, uses_repo
+from unrot.verdict import SHOWN_FIRST, WORKS_SO_FAR, uses_repo
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
 _README_NAMES = ("readme.md", "readme.markdown")  # in order of preference
@@ -373,14 +377,55 @@ def _in_a_folder_of(checkout: Checkout, step: Step, steps: list[Step]) -> bool:
 
 def _project(checkout: Checkout, key: str) -> str:
     """A text in the [project] table of the repo's pyproject.toml, or ""."""
-    file = checkout.path / "pyproject.toml"
+    return _setting(checkout, "pyproject.toml", "project", key)
+
+
+def _setting(checkout: Checkout, name: str, *keys: str) -> str:
+    """A text in one of the repo's TOML or JSON files, or ""."""
+    file = checkout.path / name
     try:
         # A link in a stranger's repo could go anywhere, /dev/zero say.
         text = "" if file.is_symlink() or file.stat().st_size > MAX_README_BYTES else file.read_text("utf-8")
-        value = tomllib.loads(text).get("project", {}).get(key)
+        value = json.loads(text) if name.endswith(".json") else tomllib.loads(text)
+        for key in keys:
+            value = value.get(key, {})
         return value if isinstance(value, str) else ""
-    except (OSError, ValueError, AttributeError):
+    except (OSError, ValueError, AttributeError, RecursionError):
         return ""  # no such file, or not one to go by
+
+
+def _own_package(checkout: Checkout) -> str:
+    """What the repo's own files call its package, or ""."""
+    return report.package_name(
+        _project(checkout, "name") or _setting(checkout, "pyproject.toml", "tool", "poetry", "name")
+        or _setting(checkout, "package.json", "name").rpartition("/")[2]
+        or _setting(checkout, "Cargo.toml", "package", "name"))
+
+
+def _as_cloned(checkout: Checkout, steps: list[Step]) -> tuple[Checkout, str | None, bool]:
+    """The checkout, with the slug under which its README clones it, if that
+    isn't its own: a fork's README names the original, and a new project may have
+    no remote yet. The name alone doesn't say so, as another project can have
+    it (the one that this wraps, say): the two must share a commit, or
+    there is nothing to compare, neither at GitHub nor a remote here. Nor is a folder
+    that is no Git repo: a package's source has less in it than its repo.
+    And that slug, if it is or may be the same project, and whether they share no
+    commit: a fork that is behind doesn't have the original's last one."""
+    cloned = list(dict.fromkeys(slug for s in steps for slug in cloned_slugs(s.script or "")))
+    if checkout.inside or checkout.slug in cloned:
+        return checkout, None, False
+    package, here = _own_package(checkout), report.package_name(checkout.name)
+    names = {report.package_name(checkout.slug.split("/")[1])} if checkout.slug else {package, here}
+    found = [(slug, name) for slug in cloned if (name := report.package_name(slug.split("/")[1])) in names]
+    if len(found) != 1:
+        return checkout, None, False
+    slug, name = found[0]
+    if name != (package or name) or not (checkout.path / ".git").exists():
+        return checkout, slug, False
+    same = shares_history(checkout.path, slug)
+    if same is False or same is None and has_remote(checkout.path):
+        return checkout, slug, same is False
+    return replace(checkout, also=slug) if checkout.slug else replace(checkout, slug=slug), slug, False
 
 
 class _Loaded(NamedTuple):
@@ -392,6 +437,8 @@ class _Loaded(NamedTuple):
     markdown: str
     steps: list[Step]
     start_in_repo: bool
+    clone_note: str | None
+    """What the README's clone of the project under another owner's name got."""
 
 
 @contextmanager
@@ -428,7 +475,8 @@ def _load(args: argparse.Namespace, tmp: str) -> _Loaded:
     with _time_limit(PLAN_TIMEOUT, f"planning {_clean(str(rel))} took longer than {PLAN_TIMEOUT}s"):
         try:
             steps = prepare_all(parse(markdown), markdown, _repo_files(checkout.path, checkout.ignored),
-                                args.skip_line, args.stop_line, _package_names(checkout))
+                                args.skip_line, args.stop_line, _package_names(checkout),
+                                _go_programs(checkout.path))
         except ValueError as e:
             raise UnrotError(f"{_clean(str(rel))}: {e}") from None
     cloned = checkout.path.is_relative_to(tmp)  # else a local folder, which may have a slug too
@@ -441,7 +489,15 @@ def _load(args: argparse.Namespace, tmp: str) -> _Loaded:
     target = report.Target(kind="github" if cloned else "local", slug=checkout.slug,
                            path=None if cloned else str(checkout.path), ref=args.ref,
                            sha=checkout.sha)
-    return _Loaded(checkout, target, rel, markdown, steps, _start_in_repo(steps, checkout.slug))
+    tested, other, behind = _as_cloned(checkout, steps)
+    mine = f"the copy of {checkout.slug}" if cloned else "your copy"
+    note = None if other is None else (
+        f"the README clones {other} from GitHub, so what comes after that is tested there, not in {mine}"
+        + (f"; if this is a fork of it, it may be behind: update it (git pull https://github.com/{other}), "
+           f"and unrot takes {mine} instead" if behind else "")
+        if tested is checkout or not any(cloned_slugs(s.script or "", as_root=False) for s in steps) else
+        f"the README clones {other}: that is the same project, so unrot takes {mine} instead")
+    return _Loaded(tested, target, rel, markdown, steps, _start_in_repo(steps, tested.slug), note)
 
 
 def _clones_the_original(checkout: Checkout, steps: list[Step]) -> str | None:
@@ -492,7 +548,7 @@ def _plan(args: argparse.Namespace) -> int:
         loaded = _load(args, tmp)
         more = [note for note in (_shown_on_github(loaded.checkout, args.file),
                                   _clones_the_original(loaded.checkout, loaded.steps),
-                                  _left_behind(loaded.checkout)) if note]
+                                  _left_behind(loaded.checkout), loaded.clone_note) if note]
         if args.json:
             report.print_json(report.plan_json(loaded.rel, loaded.steps, loaded.target, loaded.start_in_repo,
                                                more))
@@ -508,7 +564,7 @@ def _run(args: argparse.Namespace) -> int:
     if args.ai_limit is not None and claude is None:
         raise UnrotError("--ai-limit needs --ai")
     with tempfile.TemporaryDirectory(prefix="unrot-") as tmp:
-        checkout, target, rel, markdown, steps, start_in_repo = _load(args, tmp)
+        checkout, target, rel, markdown, steps, start_in_repo, clone_note = _load(args, tmp)
         runnable = [s for s in steps if s.script is not None]
         inside = _clones_the_original(checkout, steps)
         annotated = _annotation_path(checkout, rel)
@@ -522,6 +578,7 @@ def _run(args: argparse.Namespace) -> int:
 
         results: dict[int, BlockResult] = {}
         ran_late: list[str] = []
+        as_root: list[int] = []
         lacking: dict[int, list[BlockResult]] = {}  # how blocks failed before unrot installed a tool
 
         def finish(results: dict[int, BlockResult], out_of_time: int | None = None,
@@ -529,6 +586,8 @@ def _run(args: argparse.Namespace) -> int:
             with _judging():
                 r = report.build(rel, steps, results, out_of_time, args.total_timeout, mismatches, markdown,
                                  own, python, args.strict, partial, lacking)
+            if shell is not None and (tools := report.tools_for_your_files(steps, markdown)):
+                report.without_tools(r, tools, shell.lacks(tools.values()))
             if shell is not None and r.only_installs:
                 print("unrot: checking that what the README installs can be imported ...", file=sys.stderr)
                 tried = shell.try_import(own)
@@ -538,6 +597,9 @@ def _run(args: argparse.Namespace) -> int:
             if python is not None and python != IMAGE_PYTHON:
                 r.notes.append(f"ran with Python 3.{python}, which the README asks for")
             r.notes += ran_late
+            if as_root:
+                r.notes.append(f"line{'s' * (len(as_root) > 1)} {', '.join(map(str, sorted(as_root)))} only "
+                               f"work{'s' * (len(as_root) == 1)} as root: unrot put `sudo` in front")
             r.notes += [note for note in (
                     _shown_on_github(checkout, args.file), inside, _left_behind(checkout)) if note]
             if r.failed and target.kind == "local" and (released := _released(own, runnable)):
@@ -547,6 +609,9 @@ def _run(args: argparse.Namespace) -> int:
                 r.notes.append("if that repository is this project and isn't public yet, set it as the "
                                "folder's `origin` (git remote add origin <its address>): the README then "
                                "gets your copy")
+            if clone_note and any("fatal: " not in results[s.block.index].output for s in runnable
+                                  if s.block.index in results and cloned_slugs(s.script or "")):
+                r.notes.append(clone_note)
             if claude is not None and r.verdict == COULDNT_VERIFY:
                 print(f"unrot: asking {MODEL_NAME} for a second look; this sends the README, all that the "
                       "commands printed, file names and the project files it opens to Anthropic ...",
@@ -598,14 +663,17 @@ def _run(args: argparse.Namespace) -> int:
                 return {b.index: b for b in r.blocks}
 
             in_project = in_files = False
-            too_early: list[tuple[str, Step]] = []  # blocks that call a tool that isn't there yet
+            at_root = False  # a block used what is in the repo's top folder
+            # Blocks that call a tool that isn't there yet, and from which script line on, if not all.
+            too_early: list[tuple[str, Step, int]] = []
             in_repo = not start_in_repo or uses_repo(markdown)
             cloned_to: str | None = None
             for step in runnable:
                 if budget.left() <= 0:
                     out_of_time = step.block.index
                     break
-                yours = target.kind == "local" and clones_itself(step.script or "", checkout.slug)
+                yours = target.kind == "local" and not {checkout.slug, checkout.also}.isdisjoint(
+                    cloned_slugs(step.script or "", as_root=False))
                 print(f"unrot: running {rel}:{step.block.start_line}: {_first_command(step)} ..."
                       + (" (it gets your copy, not GitHub's)" if yours else ""), file=sys.stderr)
                 if checkout.slug and (name := clones_into(step.script or "", checkout.slug)):
@@ -615,8 +683,10 @@ def _run(args: argparse.Namespace) -> int:
                     shell.enter_clone(cloned_to, paths_here(step.script or ""))
                 if checkout.slug:
                     cloned_to = clone_folder(step.script or "", checkout.slug) or cloned_to
-                if start_in_repo and enters(step.script or "", checkout.name):
-                    shell.leave_for(checkout.name)
+                if start_in_repo and (to := enters(step.script or "", checkout.name)) is not None:
+                    shell.leave_for(checkout.name, [] if at_root else _needs(step, to))
+                else:
+                    at_root = at_root or _uses_root(checkout, step)
                 if adds_to_project(step.script or "", own):
                     # `uv add x` is for the reader's project, and uv refuses it in x's own repo.
                     shell.enter_project()
@@ -633,6 +703,7 @@ def _run(args: argparse.Namespace) -> int:
                 with still_running(step):
                     ran = run_step(shell, step, steps, budget, markdown, own)
                 result = ran.result
+                as_root += ran.as_root
                 if ran.lacked:
                     lacking[step.block.index] = ran.lacked
                 results[step.block.index] = result
@@ -650,16 +721,21 @@ def _run(args: argparse.Namespace) -> int:
                         or result.timed_out and not result.went_on):
                     break  # a new user stops at the first failure (design doc, section 4)
                 if b.missing_tool and report.did_nothing(step, b):
-                    too_early.append((b.missing_tool, step))
+                    too_early.append((b.missing_tool, step, 0))
+                elif b.missing_tool and b.reason == SHOWN_FIRST and result.failed_line and (
+                        result.earlier_error is None and (rest := from_failure(step, result))):
+                    # The commands above it ran: `curl -LO https://x.dev/a.csv`, then `demo a.csv`.
+                    too_early.append((b.missing_tool, replace(step, script=rest[0]), rest[1] + 1))
                 # No SSH key, API key, GPU, ..., or what may come from that: later blocks may still work.
 
             else:
                 # "See it at work: `demo run`", above "Install". It's no mistake if that works
                 # now, or needs what only the reader has. Anything else may come from the
                 # steps in between, or from the folder.
-                here = shell.commands_of(own) if too_early else ()
-                for tool, step in too_early:
-                    if tool not in here or budget.left() <= 0:
+                # Also what apt, dpkg, cargo and the like have installed since.
+                absent = shell.lacks({tool for tool, _, _ in too_early}) if too_early else ()
+                for tool, step, first in too_early:
+                    if tool in absent or budget.left() <= 0:
                         continue
                     print(f"unrot: running {rel}:{step.block.start_line} again, now with {tool} ...",
                           file=sys.stderr)
@@ -667,6 +743,8 @@ def _run(args: argparse.Namespace) -> int:
                         shell.write_files(step.files, outside=not in_repo, needs=_needs(step))
                     with still_running(step):
                         ran = run_step(shell, step, steps, budget, markdown, own)
+                    if first:  # the output above that line is of the first time
+                        ran = replace(ran, since=max(ran.since, step.readme_line(first)))
                     if ran.result.shell_exited or ran.result.timed_out and not ran.result.went_on:
                         break
                     late = {**results, step.block.index: ran.result}
@@ -675,6 +753,7 @@ def _run(args: argparse.Namespace) -> int:
                     if ((works or after[step.block.index].reason in ONLY_THE_READER) and not ran.lacked
                             and not any(b.status == "fail" != before[i].status for i, b in after.items())):
                         results = late
+                        as_root += ran.as_root
                         ran_late.append(f"line {step.block.start_line} uses {tool} before the README "
                                         "installs it, so it ran again at the end")
 
@@ -714,11 +793,26 @@ def _first_command(step: Step) -> str:
     return line if len(line) <= 70 else f"{line[:67].rstrip()}..."
 
 
-def _needs(step: Step) -> list[str]:
-    """What the step may need to find in its folder."""
+def _needs(step: Step, to: str | None = None) -> list[str]:
+    """What the step may need to find in its folder. `to`: in the repo that it
+    begins with a `cd` to, or in this folder of it (checkout.enters)."""
     script = step.script or ""
     modules = re.findall(r"\bpython3? -m ([A-Za-z_]\w*)", script)
-    return [*paths_here(script), *(f"{m}{end}" for m in modules for end in (".py", "/__main__.py"))]
+    needs = [*paths_here(script, to is not None),
+             *(f"{m}{end}" for m in modules for end in (".py", "/__main__.py"))]
+    return [f"{to}/{p}" for p in needs] if to else needs
+
+
+_AT_ROOT = re.compile(
+    r"(?:^|\s)\.{1,2}/|\s\.(?=\s|$)|^\s*(?:(?:cargo|go) (?:build|run|test)|pytest|tox)\b", re.MULTILINE)
+
+
+def _uses_root(checkout: Checkout, step: Step) -> bool:
+    """Whether a step works with what is in the repo's top folder, so that a
+    reader is there by then."""
+    if _AT_ROOT.search(step.script or ""):
+        return True
+    return any(map(_repo_files(checkout.path), _needs(step)))
 
 
 def _annotation_path(checkout: Checkout, rel: Path) -> str:
@@ -1015,6 +1109,29 @@ def _repo_files(root: Path, ignored: Collection[str] = ()) -> Callable[[str], bo
             return False
 
     return exists
+
+
+def _go_programs(root: Path) -> Callable[[str], bool]:
+    """Whether one of the repo's folders has a Go program, or may have one."""
+    def has_go(folder: str) -> bool:
+        try:
+            files = [p for p in (root / folder).iterdir() if p.suffix == ".go"]
+            if len(files) > _MOST_GO_FILES or any(p.is_symlink() or not p.is_file() for p in files):
+                return True
+            for p in files:
+                with open(p, encoding="utf-8", errors="replace") as f:
+                    package = _GO_PACKAGE.search(f.read(_MOST_OF_GO))
+                if package is None or package[1] == "main":
+                    return True
+        except (OSError, ValueError):
+            return True
+        return False
+
+    return lru_cache(has_go)
+
+
+_MOST_GO_FILES, _MOST_OF_GO = 1000, 20_000
+_GO_PACKAGE = re.compile(r"^package (\w+)", re.MULTILINE)
 
 
 def _inside(root: Path, path: Path, label: str) -> Path:

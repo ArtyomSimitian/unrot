@@ -1,12 +1,15 @@
 """What a pass of a README that only installs things says (usage.py)."""
 
+import subprocess
+
 import pytest
 
 from unrot import report
 from unrot.parser import parse
 from unrot.planner import prepare_all
 from unrot.runner import BlockResult, ShellSession
-from unrot.usage import Import, only_installs, read_import
+from unrot.usage import (Import, commands_command, only_installs, read_commands, read_import,
+                         read_packages)
 
 MD = "```sh\npip install x\n```\n"
 
@@ -83,3 +86,10 @@ def test_import_in_the_shell_as_the_readme_left_it(base_image: str) -> None:
             r = shell.run(_FAKE + install + "\n", timeout=120)
             assert r.ok, r.output
             assert shell.try_import(names) == want
+
+
+def test_packages_and_their_commands() -> None:
+    def says(command: str) -> str:
+        return subprocess.run(["bash", "-c", command], capture_output=True, text=True, check=True).stdout
+    out = says(commands_command(["pytest", "no-such"]))
+    assert read_packages(out) in ((), ("pytest",)) and "no-such" not in read_commands(out)

@@ -277,6 +277,8 @@ def test_a_command_that_cannot_run_is_not_output() -> None:
 @pytest.mark.parametrize(("text", "tree"), [
     ("user\n├── db\n│   ├── a.jpg\n│   └── b.jpg\n", True), ("./data/\n├── a (86MB)\n└── b\n", True),
     ("# Layout\n├── a\n└── b\n", True), ("$ tree\n├── a\n└── b\n", False), ("tree .\n├── a\n└── b\n", False),
+    ("root\n |- a\n |- b\n    |- c.yaml\n", True), ("./\n|-- a/  # x\n|   `-- b/\n`-- c\n", True),
+    ("| a | b |\n|---|---|\n|:--|--:|\n", False), ("demo a \\\n  | sort\n", False),
     ("├────┤\n└────┘\n", False), ("demo a\ndemo b\n├── x\n", False), ("demo\n", False), ("", False),
 ])
 def test_is_folder_tree(text: str, tree: bool) -> None:

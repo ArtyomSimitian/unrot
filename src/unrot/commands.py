@@ -15,7 +15,7 @@ from unrot.script import Scanner, prompt, split_lines
 # too: they are commands, and the planner says why they don't run.
 KNOWN = frozenset("""
     alias apk apt apt-get awk aws az bash brew bun bundle bunx cargo cat cd celery chmod choco chown clang
-    cmake conda corepack cp curl deno df django-admin dnf docker docker-compose dotnet du echo emerge
+    cmake conda corepack cp curl deno df django-admin dnf docker docker-compose dotnet du echo emerge eopkg
     export ffmpeg find flask gcc gcloud gem gh git go gradle grep gunicorn gunzip hatch helm hf
     huggingface-cli irm iwr jupyter jupyter-lab just kill kubectl ln ls make mamba micromamba minikube
     mkdir mv mvn mypy mysql nix nix-env nix-shell node npm npx nvm open pacman pdm pip pip2 pip3 pipenv pipx
@@ -103,8 +103,8 @@ _SYMBOLS = {".", ":", "!", "{", "(", "((", "[", "[["}
 _NO_WORD = re.compile(r"[^\w$~\"'`/<\\]+$")
 
 
-# "├── src/"; a table's "├─────┼" and "└─────┘" have no name after it.
-_BRANCH = re.compile(r"[\s│|]*[├└][─-]{1,3} ?[^\s─-]")
+# "├── src/", "|-- src/"; a table's "├─────┼" and "└─────┘" have no name after it, nor has "|---|".
+_BRANCH = re.compile(r"[\s│|]*(?:[├└][─-]{1,3}|[|`]-{1,3}) ?[^\s─|+:-]")
 
 
 def is_folder_tree(lines: Iterable[str]) -> bool:

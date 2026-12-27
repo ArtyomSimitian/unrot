@@ -1,5 +1,6 @@
 """Integration tests: each one starts a real container."""
 
+import dataclasses
 import os
 import subprocess
 
@@ -1142,6 +1143,21 @@ def test_entering_the_clone_that_has_what_a_block_needs(base_image: str) -> None
         assert shell.run("cd ..; touch 'de mo/de mo'\n").ok and where("de mo") == "/home/ubuntu/de mo"
 
 
+def test_a_repo_with_a_folder_of_its_own_name(base_image: str, tmp_path) -> None:
+    repo = _repo(tmp_path)
+    (tmp_path / "demo" / "demo").mkdir()
+    (tmp_path / "demo" / "demo" / "in.txt").touch()
+    with ShellSession(base_image, checkout=repo) as shell:
+        def where(*needs: str) -> str:
+            shell.leave_for("demo", needs)
+            return shell.run("\\builtin pwd; cd ~/demo\n").output.strip()
+        inside = "/home/ubuntu/demo"
+        assert where() == where("gone.txt") == where("in.txt") == where("in.txt", "hello.txt") == inside
+        assert where("gone.txt", "hello.txt") == "/home/ubuntu"
+        assert shell.run("rm -r demo; ln -s /nowhere demo\n").ok and where() == inside
+        assert shell.run("rm demo\n").ok and where() == "/home/ubuntu"
+
+
 def test_leaving_the_repo_with_a_dead_shell(base_image: str) -> None:
     with ShellSession(base_image) as shell:
         assert shell.run("exit\n").shell_exited
@@ -1151,6 +1167,20 @@ def test_leaving_the_repo_with_a_dead_shell(base_image: str) -> None:
                        check=False)
         shell.leave_repo("demo")
         assert shell.run("echo hi\n", timeout=20).shell_exited
+
+
+def test_a_clone_of_the_same_project_under_another_owner(base_image: str, tmp_path) -> None:
+    repo = dataclasses.replace(_repo(tmp_path), also="org/demo")
+    with ShellSession(base_image, checkout=repo, start_in_repo=False) as shell:
+        # Two repos at "GitHub": org/demo and org/other.
+        assert shell.run("git init -q --bare -b main up/demo.git; git clone -q up/demo.git w 2>&1; cd w\n"
+                         "echo theirs > theirs.txt; git add .; git -c user.name=t -c user.email=t@x.invalid "
+                         "commit -qm x; git push -q origin HEAD:main; cd ..; cp -r up/demo.git up/other.git\n"
+                         "git config --global url.file://$HOME/up/.insteadOf https://github.com/org/\n").ok
+        r = shell.run("git clone https://github.com/org/demo.git\ncat demo/uncommitted.txt\n")
+        assert r.ok and r.output == "Cloning into 'demo'...\nwip\n"
+        r = shell.run("git clone -q https://github.com/org/other\ncat other/theirs.txt\n")
+        assert r.output == "theirs\n"
 
 
 @pytest.mark.parametrize(("option", "there"), [
@@ -1503,6 +1533,41 @@ def test_files_the_readme_shows(base_image: str, tmp_path) -> None:
         assert shell.run("pwd\n").output == "/home/ubuntu/demo\n"
 
 
+def test_lines_for_a_dotenv_file(base_image: str, tmp_path) -> None:
+    with ShellSession(base_image, checkout=_repo(tmp_path)) as shell:
+        shell.write_files([_shown(".env", "A=1\n")], outside=True)  # beside what reads it
+        assert shell.run("pwd\ncat .env\nprintf B=2 > .env\n").output == "/home/ubuntu/demo\nA=1\n"
+        shell.write_files([_shown(".env", "A=3\n"), _shown(".env", "C=4\n")])
+        assert shell.run("grep . .env\n").output == "B=2\nA=3\nC=4\n"
+
+
+def test_a_go_program_gets_a_module(base_image: str, tmp_path) -> None:
+    program = 'package main\n\nimport "rsc.io/quote/v3"\n\nfunc main() { println(quote.HelloV3()) }\n'
+    with ShellSession(base_image, checkout=_repo(tmp_path)) as shell:
+        shell.write_files([_shown("main.go", program)], outside=True)
+        r = shell.run("go run . && grep -c rsc.io/quote go.mod\n")
+        assert r.ok and "Ahoy, world!" in r.output, r
+
+
+def test_a_script_for_node_finds_what_the_readme_installed(base_image: str, tmp_path) -> None:
+    with ShellSession(base_image, checkout=_repo(tmp_path)) as shell:
+        shell.write_files([_shown("a.py", "1\n")], outside=True)
+        assert shell.run("ls\ncd ~/demo\nmkdir -p node_modules/x\n").output == "a.py\n"
+        shell.write_files([_shown("a.mjs", "1\n")], outside=True)
+        assert shell.run("pwd\nls node_modules\ncd ~/demo\n").output == "/home/ubuntu/my-files\nx\n"
+        shell.write_files([_shown("b.js", "1\n")], outside=True)  # once is enough
+        assert shell.run("ls -x\nls node_modules\n").output.split() == [
+            "a.mjs", "a.py", "b.js", "node_modules", "x"]
+
+
+def test_the_commands_that_are_not_there(base_image: str) -> None:
+    with ShellSession(base_image) as shell:
+        assert shell.run("f() { :; }\n").ok
+        assert shell.lacks(["ls", "nope", "f", "a b", "$(x)"]) == {"nope", "a b", "$(x)"}
+        assert shell.lacks([]) == set()
+        assert shell.run("exit\n").shell_exited and shell.lacks(["nope"]) == set()
+
+
 def test_files_beside_those_of_the_repo(base_image: str, tmp_path) -> None:
     with ShellSession(base_image, checkout=_repo(tmp_path)) as shell:
         # The block needs something that is in the repo.
@@ -1652,4 +1717,34 @@ def test_git_knows_who_the_reader_is(shell: ShellSession) -> None:
 def test_the_commands_of_an_installed_package(shell: ShellSession) -> None:
     assert shell.commands_of({"pip"}) and "pip3" in shell.commands_of({"no-such", "pip"})
     assert shell.commands_of(set()) == shell.commands_of({"no-such"}) == ()
+    assert shell.packages_of({"no-such", "pip"}) == ("pip",)
     assert shell.run("echo still here\n").output == "still here\n"
+
+
+def test_a_server_that_speaks_only_tls(shell: ShellSession, quick: None) -> None:
+    r = shell.run(
+        "openssl req -newkey rsa:2048 -nodes -x509 -keyout /tmp/k.pem -out /tmp/c.pem -subj /CN=x 2>&-\n"
+        "python3 -c 'import http.server as h, ssl; "
+        "s = h.HTTPServer((\"\", 8161), h.SimpleHTTPRequestHandler); "
+        "c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain(\"/tmp/c.pem\", \"/tmp/k.pem\"); "
+        "s.socket = c.wrap_socket(s.socket, server_side=True); s.serve_forever()' 2>/dev/null\n", timeout=60)
+    assert (r.ok, r.port, r.kept_terminal) == (True, 8161, True), r
+
+
+@pytest.mark.parametrize("guessed", [True, False])
+def test_a_game_that_draws_on_no_screen_is_stopped_soon(shell: ShellSession, quick: None, monkeypatch,
+                                                        guessed: bool) -> None:
+    monkeypatch.setattr("unrot.runner.DRAWS", 2.0)
+    game = ("head -c 9999 /dev/zero > /tmp/libSDL2-2.0.so.0\n"
+            "python3 -c 'import mmap, time; f = open(\"/tmp/libSDL2-2.0.so.0\", \"rb\"); "
+            "m = mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ); time.sleep(99)'\n")
+    r = shell.run_server(game, 1, timeout=60, guessed=True) if guessed else shell.run(game, timeout=60)
+    assert (r.timed_out, r.no_screen, r.went_on, r.at_line) == (True, True, True, 2) and r.duration < 30, r
+    assert shell.run("echo on\n").output == "on\n"
+    r = shell.run("sleep 8\n", timeout=60)  # it draws nothing
+    assert r.ok and not r.no_screen
+    # ffmpeg has it too, and may be at work on a film.
+    work = game.replace("python3 -c", "PYTHONHOME=$home /tmp/ffmpeg -c").replace("sleep(99)", "sleep(8)")
+    r = shell.run('cp "$(readlink -f "$(command -v python3)")" /tmp/ffmpeg\n'
+                  "home=$(python3 -c 'import sys; print(sys.base_prefix)')\n" + work, timeout=60)
+    assert r.ok and not r.no_screen, r

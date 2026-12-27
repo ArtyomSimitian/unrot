@@ -16,12 +16,12 @@ from unrot.check import is_installer
 from unrot.commands import (cannot_be_commands, is_folder_tree, is_shown_output, looks_like_commands,
                             readme_commands, usage_syntax)
 from unrot.installs import (Candidate, LeftOut, alternatives, install_in_blocks, install_in_prose,
-                            prose_block, slug, without)
+                            only_pip_installs, prose_block, slug, without)
 from unrot.parser import Block, first_heading, inline_code
-from unrot.rules import (OTHER_OS, Exists, Rules, Simple, commands_by_line, for_other_os, for_this_os,
-                         project_for_other_os, split_by_os)
+from unrot.rules import (OTHER_OS, OTHER_SHELL, Exists, Rules, Simple, commands_by_line, for_other_os,
+                         for_other_shell, for_this_os, project_for_other_os, split_by_os)
 from unrot.script import (PROMPT_LANGS, SHELL_LANGS, Scanner, fence_language, from_prompts, language, prompt,
-                          split_lines, with_dollars)
+                          split_lines, statements, with_dollars)
 from unrot.shown import ShownFile
 from unrot.verdict import uses_repo
 
@@ -178,16 +178,16 @@ _TO_DO = re.compile(r"(?:then,? )?(?:to|get)\b(?!.*\b(?:outputs?|results?|respon
 
 def prepare_all(blocks: list[Block], markdown: str, exists: Exists | None = None,
                 skip_lines: Collection[int] = (), stop_lines: Collection[int] = (),
-                own: Collection[str] = ()) -> list[Step]:
+                own: Collection[str] = (), has_go: Exists | None = None) -> list[Step]:
     """prepare() for every block, then the rules that need more than one
     block, each on what the one before it left. `skip_lines` and `stop_lines`
     are README lines that a person said more about than these rules can tell:
     the block with such a line is skipped, as with a directive, or its script
     ends before the command there, `unverified`. `own` is what the repo's
-    package is called.
+    package is called, `has_go` whether a folder of it may hold a Go program.
 
     1. blocks for another OS are skipped, or all of them if the project
-       itself is for another OS (rules.py);
+       itself is for another OS (rules.py), and blocks for another shell;
     2. of several ways to install a package, one is kept (installs.py);
        before 3 and 4, so that `brew install x` can give way to a later
        `pip install x` where the block needs x, and `docker run x` can be
@@ -213,10 +213,14 @@ def prepare_all(blocks: list[Block], markdown: str, exists: Exists | None = None
     not_for_us = project_for_other_os(markdown)
     steps = [Step(s.block, None, (), OTHER_OS) if s.script is not None and not s.forced
              and (not_for_us or for_other_os(s.block)) else s for s in steps]
+    title = first_heading(markdown, "h1")
+    steps = [Step(s.block, None, (), OTHER_SHELL) if s.script is not None and not s.forced
+             and for_other_shell(s.block, above, title) else s
+             for above, s in zip([None, *blocks], steps, strict=False)]
     steps = [_for_this_os(s) for s in _without_uninstalls(_without_alternatives(steps, exists))]
     lines_md = split_lines(markdown)
     steps = [_with_told_server(s, lines_md) for s in steps]  # server patterns are in prepare()
-    rules = Rules(blocks, markdown, exists, uses_repo(markdown))
+    rules = Rules(blocks, markdown, exists, uses_repo(markdown), own, has_go)
     steps = [_until_unverified(rules, s, stop_lines) for s in steps]
     steps = _with_shown_output(steps, lines_md)
     if not not_for_us:
@@ -234,7 +238,7 @@ def _with_shown_output(steps: list[Step], lines_md: list[str]) -> list[Step]:
     steps = list(steps)
     for i in range(len(steps) - 1):
         step, nxt = steps[i], steps[i + 1]
-        if (step.script is None and step.unverified is None) or step.expected:
+        if (step.script is None and step.unverified is None) or step.expected or _prints_nothing(step):
             continue
         lead_in = _output_fence_lead_in(step.block, nxt.block, lines_md)
         if lead_in is None or _is_other_option(step, nxt, lead_in) or (
@@ -254,7 +258,11 @@ def _with_shown_output(steps: list[Step], lines_md: list[str]) -> list[Step]:
         if step.background and not step.server_guessed:
             steps[i + 1] = replace(nxt, skip_reason=f"{shown_from} (server output, not compared)")
             continue
-        if any(is_installer(line) for line in step.script.split("\n")):
+        lines = step.script.split("\n")
+        ends = "\n".join("\n".join(lines[a:b]) for a, b in statements(step.script)[-1:])
+        # `pip install x`, then `x --version`: it is x's. Of tests, only how many there are changes.
+        if any(map(is_installer, ends.split("\n"))) or (
+                _RUNS_TESTS.search(ends) and any(map(is_installer, lines))):
             steps[i + 1] = replace(nxt, skip_reason=f"{shown_from} (installer output, not compared)")
             continue
         lines = split_lines(nxt.block.text.replace("\r\n", "\n"))
@@ -263,6 +271,18 @@ def _with_shown_output(steps: list[Step], lines_md: list[str]) -> list[Step]:
     return steps
 
 
+_SILENT = {"", "cd", "chmod", "cp", "export", "ln", "mkdir", "mv", "touch"}
+
+
+def _prints_nothing(step: Step) -> bool:
+    """`cp .env.example .env`: a fence below it isn't what it prints, but what to
+    put in the file, say."""
+    commands = [c for _, line in commands_by_line(split_lines(step.script or "")) for c in line]
+    return bool(commands) and all(c.name in _SILENT and not any(
+        re.match(r"-\w*v|--verbose", a) for a in c.args()) for c in commands)
+
+
+_RUNS_TESTS = re.compile(r"(?:^|[\s/])(?:py\.?test|tox|nox|unittest|test)(?=\s|$)", re.MULTILINE)
 FOLDER_TREE = "a drawing of folders, not commands"
 _TREE = re.compile(r"\b(?:tree|eza|exa|lsd)\b")
 _USAGE_LEAD_IN = re.compile(r"\b(?:usage|syntax|synopsis)\b", re.IGNORECASE)
@@ -283,7 +303,7 @@ def _is_other_option(step: Step, nxt: Step, lead_in: str) -> bool:
     if _SHOWS_OUTPUT.search(lead_in):
         return False
     reason = nxt.skip_reason or ""
-    return (reason in (OTHER_OS, USAGE) or _shows_usage(step, nxt.block.text, lead_in)
+    return (reason in (OTHER_OS, OTHER_SHELL, USAGE) or _shows_usage(step, nxt.block.text, lead_in)
             or reason.startswith("alternative to line ")
             or (for_other_os(nxt.block) and not for_other_os(step.block)))
 
@@ -592,7 +612,7 @@ _MORE_USAGE = re.compile(r"\s\[+-|\|\s*-")
 def without_optional(script: str) -> str:
     """Without its options in square brackets, which a shell takes for a
     pattern of file names, and passes on as they are."""
-    if "<<" in script or re.search(r"(?im)^\s*(?:usage:|\[[-<])", script):
+    if "<<" in script or re.search(r"(?im)^[^\S\n]*(?:usage:|\[[-<])", script):
         return script
     lines = []
     for line in script.split("\n"):
@@ -606,6 +626,10 @@ def without_optional(script: str) -> str:
                 return script
         lines.append(line)
     return "\n".join(lines)
+
+
+# "OR" on a line of its own between two commands.
+_ONLY_OR = re.compile(r"[\s*_-]*(?:or|或者?|または)[\s*_:：-]*$", re.IGNORECASE)
 
 
 def prepare(block: Block, names: frozenset[str] = frozenset()) -> Step:
@@ -624,7 +648,8 @@ def prepare(block: Block, names: frozenset[str] = frozenset()) -> Step:
             return Step(block, None, (), f"{UNKNOWN_COMMENT}: {' '.join(block.directive.split())}")
     lang, no_run = fence_language(block.info)
     # A directive can't turn Python into shell.
-    if lang not in SHELL_LANGS and not (forced and lang in _OUTPUT_LANGS) and block.info.strip():
+    if lang not in SHELL_LANGS and not (forced and lang in _OUTPUT_LANGS) and block.info.strip() \
+            and not only_pip_installs(block):
         return Step(block, None, (), f"not shell ({lang or block.info.split()[0]})")
     if no_run and not forced:
         return Step(block, None, (), f"marked not to run ({block.info})")
@@ -635,6 +660,10 @@ def prepare(block: Block, names: frozenset[str] = frozenset()) -> Step:
     lines = split_lines(text)
     if lang in SHELL_LANGS:
         lines = with_dollars(lines)
+        if any(map(_ONLY_OR.match, lines)):  # not in a text in quotes or a heredoc
+            alone = {start for start, end in statements("\n".join(lines)) if end == start + 1}
+            lines = [f"# {ln.strip()}" if i in alone and _ONLY_OR.match(ln) else ln
+                     for i, ln in enumerate(lines)]
         text = "\n".join(lines) + "\n" * text.endswith("\n")
     # No shell language, or console without prompts: may be output or prose.
     prompts = lang in PROMPT_LANGS and any(map(prompt, lines))
