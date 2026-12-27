@@ -37,7 +37,7 @@ def test_a_failure_names_the_command_and_shows_its_output() -> None:
                BlockResult(2, "ls: cannot access 'nope'", 2, 0.1))
     text = summary.markdown("docs/README.md", r)
     page = _html(text)
-    assert text.startswith("### \u274c docs/README.md is probably broken, please check\n")
+    assert text.startswith("### \u274c Probably broken, please check: <code>docs/README.md</code>\n")
     link = f"https://github.com/me/demo/blob/{SHA}/README.md?plain=1#L3"
     assert f'<code>ls nope</code> at <a href="{link}">docs/README.md:3</a>: exit 2 at line 3</p>' in page
     assert "ls: cannot access 'nope'\n```" in text and "If the README is right, put" in text
@@ -45,16 +45,18 @@ def test_a_failure_names_the_command_and_shows_its_output() -> None:
 
 
 @pytest.mark.parametrize(("md", "results", "head"), [
-    ("```sh\ntrue\n```\n", [OK], "\u2705 README.md works"),
+    ("```sh\ntrue\n```\n", [OK], "\u2705 Works"),
     ("```sh\npip install x\n```\n\n```sh\ndocker ps\n```\n", [OK],
-     "\u2705 README.md works as far as unrot can check"),
+     "\u2705 Works as far as unrot can check"),
     ("```sh\ndocker ps\n```\n", [],
-     "\u26a0\ufe0f README.md: nothing failed for certain, but unrot couldn't verify 1 block"),
-    ("```python\nx\n```\n", [], "\u26a0\ufe0f Nothing in README.md was checked"),
+     "\u26a0\ufe0f Nothing failed for certain, but unrot couldn't verify 1 block"),
+    ("```python\nx\n```\n", [], "\u26a0\ufe0f Nothing was checked"),
 ])
 def test_the_headline_does_not_hide_what_was_not_checked(md, results, head) -> None:
     text = summary.markdown("README.md", _built(md, *results))
-    assert text.splitlines()[0] == f"### {head}"
+    assert text.splitlines()[0] == f"### {head}: <code>README.md</code>"
+    fake = summary.headline("\u2705 README.md works.md", _built(md, *results))
+    assert fake == f"{head}: <code>\u2705 README.md works.md</code>"
 
 
 def test_nothing_from_the_readme_or_the_container_becomes_markup() -> None:
@@ -97,7 +99,7 @@ def test_it_is_added_to_the_file_only_with_annotations(tmp_path, monkeypatch, ca
     assert main(["run", str(tmp_path)]) == 0
     assert page.read_text() == "before\n"
     assert main(["run", str(tmp_path), "--annotations"]) == 0
-    assert page.read_text().startswith("before\n### \u26a0\ufe0f Nothing in README.md was checked\n")
+    assert page.read_text().startswith("before\n### \u26a0\ufe0f Nothing was checked: <code>README.md</code>\n")
     monkeypatch.setenv(summary.ENV, str(tmp_path / "no" / "folder"))
     assert main(["run", str(tmp_path), "--annotations"]) == 0
 
