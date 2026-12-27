@@ -990,6 +990,16 @@ def test_a_build_that_lacks_what_the_readme_asks_for(readme: str, clear: bool) -
     assert clear_error(error, "pip install demo", readme=readme) is (BUILD if clear else None)
 
 
+def test_a_build_whose_headers_the_readme_installs_further_down() -> None:
+    error = ["x.c:9:10: fatal error: portaudio.h: No such file or directory",
+             "ERROR: Failed building wheel for PyAudio"]
+    get = "sudo apt-get install python3-dev portaudio19-dev"
+    assert clear_error(error, "pip install demo", readme="# Demo") is BUILD
+    assert clear_error(error, "pip install demo", readme=f"On Linux, first:\n\n{get}\n") is None
+    assert clear_error(error, "pip install demo", readme=f"On Linux, first:\n\n{get}\n", ran=get) is BUILD
+    assert clear_error(error, "pip install demo", readme=get, above=f"{get}\n") is BUILD
+
+
 @pytest.mark.parametrize(("frame", "name", "clear"), [
     ('  File "setup.py", line 3, in <module>', "VERSION", True),
     ('  File "setup.py", line 3, in <module>', "requirements.txt", True),
@@ -1030,10 +1040,19 @@ def test_the_package_that_a_program_asks_for(asked: str, readme: str, clear: boo
     ("x_pb2", "demo", "It speaks the protocol.", True),
     ("x_pb2", "demo", "python -m grpc_tools.protoc x.proto", False),
     ("train", "python demo.py examples/train.py", "", False),
+    ("yaml", "python x.py", "How to install it is in [INSTALL.md](docs/INSTALL.md).", False),
+    ("yaml", "python x.py", "pip install demo\n\nMore is in [INSTALL.md](docs/INSTALL.md).", True),
+    ("yaml", "python x.py", "uvx demo\n\nMore is in [INSTALL.md](docs/INSTALL.md).", True),
+    ("yaml", "python x.py", "Get [uv](https://docs.example.org/install.html) first.", True),
 ])
 def test_a_module_that_the_readme_may_bring(module: str, command: str, readme: str, clear: bool) -> None:
     error = [f"ModuleNotFoundError: No module named '{module}'"]
     assert (clear_error(error, command, readme=readme) is not None) is clear
+
+
+def test_many_links_to_an_install_page_take_no_time() -> None:
+    with cpu_limit(2):
+        clear_error(["ModuleNotFoundError: No module named 'x'"], "demo", readme="[a](install.md#" * 14_000)
 
 
 @pytest.mark.parametrize(("tool", "readme", "told"), [
@@ -1065,6 +1084,11 @@ def test_a_module_that_the_readme_may_bring(module: str, command: str, readme: s
     ("uv", "# Demo\n\n# Requirements\n\n- uv\n", True),
     ("just", "## Requirements\n\n- just Python\n", False), ("just", "## Requirements\n\n- `just`\n", True),
     ("uv", "需要已安装的 uv 和 CPython 3.11。", True), ("uv", "不需要 uv。", False),
+    ("uv", "没有 `uv` 的话，先装 `uv`，再跑：", True), ("uv", "无需先安装 uv。", False),
+    ("uv", "不需要先安装 uv。", False), ("uv", "请先安装 uv。", True),
+    ("uv", "Needs macOS, `tmux`, `uv`, CAO 2.5.4 and `git`.", True), ("uv", "Needs no `uv`.", False),
+    ("uv", "Needs `uv` for development only.", False),
+    ("uv", "本项目没有 uv 依赖。", False),
     ("uv", "uv が必要です。", True), ("uv", "uv 是可选的。", False),
     ("mamba", "Install it into an existing conda environment with `mamba install x`.", True),
     ("mamba", "It makes a conda environment.", False),

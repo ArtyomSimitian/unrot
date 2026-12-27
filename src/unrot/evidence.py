@@ -364,6 +364,9 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
     if kind in (PACKAGE, BUILD, LIBRARY, IMPORT, CONFLICT) and _wants_other_system(readme) and not (
             kind is PACKAGE and _OTHER_VERSIONS.search(near)):
         return None  # "Requirements: macOS 26 or newer"
+    if kind is BUILD and any(m[0] not in f"{ran}\n{above}\n{command}"
+                             for m in _GETS_HEADERS.finditer(readme)):
+        return None  # "On Linux, install PortAudio headers before installing the package", further down
     if kind is PACKAGE and (_APT.search(text) and _newer_release(lead_in)
                             or _UNPUBLISHED.search(f"{lead_in}\n{above}")):
         return None
@@ -918,10 +921,18 @@ def _provided(module: str, readme: str, own: Collection[str], command: str = "")
         names = {own_name, own_name.replace(".", "-").replace("_", "-")}
     # "Install FastAPI, Uvicorn or any other framework separately."
     named = re.compile(rf"(?<![\w-])(?:{'|'.join(map(re.escape, names))})(?![\w-])", re.IGNORECASE)
-    return (any(installs(name, readme) for name in names)
+    return (_INSTALL_PAGE.search(readme) is not None and _INSTALLS_SOME.search(readme) is None
+            or any(installs(name, readme) for name in names)
             or any(map(named.search, _SEPARATELY.findall(_FENCED.sub("", readme)))))
 
 
+# "The installation instructions are in [INSTALL.md](INSTALL.md)": a page of its own, in a README
+# that installs nothing.
+_INSTALL_PAGE = re.compile(r"\]\((?:\./)?(?:[\w.-]+/){0,5}install[\w-]*\."
+                           r"(?:md|rst|txt|html)(?:#[^)\s]{0,200})?\)", re.IGNORECASE)
+_INSTALLS_SOME = re.compile(
+    r"\b(?:pip[\d.]*|pipx|pipenv|pdm|pixi|uv(?: pip| tool)?|poetry|\w{0,9}conda|\w{0,9}mamba)(?: env)?"
+    r"(?: -\S+){0,5} (?:install|add|sync|run|create)\b|\b(?:uvx |(?:setup\.py|make) install\b)")
 _SEPARATELY = re.compile(
     r"\binstall (?:[^.\n]|\.(?=\S)|\n(?=[ \t]*\S)){0,200}?\b(?:separately|yourself|manually)\b",
     re.IGNORECASE)
@@ -1042,6 +1053,7 @@ def comes_otherwise(tool: str, readme: str, ran: str = "") -> bool:
         f"{_ANOTHER_WAY}|{by_other}|{defined}", rest, re.IGNORECASE) is not None
 
 
+_GETS_HEADERS = re.compile(r"\bapt(?:-get)? (?:-\S+ ){0,3}install [^\n;&|`]{0,300}-dev\b")
 _UNPUBLISHED = re.compile(
     r"\bnot (?:yet )?(?:published|(?:available )?on PyPI)\b|\bnot yet released\b|\bcoming soon\b"
     r"|\bonce (?:it's |it is |the package is )?(?:published|released)\b", re.IGNORECASE)
@@ -1116,6 +1128,7 @@ def left_to_reader(tool: str, readme: str) -> bool:
     said = (rf"{_YOU_NEED}[ *`]+(?:(?!uv pip|(?:pip3?|not?|neither|without)\b)[\w-]+[ *`]+){{0,2}}"
             # "You need [Git](https://git-scm.com) and conda"
             rf"(?:\[[^\]\n]{{1,40}}\]\([^)\s]{{1,300}}\) and [*`]*)?{plain}{name}(?![\w-])"
+            rf"|(?:^|[，,。；;：:、\s])[请請]?(?:先装|先裝|先安装|先安裝)[ *`]*{plain}{name}(?![\w-])"
             rf"|(?<!不)(?:需要|必须|必須)(?:先)?(?:已)?(?:安装|安裝)?(?:的)?[ *`]*{plain}{name}(?![\w-])"
             rf"|(?<![\w-]){name}[*`]* ?(?:が必要|をインストール)"
             rf"|<img [^>\n]{{0,300}}\balt=[\"']install {name}[\"']|!\[install {name}\]"
@@ -1161,7 +1174,7 @@ def _told_to_install(name: str, plain: str, text: str) -> bool:
         rf"(?=[.,:]?(?:\s+(?:and|then|first)\b|\s*$))"
         rf"|\bmake sure (?:that )?[*`]*{plain}{name}[*`]* is installed\b(?! (?:by|with|via|using|along)\b)"
         # "Prerequisites: git, uv", "Requires conda or mamba"
-        r"|^[ \t>*_-]*(?:requires\b|(?:requirements?|prerequisites?)[*_]*:)"
+        r"|^[ \t>*_-]*(?:(?:requires|needs|you(?:'ll)? need)\b|(?:requirements?|prerequisites?)[*_]*:)"
         r"(?![^\n]*(?:n['\u2019]t\b|\b(?:not?|without|optional\w*)\b|contribut|develop))"
         rf"(?:[^\n.:;()]|\.(?=\d)){{0,60}}?(?<![\w-]){plain}{name}(?![\w-])[*`]*(?: [\d.+>=]+)?"
         rf"(?=\.?[ \t]*$|,(?! which\b)| and\b| or\b)"

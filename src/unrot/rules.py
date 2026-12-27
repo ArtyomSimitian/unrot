@@ -741,6 +741,7 @@ _ASKS = re.compile(r"(?i)your|key|token|secret|password|path|name|url|\bid\b|[_-
 _YOURS = re.compile(
     r"(?i)(?<![a-z])your(?:[-_.]?[a-z]\w*|$)|(?<![\w.])(?<!--)/?path(?:[/\\](?:to|of)\b|[_-]to[_-])"
     r"|^/some/(?:file|path|folder|dir(?:ectory)?)(?![\w-])"
+    r"|^some-(?:[a-z]+-){0,3}(?:server|package|tool|app|project|repo|command|model|plugin|library)$"
     r"|(?<![a-z0-9])x{3,}(?![a-z0-9])|(?<=[a-wyz0-9])x{4,}(?![a-z0-9])"
     r"|^(?:--[\w-]+=)?/abs(?:olute)?[/_-]path/"
     r"|(?<![\w.])path\.to\.\w|://(?:user|username):\w+@(?:host|hostname)\b"
@@ -799,7 +800,7 @@ def _is_placeholder(w: Word, command: Simple, makes: bool, flag: str) -> bool:
     text = w.text
     if makes:
         # `mkdir your-app` works as it is, but nobody has a /path or may make one.
-        return re.match(r"/path/to/", text) is not None
+        return text in ("...", "…") or re.match(r"/path/to/", text) is not None
     says = command.name in _SAYS
     markup = _HTML.union(t.lower() for t in _CLOSING_TAG.findall(text))  # "<lvl>{message}</lvl>"
     for inner in _QUOTED_ANGLE.findall(text):

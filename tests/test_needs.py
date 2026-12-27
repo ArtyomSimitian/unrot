@@ -648,7 +648,10 @@ def test_tests_that_all_need_the_same_thing() -> None:
 
 
 @pytest.mark.parametrize(("output", "asks"), [
-    ("  + x\nProceed with install? [Y/n] ", True), ("Start? [Y/n] \nBye!\n", True), ("Go on (y/N): ", True),
+    ("  + x\nProceed with install? [Y/n] ", True),
+    ("Proceed? [Y/n] npm notice\nnpm notice New major version of npm available!\nnpm notice\n", True),
+    ("Done.\nnpm notice\nnpm notice New major version of npm available!\n", False),
+    ("Start? [Y/n] \nBye!\n", True), ("Go on (y/N): ", True),
     ("Choose a template:\n 1. Web\n 2. Empty\n (<CTRL+C> to cancel)\n? ", True),
     ("  1.  Follow\n  0.  Exit\n\n  \u2192 Choice (0-1): \n  Cancelled.\n", True),
     ("? Which folder?  [Use arrows to move, type to filter]\n> cmd/a\n  cmd/b\n", True),

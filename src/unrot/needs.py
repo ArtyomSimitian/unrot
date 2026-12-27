@@ -779,6 +779,8 @@ def open_question(output: list[str], line_end: bool) -> bool:
     """Whether the output (as screen lines) of a block that exits 0 ends with a question that
     nobody answered: the program had no input, and just left. `line_end`: whether the output
     ends with one, which a question mostly doesn't."""
+    # "Proceed? [Y/n] npm notice", which npm prints as the program ends.
+    output = [line.partition("npm notice")[0] for line in output]
     lines = [line for line in output if line.strip()][-_MENU_LINES:]
     if left_a_menu(output):
         return True

@@ -24,7 +24,7 @@ from unrot.rules import Simple, commands_by_line
 from unrot.runner import BlockResult, ShellSession, after_and, unhandled
 from unrot.script import split_lines, statements
 from unrot.supply import install_command
-from unrot.verdict import command_at, installs
+from unrot.verdict import command_at, installs, missing_tool
 
 BLOCK_TIMEOUT = 600  # seconds
 _MAX_TRIES = 10  # of one step
@@ -330,12 +330,22 @@ def _lacks(step: Step, steps: list[Step], result: BlockResult, markdown: str,
     if b.reason != "assumes a tool" and installs(b.missing_tool, "\n".join(s.script or "" for s in steps)):
         return None
     earlier = result.earlier_error
-    if not earlier or b.line != step.readme_line(earlier):
+    again = bool(earlier) and b.line != step.readme_line(earlier)
+    if not earlier or again and missing_tool("\n".join(report.screen_lines(result.output)), earlier,
+                                             None) != b.missing_tool:
         return b.missing_tool, result.failed_line
     # bash went on after `uv venv && ...`. What it ran since would run twice.
     ran = [a for a, end in statements(step.script or "") if a >= earlier and end < (result.failed_line or 0)
            and _runs(step, a, end)]
-    return None if ran else (b.missing_tool, earlier)
+    lines = (step.script or "").split("\n")
+    first, last = (next(("\n".join(lines[a:end]) for a, end in statements(step.script or "")
+                         if a < n <= end), "") for n in (earlier, result.failed_line or 0))
+    # `uv venv && ...; mkdir x`, `mkdir x && uv sync`: a part of it ran, too.
+    if again and (re.search(r"[;\n]", first) or not last.lstrip().startswith(b.missing_tool)):
+        ran = [earlier]
+    if ran:  # but the last command, which lacked it too, may do
+        return (b.missing_tool, result.failed_line) if again else None
+    return b.missing_tool, earlier
 
 
 def _runs(step: Step, first: int, end: int) -> bool:
