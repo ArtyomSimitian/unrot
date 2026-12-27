@@ -1567,7 +1567,7 @@ def test_a_block_that_never_ends_leaves_a_shell_for_the_next(shell: ShellSession
     lines = r.output.splitlines()
     assert lines[:2] == ["1 2 /tmp", "there"] and "while" not in r.output, r
     # What an earlier block's job prints still has somewhere to go.
-    assert shell.run("while sleep 0.2; do echo tick; date +%s > /tmp/tick; done &\n").ok
+    assert shell.run("while sleep 0.2; do echo tick; date +%s > /tmp/new; mv /tmp/new /tmp/tick; done &\n").ok
     assert shell.run("sleep 985\n", timeout=2).went_on
     assert shell.run("sleep 12; (( $(date +%s) - $(cat /tmp/tick) < 5 ))\n").ok
     # The same for a command that was taken for a server.
