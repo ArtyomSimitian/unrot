@@ -19,6 +19,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from unrot.checkout import top_folder
 from unrot.files import REMOVED, ProjectFiles, holds_secrets, private_values, redact
 from unrot.planner import Step
 from unrot.script import from_prompts, split_lines, statements
@@ -46,6 +47,8 @@ READ_AHEAD = 12_000  # tokens of files that one more round of reading may well a
 MIN_QUOTE = 8  # characters; anything shorter is found everywhere
 
 PROBLEM, NO_PROBLEM, NO_ANSWER, NOT_ASKED = "problem", "no problem", "no answer", "not asked"
+NO_OUTPUT = ("Claude didn't see what the commands printed: the .env files here hold more values "
+             "than unrot can blank")
 README, OUTPUT = "README", "output"
 
 _SYSTEM = """\
@@ -186,15 +189,16 @@ def look(client: Anthropic, limit: float, markdown: str, blocks: list[BlockRepor
         # A pull request can turn the README into a link to a private file.
         # Without git there is no list to go by, and then unrot sends any README.
         if linked is not None and not cloned and (
-                linked not in files.names if files.names else holds_secrets(linked)):
+                linked not in files.names if top_folder(root) else holds_secrets(linked)):
             raise _NoAnswer(f"the README is a link to {linked}, which git doesn't track, or which may hold "
                             "secrets, so nothing was sent")
         private = [] if cloned else private_values(root)
         # Too many private values to look for: better no output than one with them in it.
         outputs = ["" if private is None else _blank(text, private) for text in outputs]
         answer = talk.run(_question(markdown, blocks, outputs, private))
-        return replace(_checked(answer, markdown, blocks, outputs, steps, files), cost=talk.cost,
-                       saw_files=bool(files.names), saw_output=private is not None)
+        found = _checked(answer, markdown, blocks, outputs, steps, files)
+        return replace(found, cost=talk.cost, saw_files=bool(files.names), saw_output=private is not None,
+                       note=found.note or ("" if private is not None else NO_OUTPUT))
     except _NoAnswer as e:
         return Look(NO_ANSWER, talk.cost, note=str(e))
     except anthropic.AuthenticationError:

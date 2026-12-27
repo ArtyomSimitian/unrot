@@ -367,6 +367,22 @@ def test_the_report_says_when_the_output_was_kept_back(
     assert "it printed" not in claude.requests[0]["messages"][0]["content"]
     report.print_table(_report(found))
     assert "Claude didn't see what the commands printed" in capsys.readouterr().out
+    assert "didn't see" in report.to_json(_report(found))["ai"]["note"]
+    (repo / ".git").rename(repo.parent / "gone")
+    report.print_table(_report(ask(FakeClaude(answer(problem=False)))))
+    assert "Claude saw only the README, not your files" in capsys.readouterr().out
+
+
+def test_a_linked_readme_that_is_all_git_tracks(repo: Path) -> None:
+    (repo / "sub").mkdir()
+    (repo / "sub" / "notes.local.md").write_text(README)
+    (repo / "sub" / "README.md").symlink_to("notes.local.md")
+    subprocess.run(["git", "-C", str(repo), "add", "sub/README.md"], check=True)
+    steps = prepare_all(parse(README), README)
+    claude = FakeClaude(answer(problem=False))
+    found = look(claude.client, 0.5, README, report.build("README.md", steps, {}).blocks, steps, repo / "sub",
+                 linked="notes.local.md")
+    assert found.status == NO_ANSWER and not claude.requests
 
 
 def test_a_readme_too_long_for_the_limit_costs_nothing(ask: Ask) -> None:

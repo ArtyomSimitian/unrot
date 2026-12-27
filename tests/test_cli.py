@@ -1710,3 +1710,19 @@ def test_judging_has_a_time_limit(tmp_path, monkeypatch, capsys) -> None:
     with pytest.raises(cli.UnrotError, match="judging the results took longer than 1s"), cli._judging():
         time.sleep(10)
     assert time.monotonic() - start < 5
+
+
+def test_which_readme_github_shows(tmp_path, capsys) -> None:
+    repo = _make_repo(tmp_path)
+    (repo / "README.md").write_text("```python\nx\n```\n")
+    said = "GitHub shows .github/README.md on the project's page"
+    assert main(["plan", str(repo)]) == EXIT_PASS and said not in capsys.readouterr().out
+    (repo / ".github").mkdir()
+    (repo / ".github" / "README.md").write_text("```python\ny\n```\n")
+    for command in "plan", "run":
+        assert main([command, str(repo)]) == EXIT_PASS and said in capsys.readouterr().out
+    assert main(["plan", str(repo), "--file", "README.md"]) == EXIT_PASS
+    assert said not in capsys.readouterr().out
+    (repo / ".github" / "README.md").unlink()
+    (repo / ".github" / "README.md").symlink_to("../README.md")
+    assert main(["plan", str(repo)]) == EXIT_PASS and said not in capsys.readouterr().out
