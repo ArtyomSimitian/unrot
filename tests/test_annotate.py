@@ -19,8 +19,11 @@ from unrot.runner import BlockResult
 from unrot.planner import Step, prepare
 
 
-def _annotations(file: str, steps: list[Step], results: dict[int, BlockResult]) -> list[str]:
-    return cli._github_annotations(file, report.build(file, steps, results, strict=True))
+def _annotations(file: str, steps: list[Step], results: dict[int, BlockResult],
+                 out_of_time: int | None = None, total_timeout: float = 0,
+                 mismatches: dict[int, Mismatch] | None = None) -> list[str]:
+    return cli._github_annotations(file, report.build(file, steps, results, out_of_time, total_timeout,
+                                                      mismatches, strict=True))
 
 
 def test_escaping_follows_githubs_rules() -> None:
