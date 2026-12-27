@@ -27,6 +27,7 @@ def _why(commands: str, files: set[str] | None = None) -> str | None:
     "brew install x", "winget install x", "choco install x", "sudo pacman -S x", "sudo dnf install x",
     "nix run nixpkgs#x", "irm https://x.dev/i.ps1 | iex", r".\venv\Scripts\activate",
     r"venv\Scripts\activate.bat", "$env:X='1'", "brew update && brew install x", "sudo port install x",
+    "sudo eopkg install x",
     "HOMEBREW_X=1 \\\n  brew install x", "pip install x  # Windows", "open x.html  # on macOS",
 ])
 def test_commands_for_another_os_are_skipped(command: str) -> None:
@@ -800,6 +801,22 @@ def test_a_package_with_a_version_provides_the_command(name: str, package: str) 
 ])
 def test_paths_here(script: str, paths: set[str]) -> None:
     assert set(paths_here(script)) == paths
+    assert set(paths_here(f"cd demo && {script}", after_cd=True)) == paths
+    assert paths_here(f"cd demo && {script}") == ["demo"]
+
+
+@pytest.mark.parametrize(("script", "paths"), [
+    # What the block writes isn't needed.
+    ("cp a.toml b.toml", {"a.toml"}), ("curl -o data/x.csv https://x.dev", set()), ("touch a.json", set()),
+    ("python a.py --output out/b.json", {"a.py"}), ("python a.py --output=out/b.json", {"a.py"}),
+    ("echo x > a.txt\ncat a.txt", set()), ("wget https://x.dev/a.csv\ndemo a.csv b.csv", {"b.csv"}),
+    ("wget https://x.dev/d -O a.csv", set()), ("mkdir src/a\ncd src/a", set()),
+    # Nor is anything sure if the block names what is above.
+    ("cp ../a.toml b.toml\npython a.py", set()), ("pip install -r ../a.txt\nmake", set()),
+    ("make\ncd ..", set()), ("demo --config=../a.toml b.json", set()),
+])
+def test_paths_after_cd(script: str, paths: set[str]) -> None:
+    assert set(paths_here(f"cd demo\n{script}", after_cd=True)) == paths
 
 
 # -- fourth audit -----------------------------------------------------------------
@@ -860,6 +877,36 @@ def test_showing_the_readers_file_does_not_make_it() -> None:
     assert _why(f"{show}tool -i input.html", files={"input.html"}) is None
     # The tool may have made this one.
     assert _why("tool run\ncat report.json\ntool -i report.json", files=set()) is None
+
+
+@pytest.mark.parametrize(("command", "reason"), [
+    ("cat input.html | tool", "needs your file"), ("tool < input.html", "needs your file"),
+    ("cat input.html | tool > out.txt && ls", "needs your file"),
+    ("cat scan.csv |tool --all | head", "needs your file"),
+    # Not given to another command, there, or no file of theirs.
+    ("cat input.html", None), ("cat input.html || true", None), ("ls | cat input.html", None),
+    ("cat there.txt | tool", None), ("cat src/a.html | tool", None), ("cat Makefile | tool", None),
+    ("echo x > scan.csv\ncat scan.csv | tool", None),
+])
+def test_a_file_that_is_piped_into_a_tool(command: str, reason: str | None) -> None:
+    assert _piped(command) == reason
+
+
+def _piped(commands: str, own: tuple[str, ...] = ("Tool",)) -> str | None:
+    md = f"# X\n\n```sh\n{commands}\n```\n"
+    return prepare_all(parse(md), md, {"there.txt", "gen.py"}.__contains__, own=own)[0].unverified
+
+
+def test_a_file_that_is_piped_into_another_tool_or_that_a_script_may_make() -> None:
+    pipe = "cat scan.csv | tool"
+    assert _piped(pipe, own=("demo",)) is None and _piped(pipe, own=()) is None
+    for tool in ("wc -l", "head -1", "grep x", "python3 -c x"):  # the README's own file, which it lacks
+        assert _piped(f"cat data.json | {tool}") is None
+    for made in ("python3 gen.py", "tool pages/a.pdf", "bash -c 'echo a > scan.csv'", "make"):
+        assert _piped(f"{made}\n{pipe}") is None
+        assert _piped(f"{made} && {pipe}") is None
+    for no in ("pip install tool", "tool --version", "ls", "npm install -g tool", "echo hi"):
+        assert _piped(f"{no}\n{pipe}") == "needs your file"
 
 
 def test_a_key_step_that_copies_the_env_file() -> None:

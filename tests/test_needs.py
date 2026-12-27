@@ -21,6 +21,10 @@ RAN = ('Traceback (most recent call last):\n  File "/usr/lib/python3.12/subproce
        '_execute_child\n    raise child_exception_type(errno_num, err_msg, err_filename)\n')
 
 
+RETRY = "WARNING: Retrying (Retry(total=0, connect=None)) after connection broken by '"
+NO_X = "ERROR: No matching distribution found for x"
+
+
 def _need(output: str) -> str | None:
     return missing_need(report.screen_lines(output))
 
@@ -175,6 +179,35 @@ def _need(output: str) -> str | None:
     ("needs your project", "      Adding demo (local) to dependencies\n"
                          "error: cannot add `demo` as a dependency to itself"),
     ("needs your project", "error: `cargo add` could not determine which package to modify. Use x"),
+    # A well-known address that isn't found: pip, an older one, uv, npm, cargo, Go, wget, apt, pip's git.
+    ("no network", f"{RETRY}NameResolutionError(\"HTTPSConnection(host='pypi.org', port=443): Failed to "
+                   f"resolve 'pypi.org' ([Errno -3] Temporary failure in name resolution)\")': "
+                   f"/simple/x/\n{NO_X}"),
+    ("no network", f"{RETRY}NewConnectionError('<pip._vendor.urllib3.connection.HTTPSConnection object at "
+                   "0x7f>: Failed to establish a new connection: [Errno -3] Temporary failure in name "
+                   f"resolution')': /simple/x/\n{NO_X}"),
+    ("no network", "error: Request failed after 3 retries in 9.9s\n  cause: Failed to fetch: "
+                   "https://pypi.org/simple/x/\n  cause: client error (Connect)\n  cause: dns error\n"
+                   "  cause: failed to lookup address information: Temporary failure in name resolution"),
+    ("no network", "npm error code EAI_AGAIN\nnpm error request to https://registry.npmjs.org/x failed, "
+                   "reason: getaddrinfo EAI_AGAIN registry.npmjs.org"),
+    ("no network", "error: download of config.json failed\n\nCaused by:\n  [6] Could not resolve hostname "
+                   "(Could not resolve host: index.crates.io)"),
+    ("no network", 'go: x: Get "https://proxy.golang.org/x": dial tcp: lookup proxy.golang.org on '
+                   "10.0.0.1:53: no such host"),
+    ("no network", "npm warn old\nnpm error network request to https://registry.npmjs.org/x failed, "
+                   "reason: getaddrinfo ENOTFOUND registry.npmjs.org\nnpm error A complete log is in: x"),
+    ("no network", "requests.exceptions.ConnectionError: HTTPSConnectionPool(host='huggingface.co', "
+                   "port=443): Max retries exceeded with url: /x (Caused by NewConnectionError('<x>: Can't "
+                   "establish a new connection: [Errno -3] Temporary failure in name resolution'))"),
+    ("no network", "curl: (6) Could not resolve host: astral.sh\nx.sh: line 5: uv: command not found"),
+    ("no network", "curl: (6) Could not resolve host: astral.sh\n[ERROR] Failed to find 'uv'. Restart."),
+    ("no network", "wget: unable to resolve host address \u2018github.com\u2019"),
+    ("no network", "W: Failed to fetch http://archive.ubuntu.com/ubuntu/dists/noble/InRelease  Temporary "
+                   "failure resolving 'archive.ubuntu.com'\nE: Unable to locate package x"),
+    ("no network", "  fatal: unable to access 'https://github.com/a/b/': Could not resolve host: github.com\n"
+                   "  note: This error originates from a subprocess, and is likely not a problem with pip.\n"
+                   "ERROR: Failed to build 'git+https://github.com/a/b'"),
 ])
 def test_an_error_that_names_the_need(need: str, output: str) -> None:
     assert _need(output + "\n") == need
@@ -235,6 +268,35 @@ def test_an_error_that_names_the_need(need: str, output: str) -> None:
     "make: *** [Makefile:3: test] Aborted",
     "fatal: could not read Username for 'https://github.com': No such device or address",
     "psql: error: connection to server failed: Connection refused",
+    # An address that isn't well known may be mistyped, or gone.
+    "curl: (6) Could not resolve host: gihtub.com",
+    "curl: (6) Could not resolve host: pypi.org.example.dev",
+    "curl: (6) Could not resolve host: my-pypi.org",
+    f"{RETRY}NameResolutionError(\"HTTPSConnection(host='pypi.demo.dev', port=443): Failed to resolve "
+    f"'pypi.demo.dev' ([Errno -2] Name or service not known)\")': /simple/x/\n{NO_X}",
+    "  cause: Failed to fetch: https://pypi.demo.dev/simple/x/\n  cause: failed to lookup address "
+    "information: Name or service not known",
+    # Nor is the address of a mirror, if the page asked of it is a well-known one's.
+    "fatal: unable to access 'https://demo.dev/https://github.com/a/b/': Could not resolve host: demo.dev",
+    "npm error request to https://demo.dev/github.com/x failed, reason: getaddrinfo ENOTFOUND demo.dev",
+    "error: Failed to fetch: `https://demo.dev/https://github.com/a.whl`\n  cause: dns error\n"
+    "  cause: failed to lookup address information: Name or service not known",
+    "curl: (6) Could not resolve host: demo.dev\nsee https://github.com",
+    "Looking in indexes: https://pipy.org/simple\n"
+    f"{RETRY}NewConnectionError('<pip._vendor.urllib3.connection.HTTPSConnection object at 0x7f>: [Errno -3] "
+    f"Temporary failure in name resolution')': /simple/x/\n{NO_X}",
+    # Not why it failed.
+    'npm warn audit: getaddrinfo ENOTFOUND registry.npmjs.org\nnpm error Missing script: "start"',
+    'npm error code ENOTFOUND: getaddrinfo ENOTFOUND registry.npmjs.org\nnpm error Missing script: "start"',
+    "can't check for updates: Could not resolve host: github.com\nx.sh: line 5: tool: command not found",
+    "curl: (6) Could not resolve host: demo.dev\nx.sh: line 5: tool: command not found",
+    "curl: (6) Could not resolve host: github.com\nfatal: unable to auto-detect email address (got 'x')",
+    "can't check for updates: Could not resolve host: github.com\nerror: unknown command 'srve'",
+    f"{RETRY}NameResolutionError(\"Failed to resolve 'pypi.org' ([Errno -3])\")': /simple/x/\n"
+    "Successfully installed x-1\nTraceback (most recent call last):\n  File \"a.py\", line 1, in <module>\n"
+    "ModuleNotFoundError: No module named 'x'",
+    # It was found, but not the package.
+    f"Looking in indexes: https://pypi.org/simple\n{NO_X}",
     "ERROR: Could not find a version that satisfies the requirement gpu-tool==9",
     "E: Unable to locate package jq",
     "curl: (22) The requested URL returned error: 404",
@@ -384,17 +446,20 @@ def _block(md: str, result: BlockResult) -> report.BlockReport:
 NO_KEY = "Error: OPENAI_API_KEY is not set\n"
 
 
+UNNAMED = ": OPENAI_API_KEY, which the README doesn't mention"
+
+
 def test_report() -> None:
     b = _block("```sh\ndemo ask\n```\n", BlockResult(1, NO_KEY, 1, 0.1))
     assert (b.status, b.reason, b.detail, b.line, b.exit_code) == (
-        "couldn't-verify", "secret", "secret (exit 1 at line 2)", 2, 1)
+        "couldn't-verify", "secret", f"secret{UNNAMED} (exit 1 at line 2)", 2, 1)
 
 
 def test_a_server_that_needs_a_key() -> None:
     md = "```sh\ndemo serve --port 8000\n```\n"
     b = _block(md, BlockResult(1, NO_KEY, None, 0.1, server_error="exited with 1 before listening"))
     assert (b.status, b.reason) == ("couldn't-verify", "secret")
-    assert b.detail == "secret (server exited with 1 before listening (line 2))"
+    assert b.detail == f"secret{UNNAMED} (server exited with 1 before listening (line 2))"
 
 
 @pytest.mark.parametrize("result", [

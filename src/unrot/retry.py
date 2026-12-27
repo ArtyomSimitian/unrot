@@ -15,14 +15,14 @@ from dataclasses import dataclass, replace
 from unrot import report
 from unrot.check import is_installer
 from unrot.evidence import bad_line, missing_extra, unknown_option, wants_login
-from unrot.needs import (PROMPT, command_from, commands_in, missing_need, needs_first_shell, prepares,
-                         starts)
+from unrot.needs import (PROMPT, command_from, commands_in, missing_need, needs_first_shell, only_reads,
+                         prepares, starts)
 from unrot.planner import Step
 from unrot.rules import Simple, commands_by_line
 from unrot.runner import BlockResult, ShellSession, after_and, unhandled
 from unrot.script import split_lines, statements
 from unrot.supply import install_command
-from unrot.verdict import installs
+from unrot.verdict import command_at, installs
 
 BLOCK_TIMEOUT = 600  # seconds
 _MAX_TRIES = 10  # of one step
@@ -74,6 +74,7 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
     behind: tuple[int, int | None] | None = None  # the server that the rest runs next to, and its line
     rest: tuple[str, int] | None = None
     earlier = "\n".join(s.script or "" for s in steps if s.block.index < step.block.index)
+    asked: tuple[BlockResult, int, int] | None = None  # as it was when the script itself asked
     for _ in range(_MAX_TRIES):
         if result.ok or result.shell_exited or result.timed_out or budget.left() <= 0:
             break
@@ -98,6 +99,15 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
         elif report.port_taken(result.output) and (rest := _from_failure(step, result)) and (
                 shell.stop_server_on(result.output)):
             print("unrot: an earlier server has its port; again, without it ...", file=sys.stderr)
+        elif result.exit_code == 1 and result.failed_line is not None and only_reads(
+                command_at((step.script or "").split("\n"), result.failed_line)[1]):
+            asked = asked or (result, len(lacked), since)
+            print("unrot: it asks something; again, with Enter ...", file=sys.stderr)
+            rest = _from_failure(step, result)
+            if rest is not None:  # in this shell, as it sets a variable
+                lines = rest[0].split("\n")
+                lines[rest[1]] = f'<<< "" {lines[rest[1]]}'
+                rest = "\n".join(lines), rest[1]
         elif step.server_line is None and result.failed_line is not None and (
                 missing_need(report.screen_lines(result.output)) == PROMPT):
             print("unrot: it asks something; again, with Enter for the defaults ...", file=sys.stderr)
@@ -118,11 +128,18 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
             lacked.append(result)
         else:
             break
-        assert rest is not None
+        if rest is None:
+            break
         script, at = rest
         again = _run(shell, step, script, budget)
         since = step.readme_line(at + 1)
         result = replace(again, duration=result.duration + again.duration)
+    if asked is not None and not result.timed_out and not result.shell_exited:
+        if result.ok:
+            result = replace(result, answered=True)
+        else:  # it may need an answer that isn't empty
+            result, count, since = asked
+            del lacked[count:]
     if behind is not None and not result.kept_terminal and not result.shell_exited and not result.timed_out:
         result = replace(result, kept_terminal=True, port=behind[0], at_line=behind[1])
     if (not result.ok and not result.timed_out and not result.shell_exited

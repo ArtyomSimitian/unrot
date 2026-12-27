@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import posixpath
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass, field, replace
 from itertools import pairwise
 
@@ -57,6 +57,8 @@ class Simple:
     """`<file`."""
     subshell: bool = False
     """In `(...)`, `$(...)` or backquotes: its `cd` ends there."""
+    piped: bool = False
+    """Its output goes to the next command."""
 
     @property
     def name(self) -> str:
@@ -313,7 +315,10 @@ def simple_commands(text: str) -> tuple[list[Simple], str]:
             i += 1
             continue
         if c in ";&|":
+            before = len(out)
             at.end_command(out)
+            if c == "|" and len(out) > before and text[i + 1 : i + 2] != "|":
+                out[-1].piped = True
             if text.startswith((";;", ";&"), i):
                 at.pattern = True
                 i += 1
@@ -399,8 +404,8 @@ _IN_HEADING = re.compile(
 
 _OTHER_OS_COMMANDS = {
     "brew", "choco", "winget", "scoop", "port", "pacman", "yay", "paru", "dnf", "yum", "zypper", "apk",
-    "pacman-key", "makepkg", "urpmi", "emerge", "nix", "nix-env", "nix-shell", "xbps-install", "pkg", "rpm",
-    "xcode-select",
+    "pacman-key", "makepkg", "urpmi", "emerge", "eopkg", "nix", "nix-env", "nix-shell", "xbps-install", "pkg",
+    "rpm", "xcode-select",
     "softwareupdate", "launchctl", "defaults", "powershell", "pwsh",
     "irm", "iwr", "invoke-webrequest",
     "invoke-restmethod", "set-executionpolicy", "new-item", "remove-item", "copy-item", "setx",
@@ -733,6 +738,20 @@ _GENERATES = {"init", "new", "create", "startproject", "startapp", "generate", "
 _UNPACKS = {"tar", "unzip", "cookiecutter", "copier", "7z", "gunzip"}
 
 
+def _plain_name(name: str) -> str:
+    return re.sub(r"[-_.]+", "", name).lower()  # `mytool` is what my-tool installs
+
+
+def _makes_nothing(c: Simple) -> bool:
+    """Whether a command makes no file but those that it names: it shows
+    something, or installs a package."""
+    args = c.args()
+    return (c.name in _SHOWS | {"", ".", "cd", "cp", "echo", "export", "mkdir", "mv", "source", "touch",
+                                "which"}
+            or any(a in ("install", "add", "sync", "ci", "i", "venv") for a in args[:2])
+            or bool(args) and all(a in ("--help", "--version", "-h", "-V") for a in args))
+
+
 def _stands_for_yours(name: str) -> bool:
     stem, ext = posixpath.splitext(name)[0], _extension(name)
     if ext in _BROUGHT and _BRING.match(stem):
@@ -750,10 +769,14 @@ class Rules:
     earlier blocks set, write and download decides about later ones."""
 
     def __init__(self, blocks: list[Block], markdown: str, exists: Exists | None = None,
-                 in_repo: bool = True) -> None:
-        """`in_repo`: the README has its reader work in a copy of the repo."""
+                 in_repo: bool = True, own: Collection[str] = ()) -> None:
+        """`in_repo`: the README has its reader work in a copy of the repo. `own`:
+        what the repo's package is called."""
         self._exists = exists
         self._in_repo = in_repo
+        self._own = {_plain_name(name) for name in own}
+        self._may_make = False
+        """Whether a command ran that may have written any file."""
         self._set_at: dict[str, int] = {}
         for b in blocks:
             for j, line in enumerate(split_lines(b.text)):
@@ -818,8 +841,8 @@ class Rules:
         before = self._sourced, self._elsewhere, self._folder
         yours = self._yours
         self._changes = []
-        for c in commands:
-            if reason := self._missing(c, line):
+        for c, after in zip(commands, [*commands[1:], None], strict=False):
+            if reason := self._missing(c, line, after if c.piped else None):
                 self._sourced, self._elsewhere, self._folder = before
                 for group, names, added in reversed(self._changes):
                     (group.difference_update if added else group.update)(names)
@@ -840,7 +863,8 @@ class Rules:
         (group.update if add else group.difference_update)(names)
         self._changes.append((group, names, add))
 
-    def _missing(self, c: Simple, line: int) -> str | None:
+    def _missing(self, c: Simple, line: int, into: Simple | None = None) -> str | None:
+        """`into`: the command that its output goes to."""
         if c.name in _DOCKER:
             return DOCKER
         if self._secret(c, line):
@@ -867,7 +891,7 @@ class Rules:
         if c.name not in _BUILDS and _deploys(c.args()):
             return SECRET
         if any(self._is_yours(name, line) and not self._write(name, line) for name in _files(c)) or any(
-                self._not_there(name) and not self._write(name, line) for name in _inputs(c)):
+                self._not_there(name) and not self._write(name, line) for name in self._inputs(c, into)):
             return YOUR_FILE
         return YOUR_FILE if self._needs_unmade(c) else None
 
@@ -933,6 +957,15 @@ class Rules:
                 return True
             flag = w.text
         return False
+
+    def _inputs(self, c: Simple, into: Simple | None) -> Iterator[str]:
+        yield from _inputs(c)
+        # `cat x.html | demo` is `demo < x.html`, for the project's own tool. A script
+        # that ran before it may be what makes the file.
+        if c.name == "cat" and into is not None and not self._may_make:
+            tool = _installed_tool([w.text for w in into.words])
+            if tool and _plain_name(tool[0]) in self._own:
+                yield from (a for a in c.args() if _extension(a) in _DATA and _BARE.fullmatch(a))
 
     def _is_yours(self, path: str, line: int) -> bool:
         name = posixpath.basename(path)
@@ -1021,6 +1054,7 @@ class Rules:
     def _left(self, c: Simple, stopped: bool = False) -> None:
         """The files a command makes and uses."""
         args = c.args()
+        self._may_make |= not _makes_nothing(c)
         if c.name == "git" and "clone" in args:
             names = {posixpath.basename(a.rstrip("/")).removesuffix(".git") for a in args}
             self._change(self._cloned, names, add=True)
@@ -1211,27 +1245,50 @@ _PROJECT_FILES = {
 _HERE = re.compile(r"(?:\./)?[\w-][\w.-]*(?:/[\w.-]+)*/?")
 
 
-def paths_here(script: str) -> list[str]:
+def paths_here(script: str, after_cd: bool = False) -> list[str]:
     """What a script's commands may need to find in the folder it starts in:
     the files and folders they name, up to the first `cd`. Generous, as the
-    caller looks whether they are there."""
+    caller looks whether they are there. `after_cd`: in the folder that its
+    first command, a `cd`, goes to, but not what the script writes there, and nothing
+    if it says what is above that folder (`cp ../a.toml .`)."""
     found: list[str] = []
-    for _, commands in commands_by_line(split_lines(script)):
-        for c in commands:
-            args = c.args()
-            if c.name in ("cd", "pushd"):
-                return found + [a for a in args[:1] if _HERE.fullmatch(a)]
-            if c.name.startswith("./"):
-                found.append(c.name)
-            alone = all(a.startswith("-") for a in args[1:]) or c.name == "make" or args[:1] == ["run"]
-            if alone:
-                found += _PROJECT_FILES.get((c.name, *args[:1]), _PROJECT_FILES.get((c.name,), ()))
-            if "install" in args and any(re.fullmatch(r"\.(?:\[[\w,. -]+\])?", a) for a in args):
-                found += _PYTHON_PROJECT
-            for a in args:
-                name = a.partition("=")[2] if a.startswith("--") else a
-                if _HERE.fullmatch(name) and ("/" in name or _extension(name) in _EXTENSIONS):
-                    found.append(name)
+    commands = [c for _, line in commands_by_line(split_lines(script)) for c in line][after_cd:]
+    if after_cd and any(re.search(r"(?:^|=)\.\.(?:/|$)", p) for c in commands
+                        for p in [c.name, *c.args(), *c.reads, *c.writes]):
+        return []
+    written = {p.removeprefix("./") for c in commands for p in _written(c)} if after_cd else set()
+    for c in commands:
+        args = c.args()
+        if c.name in ("cd", "pushd"):
+            found += [a for a in args[:1] if _HERE.fullmatch(a)]
+            break
+        if c.name.startswith("./"):
+            found.append(c.name)
+        alone = all(a.startswith("-") for a in args[1:]) or c.name == "make" or args[:1] == ["run"]
+        if alone:
+            found += _PROJECT_FILES.get((c.name, *args[:1]), _PROJECT_FILES.get((c.name,), ()))
+        if "install" in args and any(re.fullmatch(r"\.(?:\[[\w,. -]+\])?", a) for a in args):
+            found += _PYTHON_PROJECT
+        for a in args:
+            name = a.partition("=")[2] if a.startswith("--") else a
+            if _HERE.fullmatch(name) and ("/" in name or _extension(name) in _EXTENSIONS):
+                found.append(name)
+    return [p for p in found if p.removeprefix("./") not in written]
+
+
+def _written(c: Simple) -> set[str]:
+    """The files that a command says it writes."""
+    args = c.args()
+    found = {*c.writes, *(args if c.name in ("touch", "mkdir", "tee") else ()),
+             *(args[-1:] if c.name in ("cp", "mv", "ln") else ())}
+    if c.name in ("curl", "wget"):
+        found.update(posixpath.basename(a) for a in args if "://" in a)
+    for flag, a in pairwise([c.name, *args]):
+        name, eq, value = a.partition("=")
+        if eq and _OUTPUT_FLAG.match(name):
+            found.add(value)
+        elif _OUTPUT_FLAG.match(flag) or c.name == "wget" and flag == "-O":
+            found.add(a)
     return found
 
 
@@ -1288,6 +1345,12 @@ def _installed_tool(words: list[str]) -> list[str]:
     if not words or not re.fullmatch(r"[A-Za-z][\w.-]*", words[0]) or words[0] in _PLAIN | _RUNS_A_FILE:
         return []
     return [] if any(w in _WRITES or w in _GENERATES for w in words[1:3]) else words
+
+
+def is_tool(c: Simple) -> bool:
+    """Whether it runs an installed program by its name, not a standard one,
+    nor one that `uvx` would bring."""
+    return _installed_tool([w.text for w in c.words])[:1] == [c.name]
 
 
 def _inputs(c: Simple) -> Iterator[str]:

@@ -21,18 +21,19 @@ from unrot.annotate import shorten
 from unrot.check import Mismatch, is_installer
 from unrot.checkout import wants_branch
 from unrot.evidence import (BUILD, CLEAR, COMMAND, CONFLICT, CUT, EXTRA, IMPORT, INSTALLED_IMPORT,
-                            NEEDS_OPTION, NOT_ON_PYPI, NO_REPO, OLD_PYTHON, PACKAGE, TOOL, UNCLEAR,
+                            NEEDS_OPTION, NOT_ON_PYPI, NO_REPO, OLD_PYTHON, PACKAGE, SCRIPT, TOOL, UNCLEAR,
                             WRONG_FOLDER, Kind, asks_extra, bad_line, clear_error, left_to_reader,
                             may_come_from, misnames, missing_extra, names_program, needs_python,
-                            not_pythons, only_formats, pip_does_it_too, pip_works, wants_other_python)
+                            no_such_extra, not_pythons, only_formats, pip_does_it_too, pip_works,
+                            wants_other_python)
 from unrot.installs import block_for_contributors
 from unrot.needs import (DISPLAY, GIT_REPO, ONLY_THE_READER, PRODUCT, PROMPT, PYTHON_VERSION, RATE_LIMIT,
                          ROOT, STAYS, SYSTEMD, YOUR_PROJECT, assumed_product, in_new_folder, lacks_program,
-                         made_above, missing_need, needs_first_shell, readers_file, stays)
+                         made_above, missing_need, needs_first_shell, only_reads, readers_file, stays)
 from unrot.runner import BLOCK_DIR, BlockResult, unhandled
 from unrot.planner import BACKGROUND, BY_HAND, IN_PROSE, RUN, SKIP, UNKNOWN_COMMENT, Step, notes
-from unrot.rules import DOCKER, GPU, OTHER_OS, PLACEHOLDER, SECRET, YOUR_FILE, commands_by_line
-from unrot.script import language, split_lines, statements
+from unrot.rules import DOCKER, GPU, OTHER_OS, PLACEHOLDER, SECRET, YOUR_FILE, commands_by_line, is_tool
+from unrot.script import language, prompt, split_lines, statements
 from unrot.second_look import MODEL, MODEL_NAME, NO_ANSWER, NOT_ASKED, OUTPUT, PROBLEM, README, Look
 from unrot.supply import install_command
 from unrot.usage import Import, does_something, only_installs
@@ -132,6 +133,9 @@ class BlockReport:
     """README line where the block starts, with its fence."""
     does_something: bool = True
     """Whether it installs or uses anything, not only `git clone` and `cd`."""
+    partly: bool = False
+    """It stopped at a command that needs what only the reader has, and one above
+    that installs or uses something worked."""
 
 
 @dataclass(frozen=True)
@@ -197,7 +201,7 @@ class RunReport:
         """Whether every step for users was tried, and one that installs or
         uses something worked."""
         users = [b for b in self.blocks if not b.for_contributors]
-        return (any((b.status == "pass" or b.only_sets) and b.does_something for b in users)
+        return (any((b.status == "pass" or b.only_sets) and b.does_something or b.partly for b in users)
                 and all(b.status != "not reached" for b in users))
 
     @property
@@ -306,6 +310,8 @@ def _unless_needs(r: BlockReport, result: BlockResult, before: str, lines: list[
     """The failure, or couldn't-verify if its error asks for something only
     this machine lacks."""
     need = missing_need(screen_lines(result.output))
+    if need is None and result.exit_code == 1 and only_reads(command_at(lines, result.failed_line)[1]):
+        need = PROMPT
     if need is None:
         return r
     if need in (GIT_REPO, YOUR_PROJECT) and in_new_folder("\n".join([before, *lines])):
@@ -375,8 +381,10 @@ def _block_report(step: Step, result: BlockResult | None, out_of_time: bool, tot
         return BlockReport(**base, **ran, status=COULDNT_VERIFY, reason=STILL_SERVING, port=result.port,
                            detail=f"{STILL_SERVING} on port {result.port} after {result.duration:.0f}s")
     if result.timed_out:
+        listens = "" if step.server_line is None or result.at_line != step.server_line + 1 else (
+            ", without opening a port")
         return BlockReport(**base, **ran, status="fail", reason="timed out", line=still,
-                           detail=f"timed out after {result.duration:.0f}s{where}")
+                           detail=f"timed out after {result.duration:.0f}s{where}{listens}")
     if result.shell_exited:
         line = step.readme_line(result.failed_line) if result.failed_line is not None else None
         where = f" at line {line}" if line is not None else ""
@@ -429,6 +437,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
     shown_line: int | None = None  # of a command shown before its install
     undone: list[tuple[str, bool]] = []  # the commands that couldn't be verified
     serving: int | None = None
+    serves_on: tuple[int, int] | None = None  # that line, and its port
     lost_shell = False  # a block never ended, and its variables, functions and aliases went with it
     left: tuple[str, int] | None = None  # what ran in a terminal that a server has now, and its line
     yours: set[str] = set()  # files of the reader's own that a step asked for
@@ -436,8 +445,10 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
     lacking = lacking or {}
     readme_lines = re.split(r"\r\n?|\n", markdown)
     supplied: set[str] = set()  # tools that unrot installed, where the README wasn't to blame
+    ran: list[str] = []  # the commands that worked
     for s in steps:
         without: BlockReport | None = None
+        lacked = [lacking_report(s, steps, r, markdown, own) for r in lacking.get(s.block.index, ())]
         for first in lacking.get(s.block.index) or _had_from_unrot(s, supplied):
             without = lacking_report(s, steps, first, markdown, own)
             kind = _clear_kind(s, without, first, markdown, own)
@@ -458,6 +469,10 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
         b = block_report(s, result, s.block.index == out_of_time, total_timeout,
                          mismatches.get(s.block.index), before, stopped,
                          own_installed_later(s, markdown, own) if failed else (), serving, own)
+        if failed and result is not None and serves_on is not None and serving == serves_on[0] and (
+                asked := _wrong_port(_failed_command(s, b), result)) and asked != str(serves_on[1]):
+            b = replace(b, detail=f"{b.detail}: nothing is on port {asked}, and line {serving}'s server "
+                                  f"is on port {serves_on[1]}")
         kind = None
         if (b.reason == "timed out" and not strict and result is not None and result.went_on
                 and result.failed_line is None
@@ -521,6 +536,10 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                 unverified_line = unverified_line or beside
             elif left is not None and needs_first_shell(s.script or "", left[0]):
                 lost, unverified_line = True, unverified_line or left[1]
+            shown = kind
+            if kind is None and result is not None and (
+                    _clear_kind(s, b, result, markdown, own, for_users=False) is SCRIPT):
+                shown = SCRIPT  # package.json tells, whoever the step is for
             blamed = kind
             if strict and b.reason == "assumes a tool" and b.missing_tool in COMMON_TOOLS:
                 blamed = TOOL
@@ -534,16 +553,18 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                 undone.append((_undone(s, b), b.for_contributors))
             elif kind is None and not strict:
                 # What happened is clear for these, if not whose mistake it is.
-                says = b.reason in ("assumes a tool", "timed out")
-                b = replace(b, status=COULDNT_VERIFY, reason=UNCLEAR_ERROR, evidence=UNCLEAR,
+                says = b.reason in ("assumes a tool", "timed out") or shown is not None
+                b = replace(b, status=COULDNT_VERIFY, reason=UNCLEAR_ERROR if shown is None else b.reason,
+                            evidence=UNCLEAR if shown is None else CLEAR,
+                            evidence_reason=None if shown is None else shown.what,
                             detail=b.detail if says else f"{UNCLEAR_ERROR} ({b.detail})")
                 if b.missing_tool in _BRINGS_ITS_OWN and left_to_reader(b.missing_tool, markdown):
                     b = replace(b, reason=PRODUCT, detail=b.detail.replace(ASSUMES_TOOL, PRODUCT, 1))
                 unverified_line = b.line or b.start_line
                 undone.append((_undone(s, b), b.for_contributors))
             else:
-                b = replace(b, evidence=UNCLEAR if kind is None else CLEAR,
-                            evidence_reason=None if kind is None else kind.what,
+                b = replace(b, evidence=UNCLEAR if shown is None else CLEAR,
+                            evidence_reason=None if shown is None else shown.what,
                             sure=kind is not None and kind.sure)
                 stopped = b.status
         lost_shell = lost_shell or result is not None and result.went_on
@@ -558,6 +579,8 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
             serving = s.readme_line((s.server_line or 0) + 1)
         elif b.status == "pass" and _STOPS_ONE.search(s.script or ""):
             serving = None  # `pkill uvicorn`
+        if serving is not None and result is not None and result.port is not None:
+            serves_on = serving, result.port
         if b.status == "pass" and result is not None and (
                 bad := bad_line(screen_lines(result.output), *unhandled(s.script or ""))) is not None:
             # Last: its commands did run, so it excuses nothing that fails later.
@@ -575,42 +598,139 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
             b = replace(b, status="fail", reason="exit code", line=at, evidence=CLEAR,
                         evidence_reason=CUT.what, detail=f"{CUT.what}: the backslash in line {at} isn't "
                                                          "the last character of its line")
+        if without is not None and (extra := _no_extra(s, steps, results, lacking)):
+            without = _for_want_of(extra, without)
+        elif b.missing_tool and (
+                extra := _no_extra(s, steps, results, lacking)):
+            b = _for_want_of(extra, b)
+        others = [x for x in lacked if without is not None and x.missing_tool != without.missing_tool]
         if without is not None and (strict or without.evidence == CLEAR):
+            if others:
+                more = ", ".join(f"{x.missing_tool} (line {x.line})" for x in others)
+                without = replace(without, detail=f"{without.detail}, also without {more}")
             b = replace(without, supplied=b, sure=without.sure or b.status == "fail" and b.sure)
         elif without is not None:
             # The README tells the reader about the tool, or the step is for
             # contributors: nothing to blame, so what the step came to counts.
+            tools = " and ".join(str(x.missing_tool) for x in [*others, without])
             b = replace(b, missing_tool=b.missing_tool or without.missing_tool,
-                        detail=f"{b.detail} (with {without.missing_tool} installed by unrot)")
-        if b.status != "fail" and _is_unnamed(s, lack := b if without is None else without, markdown):
-            tool = {"uvx": "uv", "bunx": "bun"}.get(lack.missing_tool or "", lack.missing_tool or "")
-            unnamed.setdefault(tool, []).append(str(lack.line or b.start_line))
+                        detail=f"{b.detail} (with {tools} installed by unrot)")
+        for lack in [*others, b if without is None else without]:
+            if b.status != "fail" and _is_unnamed(s, lack, markdown):
+                tool = {"uvx": "uv", "bunx": "bun"}.get(lack.missing_tool or "", lack.missing_tool or "")
+                unnamed.setdefault(tool, []).append(str(lack.line or b.start_line))
         sets = (b.status == COULDNT_VERIFY and b.reason in (SECRET, PLACEHOLDER)
                 and (result is None or result.ok) and _only_sets(_undone(s, b))
                 and (result is None
                      or bad_line(screen_lines(result.output), *unhandled(s.script or "")) is None))
+        did = _script_before(s, b, result)
+        expected, whole = unhandled(s.script or "")
+        partly = (b.status == COULDNT_VERIFY and b.reason in ONLY_THE_READER | {SSH_KEY}
+                  and does_something(did) and result is not None
+                  # The traceback at the end is of the command that failed.
+                  and bad_line(screen_lines(result.output), expected, whole and result.ok) is None)
         if b.reason == SECRET and result is not None and not result.ok:
-            b = replace(b, unnamed_key=_unnamed_key(screen_lines(result.output)[-TAIL_LINES:], markdown))
+            if key := _unnamed_key(screen_lines(result.output)[-TAIL_LINES:], markdown):
+                b = replace(b, unnamed_key=True, detail=b.detail.replace(
+                    SECRET, f"{SECRET}: {key}, which the README doesn't mention", 1))
         blocks.append(replace(b, runs_own=any(package_name(name) in own for name, _ in _tools(s)),
-                              only_sets=sets, command=_command_shown(s, b),
-                              opens=_opens(s, readme_lines), does_something=does_something(s.script or "")))
+                              only_sets=sets, command=_command_shown(s, b), opens=_opens(s, readme_lines),
+                              does_something=does_something(s.script or ""), partly=partly))
+        ran.append((s.script or "") if b.status == "pass" or sets
+                   else did if partly and not b.for_contributors else "")
     r = RunReport(readme=str(readme), blocks=blocks, notes=notes(steps))
-    ran = [s.script or "" for s, b in zip(steps, blocks, strict=True) if b.status == "pass" or b.only_sets]
     r.only_installs = r.verdict in ("pass", WORKS_SO_FAR) and only_installs(ran)
     r.notes += [f"the README doesn't say how to get {tool}, which line{'s' * (len(lines) > 1)} "
                 f"{', '.join(lines)} need{'s' * (len(lines) == 1)}" for tool, lines in unnamed.items()]
     return r
 
 
+def _no_extra(step: Step, steps: list[Step], results: dict[int, BlockResult],
+              lacking: Mapping[int, list[BlockResult]]) -> str | None:
+    """The extra that the README asks for and an install up to this step said
+    isn't there: `pip install -e ".[dev]"`, before a `pytest` that it was to bring."""
+    for s in steps:
+        if s.block.index > step.block.index:
+            break
+        last = results.get(s.block.index)
+        for r in [*lacking.get(s.block.index, ()), *([last] if last is not None else [])]:
+            if extra := no_such_extra(screen_lines(r.output), s.script or ""):
+                return extra
+    return None
+
+
+# What a package's own `dev`, `test`, `lint` or `docs` often brings.
+_FROM_EXTRAS = {"black", "coverage", "flake8", "isort", "mkdocs", "mypy", "nox", "pre-commit", "py.test",
+                "pylint", "pyright", "pytest", "ruff", "sphinx-build", "tox", "twine"}
+
+
+def _for_want_of(extra: str, b: BlockReport) -> BlockReport:
+    """The README does have an install that may be meant to bring the tool."""
+    if b.missing_tool not in _FROM_EXTRAS:
+        return b
+    why = f"{b.missing_tool} is missing, and the package has no extra '{extra}'"
+    return replace(b, detail=b.detail.replace(f"{ASSUMES_TOOL}: {b.missing_tool}", why),
+                   evidence_reason=EXTRA.what if b.evidence == CLEAR else b.evidence_reason)
+
+
+# curl's, Python's, Node's.
+_NOTHING_THERE = re.compile(
+    r"\b(?:Failed to connect to (?:localhost|127\.0\.0\.1) port |ECONNREFUSED (?:127\.0\.0\.1|::1):"
+    r"|\(?host='(?:localhost|127\.0\.0\.1)', port=)(\d{2,5})\b")
+_LOCAL_PORT = re.compile(r"\b(?:localhost|127\.0\.0\.1):(\d{2,5})\b")
+
+
+def _wrong_port(command: str, result: BlockResult) -> str | None:
+    """The port of this machine on which a failed command found nothing."""
+    said = _NOTHING_THERE.findall("\n".join(screen_lines(result.output)[-TAIL_LINES:]))
+    if not said and result.exit_code == 7 and command.lstrip().startswith("curl "):  # `curl -s` doesn't say
+        said = _LOCAL_PORT.findall(command)
+    return said[-1] if said else None
+
+
+def tools_for_your_files(steps: list[Step], markdown: str) -> dict[int, str]:
+    """The commands that weren't run for want of a file of the reader's, by block
+    index, if the README never says how to get them. Whether they are there is for the shell to say."""
+    if installs_repo(markdown) or any(s.skip_reason == OTHER_OS for s in steps):
+        return {}
+    found: dict[int, str] = {}
+    for s in steps:
+        if s.unverified != YOUR_FILE or s.stop_line is None:
+            continue
+        line = split_lines(s.block.text)[s.stop_line - s.block.start_line]
+        shown = prompt(line)
+        for _, commands in commands_by_line([line if shown is None else shown.group("cmd") or ""]):
+            tool = next((c.name for c in commands if is_tool(c)), None)
+            if tool is not None and not installs(tool, markdown):
+                found.setdefault(s.block.index, tool)
+    return found
+
+
+def without_tools(report: RunReport, tools: Mapping[int, str], absent: Collection[str]) -> None:
+    """Say so where a step needs a file of the reader's, and a tool that is
+    `absent`, too: the file alone wouldn't do."""
+    for i, b in enumerate(report.blocks):
+        if b.reason == YOUR_FILE and tools.get(b.index) in absent:
+            tool = tools[b.index]
+            why = f"{ASSUMES_TOOL}: {tool} (line {b.line}, which {YOUR_FILE}, too)"
+            report.blocks[i] = replace(b, reason="assumes a tool", detail=why, missing_tool=tool,
+                                       evidence=UNCLEAR)
+        elif b.status not in ("pass", "skipped"):
+            break  # it could have come from there
+    report.only_installs = report.only_installs and report.verdict in ("pass", WORKS_SO_FAR)
+
+
 _KEY_NAME = re.compile(
     r"\b[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)*_(?:key|token|secret|credentials?|password)\b", re.IGNORECASE)
 
 
-def _unnamed_key(output: list[str], markdown: str) -> bool:
-    """Whether the error names a key ("DEMO_API_KEY") whose service, by its
-    first word, the README never speaks of: then it leaves out a step."""
-    services = {name.split("_")[0].lower() for line in output for name in _KEY_NAME.findall(line[:1000])}
-    return bool(services) and not any(service in markdown.lower() for service in services)
+def _unnamed_key(output: list[str], markdown: str) -> str | None:
+    """The key that the error names ("DEMO_API_KEY"), if the README never speaks
+    of its service, by the key's first word: then it leaves out a step."""
+    names = [name for line in output for name in _KEY_NAME.findall(line[:1000])]
+    text = markdown.lower()
+    said = any(name.split("_")[0].lower() in text for name in names)
+    return names[0] if names and not said else None
 
 
 def _is_unnamed(step: Step, b: BlockReport, markdown: str) -> bool:
@@ -640,11 +760,25 @@ def _had_from_unrot(step: Step, supplied: Collection[str]) -> list[BlockResult]:
                  for name, at in _tools(step) if ours and (c := install_command(name)) and c in ours), [])
 
 
+def _script_before(step: Step, b: BlockReport, result: BlockResult | None) -> str:
+    """The commands of a block that worked before the one that didn't, or
+    that unrot didn't run: none if an earlier line went wrong, too."""
+    if result is None or result.earlier_error is not None or result.shell_exited or result.timed_out:
+        return ""
+    if result.ok:
+        return step.script or ""
+    lines = (step.script or "").split("\n")
+    failed = result.failed_line if result.server_error is None else (step.server_line or 0) + 1
+    return "\n".join(lines[:command_at(lines, failed)[0]]) if failed else ""
+
+
 def usage_note(report: RunReport) -> str | None:
     """What a `pass` leaves open when the README only installs things."""
     if not report.only_installs:
         return None
-    note = "only the install was tested: no command here does more with it than `--version` or `--help`"
+    which = "command that unrot could check" if any(
+        b.status == COULDNT_VERIFY and not b.only_sets for b in report.blocks) else "command here"
+    note = f"only the install was tested: no {which} does more with it than `--version` or `--help`"
     if (tried := report.imported) is None:
         return note
     if tried.error is None:
@@ -710,16 +844,16 @@ def _under_dev_comment(above: str) -> bool:
 
 
 def _clear_kind(step: Step, b: BlockReport, result: BlockResult, markdown: str,
-                own: Collection[str]) -> Kind | None:
+                own: Collection[str], for_users: bool = True) -> Kind | None:
     """What the error of a failed block shows is wrong with the README, if
-    it does. An earlier line that went wrong, a time limit, or a section for
-    contributors leaves it open."""
+    it does. An earlier line that went wrong, a time limit, or (if `for_users`)
+    a section for contributors leaves it open."""
     command = _failed_command(step, b)
     if result.timed_out or result.shell_exited or b.diff is not None:
         return None
     at = step.line_map.index(b.line) if b.line in step.line_map else None
     above = "\n".join((step.script or "").split("\n")[:at])
-    if ((b.for_contributors or _under_dev_comment(above))
+    if (for_users and (b.for_contributors or _under_dev_comment(above))
             and not any(installs(name, command) for name in own)):
         return None  # the published package is for users, wherever the README puts it
     if b.missing_tool is not None and misnames(b.missing_tool, result.own_commands):

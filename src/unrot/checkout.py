@@ -52,6 +52,10 @@ class Checkout:
     """Files and folders of a local folder that git ignores, relative to it: a
     reader's clone doesn't have them, so the container doesn't get them."""
 
+    also: str | None = None
+    """The same project under another owner, as its README clones it: a fork's
+    README names the original. A clone of that is a copy of this one, too."""
+
 
 # Every way a README or a CLI argument might name a GitHub repo. Only the
 # https/http forms are ever intercepted (see _GIT_WRAPPER in runner.py):
@@ -409,6 +413,17 @@ def clones_itself(block_text: str, slug: str | None) -> bool:
     return False
 
 
+def cloned_slugs(block_text: str) -> list[str]:
+    """The GitHub repos that the block clones in a way that the git wrapper
+    (runner.py) can stand in for: over https, and not a branch of them."""
+    found = []
+    for words in _commands(block_text):
+        args = _clone_args(words) or []
+        if not any(a.startswith(("-b", "--branch", "--revision")) for a in args):
+            found += [s for a in args if a.lower().startswith(("https:", "http:")) and (s := github_slug(a))]
+    return found
+
+
 def clones_another(block_text: str, slug: str | None) -> bool:
     """True if the block clones a repo that isn't this one."""
     return any(args is not None and not any(slug and _is_clone_of(a, slug) for a in args)
@@ -427,10 +442,14 @@ def wants_branch(command: str, output: str) -> bool:
     return bool(_WANTS_BRANCH.match(command) and _NO_BRANCH.search(output))
 
 
-def enters(block_text: str, name: str) -> bool:
-    """Whether the block begins with `cd NAME`, or a folder in it."""
+def enters(block_text: str, name: str) -> str | None:
+    """If the block begins with `cd NAME` or `cd NAME/folder`: "" or that
+    folder, else None."""
     first = next(iter(_commands(block_text)), [])
-    return len(first) == 2 and first[0] == "cd" and first[1].removeprefix("./").split("/")[0] == name
+    if len(first) != 2 or first[0] != "cd":
+        return None
+    top, _, folder = first[1].removeprefix("./").partition("/")
+    return folder.rstrip("/") if top == name else None
 
 
 _WITH_VALUE = {"-b", "--branch", "--depth", "-o", "--origin", "-c", "--config", "-j", "--jobs", "--filter",
@@ -493,6 +512,30 @@ def clones_into(block_text: str, slug: str) -> str | None:
                 return None
             return plain[0].rstrip("/").rsplit("/", 1)[-1].removesuffix(".git") if len(plain) == 1 else None
     return None
+
+
+_GITHUB = "https://github.com/"
+
+
+def shares_history(path: Path, slug: str) -> bool | None:
+    """Whether a commit that a branch or a tag of the GitHub repo is at is in
+    this one's history: a fork, or the same project. None if anyone who asks
+    GitHub gets no answer: no such repo, a private or empty one, or no network."""
+    try:
+        r = subprocess.run(
+            [*_ISOLATED_GIT, "ls-remote", "--quiet", "--heads", "--tags", "--", _GITHUB + slug],
+            capture_output=True, check=False, stdin=subprocess.DEVNULL, env=_git_env(), timeout=60,
+            cwd=_home())
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    theirs = {line.partition(b"\t")[0].decode(errors="replace") for line in r.stdout.splitlines()}
+    if r.returncode or not theirs:
+        return None
+    return not theirs.isdisjoint((_git(path, "rev-list", "HEAD") or "").split())
+
+
+def has_remote(path: Path) -> bool:
+    return bool(_git(path, "remote"))
 
 
 def _git(path: Path, *args: str) -> str | None:

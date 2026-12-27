@@ -189,10 +189,11 @@ Rules run in order; the first match wins, and the match is the reason:
      README's mistake. After a clone, `init` or `cd` to a folder unrot can't
      look into, only for names like `my_script.py` or `input.mp4`. The same
      goes for a bare file name given to an installed tool (`ludwig train
-     --dataset reviews.csv`, `x < notes.txt`), but not to `cat`, `cp`, `pip`
+     --dataset reviews.csv`, `x < notes.txt`), but not to `cat` alone, `cp`, `pip`
      and the like, not after a flag like `-o`, and only the first of several
      plain arguments, as the next may be what the tool writes (as any may
-     after `export`, `dump`, `backup` or `screenshot`). A file that
+     after `export`, `dump`, `backup` or `screenshot`). Also to `cat notes.txt | x`, if `x` is the project's
+     own tool and no command before it could have made the file. A file that
      only a command that didn't run would have written is missing too.
      If the README shows the whole file, unrot makes it, as the reader would, and
      runs the command (`shown.py`): "create `main.py` with:", a fence titled
@@ -513,11 +514,19 @@ the real git, over the network, at the commits the pinned repo records,
 as they would be for a new user. `sudo git clone` also gets the real git,
 because sudo's `PATH` leaves the wrapper out.
 
+A fork's README clones the original, and the README of a project that isn't on GitHub yet clones what
+will be there. Then the wrapper takes the copy, too, or the author's own changes would go untested. The name
+alone doesn't say so: a project that wraps a C library is often called the same. So a commit that a branch or a tag of the
+named repo is at (`git ls-remote`, from the host, as a stranger) must be in the copy's history, too. If nobody can read
+that repo, it depends on the copy: with any remote (GitLab's, say) a dead URL is the README's mistake, and without one
+the project isn't published yet. Never if the package in `pyproject.toml`, `package.json` or `Cargo.toml` has
+another name, or in a folder that isn't a Git repo: a package's unpacked source has less in it than its repo.
+In all other cases the clone is the real git's. A note says what was taken, and if the copy wasn't tested.
+
 **Where the shell starts.** Inside the repo, unless the README clones the
 repo in the same top-level section as its first runnable block (then in
 `~`, so the clone has somewhere to go). A clone from another owner counts too
-(`old-owner/x` in new-owner/x's README): the repo has moved since. That clone is the
-real git's. The top-level section is a block's
+(`old-owner/x` in new-owner/x's README): the repo has moved since. The top-level section is a block's
 first heading below the title; the title is a `#` heading over every block.
 A later block that clones the repo with no folder of its own, from a root that
 has a file or folder of that name, starts in an empty folder, as git would
@@ -528,7 +537,10 @@ clone if it names a file or folder, or uses a project file, that is in the
 clone and not where the shell stands. Within one block, unrot runs what is
 written: a missing `cd` there is the README's mistake.
 A block that begins with `cd <repo>` and has no clone before it starts in
-the folder above, if the repo has nothing of that name.
+the folder above, if the repo has nothing of that name, or only a folder (its package, often) without
+any of the files that the block needs, while the repo itself has one: `cd demo`, then `pip install -e .`. What the block writes there isn't needed, and
+with a folder of that name it stays where it is if the block uses `../`, or an earlier one used what is in the repo's
+top folder: then the README does mean that folder.
 A block that adds the repo's own package to a project (`uv add x`, `poetry
 add x`, `pdm add x`) is about the reader's project: it runs in a new one,
 `~/my-project` with a minimal `pyproject.toml`, and so do the blocks after it, up
@@ -562,7 +574,9 @@ minutes, 40 Enters, or the same question for the fourth time (it wants a
 real answer; whole lines without a question count as neither), if the command fails, or if it ends with "cancelled" or
 "aborted" (Enter meant no). The second run is never a failure of the
 README's, as Enter may be the wrong answer. A command that changes the shell itself (`cd`, `source`,
-`export`), or uses a variable that isn't exported, a function (other than conda's) or an alias, isn't tried. Known gap: what the first try left behind can change
+`export`), or uses a variable that isn't exported, a function (other than conda's) or an alias, isn't tried.
+The block's own `read -p "Name: " NAME` prints nothing and exits 1. It runs again in the block's shell, with an
+empty line; if the rest then fails, that says nothing, and the block is `couldn't-verify: prompt`. Known gap: what the first try left behind can change
 the second one's course.
 
 **Background blocks** (week 2, minimal and port-based): a block whose
@@ -594,7 +608,7 @@ A server that only a port or an address points to (3.2, rule 6) is a guess:
 `python seed.py --port 5432` isn't one. If it exits with 0 without listening,
 it was an ordinary command: the block passes, and its shown output is
 compared. It gets the whole of the block's timeout to listen, and then fails as
-`timed out`. Once it listens it must stay up for 10 s: a `./start.sh` may start
+`timed out`, "without opening a port". Once it listens it must stay up for 10 s: a `./start.sh` may start
 one server and then fail at the second. It still ran as a background job, so
 a variable or folder that it set is lost. A port that a job of an earlier
 block or line opens only now isn't the server's. Known gaps: a daemon's
@@ -692,15 +706,20 @@ what counts as shown output):
   `skipped: output shown for line N`. A fence that is skipped as another OS,
   another install option or usage syntax isn't output, unless its lead-in
   says so (`Output on macOS:`).
+- **A `json` fence isn't compared**, also right after a `curl` or a `demo --json`, so a pass says nothing
+  about it. Its values (ids, times, counts) differ from run to run, comparing only its keys would miss a wrong value,
+  and such a fence is as often a config or an excerpt as it is output.
 - **A block that stops before a line that can't run here** (3.2) is compared
   only with the output shown above that line.
 - **Installers aren't compared** (`pip install`, `npm install`/`ci`/`i`,
   `apt-get install`, `cargo install`, `uv sync`, `poetry install`, ...):
   which packages and versions get downloaded changes with every release, so
   their shown output is illustrative. In a prompt block only that command's
-  output is dropped; a block with an installer doesn't take an output fence.
+  output is dropped. A block takes no output fence if its last command is an installer, or if it has one and ends with
+tests (how many pass changes all the time). After `pip install demo`, `demo run`, the fence is what `demo` prints.
 - **Masks** (both sides): absolute and `~/` paths (not URL paths), UUIDs,
-  dates and times (ISO, `Dec 21`, `12:30:05`), durations (`0.12s`, `3 ms`,
+  dates and times (ISO, `Dec 21`, `27 December 2026`, `Sunday`, `12:30:05`), a year on its own (2010 to 2039;
+  not `2024 rows` or `n=2024`), durations (`0.12s`, `3 ms`,
   `1m2s`), sizes (`62 kB`), versions (`1.2.3`, `v1.2`, `1.2.3rc1`) and hex ids
   (7+ characters with a digit and a letter). Plain numbers are compared.
 - **Skipped shown lines:** `...`, `…`, `[...]`, and progress bars or meters
@@ -891,7 +910,7 @@ Decided: three verdicts, always with a reason.
 |---|---|
 | `pass` | exit 0, shown output matched |
 | `fail` | exit 1 at README line 42; output differs; timed out; shell exited; assumes a tool the README doesn't install |
-| `couldn't-verify` | placeholder, secret, GPU, needs Docker, needs your file, other OS, SSH key, display, prompt, needs your device, needs your Git repository, needs your project, rate limit, root, systemd, folder already there, another product, another Python version, out of memory, out of disk space, install by download, installed further down, port taken, runs until stopped, noted by hand, unclear error, printed an error, may depend on an earlier step |
+| `couldn't-verify` | placeholder, secret, GPU, needs Docker, needs your file, other OS, SSH key, display, prompt, needs your device, needs your Git repository, needs your project, rate limit, root, systemd, folder already there, another product, another Python version, no network, out of memory, out of disk space, install by download, installed further down, port taken, runs until stopped, noted by hand, unclear error, printed an error, may depend on an earlier step |
 
 `SSH key`: a `git clone git@github.com:...` is never intercepted, so real git
 runs and fails, as it would for a new user. The block is `couldn't-verify:
@@ -1008,6 +1027,9 @@ More kinds of missing things are `couldn't-verify` (Dec 24):
   if a line below is cut off from the command, where a backslash is missing. A script or a
   settings file may be a part of the project that is missing, so it stays unclear.
 - `another Python version`: `python3.10 -m venv x` says itself what it needs.
+- `no network`: the address of a well-known host (PyPI, npm's registry, GitHub, Ubuntu's archive, ...) wasn't
+  found, also with `--strict`. It must be the host that the error itself names, and nothing else may have gone wrong
+  after it: a warning about an update check isn't why a command failed. Any other address may be mistyped in the README, so that stays a failure.
 - `installed further down`: the project's own command, in a README that shows what
   it does before `## Installation`. So is `python main.py` that misses a module, if
   the project is only set up below it (`uv sync`, `pip install -r ...`). For any
@@ -1038,7 +1060,8 @@ each `fail` says whether its error shows what's wrong with the README:
   defined), a command that a missing backslash cuts in two, a lockfile that is out
   of date, a well-known tool the README doesn't install. Not a build that stops for want of a
   program that the README's text says is needed. Not under a heading for contributors, unless the
-  command installs the published package itself. A missing npm script or `python -m`
+  command installs the published package itself, or it is an npm script that `package.json` doesn't have: that is
+  said for a contributor's step, too, though that only fails with `--strict`. A missing npm script or `python -m`
   module isn't clear if the text above the block names a folder that no `cd` enters.
 - `unclear`: everything else, such as a timeout, an exit code without a known
   error, shown output that doesn't come, or a missing file.
@@ -1076,7 +1099,8 @@ Separately from the verdict, a README whose install step only appears in
 prose gets a **"not copy-pasteable"** note (see 3.2).
 
 So does a `pass` that only installs things (`usage.py`): **"only the install was
-tested"**, as no command does more with it than `--version` or `--help`. If the README
+tested"**, as no command does more with it than `--version` or `--help`, or none that unrot could check, if there are
+others. If the README
 installed the repo's own Python package, unrot then imports it, with the README's Python and from an empty folder, and the note says whether that
 works: some packages install, but crash on import. It never changes the verdict. A package
 that can't be found, takes more than two minutes, or needs a GPU or a screen, isn't mentioned.
@@ -1091,7 +1115,8 @@ its Python, and curl's HTTP errors. A command that expects to fail
 One of these is a failure, a "probably broken" one: an extra that the newest release on PyPI
 doesn't have either. unrot asks PyPI from the container (`ShellSession.lacks_extra`), as pip
 may have taken an older release for its Python. It isn't one if the package now always installs what the
-extra is named after, or if the name is a sample (`[extra]`) or `all`.
+extra is named after, or if the name is a sample (`[extra]`) or `all`. If a tool such as `pytest` is then missing, the
+detail names the extra, not only the tool.
 
 Skipped blocks (`not shell`, `other OS`, `illustrative`) are listed in `plan`
 but don't get a verdict. A README's verdict is `fail` if any block fails,
@@ -1108,13 +1133,14 @@ also after an install in the same block): there is nothing to check, and a comma
 step that couldn't be verified itself. The terminal summary ends with `README:` and the verdict in words if any block has one.
 
 **Works as far as unrot can check** (`works-so-far` in the JSON; decided Dec 26). When a step
-for users that installs or uses something passed, all of those steps were tried, and
+for users that installs or uses something passed (or, in a block that stops at what only the reader has, a command
+above that did), all of those steps were tried, and
 the only ones that couldn't be verified lack what nobody but the reader has (a key or an account,
 a value to fill in, a file of their own, Docker, a GPU, a display, another product, an answer
 to a question, an SSH key, systemd) or only end when the reader ends them, more tries wouldn't tell more. That is its own verdict, between `pass` and
 `couldn't-verify`, with a note that lists those lines and what each of them needs. Any other
 reason (an unclear error, a step that may depend on another) keeps the README at
-`couldn't-verify`, and so does a key that the README never mentions: something there went wrong, and it may be the README's mistake.
+`couldn't-verify`, and so does a key that the README never mentions: something there went wrong, and it may be the README's mistake. The detail names that key.
 
 Decided: after the first failure, stop and mark later blocks `not reached`.
 A real new user stops there too, and later blocks almost always depend on
@@ -1129,7 +1155,9 @@ contributors. With the pip way a new user has the package, and what else needs u
 (a demo, a checkout, a web page to build) they can leave: that isn't what makes a README
 broken. It doesn't excuse a program that does part of the work, like ffmpeg or cmake. `jq` at the
 end of a pipe only makes the output nicer to read, so it is never to blame. A step for contributors is
-about that step only: a later one that runs the tool is judged as if it weren't there.
+about that step only: a later one that runs the tool is judged as if it weren't there. If a block lacks several tools,
+its detail names them all. A step that wasn't run for want of a file of the reader's `assumes a tool`, too, if its command
+isn't there at the end and the README never says how to get it: the file alone wouldn't do.
 
 **The Python version.** If the README says that it isn't for the image's Python
 ("Requires Python 3.13 or newer", or a badge with "python 3.13") and the `requires-python` in its `pyproject.toml`

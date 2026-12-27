@@ -31,6 +31,7 @@ PRODUCT, PYTHON_VERSION = "another product", "another Python version"
 ALREADY_THERE = "folder already there"
 # A watcher, a full-screen program: it started, and its user ends it.
 STAYS = "runs until stopped"
+NETWORK = "no network"
 
 # What a README adds to but doesn't install: the reader has it already, or
 # wouldn't read on ("add this skill to Claude Code").
@@ -506,7 +507,81 @@ def missing_need(lines: list[str]) -> str | None:
     errors = "\n".join(line[:_LINE_CHARS] for line in error_lines(lines))
     if _CUT_OFF.search("\n".join(lines[-60:])) or _WRONG_USE.search(errors):
         return None
-    return _named(errors)
+    return _named(errors) or (NETWORK if _no_network(lines) else None)
+
+
+# Where packages, code and the toolchains come from. These addresses are right, so
+# if one isn't found, this machine's network is why.
+_KNOWN_HOSTS = re.compile(
+    r"pypi\.org|files\.pythonhosted\.org|download\.pytorch\.org"
+    r"|registry\.(?:npmjs\.org|yarnpkg\.com)|nodejs\.org"
+    r"|(?:(?:api|codeload)\.)?github\.com|(?:raw|objects|release-assets)\.githubusercontent\.com|gitlab\.com"
+    r"|(?:archive|security|ports)\.ubuntu\.com|(?:(?:index|static)\.)?crates\.io|static\.rust-lang\.org"
+    r"|(?:proxy|sum)\.golang\.org|conda\.anaconda\.org|repo\.anaconda\.com|rubygems\.org"
+    r"|astral\.sh|install\.python-poetry\.org|huggingface\.co", re.IGNORECASE)
+# The host that wasn't found, as curl and git, wget, cargo, pip, apt, Node.js and Go say it.
+_NOT_RESOLVED = re.compile(
+    r"(?i:\bfailed to resolve '|\b(?:could not|unable to) resolve host(?:: | address |name )"
+    r"|\bfailure resolving ')[\u2018\u2019'\"]?([\w.-]+)"
+    r"|\bgetaddrinfo (?:EAI_AGAIN|ENOTFOUND) ([\w.-]+)|\bdial tcp: lookup ([\w.-]+)"
+    r"|\bhost='([\w.-]+)'[^\n]*(?:\bfailure in name resolution|\bName or service not known)")
+# uv names it only in the address, some lines above.
+_NO_ADDRESS = re.compile(r"\s*(?:cause|Caused by): failed to lookup address information\b", re.IGNORECASE)
+_FETCHED = re.compile(r"\b(?:fetch|request|url)\b[^/]*?https?://(?:[^@/\s]*@)?([\w.-]+)", re.IGNORECASE)
+# An older pip doesn't name the host, only the page: PyPI's, if it wasn't told of another index.
+_OLD_PIP = re.compile(r"'NewConnectionError\('<pip\._vendor\.[^\n]*\[Errno -3\] [^\n]*'\)': /simple/")
+_OTHER_INDEX = "Looking in indexes: "
+# A remark, not the error; pip's tries come before its error.
+_ONLY_WARNS = re.compile(r"\W*(?:npm )?warn(?:ing)?\b(?!: Retrying \()", re.IGNORECASE)
+# What the same program, or the one that called it, says after it. Anything else that
+# went wrong later is why the command failed.
+_LATER_ERROR = re.compile(
+    r"(?i:\b(?:error|fatal|missing|unknown|invalid|not found|no such)\b)|^E: |\w(?:Error|Exception)\b"
+    r"|^Traceback |^Successfully installed ")
+_SAME_ERROR = re.compile(
+    r"^ERROR: (?:Could not (?:find a version|install packages|open requirements)|No matching distribution"
+    r"|Failed to build |Exception)|^npm (?:ERR!|error)(?!.*\bMissing script\b)|^\s*(?:note|hint|cause|help): "
+    r"|^(?:[EW]|Err): ?(?:Unable to (?:locate|fetch)|Failed to fetch|Some index files|Package )"
+    r"|^\s*(?:\u00d7 |\u2570\u2500>|\u2502|error: (?:subprocess-exited|metadata-generation|failed-wheel))"
+    r"|^\W*(?:fatal: clone of |Failed to clone )|^make\b|^curl: |\bexit(?:ed)? (?:code|status|with)\b"
+    r"|\bcouldn't connect to 'https://huggingface\.co'")
+
+
+# After `curl ... | sh` got nothing: "uv: command not found".
+_DOWNLOADS = re.compile(r"\s*(?:curl: \(6\) |wget: )")
+_NOT_INSTALLED = re.compile(r"\bnot found\b|\bfailed to find\b|: No such file or directory$", re.IGNORECASE)
+
+
+def _no_network(lines: list[str]) -> bool:
+    """Whether the command failed because the address of a well-known host
+    wasn't found. Another may be mistyped in the README, or gone."""
+    cut = [line[:_LINE_CHARS] for line in lines[-40:]]
+    lacks = False
+    for i in reversed(range(len(cut))):
+        line = cut[i]
+        if _ONLY_WARNS.match(line):
+            continue
+        host = None
+        if m := _NOT_RESOLVED.search(line):
+            host = m[1] or m[2] or m[3] or m[4]
+        elif _NO_ADDRESS.match(line):
+            host = next((m[1] for ln in reversed(cut[max(i - 6, 0):i]) if (m := _FETCHED.search(ln))), None)
+        elif _OLD_PIP.search(line) and not any(ln.startswith(_OTHER_INDEX) for ln in lines):
+            host = "pypi.org"
+        if host is not None:
+            return (_KNOWN_HOSTS.fullmatch(host.rstrip(".")) is not None
+                    and (not lacks or _DOWNLOADS.match(line) is not None))
+        if _LATER_ERROR.search(line) and not _SAME_ERROR.search(line):
+            if not _NOT_INSTALLED.search(line):
+                return False
+            lacks = True
+    return False
+
+
+def only_reads(command: str) -> bool:
+    """Whether a command is the shell's own question and nothing else: `read -p "Name: " NAME`."""
+    found = [c for _, line in commands_by_line(command.split("\n")) for c in line]
+    return len(found) == 1 and found[0].name == "read" and not found[0].reads and "<" not in command
 
 
 def _sections(lines: list[str], starts: list[int]) -> list[list[str]]:

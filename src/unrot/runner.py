@@ -250,7 +250,8 @@ _RUN_BLOCK = (
 
 # Installed as an executable at WRAPPER_DIR/git, first on PATH, when the repo
 # has a GitHub slug. A `git clone` of this same repo over https/http becomes
-# a copy of TEMPLATE_DIR, so the README is tested at the pinned commit.
+# a copy of TEMPLATE_DIR, so the README is tested at the pinned commit. So does
+# one of the same project under another owner (Checkout.also).
 # Anything else (other repos, -b, unknown flags, extra arguments) runs the
 # real git. Being a file rather than a shell function, it also covers clones
 # from scripts, `sh -c`, `make` and `git -C dir clone`; `sudo git clone`
@@ -262,7 +263,7 @@ _RUN_BLOCK = (
 WRAPPER_DIR = "/opt/unrot/bin"
 # The installer writes "#!/bin/bash", then real=<path of the real git>,
 # quoted with printf %q, then this.
-_GIT_WRAPPER = r"""slug=@SLUG@
+_GIT_WRAPPER = r"""slug=@SLUG@ also=@ALSO@
 all=("$@")
 cd_to=()
 # git's own options before the subcommand: -C dir (repeatable), -c k=v,
@@ -325,7 +326,7 @@ esac
 host=${u%%/*}; u=${u#*/}
 host=${host##*@}; host=${host%:443}; host=${host#www.}
 [[ $host == github.com ]] || exec "$real" "${all[@]}"
-[[ $u == "$slug" ]] || exec "$real" "${all[@]}"
+[[ $u == "$slug" || $u == "$also" ]] || exec "$real" "${all[@]}"
 
 if (( !have_dest )); then
   dest=${trimmed##*/}
@@ -607,6 +608,9 @@ def _check_seconds(name: str, value: float) -> float:
     return float(value)
 
 
+_FOR_NODE = re.compile(r"\.[cm]?[jt]sx?$")
+
+
 class ShellSession:
     """A container with one long-lived bash. Use as a context manager.
 
@@ -745,7 +749,7 @@ class ShellSession:
             # that `cp -a` and later `pip install -e .` work without sudo.
             self._docker("exec", "-u", "root", cid, "chown", "-R", owner, TEMPLATE_DIR, timeout=600)
             if co.slug:
-                self._install_wrapper(co.slug)
+                self._install_wrapper(co.slug, co.also or "")
             if self.start_in_repo:
                 workdir = f"{self.home.rstrip('/')}/{co.name}"
                 # Done here, synchronously and checked, so a failure is a
@@ -895,9 +899,9 @@ class ShellSession:
         if p.returncode != 0:
             raise SessionError(f"copying the repo into the container failed (exit {p.returncode}): {said}")
 
-    def _install_wrapper(self, slug: str) -> None:
+    def _install_wrapper(self, slug: str, also: str) -> None:
         assert self.container_id is not None
-        script = _GIT_WRAPPER.replace("@SLUG@", shlex.quote(slug))
+        script = _GIT_WRAPPER.replace("@SLUG@", shlex.quote(slug)).replace("@ALSO@", shlex.quote(also))
         # The real git's path is found inside the image; an image without
         # git gets no wrapper, and the README's clone fails as it should.
         self._docker(
@@ -951,8 +955,13 @@ class ShellSession:
             mine = shlex.quote(self._files_folder())
             others = {p for p in needs if p.removeprefix("./") not in {f.name for f in files}}
             alone = "".join(f" && ! -e {shlex.quote(p)}" for p in sorted(others)[:_MAX_NEEDS])
+            # Node.js looks for what `npm install x` put into the repo from where the file is.
+            modules = shlex.quote(f"{repo}/node_modules")
+            link = (f" && {{ [[ ! -d {modules} || -e node_modules ]] || "
+                    rf"\builtin command ln -s {modules} .; }}"
+                    if any(_FOR_NODE.search(f.name) for f in files) else "")
             self._go(rf"if [[ $PWD == {shlex.quote(repo)}{alone} ]]; then "
-                     rf"\builtin command mkdir -p {mine} && \builtin cd -- {mine}; fi 2>/dev/null")
+                     rf"\builtin command mkdir -p {mine} && \builtin cd -- {mine}{link}; fi 2>/dev/null")
         for f in files:
             self._written += 1
             new, last = (shlex.quote(f"{BG_DIR}/shown_{n}") for n in (self._written, f.name))
@@ -1007,11 +1016,17 @@ class ShellSession:
             self._go(rf"if [[ -e {shlex.quote(f'{name}/.git')} && ( {tests} ) ]]; then "
                      rf"\builtin cd -- {shlex.quote(name)}; fi 2>/dev/null")
 
-    def leave_for(self, name: str) -> None:
-        """Go to the folder above if the shell is in the repo and that has no
-        `name`: the next block begins with `cd <repo>`, as if from there."""
-        self._go(rf"if [[ $PWD == {shlex.quote(self._repo_folder())} && ! -e {shlex.quote(name)} "
-                 rf"&& ! -L {shlex.quote(name)} ]]; then \builtin cd ..; fi 2>/dev/null")
+    def leave_for(self, name: str, needs: Collection[str]) -> None:
+        """Go to the folder above if the shell is in the repo and the next
+        block begins with `cd <repo>`, as if from there: the repo has no
+        `name`, or one (its package) without any of the paths in `needs`,
+        while the repo itself has one of them: `cd demo`, `pip install .`."""
+        paths = list(dict.fromkeys(needs))[:_MAX_NEEDS]
+        here = " || ".join(f"-e {shlex.quote(p)}" for p in paths) or "-n ''"
+        there = " || ".join(f"-e {shlex.quote(f'{name}/{p}')}" for p in paths) or "-n ''"
+        self._go(rf"if [[ $PWD == {shlex.quote(self._repo_folder())} && ( ! -e {shlex.quote(name)} "
+                 rf"&& ! -L {shlex.quote(name)} || ( {here} ) && ! ( {there} ) ) ]]; then "
+                 r"\builtin cd ..; fi 2>/dev/null")
 
     def enter_project(self) -> None:
         """Go to a new, empty Python project if the shell is in the repo, or
@@ -1040,6 +1055,19 @@ class ShellSession:
             self._dead = True
             return ()
         return read_commands(_decode(out))
+
+    def lacks(self, names: Collection[str]) -> set[str]:
+        """The names that are no command in the shell; none if it is gone."""
+        if self._dead:
+            return set()
+        words = " ".join(shlex.quote(name) for name in names)
+        try:
+            _, out = self._ask(rf"for __unrot_n in {words}; do "
+                               r'\builtin type -- "$__unrot_n" >/dev/null 2>&1 || '
+                               r'\builtin printf "%s\n" "$__unrot_n"; done; \builtin unset __unrot_n')
+        except _ShellGone:
+            return set()
+        return set(names) & set(_decode(out).split("\n"))
 
     def try_import(self, names: Collection[str]) -> Import | None:
         """Import the first of these packages that the README installed for

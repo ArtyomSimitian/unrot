@@ -4,8 +4,10 @@ from pathlib import Path
 
 import pytest
 
+from unrot import checkout
 from unrot.cli import EXIT_FAIL, main
-from unrot.checkout import clone, clone_folder, clones_into, clones_itself, enters, from_local, github_slug
+from unrot.checkout import (clone, clone_folder, cloned_slugs, clones_into, clones_itself, enters, from_local,
+                            github_slug, has_remote, shares_history)
 
 
 @pytest.mark.parametrize("url", [
@@ -165,12 +167,12 @@ def test_from_local_of_another_users_folder(tmp_path: Path) -> None:
     assert from_local(repo).slug == "example/demo"
 
 
-@pytest.mark.parametrize(("block", "yes"), [
-    ("cd demo", True), ("# first\ncd ./demo/api && ls", True), ("cd demo-2", False),
-    ("ls\ncd demo", False), ("cd", False), ("", False),
+@pytest.mark.parametrize(("block", "folder"), [
+    ("cd demo", ""), ("cd demo/ && ls", ""), ("# first\ncd ./demo/api && ls", "api"), ("cd demo-2", None),
+    ("ls\ncd demo", None), ("cd", None), ("", None),
 ])
-def test_enters(block: str, yes: bool) -> None:
-    assert enters(block, "demo") == yes
+def test_enters(block: str, folder: str | None) -> None:
+    assert enters(block, "demo") == folder
 
 
 def test_from_local_without_git(tmp_path: Path) -> None:
@@ -403,3 +405,44 @@ def test_a_new_user_does_not_get_what_git_ignores(tmp_path: Path, base_image: st
         out = capsys.readouterr().out
         assert "has: .git .gitignore README.md hello.txt new.txt\n" in out
         assert "a new user doesn't have it: .env, node_modules\n" in out
+
+
+@pytest.mark.parametrize(("script", "slugs"), [
+    ("git clone https://github.com/A/Demo.git && cd Demo", ["a/demo"]),
+    ("git clone --depth 1 http://github.com/a/demo x\ngit clone https://github.com/b/c", ["a/demo", "b/c"]),
+    # What the git wrapper leaves to git itself, and no clone.
+    ("git clone git@github.com:a/demo.git", []), ("git clone -b dev https://github.com/a/demo", []),
+    ("git clone --branch=dev https://github.com/a/demo", []), ("curl https://github.com/a/demo", []),
+])
+def test_cloned_slugs(script: str, slugs: list[str]) -> None:
+    assert cloned_slugs(script) == slugs
+
+
+def test_shares_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def git(folder: str, *args: str) -> None:
+        me = ["-c", "user.name=t", "-c", "user.email=t@x.invalid"]
+        subprocess.run(["git", "-C", str(tmp_path / folder), *me, *args], check=True, capture_output=True)
+
+    for name in ("up/demo", "up/other", "up/empty", "own"):
+        (tmp_path / name).mkdir(parents=True)
+        git(name, "init", "-q", "-b", "main")
+    for name in ("up/demo", "up/other", "own"):
+        git(name, "commit", "-q", "--allow-empty", "-m", name)
+    git(".", "clone", "-q", "up/demo", "fork")
+    git("fork", "commit", "-q", "--allow-empty", "-m", "mine")
+    monkeypatch.setattr(checkout, "_GITHUB", f"{tmp_path}/up/")
+
+    def shares(name: str, up: str) -> bool | None:
+        return shares_history(tmp_path / name, up)
+    assert shares("fork", "demo") and not shares("fork", "other") and shares("fork", "other") is False
+    assert shares("own", "demo") is False
+    assert shares("fork", "gone") is None and shares("fork", "empty") is None
+    # Fetched, but not what this one is made of.
+    git("own", "fetch", "-q", "../up/demo", "main:theirs")
+    assert shares("own", "demo") is False
+    # The original went on since: only an older tag is in the fork.
+    git("up/demo", "commit", "-q", "--allow-empty", "-m", "new")
+    assert shares("fork", "demo") is False
+    git("up/demo", "tag", "-a", "v1", "-m", "v1", "HEAD~1")
+    assert shares("fork", "demo") is True
+    assert has_remote(tmp_path / "fork") and not has_remote(tmp_path / "own")

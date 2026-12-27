@@ -40,6 +40,10 @@ def _shown(*lines: str) -> list[tuple[int, str]]:
         ("a   b\t c  ", "a b c"),
         ("PATH=/usr/bin:/bin", "PATH=/home/me/bin:/usr/local/bin:/bin"),
         ("5.6 kb of 12 mb", "7.1 kb of 9.5 mb"),
+        ("Today is 3 March 2024.", "Today is 27 December 2026."), ("due 1st May", "due 22nd Aug"),
+        ("Sunday, 27 Dec 2026", "Monday, December 28, 2026"), ("since May 2024", "since December 2026"),
+        ("Today is Sunday", "Today is Friday"), ("The year is 2024", "The year is 2026"),
+        ("(c) 2024 Demo", "(c) 2026 Demo"), ("2024", "2026"),
     ],
 )
 def test_masked_lines_compare_equal(a: str, b: str) -> None:
@@ -55,6 +59,9 @@ def test_masked_lines_compare_equal(a: str, b: str) -> None:
         ("defaced", "effaced"),  # all letters: a word, not a hex id
         ("see https://example.com/docs", "see https://example.com/blog"),  # URL paths stay
         ("passed", "failed"),
+        # A number like a year, but of something, or in something else.
+        ("2024 rows", "2026 rows"), ("n=2024", "n=2026"), ("$2024", "$2026"),
+        ("id-2024", "id-2026"), ("1999", "1998"), ("3 marbles", "4 marbles"), ("5 Junk", "6 Junk"),
     ],
 )
 def test_real_differences_stay(a: str, b: str) -> None:
@@ -338,6 +345,17 @@ def test_installer_block_output_fence_is_not_compared() -> None:
     steps = _steps(md)
     assert steps[0].expected == ()
     assert steps[1].skip_reason == "output shown for line 2 (installer output, not compared)"
+
+
+def test_output_fence_after_an_install_is_that_of_the_last_command() -> None:
+    def shown(commands: str) -> int:
+        return len(_steps(f"```sh\n{commands}\n```\n\n```\ndemo 1\ndone\n```\n")[0].expected)
+    assert shown("pip install demo\ndemo run") == shown("pip install demo\ndemo run \\\n  --all\n# done") == 2
+    # What the install prints, or how many tests there are by now.
+    for commands in ("demo run\npip install demo", "pip install demo && demo run", "pip install -e .\npytest",
+                     "npm install\nnpm test", "pip install demo"):
+        assert shown(commands) == 0, commands
+    assert shown("pytest") == 2
 
 
 def test_realistic_pip_install_snippet_passes() -> None:

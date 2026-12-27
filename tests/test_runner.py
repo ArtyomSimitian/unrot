@@ -1,5 +1,6 @@
 """Integration tests: each one starts a real container."""
 
+import dataclasses
 import os
 import subprocess
 
@@ -1142,6 +1143,21 @@ def test_entering_the_clone_that_has_what_a_block_needs(base_image: str) -> None
         assert shell.run("cd ..; touch 'de mo/de mo'\n").ok and where("de mo") == "/home/ubuntu/de mo"
 
 
+def test_a_repo_with_a_folder_of_its_own_name(base_image: str, tmp_path) -> None:
+    repo = _repo(tmp_path)
+    (tmp_path / "demo" / "demo").mkdir()
+    (tmp_path / "demo" / "demo" / "in.txt").touch()
+    with ShellSession(base_image, checkout=repo) as shell:
+        def where(*needs: str) -> str:
+            shell.leave_for("demo", needs)
+            return shell.run("\\builtin pwd; cd ~/demo\n").output.strip()
+        inside = "/home/ubuntu/demo"
+        assert where() == where("gone.txt") == where("in.txt") == where("in.txt", "hello.txt") == inside
+        assert where("gone.txt", "hello.txt") == "/home/ubuntu"
+        assert shell.run("rm -r demo; ln -s /nowhere demo\n").ok and where() == inside
+        assert shell.run("rm demo\n").ok and where() == "/home/ubuntu"
+
+
 def test_leaving_the_repo_with_a_dead_shell(base_image: str) -> None:
     with ShellSession(base_image) as shell:
         assert shell.run("exit\n").shell_exited
@@ -1151,6 +1167,20 @@ def test_leaving_the_repo_with_a_dead_shell(base_image: str) -> None:
                        check=False)
         shell.leave_repo("demo")
         assert shell.run("echo hi\n", timeout=20).shell_exited
+
+
+def test_a_clone_of_the_same_project_under_another_owner(base_image: str, tmp_path) -> None:
+    repo = dataclasses.replace(_repo(tmp_path), also="org/demo")
+    with ShellSession(base_image, checkout=repo, start_in_repo=False) as shell:
+        # Two repos at "GitHub": org/demo and org/other.
+        assert shell.run("git init -q --bare -b main up/demo.git; git clone -q up/demo.git w 2>&1; cd w\n"
+                         "echo theirs > theirs.txt; git add .; git -c user.name=t -c user.email=t@x.invalid "
+                         "commit -qm x; git push -q origin HEAD:main; cd ..; cp -r up/demo.git up/other.git\n"
+                         "git config --global url.file://$HOME/up/.insteadOf https://github.com/org/\n").ok
+        r = shell.run("git clone https://github.com/org/demo.git\ncat demo/uncommitted.txt\n")
+        assert r.ok and r.output == "Cloning into 'demo'...\nwip\n"
+        r = shell.run("git clone -q https://github.com/org/other\ncat other/theirs.txt\n")
+        assert r.output == "theirs\n"
 
 
 @pytest.mark.parametrize(("option", "there"), [
@@ -1501,6 +1531,25 @@ def test_files_the_readme_shows(base_image: str, tmp_path) -> None:
         assert shell.run("pwd\n").output == "/home/ubuntu/my-files\n"
         shell.leave_files(["hello.txt"], False)
         assert shell.run("pwd\n").output == "/home/ubuntu/demo\n"
+
+
+def test_a_script_for_node_finds_what_the_readme_installed(base_image: str, tmp_path) -> None:
+    with ShellSession(base_image, checkout=_repo(tmp_path)) as shell:
+        shell.write_files([_shown("a.py", "1\n")], outside=True)
+        assert shell.run("ls\ncd ~/demo\nmkdir -p node_modules/x\n").output == "a.py\n"
+        shell.write_files([_shown("a.mjs", "1\n")], outside=True)
+        assert shell.run("pwd\nls node_modules\ncd ~/demo\n").output == "/home/ubuntu/my-files\nx\n"
+        shell.write_files([_shown("b.js", "1\n")], outside=True)  # once is enough
+        assert shell.run("ls -x\nls node_modules\n").output.split() == [
+            "a.mjs", "a.py", "b.js", "node_modules", "x"]
+
+
+def test_the_commands_that_are_not_there(base_image: str) -> None:
+    with ShellSession(base_image) as shell:
+        assert shell.run("f() { :; }\n").ok
+        assert shell.lacks(["ls", "nope", "f", "a b", "$(x)"]) == {"nope", "a b", "$(x)"}
+        assert shell.lacks([]) == set()
+        assert shell.run("exit\n").shell_exited and shell.lacks(["nope"]) == set()
 
 
 def test_files_beside_those_of_the_repo(base_image: str, tmp_path) -> None:

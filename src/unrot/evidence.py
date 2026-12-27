@@ -887,6 +887,16 @@ def missing_extra(line: str, script: str) -> tuple[str, str, str] | None:
     return name, version, extra
 
 
+def no_such_extra(output: list[str], script: str) -> str | None:
+    """The README's own `x[extra]` that an installer says isn't there, not one
+    that a dependency asks for."""
+    for line in output:
+        if ((m := _NO_EXTRA.match(line)) and re.search(
+                rf"\[[^\]\n]*(?<![\w-]){re.escape(m[1] or m[2])}(?![\w-])", script)):
+            return m[1] or m[2]
+    return None
+
+
 def asks_extra(text: str, name: str, extra: str) -> bool:
     return any(_plain(asked[1]) == _plain(name)
                and _plain(extra) in map(_plain, re.split(r"\s*,\s*", asked[2].strip()))
@@ -910,9 +920,8 @@ def bad_line(output: list[str], script: str, whole: bool = True) -> str | None:
     are none: a traceback doesn't say whose it is."""
     curl, clone = _CURL.search(script), _CLONE.search(script)
     for line in output:
-        if ((m := _NO_EXTRA.match(line)) and re.search(
-                rf"\[[^\]\n]*(?<![\w-]){re.escape(m[1] or m[2])}(?![\w-])", script)):
-            return line.strip()  # the README's own `x[extra]`, not one that a dependency asks for
+        if no_such_extra([line], script):
+            return line.strip()
         if (_NO_SESSION.match(line) or curl and _HTTP_ERROR.match(line) or clone and _FATAL.match(line)
                 or (m := _NO_FILE.match(line)) and m[1] in script):
             return line.strip()

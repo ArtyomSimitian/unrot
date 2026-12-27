@@ -21,7 +21,7 @@ from unrot.parser import Block, first_heading, inline_code
 from unrot.rules import (OTHER_OS, Exists, Rules, Simple, commands_by_line, for_other_os, for_this_os,
                          project_for_other_os, split_by_os)
 from unrot.script import (PROMPT_LANGS, SHELL_LANGS, Scanner, fence_language, from_prompts, language, prompt,
-                          split_lines, with_dollars)
+                          split_lines, statements, with_dollars)
 from unrot.shown import ShownFile
 from unrot.verdict import uses_repo
 
@@ -216,7 +216,7 @@ def prepare_all(blocks: list[Block], markdown: str, exists: Exists | None = None
     steps = [_for_this_os(s) for s in _without_uninstalls(_without_alternatives(steps, exists))]
     lines_md = split_lines(markdown)
     steps = [_with_told_server(s, lines_md) for s in steps]  # server patterns are in prepare()
-    rules = Rules(blocks, markdown, exists, uses_repo(markdown))
+    rules = Rules(blocks, markdown, exists, uses_repo(markdown), own)
     steps = [_until_unverified(rules, s, stop_lines) for s in steps]
     steps = _with_shown_output(steps, lines_md)
     if not not_for_us:
@@ -254,7 +254,11 @@ def _with_shown_output(steps: list[Step], lines_md: list[str]) -> list[Step]:
         if step.background and not step.server_guessed:
             steps[i + 1] = replace(nxt, skip_reason=f"{shown_from} (server output, not compared)")
             continue
-        if any(is_installer(line) for line in step.script.split("\n")):
+        lines = step.script.split("\n")
+        ends = "\n".join("\n".join(lines[a:b]) for a, b in statements(step.script)[-1:])
+        # `pip install x`, then `x --version`: it is x's. Of tests, only how many there are changes.
+        if any(map(is_installer, ends.split("\n"))) or (
+                _RUNS_TESTS.search(ends) and any(map(is_installer, lines))):
             steps[i + 1] = replace(nxt, skip_reason=f"{shown_from} (installer output, not compared)")
             continue
         lines = split_lines(nxt.block.text.replace("\r\n", "\n"))
@@ -263,6 +267,7 @@ def _with_shown_output(steps: list[Step], lines_md: list[str]) -> list[Step]:
     return steps
 
 
+_RUNS_TESTS = re.compile(r"(?:^|[\s/])(?:py\.?test|tox|nox|unittest|test)(?=\s|$)", re.MULTILINE)
 FOLDER_TREE = "a drawing of folders, not commands"
 _TREE = re.compile(r"\b(?:tree|eza|exa|lsd)\b")
 _USAGE_LEAD_IN = re.compile(r"\b(?:usage|syntax|synopsis)\b", re.IGNORECASE)

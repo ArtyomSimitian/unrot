@@ -3,10 +3,12 @@
 import dataclasses
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
 import time
+from collections.abc import Collection
 from importlib.metadata import version
 from pathlib import Path
 
@@ -1014,6 +1016,7 @@ class FakeShell:
     limits: list[tuple[float, float | None]] = []
     imported: Import | None = None
     answers: list[BlockResult] = []
+    absent: set[str] = set()
     stops = False
     commands: tuple[str, ...] = ()
 
@@ -1039,8 +1042,8 @@ class FakeShell:
     def enter_clone(self, name: str, needs: list[str]) -> None:
         self.calls.append(("enter_clone", name, *needs))
 
-    def leave_for(self, name: str) -> None:
-        self.calls.append(("leave_for", name))
+    def leave_for(self, name: str, needs: list[str]) -> None:
+        self.calls.append(("leave_for", name, *needs))
 
     def enter_project(self) -> None:
         self.calls.append(("enter_project",))
@@ -1065,6 +1068,9 @@ class FakeShell:
 
     def try_import(self, names: set[str]) -> Import | None:
         return self.imported
+
+    def lacks(self, names: Collection[str]) -> set[str]:
+        return self.absent & set(names)
 
     def commands_of(self, names: set[str]) -> tuple[str, ...]:
         return self.commands
@@ -1242,6 +1248,46 @@ def test_what_fails_with_a_guessed_file_is_not_the_readmes_fault(fake_run) -> No
         _, blocks, _ = fake_run(f"{lead_in}\n\n```python\n{code}```\n\n```sh\npython go.py\n```\n", lost)
         assert blocks[1]["status"] == status
         assert blocks[1]["reason"] == ("needs your file" if status != "fail" else "exit code")
+
+
+def test_a_question_of_the_shell_gets_enter(fake_run) -> None:
+    md = "```sh\nls\nread -p 'Name: ' NAME  # yours\nread X\necho $NAME\n```\n"
+    first, second = (BlockResult(1, "", line, 0.1) for line in (2, 3))
+    code, [block], calls = fake_run(md, first, second, OK)
+    assert (code, block["status"], block["answered"]) == (EXIT_PASS, "pass", True)
+    assert [c[1] for c in calls] == [
+        "ls\nread -p 'Name: ' NAME  # yours\nread X\necho $NAME\n",
+        "\n<<< \"\" read -p 'Name: ' NAME  # yours\nread X\necho $NAME\n",
+        "\n\n<<< \"\" read X\necho $NAME\n"]
+    # It may need an answer: nothing is known about the README then.
+    code, [block], _ = fake_run(md, first, dataclasses.replace(second, output="no name\n", failed_line=4))
+    assert (code, block["reason"], block["line"]) == (EXIT_PASS, "prompt", 3)
+    # A file that ends, or another command, asks nobody.
+    for line in ("read X < hello.txt", "grep x hello.txt"):
+        code, [block], calls = fake_run(f"```sh\n{line}\n```\n", dataclasses.replace(first, failed_line=1))
+        assert (code, len(calls)) == (EXIT_FAIL, 1)
+
+
+def test_a_step_that_needs_a_file_and_a_tool_that_is_not_there(fake_run, monkeypatch) -> None:
+    md = "# X\n\n```sh\nls\n```\n\n```console\n$ tool scan.csv\n```\n"
+    code, blocks, _ = fake_run(md, OK, strict=False)
+    assert (code, blocks[1]["reason"]) == (EXIT_PASS, "needs your file")
+    monkeypatch.setattr(FakeShell, "absent", {"tool", "uvx", "cat"})
+    code, blocks, _ = fake_run(md, OK, strict=False)
+    assert (code, blocks[1]["status"], blocks[1]["reason"], blocks[1]["missing_tool"]) == (
+        EXIT_PASS, "couldn't-verify", "assumes a tool", "tool")
+    assert blocks[1]["detail"] == (
+        "assumes a tool the README doesn't install: tool (line 8, which needs your file, too)")
+    # The README says how, perhaps for another system, or brings it with the project.
+    for other in ("Install it with `pip install tool`.", "```sh\nbrew install x/tool-cli\n```",
+                  "```sh\npip install .\n```"):
+        _, blocks, _ = fake_run(f"{md}\n{other}\n", OK, OK, strict=False)
+        assert blocks[1]["reason"] == "needs your file", other
+    _, blocks, _ = fake_run(md.replace("tool scan", "uvx tool scan"), OK, strict=False)
+    assert blocks[1]["reason"] == "needs your file"
+    # An earlier step went wrong, so it could have come from there.
+    _, blocks, _ = fake_run(md, dataclasses.replace(OK, exit_code=1, failed_line=1), strict=False)
+    assert blocks[1]["reason"] == "needs your file"
 
 
 def test_questions_are_answered(fake_run, monkeypatch) -> None:
@@ -1524,6 +1570,71 @@ def test_cd_into_the_repo_that_the_shell_is_in(fake_run) -> None:
     code, _, calls = fake_run("```sh\ncd demo\nls\n```\n\n```sh\ncd other\n```\n", OK, OK)
     assert code == EXIT_PASS and calls == [
         ("leave_for", "demo"), ("run", "cd demo\nls\n"), ("run", "cd other\n")]
+    for folder in ("", "api/"):
+        code, _, calls = fake_run(f"```sh\ncd demo/{folder}\npython app.py\ncd x\nmake\n```\n", OK)
+        assert calls[0] == ("leave_for", "demo", f"{folder}app.py", f"{folder}x")
+
+
+def test_cd_into_the_repo_after_a_block_that_worked_in_it(fake_run) -> None:
+    then = "```sh\ncd demo\npython app.py\n```\n"
+    for before, needs in (("cat hello.txt", ()), ("go build", ()), ("pip install .", ()), ("./run", ()),
+                          ("pip install demo", ("app.py",)), ("cat gone.txt", ("app.py",)),
+                          ("cd demo\ncat hello.txt", ("app.py",))):
+        _, _, calls = fake_run(f"```sh\n{before}\n```\n\n{then}", OK, OK)
+        assert [c for c in calls if c[0] == "leave_for"][-1] == ("leave_for", "demo", *needs), before
+
+
+@pytest.mark.parametrize(("origin", "cloned", "package", "shares", "slug", "also", "said"), [
+    ("me/demo", "org/demo", "demo", True, "me/demo", "org/demo", "is the same project"),  # a fork
+    ("me/demo", "org/demo", "", True, "me/demo", "org/demo", "is the same project"),
+    ("me/demo", "org/demo", "other", True, "me/demo", None, "not in your copy"),
+    # Another project of that name, or none that a reader could clone.
+    ("me/demo", "org/demo", "demo", False, "me/demo", None, "not in your copy"),
+    ("me/demo", "org/demo", "demo", None, "me/demo", None, "not in your copy"),
+    ("org/demo", "org/demo", "demo", True, "org/demo", None, ""),
+    ("me/demo", "org/tools", "demo", True, "me/demo", None, ""),
+    # No remote yet.
+    (None, "org/demo", "", None, "org/demo", None, "is the same project"),
+    (None, "org/demo", "", True, "org/demo", None, "is the same project"),
+    (None, "org/demo", "", False, None, None, "not in your copy"),
+    (None, "org/tool_x", "tool-x", None, "org/tool_x", None, "is the same project"),
+    (None, "org/demo", "tool-x", None, None, None, "not in your copy"),
+    (None, "org/tools", "", None, None, None, ""),
+    # One, but not at GitHub.
+    ("https://gitlab.com/me/demo", "org/demo", "demo", None, None, None, "not in your copy"),
+    ("https://gitlab.com/me/demo", "org/demo", "demo", True, "org/demo", None, "is the same project"),
+])
+def test_a_readme_that_clones_the_project_under_another_name(
+        tmp_path, monkeypatch, capsys, origin, cloned, package, shares, slug, also, said) -> None:
+    seen = []
+
+    class Shell(FakeShell):
+        def __init__(self, image, checkout, start_in_repo, **more) -> None:
+            seen.append((checkout.slug, checkout.also, start_in_repo))
+
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", Shell)
+    repo = _make_repo(tmp_path)
+    monkeypatch.setattr(cli, "shares_history", lambda path, slug: shares if slug == cloned else 1 / 0)
+    url = origin if origin and ":" in origin else f"https://github.com/{origin}"
+    remote = ["set-url", "origin", url] if origin else ["remove", "origin"]
+    subprocess.run(["git", "-C", str(repo), "remote", *remote], check=True)
+    (repo / "package.json").write_text(json.dumps({"name": f"@org/{package}"}))
+    _write(repo, f"```sh\ngit clone https://github.com/{cloned}.git\n```\n")
+    for output, note in (("Cloning into 'demo'...\n", said), ("fatal: could not read Username\n", "")):
+        Shell.results, Shell.calls = [BlockResult(0, output, None, 0.1)], []
+        assert main(["run", str(repo), "--json"]) == EXIT_PASS
+        r = json.loads(capsys.readouterr().out)
+        assert r["target"]["slug"] == (None if url == origin else origin)  # not the README's
+        notes = [n for n in r["notes"] if "clones" in n]
+        assert note in notes[0] if note else not notes
+    assert seen[0] == (slug, also, slug is None or cloned == "org/tools")
+    assert main(["plan", str(repo)]) == EXIT_PASS
+    assert said in " ".join(capsys.readouterr().out.split())
+    if origin is None:
+        shutil.rmtree(repo / ".git")  # a package's source, say, which may lack a part of the repo
+        assert main(["plan", str(repo)]) == EXIT_PASS
+        assert ("not in your copy" in " ".join(capsys.readouterr().out.split())) == bool(said)
 
 
 @pytest.mark.docker
@@ -1535,6 +1646,13 @@ def test_cd_into_the_repo_works_unless_it_has_such_a_folder(tmp_path, base_image
     (repo / "demo" / "in.txt").write_text("x\n")
     _write(repo, "```sh\ncd demo\ncat in.txt\n```\n")
     assert main(["run", "--strict", str(repo)]) == EXIT_PASS, capsys.readouterr().out
+    # Its package, often: what the block needs there is only in the repo itself.
+    _write(repo, "```sh\ncd demo\ncat hello.txt demo/in.txt\n```\n")
+    assert main(["run", "--strict", str(repo)]) == EXIT_PASS, capsys.readouterr().out
+    _write(repo, "```sh\ncd demo\ncat hello.txt in.txt || pwd\n```\n")
+    capsys.readouterr()
+    assert main(["run", "--json", str(repo)]) == EXIT_PASS
+    assert "/demo/demo\n" in json.loads(capsys.readouterr().out)["blocks"][0]["output_tail"] + "\n"
 
 
 @pytest.mark.parametrize(("command", "output", "status"), [
