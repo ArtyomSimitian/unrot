@@ -7,7 +7,7 @@ from tests.test_checkout import _make_repo
 from tests.timing import cpu_limit
 from unrot import report
 from unrot.cli import EXIT_FAIL, EXIT_PASS, main
-from unrot.needs import lacks_program, made_above, missing_need, readers_file
+from unrot.needs import lacks_program, made_above, missing_need, needs_first_shell, readers_file, stays
 from unrot.parser import parse
 from unrot.planner import prepare_all
 from unrot.runner import BlockResult
@@ -500,3 +500,65 @@ def test_every_unittest_failure_must_need_the_same_thing() -> None:
 ])
 def test_no_need_for_a_person(output: str) -> None:
     assert missing_need(output.split("\n")) is None
+
+
+@pytest.mark.parametrize(("command", "output"), [
+    ("demo watch", ""), ("uv run demo watch --release", "built 3 files"), ("A=en demo monitor  # hi", ""),
+    ("cd app && ./bin/demo daemon", "started (8 monitors)"), ("npx demo -i in.css --watch", "Done in 9ms"),
+    ("tail -f demo.log", "x"), ("sudo journalctl -u demo.service -f", "-- No entries --"),
+    ("demo go", "Listening. Press Ctrl+C to stop."), ("cd app && demo go", "Use Ctrl-C to quit"),
+    ("npm run watch", "Waiting for file changes"),
+])
+def test_a_command_that_is_meant_to_go_on(command: str, output: str) -> None:
+    assert stays(f"pip install demo\n{command}\n# That's all.\n", 2, output.split("\n"), False)
+    # What comes after it didn't run, so there is more to try than this.
+    assert not stays(f"{command}\ndemo x", 1, output.split("\n"), False)
+
+
+@pytest.mark.parametrize(("command", "output"), [
+    ("demo train", "epoch 3"), ("demo ask 'what to watch'", ""), ("tail -n 5 demo.log", ""),
+    ("demo watch", "could not reach the server, retrying"),
+    ("demo go", "Press Ctrl+C to stop\nTraceback (most recent call last):"),
+    # It waits for something that isn't there.
+    ("demo go", "Waiting for the database on localhost:5432 (press Ctrl+C to quit)"),
+    ("demo watch", "Connecting to localhost:5432 ..."), ("demo go", "Press Ctrl+C to cancel"),
+    ("pip install watch", ""), ("demo daemon status", ""), ("demo monitor list", ""),
+    ("demo crawl --follow x.com", ""), ("git checkout watch", ""), ("demo add daemon", ""),
+    # Nobody knows which of them it is.
+    ("demo build && demo watch", ""), ("demo watch; demo build", ""),
+])
+def test_a_command_that_only_takes_long(command: str, output: str) -> None:
+    assert not stays(command, 1, output.split("\n"), False)
+
+
+def test_who_says_how_to_stop_it() -> None:
+    tip = ["Tip: press Ctrl+C to quit at any time"]
+    assert stays("demo go", 1, tip, False)
+    assert not stays("demo hi\ndemo go", 2, tip, False) and not stays("demo hi && demo go", 1, tip, False)
+    assert not stays("demo go", None, tip, False)
+    # A full-screen program, unless there is an error on its screen.
+    assert stays("cd x && demo go", 1, [""], True) and not stays("demo go", 1, ["demo.toml not found"], True)
+    for script, at in (("demo go\ndemo x", 1), ("demo go && demo x", 1), ("demo go", None)):
+        assert not stays(script, at, [""], True), script
+
+
+@pytest.mark.parametrize(("before", "script"), [
+    ("VERSION=2", "curl x/$VERSION"), ("A=1 B=2", "demo ${B:-3}"), ("read -r NAME", "demo $NAME"),
+    ("for i in 1; do demo; done", "echo $i"), ("printf -v A x", "echo $A"),
+    ("alias demo='python3 -m demo'", "cd x && demo list"), ("ask() { demo; }", "echo $(ask)"),
+    ("function ask {\n demo\n}", "ask"), ("source env.sh", "demo"), (". ./.env", "demo"),
+    ('eval "$(demo hook)"', "demo"), ("python3 -m venv v\nsource v/bin/activate", "deactivate"),
+    ("demo &", "kill $!"), ("demo &", "kill %1"), ("", "cd -"), ("", "fg"),
+])
+def test_what_a_new_shell_does_not_have(before: str, script: str) -> None:
+    assert needs_first_shell(script, before)
+
+
+@pytest.mark.parametrize(("before", "script"), [
+    ("export VERSION=2", "curl x/$VERSION"), ("A=1\nexport A", "echo $A"), ("A=1 demo", "echo $A"),
+    ("VERSION=2", "curl $HOME/VERSION"), ("source v/bin/activate", "demo list"),
+    ('. "$HOME/.cargo/env"', "cargo run"), ("for x in demo; do echo; done", "demo list"),
+    ("alias d=demo", "demo d"), ("demo &", "# wait\nkill 12"),
+])
+def test_what_a_new_shell_has_too(before: str, script: str) -> None:
+    assert not needs_first_shell(script, before)

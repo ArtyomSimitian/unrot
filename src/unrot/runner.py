@@ -67,6 +67,8 @@ SETTLE = 10.0  # seconds a guessed one must stay up: `./start.sh` may start a se
 # same new port open all that time, which answers HTTP, is a server the plan didn't see.
 HOLDS = 30.0
 _POLL = 10.0
+# How a full-screen program gets the terminal to itself, and how it gives it back.
+_SCREEN_ON, _SCREEN_OFF = b"\x1b[?1049h", b"\x1b[?1049l"
 LOOK_AGAIN = 30.0  # seconds between looks at whether a block past its limit still installs something
 _MAX_NEEDS = 50  # paths of one block that enter_clone() looks for
 _SERVER_LOG_LINES = 20
@@ -461,6 +463,14 @@ class BlockResult:
     """With `kept_terminal`: it isn't the last command, so the block's other
     ones didn't run."""
 
+    at_line: int | None = None
+    """For a block that was still running (`timed_out`, `kept_terminal`): the
+    1-based script line where the command that kept it starts, if known."""
+
+    full_screen: bool = False
+    """With `timed_out`: it is a program that has taken over the whole
+    terminal, and waits for its keys."""
+
     answered: bool = False
     """A command of the block asked something, and passed once unrot pressed
     Enter for the defaults."""
@@ -578,6 +588,7 @@ class ShellSession:
         self._dropped = False
         self._eof = False
         self._error_pattern: re.Pattern[bytes] | None = None
+        self._screen_since: float | None = None  # when a program took over the whole terminal
         self._python = IMAGE_PYTHON
         self._awaited: bytes | None = None  # how the sentinel line starts that _control waits for
         self._dropped_errors: list[tuple[int, bytes]] = []
@@ -1035,9 +1046,9 @@ class ShellSession:
             raise RuntimeError("session is not running")
         self._count += 1
         path = self._path = f"{BLOCK_DIR}/block_{self._count}_{secrets.token_hex(4)}.sh"
-        at_last = f"{BG_DIR}/{self._count}.last"
+        at_last, at_now = f"{BG_DIR}/{self._count}.last", f"{BG_DIR}/{self._count}.at"
         start = time.monotonic()
-        self._serves, self._port_since = None, {}
+        self._serves, self._port_since, self._screen_since = None, {}, None
         text = text.replace("\r\n", "\n")
         downloader = _pipes_download(text)
         marker = _marker(at_last)
@@ -1047,7 +1058,7 @@ class ShellSession:
             before = _before(self._docker(
                 "exec", "-i", "-u", "root", self.container_id, "sh", "-c",
                 f'umask 022 && cat > "$1" && chmod 444 "$1" && {_READ_PORTS}; echo /proc/[0-9]*', "sh", path,
-                input=_note_the_last(text, marker).encode(), timeout=60,
+                input=_note_each(_note_the_last(text, marker), at_now).encode(), timeout=60,
             ).encode())
         except SessionError:
             if not self._died_of_memory():
@@ -1077,6 +1088,7 @@ class ShellSession:
         # bash quotes the line of a syntax error, with what unrot put there.
         for added in (_and(marker), marker, _BEFORE_SERVER):
             out = out.replace(added.encode(), b"")
+        out = _NOTE.sub(b"", out)
         output = _tail(out, truncated)
         truncated = truncated or len(out) > MAX_OUTPUT
         with self._cond:
@@ -1094,25 +1106,37 @@ class ShellSession:
                                shell_exited=True, truncated=truncated)
         if rc is None:
             real = _real_errors(text, errors)
+            at_line = self._line_now(at_now)
+            screen = self._screen_since is not None and not real
             if self._serves is not None and (last := self._new_terminal(at_last)) is not None:
                 if real:  # a failure, as if the server had ended well
                     return replace(_result("0", text, errors, output, duration), truncated=truncated,
-                                   port=self._serves, kept_terminal=True)
+                                   port=self._serves, kept_terminal=True, at_line=at_line)
                 return BlockResult(0 if last else None, output, None, duration, truncated=truncated,
-                                   port=self._serves, kept_terminal=True, lines_left=not last)
+                                   port=self._serves, kept_terminal=True, lines_left=not last,
+                                   at_line=at_line)
             # Not "still serving" either after an error: it didn't do what it should.
-            port = None if real else min(self._new_ports(before), default=None)
+            port = None if real or screen else min(self._new_ports(before), default=None)
             went_on = port is None and self._interrupt(before, at_last)
             if not went_on:
                 self.close()
             return BlockResult(None, output, real[0] if real else None, duration, timed_out=True,
-                               truncated=truncated, port=port, went_on=went_on)
+                               truncated=truncated, port=port, went_on=went_on, at_line=at_line,
+                               full_screen=screen)
         rc, _, pipe = rc.partition("/")
         if downloader and pipe in _STOPPED_READING[downloader]:
             rc = "0 "  # the script had what it needed before its end
         if rc == "0 " and (dead := _dead_download(text, out)) is not None:
             rc = f"1 {dead}"
         return replace(_result(rc, text, errors, output, duration), truncated=truncated)
+
+    def _line_now(self, at_now: str) -> int | None:
+        """The script line of the command that the block is at (_note_each)."""
+        try:
+            told = self._docker("exec", self.container_id or "", "cat", at_now, timeout=30).strip()
+        except SessionError:
+            return None
+        return int(told) if told.isdecimal() else None
 
     def _installing(self, before: _Before) -> bool:
         """Whether something that started since is an install that still runs."""
@@ -1379,7 +1403,7 @@ class ShellSession:
                 self._servers[port] = pid
                 return replace(result, port=port, duration=time.monotonic() - start)
             if error is None or code is None:
-                return self._not_a_server(text, result, log, start, timed_out=code is None)
+                return self._not_a_server(text, result, log, start, server_line + 1 if code is None else None)
             # A guessed one that never listened may be no server at all.
             section = self._log_tail(log, titled=not (guessed and error.endswith("before listening")))
             self._stop_server()
@@ -1395,17 +1419,17 @@ class ShellSession:
                        output=_tail((output + section).encode()))
 
     def _not_a_server(self, text: str, result: BlockResult, log: str, start: float,
-                      timed_out: bool) -> BlockResult:
+                      still_at: int | None) -> BlockResult:
         """The result of a block whose last command was taken for a server,
-        but finished or ran out of time like any other."""
+        but finished or, `still_at` its line, ran out of time like any other."""
         _, raw = self._ask(rf"\builtin command tail -c {MAX_OUTPUT + 1} {log} 2>/dev/null")
         out = result.output.encode() + raw
         output, truncated = _tail(out, result.truncated), result.truncated or len(out) > MAX_OUTPUT
         duration = time.monotonic() - start
-        if timed_out:
+        if still_at is not None:
             self._stop_server()
             return BlockResult(None, output, None, duration, timed_out=True, truncated=truncated,
-                               went_on=True)
+                               went_on=True, at_line=still_at)
         # Exit 0, but bash may have printed an error about the command.
         errors = _bash_errors(self._path, raw)
         return replace(_result("0", text, errors, output, duration), truncated=truncated)
@@ -1636,6 +1660,9 @@ class ShellSession:
                     self._eof = True
                     continue
                 now = time.monotonic()
+                if serving is not None and self._screen_since is not None and (
+                        now - max(self._screen_since, self._last_output) >= HOLDS):
+                    return None, self._take_all_locked(), self._dropped, False
                 if serving is not None and now >= max(next_poll, self._last_output + _POLL):
                     self._cond.release()
                     try:
@@ -1715,6 +1742,12 @@ class ShellSession:
                     self._cond.notify_all()
                     return
                 self._buf += chunk
+                # The last that was said about it, also across two chunks.
+                recent = bytes(self._buf[-len(chunk) - len(_SCREEN_OFF) + 1:])
+                if (on := recent.rfind(_SCREEN_ON)) > (off := recent.rfind(_SCREEN_OFF)):
+                    self._screen_since = self._screen_since or time.monotonic()
+                elif off > on:
+                    self._screen_since = None
                 if len(self._buf) > _BUFFER_LIMIT:
                     cut = len(self._buf) - _BUFFER_LIMIT // 2
                     # Cut at a line boundary, so an error message isn't split
@@ -1751,6 +1784,25 @@ def _marker(path: str) -> str:
 def _and(marker: str) -> str:
     """The marker for after an `&&`."""
     return f" {marker.removesuffix('; ')} && "
+
+
+def _note_each(script: str, path: str) -> str:
+    """The script, with a note in front of each command that its line is
+    reached, so that unrot can tell where a block is that doesn't end. Not
+    with a here-document in it: what goes into a file must stay as it is."""
+    if "<<" in script:
+        return script
+    lines = script.split("\n")
+    for first, end in statements(script):
+        # What its first command reads of the one before would be the note's: `echo $?`.
+        if not _LAST_STATUS.search(re.split(r"&&|\|\||;", "\n".join(lines[first:end]))[0]):
+            lines[first] = (rf"{{ \builtin echo {first + 1} >|{path} || \builtin :; }} 2>/dev/null; "
+                            + lines[first])
+    return "\n".join(lines)
+
+
+_NOTE = re.compile(rb"\{ \\builtin echo \d+ >\|" + re.escape(BG_DIR).encode()
+                   + rb"/\d+\.at \|\| \\builtin :; \} 2>/dev/null; ")
 
 
 def _note_the_last(script: str, marker: str) -> str:

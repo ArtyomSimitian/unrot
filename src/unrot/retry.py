@@ -11,11 +11,12 @@ import time
 from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from itertools import takewhile
 
 from unrot import report
+from unrot.check import is_installer
 from unrot.evidence import bad_line, missing_extra, unknown_option, wants_login
-from unrot.needs import PROMPT, missing_need
+from unrot.needs import (PROMPT, command_from, commands_in, missing_need, needs_first_shell, prepares,
+                         starts)
 from unrot.planner import Step
 from unrot.rules import Simple, commands_by_line
 from unrot.runner import BlockResult, ShellSession, after_and, unhandled
@@ -66,20 +67,30 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
     lacked: list[BlockResult] = []
     tried: set[str] = set()
     since, way = 0, 0
+    behind: tuple[int, int | None] | None = None  # the server that the rest runs next to, and its line
     rest: tuple[str, int] | None = None
+    earlier = "\n".join(s.script or "" for s in steps if s.block.index < step.block.index)
     for _ in range(_MAX_TRIES):
         if result.ok or result.shell_exited or result.timed_out or budget.left() <= 0:
             break
         lack = None
         if result.lines_left:
-            rest = _next_way(step, way)
-            if (rest is None or _asked_later(step, steps, result.port)
-                    # The report only has the output of the last way.
-                    or bad_line(report.screen_lines(result.output), *unhandled(step.script or "")) is not None
-                    or not shell.stop_server_on(f"port {result.port}")):
+            # The report only has the output of the last way.
+            if bad_line(report.screen_lines(result.output), *unhandled(step.script or "")) is not None:
                 break
-            way = rest[1]
-            print("unrot: a server answers; now the next way to start it ...", file=sys.stderr)
+            rest = None if behind or _asked_later(step, steps, result.port) else _next_way(step, way)
+            if rest is not None and not needs_first_shell(rest[0], earlier):
+                if not shell.stop_server_on(f"port {result.port}"):
+                    break
+                way = rest[1]
+                print("unrot: a server answers; now the next way to start it ...", file=sys.stderr)
+            elif result.port is not None and (
+                    rest := _after_server(step.script or "", result.at_line, earlier)):
+                behind = result.port, result.at_line
+                print("unrot: a server answers; now what comes after it, in a second terminal ...",
+                      file=sys.stderr)
+            else:
+                break
         elif report.port_taken(result.output) and (rest := _from_failure(step, result)) and (
                 shell.stop_server_on(result.output)):
             print("unrot: an earlier server has its port; again, without it ...", file=sys.stderr)
@@ -108,6 +119,8 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
         again = _run(shell, step, script, budget)
         since = step.readme_line(at + 1)
         result = replace(again, duration=result.duration + again.duration)
+    if behind is not None and not result.kept_terminal and not result.shell_exited and not result.timed_out:
+        result = replace(result, kept_terminal=True, port=behind[0], at_line=behind[1])
     if (not result.ok and not result.timed_out and not result.shell_exited
             and (url := wants_login(result.output, step.script or ""))):
         with budget.paused():
@@ -136,38 +149,50 @@ def _next_way(step: Step, after: int) -> tuple[str, int] | None:
     ways: list[tuple[int, Simple]] = []
     for first, _ in statements(script):
         found = commands.get(first, [])
-        if not ways and found and all(_prepares(c) for c in found):
+        if not ways and found and all(prepares(c) for c in found):
             continue
         if len(found) != 1:
             return None
         ways.append((first, found[0]))
     if not ways or any(c.assigns for _, c in ways[:-1]):
         return None
-    starts = {_starts(c) for _, c in ways if "--help" not in c.args()}
-    programs = {_starts(c)[:1] for _, c in ways}
+    starts_with = {starts(c) for _, c in ways if "--help" not in c.args()}
+    programs = {starts(c)[:1] for _, c in ways}
     later = [first for first, _ in ways[1:] if first > after]
-    if not later or len(starts) != 1 or len(programs) != 1 or () in programs:
+    if not later or len(starts_with) != 1 or len(programs) != 1 or () in programs:
         return None
     return _from_line(script, later[0]), later[0]
 
 
-def _prepares(c: Simple) -> bool:
-    return bool(c.words) and (c.name in ("cd", "export") or "install" in c.args()[:3]
-                              or c.name in ("source", ".") and "activate" in "".join(c.args()[:1]))
+# What may have a port of its own, and be no server: what comes next waits for its end.
+_NO_SERVER = re.compile(r"(?<![a-z])(?:(?:py|vi|je)?tests?|tox|nox|build|train|login|auth)(?![a-z])")
 
 
-_RUNS_ANOTHER = re.compile(r"python[\d.]*|uvx?|pipx|npx|run|node|bash|sh|poetry|pdm|hatch")
+def _after_server(script: str, at: int | None, earlier: str) -> tuple[str, int] | None:
+    """The rest of a script after the server that starts on its 1-based line
+    `at`, for a second terminal, where a reader would type it; None if that
+    may be no server, or if the rest may need what only the first terminal has,
+    from this script or from `earlier` ones."""
+    found = command_from(script, at)
+    if found is None:
+        return None
+    first, end = found
+    lines = script.split("\n")
+    before, rest = "\n".join([earlier, *lines[:end]]), "\n".join(lines[end:])
+    server = "\n".join(lines[first:end])
+    *ready, last = commands_in(server)
+    if (not rest.strip() or is_installer(" ".join(w.text for w in last.words)) or _NO_SERVER.search(server)
+            or not all(map(prepares, ready)) or _moves(server)  # it isn't known how far that came
+            or last.assigns  # `PORT=1 demo`: the new shell would have it too
+            or needs_first_shell(rest, before)
+            # `cd web` is right in a new terminal in the project, and may be wrong in the server's folder.
+            or _moves(rest) and _moves(before) > ("git clone" in before)):
+        return None
+    return _from_line(script, end), end
 
 
-def _starts(c: Simple) -> tuple[str, ...]:
-    """The program and its subcommand: `demo` and `serve` for `demo serve
-    --port 9000`, and with `uvx`, `uv run` or `python -m` before them."""
-    words = [w.text for w in c.words]
-    while words and (words[0].startswith("-") or _RUNS_ANOTHER.fullmatch(words[0])):
-        words = words[1:]
-    if not words:
-        return ()
-    return words[0].replace("_", "-"), *takewhile(lambda w: not w.startswith("-"), words[1:])
+def _moves(script: str) -> int:
+    return sum(c.name in ("cd", "pushd") for c in commands_in(script))
 
 
 def _asked_later(step: Step, steps: list[Step], port: int | None) -> bool:

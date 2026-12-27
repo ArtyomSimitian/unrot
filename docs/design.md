@@ -608,14 +608,38 @@ server (known gap: or a job with a dashboard that is silent for so long). unrot 
 terminal and opens a second one, a new shell in the same folder with the
 server's environment (functions, aliases and variables that aren't exported
 are lost). If the server is the block's last command, the block passes like
-that of any other server. If more commands come after it, they didn't run, so
-the block is `couldn't-verify: still serving`. The exception is a block that
+that of any other server. If more commands come after it (`demo serve`,
+`demo list`, `curl localhost:8000`), they run in the second terminal, and the block is
+what they come to, with the output that the README shows for them. In a block that
 only shows ways to start the same thing (`demo serve`, `demo serve --port 9000`,
-`demo --help`): unrot stops the server and tries the next way, unless a later
-step asks the server something. If bash printed an error before
+`demo --help`), unrot stops the server and tries the next way instead, unless a later
+step asks the server something. The rest doesn't run, and the block is `couldn't-verify: still
+serving`, whenever a second terminal may go another way than the README means:
+
+- it needs what only the first one has, from this block or an earlier one: a variable that isn't
+  exported, an alias, a function, a job, `deactivate`, or whatever a sourced file or `eval` set
+  (`needs_first_shell`);
+- the server got a variable of its own (`PORT=1 demo`), which the new shell would have too;
+- it is about folders: a `cd` on the server's own line, or one after it when an earlier `cd` other than
+  the one into a fresh clone leaves open where the new terminal should be;
+- what has the port may be no server but a test, an install, a build, a training or a login, or shares its
+  line with commands that unrot can't tell from it (`demo init && demo serve`).
+
+What fails in the second terminal is `may depend` on the server's line if its error isn't clear, as the
+server may be a job that isn't done. In later blocks, a failure is `may depend` too if they use what only
+the first terminal has.
+To know which command it is, unrot puts a note of its line in front of each one
+(`_note_each`), but not in a block with a here-document. If bash printed an error before
 the server, the block fails (step 5). The next blocks run either way.
 A command that never ends and serves nothing, such as an animation, is stopped when its time is up,
 and the run goes on in a new shell in the same place. What earlier blocks left running stays.
+Some are meant to go on, and only their user ends them: a full-screen program, which is one that switches
+the terminal to its second screen (unrot stops it after 30 s without any output), and a watcher
+(`demo watch`, `demo daemon`, `--watch`, `tail -f`, or a program that says "Press Ctrl+C to stop", if
+nothing before it in the block could have said that). If the output has no word of an error or of waiting for
+something, and nothing comes after the command in its block, those are `couldn't-verify: runs until
+stopped`: they started, and the rest is for the reader to try. Commands after it didn't run, so the
+README can't come to `works-so-far` on them. With `--strict` they are `timed out`, like any other.
 Variables that weren't exported, functions and aliases are lost, so whatever fails after that may
 depend on that block, however clear its error is.
 
@@ -682,6 +706,13 @@ what counts as shown output):
 - **Skipped shown lines:** `...`, `…`, `[...]`, and progress bars or meters
   (`━━━`, `40%|###   | 4/10`, `[===>  ]`, `eta 0:12`), which a run without a
   terminal never prints.
+- **Help texts** (a block that only runs `demo --help` or `demo x -h`, with a
+  "usage:" on both sides) are compared by the options and commands they list,
+  each under any of its names. They only count where a help text lists them (or, for options, in
+  its usage), not as a word of a sentence.
+  Order, wrapping and wording change with the version, the terminal and the
+  library, and a reader loses nothing by it. An option that is gone still
+  counts.
 - **Truncated output** (the runner keeps the last 64 KB per block): shown
   lines may have scrolled off. The first kept line that is also a shown line
   says where in the shown output the kept part starts; shown lines before it
@@ -737,7 +768,8 @@ what counts as shown output):
   (what went wrong is in `detail` and the other fields), or for a step unrot
   doesn't run `placeholder`, `secret`, `GPU`, `needs Docker`, `needs your
   file` or `other OS`. `still serving` is a server on `port` that the plan
-  didn't see coming and that kept something else from running (3.3). `checkout without branches` is a `git pull` or
+  didn't see coming and that kept something else from running (3.3), `runs until
+  stopped` a watcher or a full-screen program. `checkout without branches` is a `git pull` or
   `git checkout x` that fails because CI checked the repo out shallow or on no
   branch. `secret`, `GPU`, `needs Docker` and the
   other reasons of `needs.py` (`display`, `prompt`, `root`, ...) can also come
@@ -848,7 +880,7 @@ Decided: three verdicts, always with a reason.
 |---|---|
 | `pass` | exit 0, shown output matched |
 | `fail` | exit 1 at README line 42; output differs; timed out; shell exited; assumes a tool the README doesn't install |
-| `couldn't-verify` | placeholder, secret, GPU, needs Docker, needs your file, other OS, SSH key, display, prompt, needs your device, needs your Git repository, needs your project, rate limit, root, systemd, folder already there, another product, another Python version, out of memory, out of disk space, install by download, installed further down, port taken, noted by hand, unclear error, printed an error, may depend on an earlier step |
+| `couldn't-verify` | placeholder, secret, GPU, needs Docker, needs your file, other OS, SSH key, display, prompt, needs your device, needs your Git repository, needs your project, rate limit, root, systemd, folder already there, another product, another Python version, out of memory, out of disk space, install by download, installed further down, port taken, runs until stopped, noted by hand, unclear error, printed an error, may depend on an earlier step |
 
 `SSH key`: a `git clone git@github.com:...` is never intercepted, so real git
 runs and fails, as it would for a new user. The block is `couldn't-verify:
@@ -1067,7 +1099,7 @@ step that couldn't be verified itself. The terminal summary ends with `README:` 
 for users that installs or uses something passed, all of those steps were tried, and
 the only ones that couldn't be verified lack what nobody but the reader has (a key or an account,
 a value to fill in, a file of their own, Docker, a GPU, a display, another product, an answer
-to a question, an SSH key, systemd), more tries wouldn't tell more. That is its own verdict, between `pass` and
+to a question, an SSH key, systemd) or only end when the reader ends them, more tries wouldn't tell more. That is its own verdict, between `pass` and
 `couldn't-verify`, with a note that lists those lines and what each of them needs. Any other
 reason (an unclear error, a step that may depend on another) keeps the README at
 `couldn't-verify`, and so does a key that the README never mentions: something there went wrong, and it may be the README's mistake.

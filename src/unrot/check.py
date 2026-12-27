@@ -160,6 +160,69 @@ def compare(shown: tuple[tuple[int, str], ...] | list[tuple[int, str]], output: 
     return mismatch
 
 
+_HELP = re.compile(r"\s--help(?=\s|$)|\s-h$|^\S+ help(?: [\w-]+)*$")
+_USAGE = re.compile(r"\s*usage:", re.IGNORECASE)
+_NAMES = re.compile(r"\s{1,8}(?:(-{1,2}[A-Za-z].*)|([a-z][\w-]*)\s{2,}\S.*)$")
+_OPTION = re.compile(r"(?<![\w-])--?[A-Za-z][\w-]*")
+# What a help text names itself, and not in a sentence: "  add   Adds one",
+# "  add, a", "{add,list}", "[name|size]", "│ --min  -m  INTEGER".
+_LISTED = re.compile(r"[\s│|*\[(]*(-{1,2}[A-Za-z].*)")
+_DESCRIPTION = re.compile(r"\s{2,}(?![\s-])")
+_COMMAND = re.compile(r"[\s│|]{0,8}([a-z][\w-]*)(?=\s{2,}|\s*$|,\s| [(\[<])")
+_CHOICES = re.compile(r"[{\[<]([\w-]+(?:[,|][\w-]+)+)[}\]>]")
+
+
+def only_asks_help(script: str) -> bool:
+    """Whether all that a script does, but for `cd` and installs, is `demo --help`."""
+    lines = [line.split(" #", 1)[0] for line in script.split("\n")]
+    commands = [part.strip() for line in lines for part in _SEGMENTS.split(line)]
+    commands = [c for c in commands if c and not c.startswith(("#", "cd ")) and not _INSTALLER.match(c)]
+    return bool(commands) and all(map(_HELP.search, commands))
+
+
+def compare_help(shown: tuple[tuple[int, str], ...], output: str) -> Mismatch | None:
+    """Check the help text that a README shows by its options and commands
+    alone: how a help text is wrapped, sorted and worded changes with the
+    version and the terminal, and nobody has to do anything about it. An
+    option counts as there under any of the names on its line. If either has
+    no "usage:", this may be no help text (`df -h`), and every line counts."""
+    there: set[str] = set()
+    usage = False
+    for line in _screen(output):
+        usage = bool(line.strip()) and (usage or _USAGE.match(line) is not None)  # it may wrap
+        there.update(_OPTION.findall(line) if usage else _options(line), _choices(line))
+    screen = [line for line in _screen(output) if line.strip()]
+    if not any(map(_USAGE.match, screen)) or not any(_USAGE.match(text) for _, text in shown):
+        return compare(shown, output)
+    there |= {m[1] for m in map(_COMMAND.match, screen) if m}
+    checked = False
+    for line_no, text in shown:
+        for names in _names(text[:_MAX_LINE]):
+            if there.isdisjoint(names):
+                return Mismatch(line_no, text.strip(), tuple(screen[:NEAR_LINES]))
+            checked = True
+    return None if checked else compare(shown, output)
+
+
+def _options(text: str) -> list[str]:
+    """The options that a line lists, up to where their description starts, two spaces on."""
+    return _OPTION.findall(_DESCRIPTION.split(m[1])[0]) if (
+        m := _LISTED.match(text[:_MAX_LINE])) else []
+
+
+def _choices(text: str) -> list[str]:
+    return [name for names in _CHOICES.findall(text) for name in re.split(r"[,|]", names)]
+
+
+def _names(text: str) -> list[list[str]]:
+    """The options and commands on a line of a help text, each as all of its names."""
+    if _USAGE.match(text):
+        return [[n] for n in [*_OPTION.findall(text), *_choices(text)] if n != "-h"]
+    if (m := _NAMES.match(text)) is None:
+        return []
+    return [_options(text) if m[1] else [m[2]]]
+
+
 def _required(text: str) -> bool:
     want = normalize(text)
     return bool(want) and not _WILDCARD.match(want) and not _PROGRESS.search(text)

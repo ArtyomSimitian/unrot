@@ -802,6 +802,54 @@ def test_what_fails_after_a_lost_shell_is_never_clear() -> None:
     assert _judged(md, GOOD, forever, dead).blocks[2].reason == "may depend on an earlier step"
 
 
+def test_what_runs_until_it_is_stopped_is_left_to_the_reader() -> None:
+    md = (f"{FIRST}```sh\ndemo sync\ncd web && demo watch\n```\n\nThen:\n\n"
+          "```sh\npip install demo-extras\n```\n")
+    dead = BlockResult(1, "ERROR: No matching distribution found for demo-extras\n", 1, 0.1)
+    watches = BlockResult(None, "watching 8 files\n", None, 600.0, timed_out=True, went_on=True, at_line=2)
+    r = _judged(md, GOOD, watches, GOOD)
+    b = r.blocks[1]
+    assert (b.reason, b.line, r.verdict) == ("runs until stopped", b.start_line + 1, "works-so-far")
+    assert b.detail == f"runs until stopped at line {b.line} (unrot stopped it after 600s)"
+    # The next shell isn't the one that ran `VERSION=2`.
+    assert _judged(md, GOOD, watches, dead).blocks[2].reason == "may depend on an earlier step"
+    # With --strict it takes too long, like anything else.
+    strict = _judged(md, GOOD, watches, GOOD, strict=True)
+    assert (strict.verdict, strict.blocks[1].reason) == ("fail", "timed out")
+    screen = dataclasses.replace(watches, full_screen=True)
+    assert _judged(md.replace("demo watch", "demo"), GOOD, screen, GOOD).verdict == "works-so-far"
+    # Nobody has tried what comes after it in the block.
+    for result in (watches, screen):
+        r = _judged(md.replace("demo watch", "demo watch\ndemo lst"), GOOD, result, GOOD)
+        assert (r.verdict, r.blocks[1].reason) == ("couldn't-verify", "unclear error")
+    for change in ({"output": "Error: retrying\n"}, {"at_line": 1}, {"at_line": None}):
+        other = dataclasses.replace(watches, **change)
+        assert _judged(md, GOOD, other, GOOD).blocks[1].reason == "unclear error"
+    assert _judged(md, GOOD, dataclasses.replace(watches, at_line=1), GOOD).blocks[1].detail == (
+        f"timed out after 600s at line {b.start_line}")
+
+
+def test_what_only_the_terminal_of_a_server_has() -> None:
+    dead = BlockResult(1, "ERROR: No matching distribution found for demo-extras\n", 1, 0.1)
+    up = BlockResult(0, "up\n", None, 30.0, port=8000, kept_terminal=True, at_line=2)
+    md = f"{FIRST}```sh\nNAME=x\npython3 run.py\n```\n\nThen:\n\n```sh\npip install demo-extras{{}}\n```\n"
+    b = _judged(md.format("$NAME"), GOOD, up, dead).blocks[2]
+    assert (b.reason, b.detail[:25]) == ("may depend on an earlier step", "may depend on line 11 (ex")
+    assert _judged(md.format(""), GOOD, up, dead).blocks[2].status == "fail"
+
+
+def test_what_fails_next_to_a_command_that_still_runs() -> None:
+    md = f"{FIRST}```sh\npython3 run.py\n{{}}\n```\n"
+    nothing = BlockResult(1, "", 2, 30.0, port=8000, kept_terminal=True, at_line=1)
+    for strict in (False, True):  # it may be a job with a dashboard, that isn't done
+        r = _judged(md.format("cat model.txt"), GOOD, dataclasses.replace(
+            nothing, output="cat: model.txt: No such file or directory\n"), strict=strict)
+        assert r.blocks[1].reason == "may depend on an earlier step"
+    dead = dataclasses.replace(nothing, output="ERROR: No matching distribution found for demo-extras\n")
+    b = _judged(md.format("pip install demo-extras"), GOOD, dead).blocks[1]
+    assert (b.status, b.detail) == ("fail", "exit 1 at line 11")
+
+
 def test_an_install_and_a_key_in_one_block() -> None:
     md = "# Demo\n\n```sh\npip install demo\nexport DEMO_KEY=your-key\n```\n"
     r = _judged(md, GOOD)
