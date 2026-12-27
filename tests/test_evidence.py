@@ -1032,11 +1032,17 @@ def test_the_package_that_a_program_asks_for(asked: str, readme: str, clear: boo
     ("train", "python demo.py examples/train.py", "", False),
     ("yaml", "python x.py", "How to install it is in [INSTALL.md](docs/INSTALL.md).", False),
     ("yaml", "python x.py", "pip install demo\n\nMore is in [INSTALL.md](docs/INSTALL.md).", True),
+    ("yaml", "python x.py", "uvx demo\n\nMore is in [INSTALL.md](docs/INSTALL.md).", True),
     ("yaml", "python x.py", "Get [uv](https://docs.example.org/install.html) first.", True),
 ])
 def test_a_module_that_the_readme_may_bring(module: str, command: str, readme: str, clear: bool) -> None:
     error = [f"ModuleNotFoundError: No module named '{module}'"]
     assert (clear_error(error, command, readme=readme) is not None) is clear
+
+
+def test_many_links_to_an_install_page_take_no_time() -> None:
+    with cpu_limit(2):
+        clear_error(["ModuleNotFoundError: No module named 'x'"], "demo", readme="[a](install.md#" * 14_000)
 
 
 @pytest.mark.parametrize(("tool", "readme", "told"), [
@@ -1068,7 +1074,8 @@ def test_a_module_that_the_readme_may_bring(module: str, command: str, readme: s
     ("uv", "# Demo\n\n# Requirements\n\n- uv\n", True),
     ("just", "## Requirements\n\n- just Python\n", False), ("just", "## Requirements\n\n- `just`\n", True),
     ("uv", "需要已安装的 uv 和 CPython 3.11。", True), ("uv", "不需要 uv。", False),
-    ("uv", "没有 `uv` 的话，先装 `uv`，再跑：", True), ("uv", "安装脚本用 uv。", False),
+    ("uv", "没有 `uv` 的话，先装 `uv`，再跑：", True), ("uv", "无需先安装 uv。", False),
+    ("uv", "本项目没有 uv 依赖。", False),
     ("uv", "uv が必要です。", True), ("uv", "uv 是可选的。", False),
     ("mamba", "Install it into an existing conda environment with `mamba install x`.", True),
     ("mamba", "It makes a conda environment.", False),
