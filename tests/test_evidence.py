@@ -50,6 +50,8 @@ def _what(output: str, command: str = "x", **kw) -> str | None:
     ("ImportError: libGL.so.1: cannot open shared object file: No such file or directory",
      "a system library is missing"),
     ("OSError: PortAudio library not found", "a system library is missing"),
+    ("/opt/python/current/bin/python3: No module named a.b.__main__; 'a.b' is a package and cannot be "
+     "directly executed", "the package can't be run with `python -m`"),
     ("  error: `cargo rustc --lib` failed with code 101\n\nhint: `tok` (v0.1) was included because `x` "
      "depends on `tok`\nhint: Build failures usually indicate a problem with the package or the build "
      "environment", "a package doesn't build"),
@@ -210,6 +212,8 @@ def test_effects(script, found) -> None:
     ("Python 3.8 and 3.9 are no longer supported.", False),
     ("We dropped support for Python 3.7 and below.", False),
     ("Python 3.11 is the minimum (x dropped 3.10)", False),
+    ("X 2 requires Python 3.14. Older ones run on 3.12:", True), ("Needs `Python 3.13`", True),
+    ("requires Python 3.10", False), ("Built with Python 3.14", False),
     ("tox  # runs pytest on Python 3.10 and 3.11", False),
     ("Python 3.8 - 3.11 (not compatible with 3.12)", True), ("Python 3.8-3.11, 3.12 isn't supported", True),
     ("Windows is not supported and Python 3.8 to 3.11 is needed", True),
@@ -829,6 +833,9 @@ def test_a_header_of_a_library_that_the_readme_names() -> None:
              "ERROR: Failed building wheel for pyaudio", "error: failed-wheel-build-for-install"]
     assert clear_error(error, "pip install demo", readme="Plays sounds.") is not None
     assert clear_error(error, "pip install demo", readme="It also needs the PortAudio library:") is None
+    error[0] = "  Could not find G2C_INCLUDE_DIR using the following files: grib2.h"
+    assert clear_error(error, "pip install demo", readme="Reads files. Run: `x`") is not None
+    assert clear_error(error, "pip install demo", readme="Build [NCEPLIBS-g2c](x) yourself first.") is None
 
 
 def test_a_build_that_a_package_from_apt_saves() -> None:

@@ -1353,6 +1353,16 @@ def test_uv_add_of_the_repos_own_package_runs_in_a_project(fake_run) -> None:
         assert {c[0] for c in calls} == {"run"}, command
 
 
+def test_the_repos_own_examples_run_in_the_repo(tmp_path, fake_run) -> None:
+    (_make_repo(tmp_path) / "examples").mkdir()
+    (tmp_path / "demo" / "examples" / "a.py").touch()
+    for command, back in (("uv run examples/a.py", True), ("uv run ./examples/a.py", True),
+                          ("uv run a.py", False), ("uv run other/a.py", False),
+                          ("uv run ../demo/examples/a.py", False)):
+        _, _, calls = fake_run(f"```sh\nuv add demo\n```\n\nTry it:\n\n```sh\n{command}\n```\n", OK, OK)
+        assert (("leave_project",) in calls) == back, command
+
+
 def test_the_package_may_have_another_name_than_the_repo(tmp_path) -> None:
     def names(text: str | None) -> set[str]:
         if text is not None:

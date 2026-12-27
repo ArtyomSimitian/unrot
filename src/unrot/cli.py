@@ -233,6 +233,13 @@ def _package_names(checkout: Checkout) -> set[str]:
     return {report.package_name(name) for name in (checkout.name, _project(checkout, "name")) if name}
 
 
+def _in_a_folder_of(checkout: Checkout, step: Step) -> bool:
+    """Whether a step names a file in one of the repo's folders, as in
+    `uv run examples/demo.py`: a reader does that in the repo."""
+    return any("/" in p.removeprefix("./").rstrip("/") and ".." not in p and (checkout.path / p).is_file()
+               for p in paths_here(step.script or ""))
+
+
 def _project(checkout: Checkout, key: str) -> str:
     """A text in the [project] table of the repo's pyproject.toml, or ""."""
     file = checkout.path / "pyproject.toml"
@@ -396,7 +403,7 @@ def _run(args: argparse.Namespace) -> int:
                     # `uv add x` is for the reader's project, and uv refuses it in x's own repo.
                     shell.enter_project()
                     in_project = True
-                elif in_project and said_for_contributors(step.block):
+                elif in_project and (said_for_contributors(step.block) or _in_a_folder_of(checkout, step)):
                     shell.leave_project()
                     in_project = False
                 if step.files:

@@ -63,6 +63,7 @@ CRASH = _kind("its own code has a mistake", _PYTHON, _VENV, _PACKAGES, _SETUP)
 CLASH = _kind("the installed versions don't fit together", *IMPORT.causes)
 INSTALLED_CLASH = _kind(CLASH.what, *CLASH.causes - {_FOLDER})
 NO_MODULE = _kind("no package has a module of that name", _FOLDER, _SETUP)
+NO_MAIN = _kind("the package can't be run with `python -m`", _PYTHON, _VENV, _PACKAGES, _FOLDER, _SETUP)
 WRONG_FOLDER = _kind("wrong folder after its own `git clone`")
 OLD_PYTHON = _kind("needs another Python version, which the README doesn't say", _PYTHON)
 LIBRARY = _kind("a system library is missing", _PYTHON, _PACKAGES, _SETUP)
@@ -143,6 +144,8 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".j
         r"^[\w. -]+: error: the following arguments are required: --?[A-Za-z]",
         r"^(?:Error: |\u2502 )Missing option '-",
     )),
+    (NO_MAIN, (r"^(?:\S*/)?python[\d.]*: No module named ([\w.]+)\.__main__; '\1' is a package and cannot be "
+               r"directly executed$",)),
     (SCRIPT, (r"^npm (?:ERR!|error) Missing script: ",)),
     (CRASH, (
         r"^(?:NameError: (?:global )?name|UnboundLocalError: (?:cannot access )?local variable) '",
@@ -358,6 +361,11 @@ def _line(text: str, at: int) -> str:
 _NO_HEADER = re.compile(r"\bfatal error: ([\w./-]{1,80}\.h(?:pp)?): No such file or directory")
 
 
+# CMake and setup.py, of a library: "Could NOT find X_INCLUDE_DIR using the following files: x.h".
+_NO_LIBRARY = re.compile(
+    r"\bCould (?:not|NOT) find ([A-Za-z]\w{2,40}?)_(?:INCLUDE_DIRS?|LIBRAR(?:Y|IES)|LIB_DIR)\b")
+
+
 def _named_as_needed(output: str, readme: str) -> bool:
     """Whether a build stops for want of a program that the README's own text,
     not its code, says is needed: "Requires: Python 3.9+, R 4.0+"."""
@@ -372,6 +380,11 @@ def _named_as_needed(output: str, readme: str) -> bool:
             said = rf"(?<![\w-])(?:lib)?{re.escape(name)}(?:-dev|-devel)?(?![\w-])"
             if re.search(said, text, re.IGNORECASE):
                 return True
+    for name in _NO_LIBRARY.findall(output):
+        # G2C is the end of NCEPLIBS-g2c.
+        said = rf"(?<!\w)(?:lib)?{re.escape(name)}(?:-dev|-devel)?(?![\w-])"
+        if re.search(said, text, re.IGNORECASE):
+            return True
     if not lacks:
         return False
     # R is a program, "r" is not; GDAL is gdal.
@@ -730,6 +743,7 @@ _NOT_BEFORE = re.compile(
     rf"(?:{_NOT})(?:(?!\b(?:and|but|without|unless|except|outside|only|needs?|requires?)\b)[^.,;:()\n])*$",
     re.IGNORECASE)
 _TESTED = re.compile(r"\b(?:pytest|tox|nox)\b[^\n.;|]*$")
+_REQUIRES = re.compile(r"\b(?:requires?|needs?) (?:at least )?$", re.IGNORECASE)
 _VERSION = re.compile(
     r"(?P<before>[<>≥≤]=?|[-–—~]"
     r"|\b(?:less than|lower than|below|under|up to|at least|newer than|to|through|until)\b)?"
@@ -741,7 +755,7 @@ _VERSION = re.compile(
 def wants_other_python(readme: str, minor: int) -> bool:
     """Whether the README says which Python 3 versions it is for, and 3.`minor`
     never is one of them. A lone "Python 3.10" is mostly a minimum, so it
-    says nothing here."""
+    says nothing here, unless it is above 3.`minor` and "required"."""
     said = []
     text = re.sub(r"[`*_]|https?://\S+", "", readme)
     for m in _ASKS.finditer(text):
@@ -752,7 +766,11 @@ def wants_other_python(readme: str, minor: int) -> bool:
         end = _CLAUSE_END.search(clause, 6)
         parts = _PARTS.split(clause[:end.start()] if end else clause)
         clause = "".join(part for part in parts if not _SAYS_NOT.search(part))
-        if (found := _versions(clause)) is not None:
+        found = _versions(clause)
+        if found is None and _REQUIRES.search(before) and (one := _VERSION.search(clause)):
+            low = int(one["minor"])
+            found = (low, 99) if low > minor else None
+        if found is not None:
             said.append(found)
     return bool(said) and not any(low <= minor <= high for low, high in said)
 
