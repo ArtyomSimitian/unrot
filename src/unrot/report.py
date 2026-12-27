@@ -509,6 +509,12 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
             # Last: its commands did run, so it excuses nothing that fails later.
             b = replace(b, status=COULDNT_VERIFY, reason=PRINTED_ERROR, bad_line=bad,
                         detail=f"{PRINTED_ERROR}: {shorten(bad, 200)}")
+        if b.status == COULDNT_VERIFY and b.reason in (SECRET, PLACEHOLDER, YOUR_FILE) and (
+                not b.for_contributors and (at := _broken_off(s)) is not None):
+            # Whatever the reader fills in, their shell runs the next line on its own.
+            b = replace(b, status="fail", reason="exit code", line=at, evidence=CLEAR,
+                        evidence_reason=CUT.what, detail=f"{CUT.what}: the backslash in line {at} isn't "
+                                                         "the last character of its line")
         if without is not None and (strict or without.evidence == CLEAR):
             b = replace(without, supplied=b)
         elif without is not None:
@@ -673,6 +679,32 @@ def _starts_with_option(step: Step, b: BlockReport) -> bool:
     at = (b.line or b.start_line) - step.block.start_line
     return 0 < at < len(lines) and re.match(r"\s*--?[A-Za-z]", lines[at]) is not None and not (
         lines[at - 1].rstrip().endswith(("`", "^")))
+
+
+_BROKEN_OFF = re.compile(r"[^#\n]*[^\s#\\]\s+\\[ \t]+(?:#.*)?$")
+
+
+def _broken_off(step: Step) -> int | None:
+    """The README line of a command that is meant to go on with an option in
+    the next one, but whose backslash has a space or a comment after it."""
+    text, prose = step.block.text, step.block.prose_before or ""
+    if "<<" in text or _USAGE_OPTION.search(text) or _SHOWS_MISTAKE.search(prose):
+        return None
+    lines = split_lines(text)
+    quote = ""  # that is open, over lines
+    for i, (line, after) in enumerate(zip(lines, lines[1:], strict=False)):
+        number = step.block.start_line + i
+        for c in line if quote else line.split(" #", 1)[0]:
+            if c in ("'", '"') and quote in ("", c):
+                quote = "" if quote else c
+        if (not quote and (number in step.line_map or not step.line_map) and _BROKEN_OFF.match(line[:1000])
+                and re.match(r"\s*--?[A-Za-z]", after)):
+            return None if _under_dev_comment("\n".join(lines[:i])) else number
+    return None
+
+
+_USAGE_OPTION = re.compile(r"\s\[-")
+_SHOWS_MISTAKE = re.compile(r"\b(?:wrong|incorrect|mistake|don't|do not|avoid|won't)\b", re.IGNORECASE)
 
 
 _TOOL_AS_MODULE = re.compile(r"^(?:\S*/)?python[\d.]*: No module named ([\w-]+)\r*$", re.MULTILINE)

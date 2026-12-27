@@ -841,3 +841,31 @@ def test_a_package_missing_after_an_install(above: str, reason: str) -> None:
 def test_a_line_for_contributors(comment: str, status: str) -> None:
     lacks = BlockResult(127, "bash: line 3: uv: command not found\n", 3, 0.1)
     assert _judged(f"# D\n\n```sh\npwd\n{comment}\nuv run demo\n```\n", lacks).blocks[0].status == status
+
+
+@pytest.mark.parametrize(("gap", "after", "broken"), [
+    (" # the settings", "--library=b", True), (" ", "--library=b", True), ("", "--library=b", False),
+    (" # the settings", "other command", False),
+])
+def test_a_backslash_that_does_not_end_its_line(gap: str, after: str, broken: bool) -> None:
+    """What the reader has to fill in doesn't matter for it."""
+    md = f'```sh\ndemo run \\\n    --config="<path_to_config>/a.xml" \\{gap}\n    {after}\n```\n'
+    steps = prepare_all(parse(md), md)
+    [b] = report.build("README.md", steps, {}, markdown=md).blocks
+    assert (b.status, b.line) == (("fail", 3) if broken else ("couldn't-verify", b.line))
+    [b] = report.build("README.md", steps := prepare_all(parse(f"## Development\n\n{md}"), md), {},
+                       markdown=md).blocks
+    assert b.status == "couldn't-verify"
+
+
+@pytest.mark.parametrize(("above", "code"), [
+    ("", 'demo --key YOUR_API_KEY -m "one \\ \n  --lib=b two"'),
+    ("", "demo --config <path_to_config> \\ # required\n  --lib=b \\ # optional\n  [--all]"),
+    ("", "demo --key YOUR_API_KEY\n# For development\ndemo a \\ \n  --lib=b"),
+    ("", 'demo --key YOUR_API_KEY -m "don\'t \\ \n  --lib=b"'),
+    ("Wrong, with a space after the backslash:", "demo --key YOUR_API_KEY \\ \n  --lib=b"),
+])
+def test_a_backslash_that_is_no_mistake(above: str, code: str) -> None:
+    md = f"{above}\n\n```sh\n{code}\n```\n"
+    [b] = report.build("README.md", prepare_all(parse(md), md), {}, markdown=md).blocks
+    assert b.status == "couldn't-verify"

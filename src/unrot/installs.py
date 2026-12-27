@@ -1151,6 +1151,51 @@ def _installs_only(command: str, what: re.Pattern[str]) -> bool:
         what.fullmatch(w) or words[i - 1] in ("-r", "-e") and w == "." for i, w in enumerate(words))
 
 
+# "To run the benchmark in a checkout": of code that a user doesn't have.
+_IN_CHECKOUT = re.compile(
+    r"\W*to (?:run|repeat|reproduce) (?:the|these|this) (?:\w+ )?(?:benchmarks?|tests?|suite)"
+    r" (?:in|from) an? (?:\w+ )?checkout\b(?! of your\b)(?!.*\b(?:but|or)\b)", re.IGNORECASE)
+_MAKES_DOCS = re.compile(r"(?:\S*python[\d.]* )?setup\.py (?:build_sphinx|apidoc)\b"
+                         r"|make -C docs?/? html(?=\s|$)|make html(?=\s|$)")
+_GETS_READY = re.compile(r"cd docs?/?$|\S*python[\d.]* -m venv\b|(?:source|\.) \S+/activate$"
+                         r"|(?:\S*python[\d.]* -m |uv )?pip3? install (?:-e )?\S*\[docs?\]\S*$")
+
+
+_LINTING = re.compile(r"^\W*(?:\d+\W+)?(?:(?:code )?(?:formatting|style|quality|linting)"
+                      r"|lint(?:ing|ers?)?"
+                      r"|type[ -]check(?:s|ing)?|static analysis)(?: (?:and|&) [\w -]{1,30})?\W*$",
+                      re.IGNORECASE)
+_LINTS = re.compile(
+    r"(?:(?:uv|poetry|hatch|pdm) run )?(?:\S*python[\d.]* -m )?"
+    r"(?:mypy|ruff|black|flake8|pylint|isort|pyright|bandit)(?= )")
+# "# development tools, for contributors", behind the one command of a block.
+_BESIDE_FOR_THEM = re.compile(r"\A[^\n#]*\s#(?:[^\n]*,)?\s*for contributors\W*\Z",
+                              re.IGNORECASE)
+
+
+def _lints_the_project(block: Block) -> bool:
+    """A block under "Code style" that only runs well-known linters, in the
+    README of another project than those."""
+    if _BESIDE_FOR_THEM.match(block.text):
+        return True
+    title = "".join(block.headings[:1])
+    commands, _ = _pieces(block)
+    return (bool(block.headings[1:]) and _LINTING.match(block.headings[-1]) is not None and bool(commands)
+            and all(map(_LINTS.match, commands)) and _LINTER_TITLE.search(title) is None)
+
+
+_LINTER_TITLE = re.compile(r"mypy|ruff|black|flake8|pylint|isort|pyright|bandit|lint|format", re.IGNORECASE)
+
+
+def _makes_its_docs(block: Block) -> bool:
+    """A block that does nothing but build the project's documentation."""
+    commands, _ = _pieces(block)
+    if "make html" in commands and not any(re.match(r"cd docs?/?$", c) for c in commands):
+        return False  # what the reader may do with a tool for that
+    return any(map(_MAKES_DOCS.match, commands)) and all(
+        _MAKES_DOCS.match(c) or _GETS_READY.match(c) for c in commands)
+
+
 def _tests_the_project(block: Block, last: str) -> bool:
     """A block that does nothing but run the project's tests, and says so."""
     if any(map(_TEST_TOOL.search, block.headings[:1])):
@@ -1188,8 +1233,11 @@ def said_for_contributors(block: Block) -> bool:
 def block_for_contributors(block: Block) -> bool:
     """The same, or by what it does: it only runs the project's tests, or
     publishes it."""
-    last = re.split(r"[.!?]\s+|\n", (block.prose_before or "").strip())[-1]
-    return said_for_contributors(block) or _tests_the_project(block, last) or _releases_the_project(block)
+    prose = (block.prose_before or "").strip()
+    last, sentence = re.split(r"[.!?]\s+|\n", prose)[-1], re.split(r"[.!?]\s+", prose)[-1].replace("\n", " ")
+    return (said_for_contributors(block) or _tests_the_project(block, last) or _releases_the_project(block)
+            or _IN_CHECKOUT.match(sentence) is not None or _makes_its_docs(block)
+            or _lints_the_project(block))
 
 
 _ENVIRONMENTS = (("venv",), ("virtualenv",), ("uv", "venv"), ("conda", "create"))

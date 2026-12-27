@@ -318,6 +318,9 @@ READMEs:
 - **The good lines before a placeholder run.** In `pip install x` followed by
   `export KEY="your-api-key"`, the install runs and can fail for real; then
   the block stops, `couldn't-verify` at the placeholder's line.
+  One mistake is a `fail` whatever the reader fills in: a `\` that isn't the last
+  character of its line (`--config "<file>" \  # yours`), before a line that starts
+  with an option. The shell runs that next line as a command of its own.
 - **Docker** commands are `couldn't-verify: needs Docker`: there is none in
   the container, and handing over the host's would break the sandbox.
 - **Files the reader is meant to write** (`python optimize_toy.py`, not in the

@@ -41,6 +41,12 @@ def _need(output: str) -> str | None:
     ("secret", "Option A: Environment variable\n  export KAGGLE_API_TOKEN=xxxx  # from the settings page"),
     ("secret", "\x1b[1m\x1b[31mError: Not logged in. Run `hf auth login` first.\x1b[0m"),
     ("display", TRACE + "_tkinter.TclError: no display name and no $DISPLAY environment variable"),
+    ("prompt", TRACE + "EOFError:\nEOF when reading a line"),
+    ("prompt", "✗ no terminal available; use --yes"),
+    ("prompt", TRACE + "PermissionError: [Errno 1] Operation not permitted"),
+    ("prompt", "error: readline: No such device or address (os error 6)"),
+    ("secret", "Error: No Demo instance configured. Run 'demo init' or 'demo login' first."),
+    ("display", 'qt.qpa.plugin: Could not load the Qt platform plugin "xcb" in "" even though it was found.'),
     ("prompt", "Name: " + TRACE + "EOFError: EOF when reading a line"),
     ("prompt", TRACE + "termios.error: (25, 'Inappropriate ioctl for device')"),
     ("prompt", "(Y/n)\n\nError [ERR_USE_AFTER_CLOSE]: readline was closed"),
@@ -321,3 +327,11 @@ def test_every_unittest_failure_must_need_the_same_thing() -> None:
     assert _need(_unittest(key, summary="")) is None
     # A log line that only looks like a title.
     assert _need(f"ERROR: request (id 3)\n{TRACE}{key}\n") == "secret"
+
+
+@pytest.mark.parametrize("output", [
+    "No TTY detected, using plain output\ndemo: error: unrecognized arguments: run",
+    "no terminal found\ndemo: error: unrecognized arguments: run", "Error: no route configured for /login",
+])
+def test_no_need_for_a_person(output: str) -> None:
+    assert missing_need(output.split("\n")) is None

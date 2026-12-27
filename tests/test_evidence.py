@@ -795,6 +795,54 @@ def test_an_import_by_installed_code_does_not_depend_on_the_folder() -> None:
     assert installed and local and local.causes - installed.causes == {"folder"}
 
 
+def test_a_module_that_only_windows_has() -> None:
+    error = _crash("ModuleNotFoundError: No module named 'pythoncom'", "/x/site-packages/demo/a.py")
+    assert clear_error(error, "demo", readme="Runs demos.") is not None
+    assert clear_error(error, "demo", readme="It needs Windows.") is None
+
+
+def test_a_value_in_quotes_that_is_no_choice() -> None:
+    error = ["demo: error: argument command: invalid choice: 'select 1' (choose from query, create)"]
+    assert clear_error(error, 'demo "select 1"') is not None
+    assert clear_error(error, "demo $x") is None
+
+
+def test_a_build_that_a_package_from_apt_saves() -> None:
+    error = ["ERROR: Failed to build 'pygobject' when installing build dependencies for pygobject"]
+    assert clear_error(error, "pip install demo", readme="pip install demo") is not None
+    assert clear_error(error, "pip install demo", readme="sudo apt install python3-gi python3-pip") is None
+    other = ["ERROR: Failed to build 'numpy' when installing build dependencies for numpy"]
+    assert clear_error(other, "pip install demo", readme="sudo apt install python3-gi") is not None
+
+
+@pytest.mark.parametrize(("text", "works"), [
+    ("Install with pipx (or `pip install` inside a venv)", True),
+    ("or pip install it in a virtual environment", True),
+    ("Not on PyPI yet: clone it, or pip install in a venv", False),
+    ("Don't `pip install` in a venv", False), ("Don't use sudo or pip install in a venv.", False),
+    ("pip install other", False),
+])
+def test_pip_in_an_environment_of_your_own(text: str, works: bool) -> None:
+    assert pip_works(text, {"demo"}) is works
+
+
+def test_an_installed_module_that_refuses_to_be_imported() -> None:
+    def crash(error: str, path: str = "/opt/lib/python3.12/site-packages/parser/old.py",
+              where: str = "<module>") -> Kind | None:
+        return clear_error(["Traceback (most recent call last):", f'  File "{path}", line 13, in {where}',
+                            "    raise ImportError(MESSAGE)", error], "demo build")
+    gone = "ImportError: 'parser.old' is removed in version 1.0."
+    assert (found := crash(gone)) and "folder" not in found.causes
+    assert crash(gone, "/home/ubuntu/demo/old.py") is None
+    assert crash(gone, where="load") is None
+    for other in ("demo needs an extra, pip install demo[all]", "Python 3.13 or newer is required",
+                  "This module is only supported on Windows.", "Could not find ffmpeg",
+                  "ROCm runtime missing", "Python versions below 3.13 are no longer supported",
+                  "SQLite 3.30 is no longer supported", "Support for 32-bit was removed",
+                  "Support for this platform was removed"):
+        assert crash(f"ImportError: {other}") is None
+
+
 @pytest.mark.parametrize(("command", "has", "wrong"), [
     ("my_demo", ("my-demo",), True), ("demo", ("demo-mcp",), True), ("demo-cli", ("demo",), True),
     ("datasette", ("datasette-apps",), False), ("poetry", ("poetry",), False),
