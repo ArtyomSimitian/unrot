@@ -38,6 +38,7 @@ def _steps(md: str):
     "demo_server start",
     "echo this is the output",
     "make && make install",
+    'git commit -m "docs → site"',
 ])
 def test_commands(text: str) -> None:
     assert _looks(text, "demo")

@@ -265,6 +265,13 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
                 return None
     if kind in (OPTION, NEEDS_OPTION, CUT) and re.search(r"\s\[-", _QUOTED.sub("", command)):
         return None  # `demo tidy [--all]` only says what there is
+    if kind is NEEDS_OPTION and any(
+            _names_option(o, readme) for o in re.findall(
+                r"(?<![\w-])--?[A-Za-z][\w-]*", "\n".join(_NEEDED_OPTION.findall(text)))[:20]):
+        return None
+    if kind is NO_MAIN and (m := _MAIN_OF.search(text)) and (elsewhere or re.search(
+            rf"(?<![\w-]){re.escape(m[1].replace('.', '/'))}(?:/|\.py\b)", readme)):
+        return None  # as below
     if kind in (IMPORT, CLASH, CRASH):
         frames = _FRAME.findall(near)
         if "\nException ignored in" in f"\n{near}":
@@ -286,6 +293,8 @@ _RAISED_IMPORT = re.compile(
     r"[^\n]*(?:\b(?:is|was|were|are|has been|have been) (?:deprecated since|removed|moved|renamed)\b"
     r"|['`\"][\w.]+['`\"][^\n]* no longer (?:available|supported|exists?|part of)\b)",
     re.MULTILINE | re.IGNORECASE)
+_NEEDED_OPTION = re.compile(r"(?:arguments are required: |Missing option )([^\n]*)")
+_MAIN_OF = re.compile(r": No module named ([\w.]+)\.__main__;")
 _IN_MODULE = re.compile(r'^\s+File "([^"\n]+)", line \d+, in <module>$', re.MULTILINE)
 _FRAME = re.compile(r'^\s+File "([^"\n]+)", line \d+', re.MULTILINE)
 _INSTALLED = re.compile(r"/(?:site|dist)-packages/")
@@ -336,7 +345,7 @@ _BUILD_LACKS = re.compile(
 
 
 _NEEDS_WORD = re.compile(
-    r"\b(?:requires?|requirements?|prerequisites?|dependenc(?:y|ies)|needs?|uses)\b", re.IGNORECASE)
+    r"\b(?:require[sd]?|requirements?|prerequisites?|dependenc(?:y|ies)|needs?|uses)\b", re.IGNORECASE)
 
 
 _LOGIN = r"^[ \t]*(?:\S+ )?fatal: could not read Username for 'https://github\.com'"
@@ -373,24 +382,20 @@ def _named_as_needed(output: str, readme: str) -> bool:
     starts = "_execute_child" in output
     lacks = {m["run"] or m["sh"] for m in _BUILD_LACKS.finditer(output)
              if m["sh"] or starts or not _line(output, m.start()).lstrip().startswith("FileNotFoundError")}
-    # "It also needs the PortAudio library", and portaudio.h isn't there.
     text = _FENCED.sub("", readme)
-    for header in _NO_HEADER.findall(output):
-        for name in {part for part in re.split(r"[/.]", header)[:-1] if len(part) > 3}:
-            said = rf"(?<![\w-])(?:lib)?{re.escape(name)}(?:-dev|-devel)?(?![\w-])"
-            if re.search(said, text, re.IGNORECASE):
-                return True
-    for name in _NO_LIBRARY.findall(output):
-        # G2C is the end of NCEPLIBS-g2c.
-        said = rf"(?<!\w)(?:lib)?{re.escape(name)}(?:-dev|-devel)?(?![\w-])"
-        if re.search(said, text, re.IGNORECASE):
-            return True
-    if not lacks:
+    # "It also needs the PortAudio library", and portaudio.h isn't there. Python.h isn't Python.
+    libraries = {part.lower() for header in _NO_HEADER.findall(output)
+                 for part in re.split(r"[/.]", header)[:-1] if len(part) > 3} - {"python"}
+    libraries |= {name.lower() for name in _NO_LIBRARY.findall(output)}
+    if not lacks and not libraries:
         return False
     # R is a program, "r" is not; GDAL is gdal.
     forms = {form for name in lacks for form in (name, name.upper(), name.title())}
     names = [re.compile(rf"(?<![\w.+-]){re.escape(form)}(?![\w+-])")
              for form in (forms | {"CMake"} if "cmake" in lacks else forms)]
+    # G2C is the end of NCEPLIBS-g2c.
+    names += [re.compile(rf"(?<!\w)(?:lib)?{re.escape(name)}(?:-dev|-devel)?(?![\w-])", re.IGNORECASE)
+              for name in sorted(libraries)[:20]]
     listed = False  # below "Requirements", or "It uses:"
     for line in text.split("\n"):
         needs = _NEEDS_WORD.search(line) is not None
@@ -428,13 +433,27 @@ def _asks_for_unnamed(text: str, readme: str) -> bool:
     return re.search(rf"(?<![\w-]){name}(?![\w-])", readme, re.IGNORECASE) is None
 
 
+_FROM_SOURCE = re.compile(
+    r"\binstall (?:-\S+ )*(?:-e|--editable|[\"']?\.)|\b(?:uv sync|(?:poetry|pdm) install)\b")
+
+
+def _names_option(option: str, readme: str) -> bool:
+    """Whether the README has an option that a command lacks, or DEMO_API_KEY
+    for its --api-key."""
+    if re.search(rf"(?<![\w-]){re.escape(option)}(?![\w-])", readme):
+        return True
+    words = "[-_ ]?".join(map(re.escape, option.strip("-").split("-")))
+    return (re.search(r"key|token|secret|passw|user|account", option) is not None
+            and re.search(rf"(?<![^\W_]){words}(?![^\W_])", readme, re.IGNORECASE) is not None)
+
+
 def _is_empty(module: str, frames: list[str], readme: str, own: Collection[str]) -> bool:
     """Whether the command that a package from PyPI installed doesn't find
     the package's own code: it was published without it."""
     return (len(frames) == 1 and re.search(r"/bin/[\w.-]+$", frames[0]) is not None and "." not in module
             and module.replace("_", "-").lower() in own
             and any(pip_installs(name, readme) for name in own)
-            and re.search(r"\binstall (?:-e |--editable |\.)", readme) is None)
+            and _FROM_SOURCE.search(readme) is None)
 
 
 def _provided(module: str, readme: str, own: Collection[str], command: str = "") -> bool:
@@ -512,15 +531,26 @@ _PIP_IN_VENV = re.compile(
 
 
 # The copy of a new user. "-e ." and "[dev]" are how people work on it.
-_PIP_FROM_HERE = re.compile(r"(?<!uv )\bpip3? install[ ]+\./?(?=[ \t]*(?:`|#|$))", re.MULTILINE)
+_PIP_FROM_HERE = re.compile(
+    r"(?:^[ \t]*(?:\$ )?(?:cd (?!\.\.)\S+ && )?|`)(?:python3? -m )?pip3? install[ ]+\./?(?=[ \t]*(?:`|#|$))",
+    re.MULTILINE)
+_DONT = re.compile(r"(?:n['\u2019]t|\bnot|\bnever|\binstead of)\b[^\n]*$", re.IGNORECASE)
+_FOR_THE_TEAM = re.compile(r"contribut|develop|hacking", re.IGNORECASE)
 
 
 def pip_works(readme: str, own: Collection[str]) -> bool:
     """Whether the README shows how to install its own package with plain pip,
     and doesn't say in the line or right above the block that it isn't there yet."""
-    return any(_UNPUBLISHED.search("\n".join([_line(readme, m.start()), *_above(readme, m.start())])) is None
-               for says in (_PIP_IN_VENV, _PIP_FROM_HERE, *map(_pip_install_of, own))
-               for m in says.finditer(readme))
+    def published(at: int) -> bool:
+        return _UNPUBLISHED.search("\n".join([_line(readme, at), *_above(readme, at)])) is None
+
+    def for_users(at: int) -> bool:
+        title = re.findall(r"^#+ .*", readme[:at], re.MULTILINE)[-1:]
+        return (_DONT.search(readme[readme.rfind("\n", 0, at) + 1:at]) is None
+                and not any(map(_FOR_THE_TEAM.search, title)))
+    return (any(published(m.start()) for says in (_PIP_IN_VENV, *map(_pip_install_of, own))
+                for m in says.finditer(readme))
+            or any(published(m.end()) and for_users(m.start()) for m in _PIP_FROM_HERE.finditer(readme)))
 
 
 def _above(text: str, at: int) -> list[str]:
@@ -744,6 +774,9 @@ _NOT_BEFORE = re.compile(
     re.IGNORECASE)
 _TESTED = re.compile(r"\b(?:pytest|tox|nox)\b[^\n.;|]*$")
 _REQUIRES = re.compile(r"\b(?:requires?|needs?) (?:at least )?$", re.IGNORECASE)
+_NOT_ALL = re.compile(
+    r"n['\u2019]t\b|\b(?:not?|never|optional\w*|extras?|plugins?|if|for|to)\b", re.IGNORECASE)
+_LONE = re.compile(r"python (?:versions? )?v?3\.(\d{1,2})(?!\d)", re.IGNORECASE)
 _VERSION = re.compile(
     r"(?P<before>[<>≥≤]=?|[-–—~]"
     r"|\b(?:less than|lower than|below|under|up to|at least|newer than|to|through|until)\b)?"
@@ -767,8 +800,9 @@ def wants_other_python(readme: str, minor: int) -> bool:
         parts = _PARTS.split(clause[:end.start()] if end else clause)
         clause = "".join(part for part in parts if not _SAYS_NOT.search(part))
         found = _versions(clause)
-        if found is None and _REQUIRES.search(before) and (one := _VERSION.search(clause)):
-            low = int(one["minor"])
+        if (found is None and _REQUIRES.search(before) and not _NOT_ALL.search(before)
+                and (one := _LONE.match(clause))):
+            low = int(one[1])
             found = (low, 99) if low > minor else None
         if found is not None:
             said.append(found)

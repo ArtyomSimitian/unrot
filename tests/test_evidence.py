@@ -213,6 +213,8 @@ def test_effects(script, found) -> None:
     ("We dropped support for Python 3.7 and below.", False),
     ("Python 3.11 is the minimum (x dropped 3.10)", False),
     ("X 2 requires Python 3.14. Older ones run on 3.12:", True), ("Needs `Python 3.13`", True),
+    ("It doesn't require Python 3.14", False), ("No longer requires Python 3.14", False),
+    ("Requires Python 3 (tested on 3.14)", False), ("The optional `jit` extra requires Python 3.14", False),
     ("requires Python 3.10", False), ("Built with Python 3.14", False),
     ("tox  # runs pytest on Python 3.10 and 3.11", False),
     ("Python 3.8 - 3.11 (not compatible with 3.12)", True), ("Python 3.8-3.11, 3.12 isn't supported", True),
@@ -835,7 +837,42 @@ def test_a_header_of_a_library_that_the_readme_names() -> None:
     assert clear_error(error, "pip install demo", readme="It also needs the PortAudio library:") is None
     error[0] = "  Could not find G2C_INCLUDE_DIR using the following files: grib2.h"
     assert clear_error(error, "pip install demo", readme="Reads files. Run: `x`") is not None
-    assert clear_error(error, "pip install demo", readme="Build [NCEPLIBS-g2c](x) yourself first.") is None
+    assert clear_error(error, "pip install demo", readme="The NCEPLIBS-g2c library is required.") is None
+
+
+def test_a_header_whose_name_only_comes_up() -> None:
+    for header, readme in (("numpy/arrayobject.h", "Fast numpy arrays."),
+                           ("Python.h", "Requires Python 3.9+."),
+                           ("version.h", "Shows the version.")):
+        error = [f"a.c:9:10: fatal error: {header}: No such file or directory",
+                 "ERROR: Failed building wheel for x"]
+        assert clear_error(error, "pip install demo", readme=readme) is not None, header
+
+
+def test_an_option_that_the_readme_names_or_only_the_reader_has() -> None:
+    for error in ("Error: Missing option '--{}'.", "demo: error: the following arguments are required: --{}"):
+        assert clear_error([error.format("size")], "demo run", readme="Runs.") is not None
+        assert clear_error([error.format("size")], "demo run", readme="Pass `--size` for more.") is None
+        assert clear_error([error.format("api-key")], "demo run", readme="Runs.") is not None
+        assert clear_error([error.format("api-key")], "demo run", readme="Set DEMO_API_KEY first.") is None
+
+
+def test_a_package_without_main_in_a_folder_that_unrot_does_not_follow() -> None:
+    error = ["python3: No module named app.__main__; 'app' is a package and cannot be directly executed"]
+    assert clear_error(error, "python -m app", readme="x") is not None
+    assert clear_error(error, "python -m app", readme="x", lead_in="In the `web` folder, run:") is None
+    assert clear_error(error, "python -m app", readme="Look at app/cli.py") is None
+
+
+@pytest.mark.parametrize(("text", "works"), [
+    ("```sh\npip install .\n```", True), ("```sh\ncd demo && pip install .\n```", True),
+    ("Run `pip install .`", True),
+    ("```\nRUN pip install .\n```", False), ("Don't run `pip install .`", False),
+    ("```sh\ncd ../other && pip install .\n```", False),
+    ("## Contributing\n\n```sh\npip install .\n```", False),
+])
+def test_pip_from_the_clone(text, works) -> None:
+    assert pip_works(text, {"demo"}) is works
 
 
 def test_a_build_that_a_package_from_apt_saves() -> None:

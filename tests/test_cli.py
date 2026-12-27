@@ -1361,6 +1361,7 @@ def test_the_repos_own_examples_run_in_the_repo(tmp_path, fake_run) -> None:
                           ("uv run ../demo/examples/a.py", False)):
         _, _, calls = fake_run(f"```sh\nuv add demo\n```\n\nTry it:\n\n```sh\n{command}\n```\n", OK, OK)
         assert (("leave_project",) in calls) == back, command
+    fake_run(f"```sh\nuv add demo\n```\n\n```sh\nuv run examples/{'b' * 300}\n```\n", OK, OK)
 
 
 def test_the_package_may_have_another_name_than_the_repo(tmp_path) -> None:

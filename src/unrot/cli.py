@@ -233,11 +233,16 @@ def _package_names(checkout: Checkout) -> set[str]:
     return {report.package_name(name) for name in (checkout.name, _project(checkout, "name")) if name}
 
 
-def _in_a_folder_of(checkout: Checkout, step: Step) -> bool:
+def _in_a_folder_of(checkout: Checkout, step: Step, steps: list[Step]) -> bool:
     """Whether a step names a file in one of the repo's folders, as in
-    `uv run examples/demo.py`: a reader does that in the repo."""
-    return any("/" in p.removeprefix("./").rstrip("/") and ".." not in p and (checkout.path / p).is_file()
-               for p in paths_here(step.script or ""))
+    `uv run examples/demo.py`: a reader does that in the repo, unless the
+    README has them write a file of that name."""
+    paths = {p.removeprefix("./") for p in paths_here(step.script or "")}
+    paths -= {f.name.removeprefix("./") for s in steps for f in s.files}
+    try:
+        return any("/" in p and ".." not in p and (checkout.path / p).is_file() for p in paths)
+    except OSError:
+        return False  # a name that is too long, say
 
 
 def _project(checkout: Checkout, key: str) -> str:
@@ -403,7 +408,8 @@ def _run(args: argparse.Namespace) -> int:
                     # `uv add x` is for the reader's project, and uv refuses it in x's own repo.
                     shell.enter_project()
                     in_project = True
-                elif in_project and (said_for_contributors(step.block) or _in_a_folder_of(checkout, step)):
+                elif in_project and (said_for_contributors(step.block)
+                                     or _in_a_folder_of(checkout, step, steps)):
                     shell.leave_project()
                     in_project = False
                 if step.files:

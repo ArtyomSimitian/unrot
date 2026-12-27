@@ -1201,7 +1201,7 @@ def _works_on_the_project(block: Block) -> bool:
     commands, _ = _pieces(block)
     title = "".join(block.headings[:1])
     return (bool(commands) and all(map(_OWN_TASKS.match, commands)) and _TASK_TITLE.search(title) is None
-            and (all(c.startswith("cargo ") for c in commands)
+            and (all(re.match(r"cargo (?!test)", c) for c in commands)
                  or bool(block.headings[1:]) and _IN_HOUSE.match(block.headings[-1]) is not None))
 
 
