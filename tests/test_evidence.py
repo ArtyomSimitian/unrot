@@ -10,7 +10,7 @@ from unrot import report
 from unrot.check import Mismatch
 from unrot.evidence import (BUILD, NO_REPO, Kind, bad_line, clear_error, effects, left_to_reader,
                             may_come_from, misnames, needs_python, only_formats, pip_does_it_too,
-                            pip_installs, pip_works, python_for, wants_login,
+                            pip_installs, pip_works, python_for, unknown_option, wants_login,
                             wants_other_python)
 from unrot.parser import parse
 from unrot.planner import prepare_all
@@ -254,6 +254,48 @@ def test_the_table_says_how_sure_it_is(capsys) -> None:
         assert shown in out and ("read the output to tell" in out) is (shown == "[unclear]")
 
 
+INSTALLED = ("Traceback (most recent call last):\n"
+             '  File "/opt/python/lib/python3.12/site-packages/demo/cli.py", line 3, in <module>\n'
+             "    from other import gone\n")
+
+
+@pytest.mark.parametrize(("command", "output", "sure"), [
+    ("pip install old", "ERROR: No matching distribution found for old", True),
+    ("npm install old", "npm error code E404", False),
+    ("pip install old", "error: failed-wheel-build-for-install", False),
+    ("demo --old", "demo: error: unrecognized arguments: --old", True),
+    ("demo", f"{INSTALLED}ImportError: cannot import name 'gone' from 'other'", True),
+    ("python x.py", f"{INSTALLED.replace('/opt/python/lib/python3.12/site-packages', '/home/ubuntu')}"
+                    "ImportError: cannot import name 'gone' from 'other'", False),
+])
+def test_broken_or_only_probably(command: str, output: str, sure: bool, capsys) -> None:
+    r = _one(f"```sh\n{command}\n```\n", output, 1, 1)
+    [b] = r.blocks
+    assert (b.status, b.evidence, b.sure, r.exit_code) == ("fail", "clear", sure, 1)
+    assert r.verdict == ("fail" if sure else "probably-fail")
+    assert report.to_json(r)["blocks"][0]["sure"] is sure
+    report.print_table(r)
+    out = capsys.readouterr().out
+    assert ("README: broken\n" in out) is sure
+    assert ("README: probably broken, please check\n" in out and "read the output to tell" in out) is not sure
+
+
+def test_what_the_projects_own_program_knows_depends_on_its_version_only() -> None:
+    output = ["demo: error: unrecognized arguments: --old"]
+    kind = clear_error(output, "demo --old")
+    assert kind is not None and unknown_option(output) and not unknown_option(["demo: error: boom"])
+    for undone, may in (("git clone <url>\npip install -e .", False), ("make setup", False),
+                        ("pip install demo[all]", False), ("conda create -n x python=3.13", True),
+                        ("demo plugin install more", True)):
+        assert may_come_from(kind, [undone], "demo --old", {"demo"}) is may, undone
+    # Another program may get it from a plugin.
+    assert may_come_from(kind, ["pip install demo[all]"], "demo --old", {"other"})
+
+
+def test_a_git_command_that_does_not_exist() -> None:
+    assert clear_error(["git: 'update' is not a git command. See 'git --help'."], "git update") is not None
+
+
 def test_a_named_virtualenv_python_is_not_another_version() -> None:
     assert effects("virtualenv venv --python=python3") == {"virtual environment"}
     assert effects("virtualenv venv --python=python3.8") >= {"python version"}
@@ -317,8 +359,8 @@ def test_a_whole_package_system_that_the_reader_may_have() -> None:
 def test_a_build_whose_needs_the_readme_names_too_late() -> None:
     md = "```sh\npip install demo\n```\n\n"
     error = "error: failed-wheel-build-for-install\n"
-    assert _one(md, error, 1, 1).verdict == "fail"
-    assert _one(md + "```sh\nsudo apt install jq\n```\n", error, 1, 1).verdict == "fail"
+    assert _one(md, error, 1, 1).verdict == "probably-fail"
+    assert _one(md + "```sh\nsudo apt install jq\n```\n", error, 1, 1).verdict == "probably-fail"
     chain = md + "```sh\nsudo apt-get update && sudo apt-get install -y cmake\n```\n"
     assert _one(chain, error, 1, 1).verdict == "couldn't-verify"
     late = _one(md + "```sh\nsudo apt-get install -y cmake libdemo-dev\n```\n", error, 1, 1)

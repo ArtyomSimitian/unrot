@@ -72,7 +72,7 @@ def test_malicious_output_stays_inside_the_annotation() -> None:
     output = "::error file=x,line=1::pwned\r\n::add-mask::a\n\x1b]0;title\x07done\n"
     [line] = cli._annotations("README.md", steps, {0: BlockResult(1, output, 1, 0.1)}, None, 60)
     assert "\n" not in line and "\r" not in line and "\x1b" not in line and "\x07" not in line
-    assert line.split("::", 2)[2].startswith("This step fails")  # the message is still ours
+    assert line.split("::", 2)[2].startswith("This step probably fails")  # the message is still ours
 
 
 def test_timeouts_and_end_of_block_failures_point_at_a_line() -> None:
@@ -105,7 +105,7 @@ def test_output_differs_shows_the_diff_not_the_tail() -> None:
     noise = "goodbye\n" + "noise\n" * 20  # pushes the difference out of the tail
     [line] = cli._annotations("README.md", steps, {0: BlockResult(0, noise, None, 0.1)}, None, 60,
                               {0: mismatch})
-    assert line == ("::error file=README.md,line=3,title=unrot::This step fails for a new user: "
+    assert line == ("::error file=README.md,line=3,title=unrot::This step probably fails for a new user: "
                     "output differs at line 3%0A- hello world    (README line 3)%0A+ goodbye")
 
 
@@ -155,7 +155,7 @@ def test_cli_prints_annotations_after_the_table(tmp_path, base_image, capsys, mo
     commands = [line for line in out if line.startswith("::")]
     assert commands == [
         f"::error file={repo.name}/README.md,line=5,title=unrot::"
-        "This step fails for a new user: exit 1 at line 5%0A::error::from the readme"
+        "This step probably fails for a new user: exit 1 at line 5%0A::error::from the readme"
     ]
     assert out[-1] == commands[0]  # after the table and the output tail
     assert "  | ::error::from the readme" in out  # the tail itself can't run as a command
@@ -175,9 +175,10 @@ def test_json_sends_annotations_to_stderr(tmp_path, base_image, capsys, monkeypa
     (repo / "README.md").write_text("```bash\nfalse\n```\n")
     assert main(["run", "--strict", str(repo), "--image", base_image, "--json", "--annotations"]) == EXIT_FAIL
     captured = capsys.readouterr()
-    assert json.loads(captured.out)["verdict"] == "fail"
+    assert json.loads(captured.out)["verdict"] == "probably-fail"
     assert [line for line in captured.err.splitlines() if line.startswith("::")] == [
-        "::error file=README.md,line=2,title=unrot::This step fails for a new user: exit 1 at line 2"]
+        "::error file=README.md,line=2,title=unrot::This step probably fails for a new user: "
+        "exit 1 at line 2"]
 
 
 def test_a_file_name_that_is_not_utf8_can_be_printed() -> None:

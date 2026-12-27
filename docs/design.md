@@ -697,7 +697,7 @@ what counts as shown output):
   holds one JSON object and nothing else (progress stays on stderr):
   `schema` (1; bumped only for a breaking change, new keys may appear any
   time), `unrot` (version), `target` (`kind` github/local, `slug`, `path`,
-  `ref`, `sha`), `readme`, `verdict` (fail, couldn't-verify, works-so-far, pass, or
+  `ref`, `sha`), `readme`, `verdict` (fail, probably-fail, couldn't-verify, works-so-far, pass, or
   none when nothing ran), `exit_code`, `duration`, `notes`, and `blocks`: one entry per code
   block with `index`, `start_line`, `end_line`, `lang`, `info`, `headings`,
   `in_prose`,
@@ -708,7 +708,7 @@ what counts as shown output):
   `skip_reason`, `reason`, `missing_tool`, `server_error`, `line` (README
   line a failure, or a step that can't be verified, points at), `exit_code`,
   `evidence` (of a failure: `clear` or `unclear`, section 4) and
-  `evidence_reason` (what shows it), `bad_line` (for `printed an error`: the line that shows it,
+  `evidence_reason` (what shows it), `sure` (whether that kind of error is rarely unrot's mistake, section 4), `bad_line` (for `printed an error`: the line that shows it,
   section 4), `for_contributors` (the steps that a `pass` may leave out, section 4), `supplied` (how a block that lacked a tool did once unrot had installed it:
   `status`, `detail`, `reason`, `line` and `output_tail`, else null), `timed_out`, `shell_exited`, `duration`, `port` (a background dev server's port, else null), `answered` (a command got Enter for an answer, 3.3), `output_diff` (for `output differs`: the missing shown line and nearby real lines) and `output_tail` (last 50
   lines, at most 8000 characters, control characters stripped). Beside `notes`, `only_installs` says
@@ -928,6 +928,17 @@ worse than missing a failure. With `--strict`, for a maintainer's own README and
 GitHub Action, it stays a `fail`. Wherever this section says `fail`, that is
 with `--strict`, or if the error is clear.
 
+**Broken and probably broken** (`fail` and `probably-fail` in the JSON; decided Dec 26). A clear
+failure can still be unrot's mistake, and some kinds of error are far more often than others. So a README
+is "broken" only if a step fails with an error of a kind that proved right again and again when
+READMEs were judged one by one (`Kind.sure`): a well-known tool that the README doesn't install, a
+package that pip doesn't find, an option or command that doesn't exist, a dead link, a repository
+that is gone, versions that conflict, and an import that fails inside an installed package. With any
+other failure (a package that doesn't build, code of the project's own folder that doesn't import, a wrong
+folder, and with `--strict` an unclear one) it is "probably broken, please check". Both exit with 1, and the
+block's own status is `fail` for both. A kind moves up only when new READMEs, judged after the rule was written, show that it is
+rarely wrong.
+
 Each kind names what an earlier step could have done about it (made a
 folder, installed something, set a variable). Only a step like that makes
 "may depend" of a clear failure. The kinds were tuned on the study's READMEs, with
@@ -955,7 +966,7 @@ its Python, and curl's HTTP errors. A command that expects to fail
 (`cat x || touch x`) doesn't count, and what fails later isn't excused by it.
 
 Skipped blocks (`not shell`, `other OS`, `illustrative`) are listed in `plan`
-but don't get a verdict. A README's verdict is `fail` if any block fails,
+but don't get a verdict. A README's verdict is `fail` (or `probably-fail`, above) if any block fails,
 otherwise `couldn't-verify` if any block couldn't be verified, otherwise
 `pass`. Steps for contributors (under "Development" or "Running tests", below a line
 like "For development:", a block that only runs the project's tests, or one that
