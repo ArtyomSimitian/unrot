@@ -36,8 +36,9 @@ from unrot.needs import ONLY_THE_READER, missing_need
 from unrot.planner import COULDNT_VERIFY, Step, apt_without_update, prepare_all
 from unrot.rules import paths_here
 from unrot.retry import BLOCK_TIMEOUT, Budget, Ran, run_step
-from unrot.second_look import DEFAULT_LIMIT, KEY, MODEL_NAME, AiError, connect, look, take_key
-from unrot.verdict import uses_repo
+from unrot.second_look import (DEFAULT_LIMIT, KEY, MODEL_NAME, NOT_ASKED, AiError, Look, connect, look,
+                               take_key)
+from unrot.verdict import WORKS_SO_FAR, uses_repo
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
 _README_NAMES = ("readme.md", "readme.markdown")  # in order of preference
@@ -143,9 +144,9 @@ def _parser() -> argparse.ArgumentParser:
                           "doesn't show whether the README or unrot is at fault")
     run.add_argument("--ai", action="store_true",
                      help="when unrot couldn't verify the README, ask Claude for a second look: sends the "
-                          f"README, output and project files to Anthropic, needs an API key in {KEY} "
-                          "(billed on its own: a Claude Pro or Max plan doesn't include it)")
-    run.add_argument("--ai-limit", type=_dollars, default=DEFAULT_LIMIT, metavar="DOLLARS",
+                          "README, output and the project files it opens to Anthropic, needs an API key in "
+                          f"{KEY} (billed on its own: a Claude Pro or Max plan doesn't include it)")
+    run.add_argument("--ai-limit", type=_dollars, default=None, metavar="DOLLARS",
                      help=f"the most --ai may spend on the README (default: {DEFAULT_LIMIT:.2f})")
     run.add_argument("--json", action="store_true",
                      help="print the plan and results as one JSON object on stdout, instead of the table")
@@ -351,6 +352,8 @@ def _run(args: argparse.Namespace) -> int:
     started = time.monotonic()
     key = take_key(args.ai)
     claude = connect(key) if key is not None else None
+    if args.ai_limit is not None and claude is None:
+        raise UnrotError("--ai-limit needs --ai")
     with tempfile.TemporaryDirectory(prefix="unrot-") as tmp:
         checkout, target, rel, markdown, steps, start_in_repo = _load(args, tmp)
         runnable = [s for s in steps if s.script is not None]
@@ -380,9 +383,13 @@ def _run(args: argparse.Namespace) -> int:
                 r.notes.append(f"ran with Python 3.{python}, which the README asks for")
             r.notes += ran_late
             if claude is not None and r.verdict == COULDNT_VERIFY:
-                print(f"unrot: asking {MODEL_NAME} for a second look; this sends the README, the commands' "
-                      "output and the project files it opens to Anthropic ...", file=sys.stderr)
-                r.ai = look(claude, args.ai_limit, markdown, r.blocks, steps, checkout.path)
+                print(f"unrot: asking {MODEL_NAME} for a second look; this sends the README, all that the "
+                      "commands printed, file names and the project files it opens to Anthropic ...",
+                      file=sys.stderr)
+                r.ai = look(claude, args.ai_limit or DEFAULT_LIMIT, markdown, r.blocks, steps, checkout.path,
+                            cloned=target.kind == "github")
+            elif claude is not None:
+                r.ai = Look(NOT_ASKED, note=_NOT_ASKED.get(r.verdict, "unrot's own rules had an answer"))
             r.target, r.duration = target, time.monotonic() - started
             if args.json:
                 report.print_json(report.to_json(r))
@@ -497,6 +504,12 @@ def _run(args: argparse.Namespace) -> int:
                                         "installs it, so it ran again at the end")
 
             return finish(results, out_of_time, mismatches, shell)
+
+
+_NOT_ASKED = {
+    WORKS_SO_FAR: "every step that unrot could check works, and the rest needs something only the reader has",
+    "none": "no command was run",
+}
 
 
 def _differs(step: Step, ran: Ran) -> Mismatch | None:

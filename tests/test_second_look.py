@@ -17,7 +17,8 @@ from unrot.cli import main
 from unrot.parser import parse
 from unrot.planner import prepare_all
 from unrot.runner import BlockResult
-from unrot.second_look import NO_ANSWER, NO_PROBLEM, PROBLEM, AiError, Look, connect, look, take_key
+from unrot.second_look import (NO_ANSWER, NO_PROBLEM, NOT_ASKED, PROBLEM, AiError, Look, connect, look,
+                               take_key)
 
 README = """\
 # Demo
@@ -218,6 +219,37 @@ def test_keys_in_the_output_are_not_sent(ask: Ask) -> None:
     assert "ghp_" not in json.dumps(claude.requests)
 
 
+def test_a_key_in_the_error_that_the_report_quotes_is_not_sent(repo: Path) -> None:
+    readme = "```sh\npython app.py | tee log\n```\n"
+    steps = prepare_all(parse(readme), readme)
+    output = ('Traceback (most recent call last):\n  File "app.py", line 1, in <module>\n'
+              f"ValueError: {'long ' * 38}ghp_{'a' * 36}\n")
+    result = BlockResult(exit_code=0, failed_line=None, output=output, duration=1.0)
+    r = report.build("README.md", steps, {steps[0].block.index: result}, markdown=readme)
+    assert "ghp_" in r.blocks[0].detail or r.blocks[0].bad_line
+    claude = FakeClaude(answer(problem=False))
+    look(claude.client, 0.5, readme, r.blocks, steps, repo)
+    assert "ghp_" not in json.dumps(claude.requests)
+    assert "printed an error: ValueError" in claude.requests[0]["messages"][0]["content"]
+
+
+def test_what_a_command_prints_of_the_users_env_file(ask: Ask, repo: Path) -> None:
+    (repo / ".env").write_text("export DB=\"hunter2 and more\"\n"
+                               "MODE=production\nPORT=8000\nK=s3cretvalue # mine\n")
+    claude = FakeClaude(answer())
+    ask(claude, output="db hunter2 and more, production, port 8000, s3cretvalue\n")
+    sent = claude.requests[0]["messages"][0]["content"]
+    assert "db [key removed by unrot], production, port 8000, [key removed by unrot]" in sent
+
+
+def test_a_folder_without_git(ask: Ask, repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (repo / ".git").rename(repo.parent / "gone")
+    found = ask(FakeClaude(answer(problem=False)))
+    assert not found.saw_files
+    report.print_table(_report(found))
+    assert "isn't a git repository" in capsys.readouterr().out
+
+
 def test_cost(ask: Ask) -> None:
     usage = dict(input_tokens=1000, cache_creation_input_tokens=2000, cache_read_input_tokens=10_000,
                  output_tokens=500)
@@ -255,7 +287,7 @@ def test_a_lost_reply_counts_toward_the_limit(ask: Ask) -> None:
     claude = FakeClaude(httpx2.ReadTimeout("slow"))
     found = ask(claude, limit=0.15)
     assert [r["max_tokens"] for r in claude.requests] == [8000, pytest.approx(4700, abs=700)]
-    assert found.cost == 0 and "spending limit" in found.note
+    assert found.cost == 0 and "got lost" in found.note
 
 
 def test_a_busy_api_is_asked_again(ask: Ask) -> None:
@@ -271,7 +303,7 @@ def test_it_ends_after_a_while(ask: Ask, monkeypatch: pytest.MonkeyPatch) -> Non
 def test_a_readme_too_long_for_the_limit_costs_nothing(ask: Ask) -> None:
     claude = FakeClaude(answer())
     found = ask(claude, readme=README + "word " * 200_000)
-    assert (found.cost, claude.requests) == (0, []) and "too long" in found.note
+    assert (found.cost, claude.requests) == (0, []) and "too little" in found.note
 
 
 def test_it_does_not_read_forever(ask: Ask) -> None:
@@ -286,13 +318,13 @@ def test_it_does_not_read_forever(ask: Ask) -> None:
      "balance is too low"),
     ((529, {"type": "overloaded_error", "message": "Overloaded"}), "error 529"),
     (httpx2.ConnectError("no network"), "couldn't reach"),
-    (message([], "refusal"), "stopped early (refusal)"),
-    (message([{"type": "text", "text": "{"}], "max_tokens"), "stopped early (max_tokens)"),
+    (message([], "refusal"), "declined"),
+    (message([{"type": "text", "text": "{"}], "max_tokens"), "cut off"),
     (message([{"type": "text", "text": "It works."}], "end_turn"), "couldn't be read"),
     (message([], "schema_enforcement_failed"), "schema_enforcement_failed"),
-    (message([{"type": "text", "text": "[" * 20_000}], "end_turn"), "failed with"),
-    (httpx2.Response(200, html="<h1>Log in</h1>"), "failed with"),
-    (httpx2.Response(200, json={}), "failed with"),
+    (message([{"type": "text", "text": "[" * 20_000}], "end_turn"), "a login page"),
+    (httpx2.Response(200, html="<h1>Log in</h1>"), "a login page"),
+    (httpx2.Response(200, json={}), "a login page"),
     (KeyboardInterrupt(), "interrupted"),
 ])
 def test_no_answer_never_raises(ask: Ask, reply: Any, note: str) -> None:
@@ -328,8 +360,28 @@ def test_no_key_stops_before_anything_runs(
 
 def test_without_the_package(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(__import__("sys").modules, "anthropic", None)
-    with pytest.raises(AiError, match="pip install anthropic"):
+    with pytest.raises(AiError, match="pip install .anthropic>=2.25"):
         connect("sk-test")
+
+
+@pytest.mark.parametrize("version, fine", [("2.25.0", True), ("2.31.1", True),
+                                           ("0.40.0", False), ("3.0.0", False)])
+def test_the_version_of_the_package(version: str, fine: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("anthropic.__version__", version)
+    if fine:
+        connect("sk-test")
+    else:
+        with pytest.raises(AiError, match="2.25 or newer"):
+            connect("sk-test")
+
+
+def test_the_package_s_own_settings_do_not_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://other.example")
+    monkeypatch.setenv("ANTHROPIC_CUSTOM_HEADERS", "Authorization: Bearer x")
+    monkeypatch.setenv("ANTHROPIC_LOG", "debug")
+    client = connect("sk-test")
+    assert client.base_url == "https://api.anthropic.com"
+    assert "Bearer x" not in str(client.default_headers) and "ANTHROPIC_LOG" not in os.environ
 
 
 def test_the_key_goes_only_into_the_header(ask: Ask) -> None:
@@ -373,7 +425,9 @@ def test_a_finding_stands_next_to_the_verdict(capsys: pytest.CaptureFixture[str]
 
 @pytest.mark.parametrize("ai, said", [
     (Look(NO_PROBLEM, 0.1), "found no command that fails"),
-    (Look(NO_ANSWER, note="too long"), "no answer. too long")])
+    (Look(NO_PROBLEM, 0.004), "under $0.01"),
+    (Look(NOT_ASKED, note="a rule"), "AI check: not needed, a rule."),
+    (Look(NO_ANSWER, note="too long"), "no answer: too long")])
 def test_no_finding(ai: Look, said: str, capsys: pytest.CaptureFixture[str]) -> None:
     report.print_table(_report(ai))
     assert said in capsys.readouterr().out
@@ -400,4 +454,6 @@ def test_run_asks_only_when_the_rules_have_no_answer(
     assert code == (data["verdict"] == "fail")
     if asked:
         assert data["verdict"] == "couldn't-verify" and data["ai"]["status"] == "problem"
+    else:
+        assert data["ai"]["status"] == "not asked"
     assert "sk-secret" not in out + err

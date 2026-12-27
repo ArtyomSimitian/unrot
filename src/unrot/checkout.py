@@ -482,13 +482,14 @@ def _git_bytes(path: Path, *args: str) -> bytes | None:
 def git_files(path: Path) -> list[str]:
     """The files that git tracks in a folder, relative to it; none if it isn't
     in a repo. Without links and submodules, which can lead out of it, and
-    without names that can't be shown on one line."""
-    listed = _git_bytes(path, "ls-files", "--stage", "-z", "--", ".") or b""
+    without names that can't be shown on one line, or files that git is told
+    to ignore changes in: that is how people keep a secret in a tracked file."""
+    listed = _git_bytes(path, "ls-files", "-v", "--stage", "-z", "--", ".") or b""
     names = set()  # in a merge a file is listed once per side
     for entry in listed.split(b"\0"):
         meta, _, raw = entry.partition(b"\t")
         name = os.fsdecode(raw)
         inside = not name.startswith("/") and not {"..", ".git"} & set(name.lower().split("/"))
-        if meta.startswith(b"100") and name.isprintable() and inside:
+        if meta.startswith((b"H 100", b"M 100")) and name.isprintable() and inside:
             names.add(name)
     return sorted(names)

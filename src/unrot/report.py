@@ -31,7 +31,7 @@ from unrot.runner import BlockResult, unhandled
 from unrot.planner import BACKGROUND, IN_PROSE, RUN, SKIP, Step, notes
 from unrot.rules import PLACEHOLDER, SECRET, YOUR_FILE, commands_by_line
 from unrot.script import language, split_lines, statements
-from unrot.second_look import MODEL, MODEL_NAME, NO_ANSWER, OUTPUT, PROBLEM, README, Look
+from unrot.second_look import MODEL, MODEL_NAME, NO_ANSWER, NOT_ASKED, OUTPUT, PROBLEM, README, Look
 from unrot.supply import install_command
 from unrot.usage import Import, does_something, only_installs
 from unrot.verdict import (ASSUMES_TOOL, COMMON_TOOLS, COULDNT_VERIFY, DOWNLOAD, MAY_DEPEND, PORT_TAKEN,
@@ -979,16 +979,22 @@ def print_table(report: RunReport) -> None:
 
 def _ai_lines(ai: Look, rel: str) -> list[str]:
     """What the AI check adds. `rel` is the README, cleaned."""
-    by = f"AI check ({MODEL_NAME}, ${ai.cost:.2f}): "
+    if ai.status == NOT_ASKED:
+        return [f"AI check: not needed, {ai.note}. Nothing was sent, and it cost nothing."]
+    cost = "under $0.01" if 0 < ai.cost < 0.01 else f"${ai.cost:.2f}"
+    by = f"AI check ({MODEL_NAME}, {cost}): "
     if ai.status == NO_ANSWER:
-        return [f"{by}no answer. {shorten(clean(ai.note), 500)}"]
+        return [f"{by}no answer: {shorten(clean(ai.note), 500)}"]
+    unseen = [] if ai.saw_files else [
+        "Claude saw only the README and the output, not your files: this folder isn't a git repository."]
     if ai.status != PROBLEM:
-        return [f"{by}found no command that fails. That is no proof that they all work."]
+        return [f"{by}found no command that fails. That doesn't prove they all work, so the README stays "
+                f"{COULDNT_VERIFY}.", *unseen]
     where = {README: "the README", OUTPUT: "the output"}.get(ai.source, clean(ai.source))
     return [f"{by}line {ai.line} is probably broken, please check",
             f"  Why: {shorten(clean(ai.reason), 1000)}",
             f"  Proof, from {where}: {shorten(clean(ai.quote), 300)}",
-            f"Found by AI in {rel}, not by unrot's rules, whose answer stays as it is above."]
+            f"Found by AI in {rel}, not by unrot's rules, whose answer stays as it is above.", *unseen]
 
 
 # -- JSON ----------------------------------------------------------------------

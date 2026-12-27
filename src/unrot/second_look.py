@@ -19,7 +19,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from unrot.files import REMOVED, ProjectFiles, redact
+from unrot.files import REMOVED, ProjectFiles, private_values, redact
 from unrot.planner import Step
 from unrot.script import from_prompts, split_lines, statements
 
@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from unrot.report import BlockReport
 
 KEY = "ANTHROPIC_API_KEY"
+KEYS_PAGE = "https://platform.claude.com/settings/keys"
 MODEL, MODEL_NAME = "claude-sonnet-5-6", "Claude Sonnet 5.6"
 # Dollars per token: https://platform.claude.com/docs/en/about-claude/pricing
 _INPUT, _CACHE_WRITE, _CACHE_READ, _OUTPUT = 2e-6, 2.5e-6, 0.1e-6, 10e-6
@@ -44,7 +45,7 @@ OUTPUT_TAIL = 4000  # characters of each block's output
 READ_AHEAD = 12_000  # tokens of files that one more round of reading may well add
 MIN_QUOTE = 8  # characters; anything shorter is found everywhere
 
-PROBLEM, NO_PROBLEM, NO_ANSWER = "problem", "no problem", "no answer"
+PROBLEM, NO_PROBLEM, NO_ANSWER, NOT_ASKED = "problem", "no problem", "no answer", "not asked"
 README, OUTPUT = "README", "output"
 
 _SYSTEM = """\
@@ -115,7 +116,7 @@ class AiError(Exception):
 @dataclass(frozen=True)
 class Look:
     status: str
-    """`problem`, `no problem` or `no answer`."""
+    """`problem`, `no problem`, `no answer` or `not asked`."""
     cost: float = 0.0
     """Dollars, from the token counts that the API reported."""
     line: int | None = None
@@ -125,7 +126,9 @@ class Look:
     """Where the proof stands: `README`, `output` or a file's path."""
     quote: str = ""
     note: str = ""
-    """For `no answer`: why there is none."""
+    """For `no answer` and `not asked`: why."""
+    saw_files: bool = True
+    """Whether the project is a git repository, so that Claude could open files."""
 
 
 def take_key(wanted: bool) -> str | None:
@@ -136,26 +139,37 @@ def take_key(wanted: bool) -> str | None:
         return None
     if not key:
         raise AiError(f"--ai needs an Anthropic API key in the environment variable {KEY}. Make one at "
-                      "https://platform.claude.com/settings/keys. API use is set up and billed on its own: "
+                      f"{KEYS_PAGE}. API use is set up and billed on its own: "
                       "a Claude Pro or Max plan doesn't include it.")
     if not re.fullmatch(r"[!-~]+", key):  # it couldn't be sent
-        raise AiError(f"{KEY} holds something that isn't an API key")
+        raise AiError(f"{KEY} isn't an API key: it has a space, a line break or a special character in it. "
+                      "Copy the key again.")
     return key
 
 
 def connect(key: str) -> Anthropic:
+    # The package's own settings: one sends everything elsewhere, one adds
+    # headers, and one prints the whole conversation.
+    for name in ("ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_LOG"):
+        os.environ.pop(name, None)
     try:
-        from anthropic import Anthropic
+        import anthropic
     except ImportError:
-        raise AiError("--ai needs Anthropic's Python package: install unrot with its `ai` extra, or run "
-                      "`pip install anthropic`") from None
+        found = False
+    else:
+        major, minor = (int(n) for n in anthropic.__version__.split(".")[:2])
+        found = major == 2 and minor >= 25  # as in pyproject.toml
+    if not found:
+        raise AiError("--ai needs Anthropic's Python package, 2.25 or newer (below 3). Where unrot is "
+                      'installed, run: pip install "anthropic>=2.25,<3"')
     # A request sent again can cost again, so _Talk does that itself, and counts it.
-    return Anthropic(api_key=key, max_retries=0)
+    return anthropic.Anthropic(api_key=key, base_url="https://api.anthropic.com", max_retries=0)
 
 
 def look(client: Anthropic, limit: float, markdown: str, blocks: list[BlockReport], steps: list[Step],
-         root: Path) -> Look:
-    """Ask Claude. Never raises for what goes wrong on the way: the rules'
+         root: Path, cloned: bool = False) -> Look:
+    """Ask Claude. `cloned`: the folder is a fresh clone, with nothing of the
+    user's own in it. Never raises for what goes wrong on the way: the rules'
     answer stands without this one."""
     import anthropic
 
@@ -164,17 +178,22 @@ def look(client: Anthropic, limit: float, markdown: str, blocks: list[BlockRepor
     talk = _Talk(client, limit)
     markdown = re.sub(r"\r\n?", "\n", markdown)  # the parser's line ends
     # As a terminal shows it: a quote of it has no color codes.
-    outputs = [redact("\n".join(screen_lines(b.output or ""))) for b in blocks]
+    outputs = ["\n".join(screen_lines(b.output or "")) for b in blocks]
     try:
+        private = [] if cloned else private_values(root)
+        outputs = [_blank(text, private) for text in outputs]
         talk.files = files = ProjectFiles(root)
-        answer = talk.run(_question(markdown, blocks, outputs))
-        return replace(_checked(answer, markdown, blocks, outputs, steps, files), cost=talk.cost)
+        answer = talk.run(_question(markdown, blocks, outputs, private))
+        return replace(_checked(answer, markdown, blocks, outputs, steps, files), cost=talk.cost,
+                       saw_files=bool(files.names))
     except _NoAnswer as e:
         return Look(NO_ANSWER, talk.cost, note=str(e))
     except anthropic.AuthenticationError:
-        return Look(NO_ANSWER, talk.cost, note=f"Anthropic refused the API key in {KEY}")
-    except anthropic.RateLimitError:
-        return Look(NO_ANSWER, talk.cost, note="the API key's rate limit is used up; try again later")
+        return Look(NO_ANSWER, talk.cost, note=f"Anthropic refused the API key in {KEY}. Check that all of "
+                                               f"it was copied, or make a new one at {KEYS_PAGE}")
+    except anthropic.RateLimitError as e:
+        return Look(NO_ANSWER, talk.cost, note="the API key's rate limit is used up, try again later: "
+                                               f"{_api_message(e.body)}")
     except anthropic.APIStatusError as e:
         return Look(NO_ANSWER, talk.cost, note=f"Anthropic's API answered with error {e.status_code}: "
                                                f"{_api_message(e.body)}")
@@ -183,13 +202,21 @@ def look(client: Anthropic, limit: float, markdown: str, blocks: list[BlockRepor
     except KeyboardInterrupt:
         return Look(NO_ANSWER, talk.cost, note="interrupted")
     except Exception as e:  # a login page instead of the API, say, or a bug here
-        return Look(NO_ANSWER, talk.cost, note=f"it failed with {type(e).__name__}")
+        return Look(NO_ANSWER, talk.cost, note="something other than Anthropic's API answered (a proxy or a "
+                                               f"login page?), or unrot has a bug: {type(e).__name__}")
 
 
 def _api_message(body: object) -> str:
     error = body.get("error") if isinstance(body, dict) else None
     message = error.get("message") if isinstance(error, dict) else None
-    return message if isinstance(message, str) else "no details"
+    return redact(message) if isinstance(message, str) else "no details"
+
+
+def _blank(text: str, private: list[str]) -> str:
+    """The text without keys, and without the values of the user's own `.env`."""
+    for value in private:
+        text = text.replace(value, REMOVED)
+    return redact(text)
 
 
 class _NoAnswer(Exception):
@@ -220,7 +247,9 @@ class _Talk:
                 retried = True  # to be thrown away; asking again can work
                 continue
             if reply.stop_reason != "tool_use":
-                raise _NoAnswer(f"Claude stopped early ({reply.stop_reason})")
+                raise _NoAnswer({"max_tokens": "Claude's answer got too long and was cut off",
+                                 "refusal": "Claude declined to answer"}.get(
+                                     reply.stop_reason or "", f"Claude stopped early ({reply.stop_reason})"))
             self.messages.append({"role": "assistant", "content": reply.content})
             self._sent = _prompt_tokens(reply.usage) + reply.usage.output_tokens
             results: list[Any] = [
@@ -265,9 +294,11 @@ class _Talk:
                 self._sent = min(self._sent, counted.input_tokens * 21 // 20 + 200)
             affordable = self._affordable()
             if affordable < MIN_TOKENS:
-                spent = self.cost or self._lost
-                raise _NoAnswer(f"stopped at the spending limit of ${self.limit:.2f}" if spent else
-                                f"this README is too long for the spending limit of ${self.limit:.2f}")
+                limit = f"${self.limit:.2f}"
+                raise _NoAnswer(
+                    f"replies got lost, and may have cost up to the limit of {limit}" if self._lost else
+                    f"Claude wasn't done at the spending limit of {limit}; --ai-limit raises it" if self.cost
+                    else f"{limit} is too little for this README; --ai-limit raises it")
             max_tokens = min(MAX_TOKENS, affordable)
             try:
                 reply = self.client.messages.create(
@@ -315,10 +346,12 @@ def _price(usage: Usage) -> float:
             + (usage.cache_read_input_tokens or 0) * _CACHE_READ + usage.output_tokens * _OUTPUT)
 
 
-def _question(markdown: str, blocks: list[BlockReport], outputs: list[str]) -> str:
+def _question(markdown: str, blocks: list[BlockReport], outputs: list[str], private: list[str]) -> str:
     readme = "\n".join(f"{n}: {line}" for n, line in enumerate(redact(markdown).split("\n"), 1))
     did = "\n\n".join(
-        f"Lines {b.start_line}-{b.end_line}: {b.status}, {b.detail}"
+        f"Lines {b.start_line}-{b.end_line}: {b.status}, "
+        # The detail quotes the line too, but cut, and half a key has no form to tell it by.
+        + _blank(f"{b.reason}: {b.bad_line}" if b.bad_line else b.detail, private)
         + (" (for contributors)" if b.for_contributors else "")
         + (f"\nOutput:\n{output[-OUTPUT_TAIL:]}" if output else "")
         for b, output in zip(blocks, outputs, strict=True))
@@ -344,13 +377,15 @@ def _checked(answer: dict[str, Any], markdown: str, blocks: list[BlockReport], o
         return Look(NO_PROBLEM, reason=answer["reason"])
     line = _users_command(answer["line"], blocks, steps)
     if line is None:
-        return Look(NO_ANSWER, note="Claude named a problem, but not in a shell command for users")
+        return Look(NO_ANSWER, note="Claude named a problem, but not in a shell command for users, so unrot "
+                                    "dropped it")
     source = answer["source"].strip().removeprefix("./")
     texts = ([redact(markdown)] if source == README else outputs if source == OUTPUT
              else [files.text(source) or ""])
     quote = " ".join(answer["quote"].split())
     if len(quote) < MIN_QUOTE or REMOVED in quote or not any(quote in " ".join(t.split()) for t in texts):
-        return Look(NO_ANSWER, note="Claude named a problem, but the proof it quoted doesn't exist")
+        return Look(NO_ANSWER, note="Claude named a problem, but the proof it quoted doesn't exist, so unrot "
+                                    "dropped it")
     return Look(PROBLEM, line=line, reason=answer["reason"], source=source, quote=quote)
 
 

@@ -713,7 +713,7 @@ what counts as shown output):
   `status`, `detail`, `reason`, `line` and `output_tail`, else null), `timed_out`, `shell_exited`, `duration`, `port` (a background dev server's port, else null), `answered` (a command got Enter for an answer, 3.3), `output_diff` (for `output differs`: the missing shown line and nearby real lines) and `output_tail` (last 50
   lines, at most 8000 characters, control characters stripped). Beside `notes`, `only_installs` says
   that a `pass` (or `works-so-far`) only proves the install, and `import` (`module` and `error`, or null)
-  what importing the package came to (section 4). `ai` is what the AI check found (3.6), null if Claude wasn't asked. When unrot
+  what importing the package came to (section 4). `ai` is what the AI check found (3.6), null without `--ai`. When unrot
   itself fails (exit 2), stdout is `{"schema", "unrot", "error",
   "exit_code"}`. Both the table and the JSON render from one `RunReport`
   (`report.py`).
@@ -797,12 +797,14 @@ rules alone, and the AI's answer stands next to them, marked as AI.
   often didn't come back when asked again.
 - **What leaves the computer.** The README, the end of each block's output and
   the files Claude opens go to Anthropic; unrot says so before it asks. Files are only those
-  git tracks, never through a link, without those that usually hold secrets
-  (`.env`, private keys), and keys that can be told by their form are blanked
-  everywhere (`files.py`).
+  git tracks, as they are on the disk, never through a link, without those that usually hold secrets
+  (`.env`, private keys). Well-known kinds of keys are blanked in all that is sent. A local folder is
+  copied into the container as it is, so a command can print what an untracked `.env` holds: its
+  values are blanked in the output too. Another secret that a command prints is sent (`files.py`).
 - **The key.** Only from the environment variable `ANTHROPIC_API_KEY`, and only
-  with `--ai`. unrot takes it out of its environment first, so git, Docker and
-  the container never get it, and it isn't saved or printed. Without a key,
+  with `--ai`. unrot takes it out of its environment first, so it isn't passed on to git, Docker or
+  the container, and it isn't saved or printed. (On Linux another program of the same user can
+  read what a process was started with.) Without a key,
   `--ai` stops before anything runs. All of that is in `take_key`, so another
   way to give a key can be added there.
 - **Cost.** At most `--ai-limit` dollars per README (default 0.50). Before each
@@ -812,9 +814,11 @@ rules alone, and the AI's answer stands next to them, marked as AI.
   something too: that isn't in the shown cost, but counts in full toward the limit.
 - **When it goes wrong** (no network, a refused key, the limit, 15 minutes, Ctrl-C), the report says
   "no answer" and why, and the rest stays as it is.
-- `ai` in the JSON: `model`, `status` (`problem`, `no problem`, `no answer`),
+- **When it isn't asked** (the rules had an answer), the report says so. With `--strict` that is nearly
+  always: an unclear error is a failure there.
+- `ai` in the JSON: `model`, `status` (`problem`, `no problem`, `no answer`, `not asked`),
   `line`, `reason`, `source` (`README`, `output` or a file), `quote`, `note`
-  (why there is no answer) and `cost_usd`.
+  (why there is no answer, or why Claude wasn't asked) and `cost_usd`.
 
 Anthropic's Python package is an optional dependency (the `ai` extra).
 
