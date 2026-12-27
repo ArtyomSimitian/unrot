@@ -890,9 +890,10 @@ rules alone, and the AI's answer stands next to them, marked as AI.
   folder without git: its values are blanked in the output too. With more than 2000 values, or 5 MB of `.env` files, Claude gets no
   output at all, and the report says so (`files.py`).
 - **What can still leave.** Another secret that a command prints is sent, and so is one in a tracked file or
-  the README if nothing gives it away. Not recognized: Telegram bot tokens; a private key whose line breaks
+  the README if nothing gives it away. So is the README of a folder that you name and that is itself a link. Not recognized: Telegram bot tokens; a private key whose line breaks
   are written as `%0A`, `&#10;`, `<br>` or `$`; an AWS secret key without its name right in front; a password in a
-  URL with a `/` in it, if it starts with a number, has `//` in it, or the user name has a dot. Of a local `.env`, these values
+  URL with a `/` in it, if it starts with a number, has `//` in it, or the user name has a dot; one with a `$`, `{` or `<` in it; a token as
+  the user name with an empty password. Of a local `.env`, these values
   are not blanked in the output: shorter than 8 characters; only letters or only digits, unless the name
   has PASSWORD, SECRET, TOKEN, KEY or the like as a word of its own; common words such as `postgres`; with an escaped quote; after the
   first line of a value; written as `KEY: value`; in a folder after the first 2000.

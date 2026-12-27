@@ -37,7 +37,8 @@ from unrot.planner import BACKGROUND, BY_HAND, IN_PROSE, RUN, SKIP, UNKNOWN_COMM
 from unrot.rules import (DOCKER, GPU, OTHER_OS, OTHER_SHELL, PLACEHOLDER, SECRET, YOUR_FILE,
                          commands_by_line, is_tool)
 from unrot.script import language, prompt, split_lines, statements
-from unrot.second_look import MODEL, MODEL_NAME, NO_ANSWER, NOT_ASKED, OUTPUT, PROBLEM, README, Look
+from unrot.second_look import (MODEL, MODEL_NAME, NO_ANSWER, NO_OUTPUT, NOT_ASKED, OUTPUT, PROBLEM, README,
+                               Look)
 from unrot.shown import ShownFile
 from unrot.supply import install_command
 from unrot.usage import Import, does_something, only_installs
@@ -1469,10 +1470,10 @@ def ai_lines(ai: Look, rel: str) -> list[str]:
     if ai.status == NO_ANSWER:
         return [f"{by}no answer: {short(ai.note, 500)}"]
     unseen = [] if ai.saw_files else [
-        "Claude saw only the README and the output, not your files: this folder isn't a git repository."]
+        f"Claude saw only the README{' and the output' * ai.saw_output}, not your files: "
+        "this folder isn't a git repository."]
     if not ai.saw_output:
-        unseen.append("Claude didn't see what the commands printed: the .env files here hold more values "
-                      "than unrot can blank.")
+        unseen.append(f"{NO_OUTPUT}.")
     if ai.status != PROBLEM:
         return [f"{by}found no command that fails. That doesn't prove they all work, so the README stays "
                 f"{COULDNT_VERIFY}.", *unseen]

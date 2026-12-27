@@ -16,7 +16,7 @@ import pytest
 
 from tests.test_checkout import _make_repo
 from tests.timing import cpu_limit
-from unrot import cli, runner
+from unrot import cli, report, runner
 from unrot.checkout import from_local, Checkout
 from unrot.cli import EXIT_ERROR, EXIT_FAIL, EXIT_PASS, main
 from unrot.parser import parse
@@ -1926,8 +1926,28 @@ def test_a_sudo_that_only_the_late_run_needed_is_told(fake_run, monkeypatch) -> 
     missing = BlockResult(127, "bash: line 1: demo: command not found", 1, 0.1)
     root = BlockResult(100, "one\nE: Unable to acquire the dpkg frontend lock, are you root?", 2, 0.1)
     told: list[str] = []
-    as_json = cli.report.to_json
-    monkeypatch.setattr(cli.report, "to_json", lambda r: told.extend(r.notes) or as_json(r))
+    as_json = report.to_json
+
+    def kept(r: report.RunReport) -> dict[str, object]:
+        told.extend(r.notes)
+        return as_json(r)
+    monkeypatch.setattr(report, "to_json", kept)
     code, blocks, _ = fake_run(md, missing, OK, root, BlockResult(0, "", None, 0.1))
     assert (code, blocks[0]["status"]) == (EXIT_PASS, "pass")
     assert "line 4 only works as root: unrot put `sudo` in front" in told
+
+
+def test_which_readme_github_shows(tmp_path, capsys) -> None:
+    repo = _make_repo(tmp_path)
+    (repo / "README.md").write_text("```python\nx\n```\n")
+    said = "GitHub shows .github/README.md on the project's page"
+    assert main(["plan", str(repo)]) == EXIT_PASS and said not in capsys.readouterr().out
+    (repo / ".github").mkdir()
+    (repo / ".github" / "README.md").write_text("```python\ny\n```\n")
+    for command in "plan", "run":
+        assert main([command, str(repo)]) == EXIT_PASS and said in capsys.readouterr().out
+    assert main(["plan", str(repo), "--file", "README.md"]) == EXIT_PASS
+    assert said not in capsys.readouterr().out
+    (repo / ".github" / "README.md").unlink()
+    (repo / ".github" / "README.md").symlink_to("../README.md")
+    assert main(["plan", str(repo)]) == EXIT_PASS and said not in capsys.readouterr().out

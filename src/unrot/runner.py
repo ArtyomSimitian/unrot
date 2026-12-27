@@ -392,7 +392,8 @@ bare() {
   done
 }
 bare "$1" | while IFS= read -r d; do
-  find "$d/config.lock" -type f -delete 2>/dev/null
+  find "$d/config.lock" "$d"/worktrees/*/config.worktree.lock "$d/credentials" "$d/.git-credentials" \
+    -type f -delete 2>/dev/null
   find "$d/FETCH_HEAD" "$d"/worktrees/*/FETCH_HEAD "$d/logs" "$d"/worktrees/*/logs -type f \
     -exec sed -i -E -e "$userinfo" -e "$query" {} + 2>/dev/null
 done
