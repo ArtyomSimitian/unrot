@@ -1434,8 +1434,9 @@ def test_a_block_that_still_installs_gets_more_time(shell: ShellSession, monkeyp
     r = shell.run("pip install 6\necho installed\nsleep 1\n", timeout=3, install_timeout=60)
     assert r.ok and r.output == "installed\n" and r.duration > 6, r
     # What comes after the install has the usual time, not all that is left.
+    # It counts from the last look that saw the install, so maybe a bit before its end.
     r = shell.run("pip install 5\necho installed\nsleep 100\n", timeout=3, install_timeout=60)
-    assert r.timed_out and r.output == "installed\n" and 7 < r.duration < 20, r
+    assert r.timed_out and r.output == "installed\n" and 5 < r.duration < 20, r
 
 
 @pytest.mark.parametrize("script, install_timeout, least, most", [
