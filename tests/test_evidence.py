@@ -8,7 +8,7 @@ import pytest
 from tests.timing import cpu_limit
 from unrot import report
 from unrot.check import Mismatch
-from unrot.evidence import (BUILD, NO_REPO, Kind, bad_line, clear_error, effects, left_to_reader,
+from unrot.evidence import (BUILD, NO_REPO, TOOL, Kind, bad_line, clear_error, effects, left_to_reader,
                             may_come_from, misnames, missing_extra, needs_python, only_formats,
                             pip_does_it_too, pip_installs, pip_works, python_for, unknown_option,
                             wants_login, wants_other_python)
@@ -358,6 +358,18 @@ def test_a_value_an_address_and_a_crate_that_do_not_work() -> None:
         kind = clear_error([error], command)
         assert (kind and kind.what) == what, error
         assert kind is None or not kind.sure
+
+
+def test_an_installer_of_uv_brings_nothing_that_python_imports() -> None:
+    crash = clear_error(["ModuleNotFoundError: No module named 'gone'"], "python x.py")
+    option = clear_error(["error: unexpected argument '--only-group' found"], "uv sync --only-group x")
+    assert crash is not None and option is not None
+    for gets_it in ("curl -LsSf https://astral.sh/uv/install.sh | sh",
+                    "wget -qO- https://astral.sh/uv/install.sh | sh",
+                    "curl -sSL https://install.python-poetry.org | python3 -"):
+        assert not may_come_from(crash, [gets_it]), gets_it
+        assert may_come_from(TOOL, [gets_it]) and may_come_from(option, [gets_it])
+        assert may_come_from(crash, [f"{gets_it}\nuv sync"])
 
 
 def test_what_could_add_a_command_to_the_own_program() -> None:

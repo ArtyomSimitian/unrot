@@ -36,9 +36,9 @@ from unrot.verdict import COMMON_TOOLS, installs
 CLEAR, UNCLEAR = "clear", "unclear"
 
 # What a command that wasn't run would have changed for the ones after it.
-_PYTHON, _VENV, _PACKAGES, _NODE, _SOURCES, _FOLDER, _SETUP, _LISTED = (
+_PYTHON, _VENV, _PACKAGES, _NODE, _SOURCES, _FOLDER, _SETUP, _LISTED, _TOOL = (
     "python version", "virtual environment", "packages", "node packages", "package sources", "folder",
-    "a setup script", "packages listed in a file")
+    "a setup script", "packages listed in a file", "a tool")
 
 
 @dataclass(frozen=True)
@@ -80,16 +80,16 @@ LINK = _sure("dead link")
 NO_REPO = _sure("the repository it gets isn't there, or isn't public")
 MOVED = _kind("its download address has moved, and the command doesn't follow it")
 MISNAMED = _kind("what it installs isn't there under that name")
-LOCKFILE = _kind("its lockfile is out of date", _FOLDER, _PACKAGES, _NODE, _SETUP)
+LOCKFILE = _kind("its lockfile is out of date", _FOLDER, _PACKAGES, _NODE, _SETUP, _TOOL)
 TEMPLATE = _kind("the template's own text was never filled in")
 CRATE = _kind("the crate has no program to install")
 BAD_URL = _kind("curl can't read the address")
 NOT_A_NAME = _kind("pip can't read what it should install")
-OPTION = _sure("no such option or command", _PYTHON, _VENV, _PACKAGES, _NODE, _SETUP)
+OPTION = _sure("no such option or command", _PYTHON, _VENV, _PACKAGES, _NODE, _SETUP, _TOOL)
 NO_OPTION = _sure(OPTION.what, *OPTION.causes)  # not a command, which a plugin or a setup may add
 VALUE = _kind("the option takes no such value", *OPTION.causes)
 SCRIPT = _kind("the project has no such script", _FOLDER, _SETUP)
-TOOL = _sure("the README doesn't install it", _SETUP, _LISTED)
+TOOL = _sure("the README doesn't install it", _SETUP, _LISTED, _TOOL)
 COMMAND = _sure("the installed package has no command of that name", _VENV, _PACKAGES, _NODE, _SETUP)
 NEEDS_OPTION = _kind("the command needs an option that isn't there", _PYTHON, _VENV, _PACKAGES, _NODE, _SETUP)
 CUT = _kind("a line break cuts the command in two")
@@ -697,6 +697,11 @@ _SETS_UP = re.compile(r"(?:^|[-_./:])(?:set-?up|install(?:er)?|init|bootstrap|co
 _OLD_PYTHON = re.compile(r"python[23]?\.\d+$|python2$|pyenv$")
 _SETTINGS = re.compile(r"(?:PATH|PYTHON\w*|PIP_\w+|UV_\w+|CONDA\w*|LD_\w+|\w*(?:FLAGS|_HOME))$")
 _PROMPT = re.compile(r"^\s*(?:\([\w.-]+\) ?)?[$%] ", re.MULTILINE)
+# uv's and Poetry's own installers bring uv or Poetry, and nothing that Python would import.
+_GETS_A_TOOL = re.compile(
+    r"\b(?:curl|wget)(?: -[\w-]+)* ['\"]?https://"
+    r"(?:astral\.sh/uv/(?:[\d.]+/)?install\.sh|install\.python-poetry\.org)/?"
+    r"['\"]?(?: -[\w-]+)* *\| *(?:[A-Z_]+=\S* )*(?:sh|bash|python3?)\b(?: -(?=\s|$))?")
 
 
 def effects(script: str, but: Collection[str] = ()) -> frozenset[str]:
@@ -704,7 +709,8 @@ def effects(script: str, but: Collection[str] = ()) -> frozenset[str]:
     except for those of the programs in `but` that don't install anything.
     Running a program (`demo "ask it something"`) or a container, logging in
     or setting a key changes nothing that an error above is about."""
-    found: set[str] = set()
+    script, tools = _GETS_A_TOOL.subn("true", script)
+    found = {_TOOL} if tools else set()
     for _, commands in commands_by_line(split_lines(_PROMPT.sub("", script))):
         for c in commands:
             if not c.words or c.name not in but or _ADDS.intersection(c.args()[:3]):

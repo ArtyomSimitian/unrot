@@ -1915,16 +1915,18 @@ _UP_TOOLS = {"docker", "docker-compose", "podman", "podman-compose", "compose", 
 
 _FILES = {"yaml", "yml", "toml", "json", "jsonc", "ini", "cfg", "dockerfile", "makefile",
           "xml", "html", "diff", "tree", "nix"}
+_TO_WORK_ON_IT = re.compile(r"\binstall\b.* (?:-e|--editable) ?[\"']?\.\[[^\]]*\b(?:dev|tests?|docs|lint)\b")
 _NOTEBOOK = re.compile(r"\s*(?:[!%$]|pip3? |python3? -m pip )")  # also a mistagged `pip install x`
 _PYTHONS = {"python", "py", "python3", "ipython", "pycon"}
 
 
-def install_in_blocks(blocks: list[Block], own: str = "") -> bool:
+def install_in_blocks(blocks: list[Block], own: Collection[str] = (), stays: bool = False) -> bool:
     """Whether any code block for this OS shows how to install something,
     run or not. A file of its own (YAML, a Dockerfile) or a tree of files
     doesn't, and Python does only in a notebook's `!pip install`. With the
-    name of the project: other than for those who work on it, what its own
-    command installs (`demo install x`), and a container it starts."""
+    names of the project: other than for those who work on it, what its own
+    command installs (`demo install x`), and a container it starts. If it has
+    to stay, `uvx x` isn't one: no later command finds x."""
     for block in blocks:
         lang = language(block.info)
         if lang in _FILES or for_other_os(block) or own and block_for_contributors(block):
@@ -1936,14 +1938,17 @@ def install_in_blocks(blocks: list[Block], own: str = "") -> bool:
             if len(text) > _MAX_COMMAND or text.startswith(("#", "//", "├", "└", "│", "|")):
                 continue
             words = text.split(maxsplit=5)[:5]
-            if own and words and (_name(words[0]) == own or words[:2] == ["docker", "run"]):
+            if own and _TO_WORK_ON_IT.search(text) and "install" not in " ".join(block.headings[-1:]).lower():
+                continue
+            if own and words and (_name(words[0]) in own or words[:2] == ["docker", "run"]):
                 continue
             if words == ["setup.py"] or words[:2] == ["setup.py", "#"]:
                 continue  # in a list of files
             if not _INSTALLS.isdisjoint(words) or any(
                     w in _UP and not _UP_TOOLS.isdisjoint(words[:i]) for i, w in enumerate(words)):
                 return True
-            if any(parse_install(part) or ("|" in part and part[-1] in ("sh", "bash"))
+            if any((i := parse_install(part)) and not (stays and i.runs)
+                   or ("|" in part and part[-1] in ("sh", "bash"))
                    for part in _words(text)):
                 return True
     return False
@@ -1975,11 +1980,12 @@ _NOT_FOR_US = re.compile(r"\b(?:not|never|instead of|coming soon|planned)\b|n't\
 _OTHER_WAYS = {"conda", "mamba", "micromamba", "pixi", "brew", "nix"}
 
 
-def install_in_prose(codes: list[InlineCode], markdown: str, only_own: bool = False) -> InlineCode | None:
+def install_in_prose(codes: list[InlineCode], markdown: str, only_own: bool = False,
+                     names: Collection[str] = ()) -> InlineCode | None:
     """The install command to run when no code block has one: a plain one
     for a package its paragraph is about. Of several, the project's own
-    first: the one named in the title, else the name the README uses most;
-    and a tool the image has before one it lacks."""
+    first: the one named in the title, or one of its `names`, else the name
+    the README uses most; and a tool the image has before one it lacks."""
     found: list[tuple[bool, bool, int, int, InlineCode]] = []
     name = slug(first_heading(markdown))
     title = name.replace("-", "")
@@ -1996,8 +2002,9 @@ def install_in_prose(codes: list[InlineCode], markdown: str, only_own: bool = Fa
         if _under_other_os(code.headings):
             continue
         packages = sorted(install.packages)[:20]  # each is looked for in the whole README
-        own = any(p.replace("-", "") in title for p in packages)
-        named = any((name + "-").startswith(p + "-") or p.replace("-", "") == title for p in packages)
+        own = any(p in names or p.replace("-", "") in title for p in packages)
+        named = any(p in names or (name + "-").startswith(p + "-") or p.replace("-", "") == title
+                    for p in packages)
         if only_own and (install.tool in _OTHER_WAYS or not named or _NOT_FOR_US.search(code.prose)
                 or _OTHER_OS.search(code.prose) and "linux" not in code.prose.lower()
                 or re.search(r"[=<~]=|<", code.text)):

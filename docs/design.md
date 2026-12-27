@@ -337,7 +337,9 @@ READMEs:
   project's own package is preferred (named in the title, else the one the
   README mentions most). One for the project itself also runs from a table's
   cell, or if the only "install" in a block is its own command's (`demo install x`)
-  or a `docker run`. None is run if the project itself is for another OS. It is a step of its own, `install command in prose`
+  or a `docker run`, or an editable one for tests (`pip install -e '.[test]'`, unless under "Installation").
+  Neither does `uvx demo init` count as one if a later command is a plain `demo`. The
+  project's own names are the title, the repo's name and the one in its `pyproject.toml`. None is run if the project itself is for another OS. It is a step of its own, `install command in prose`
   (`in_prose` in the JSON, with the first free `index`). The README gets
   the "not copy-pasteable" note even if it has no code blocks.
 - **Contributor sections still run.** The JSON has each block's headings, so
