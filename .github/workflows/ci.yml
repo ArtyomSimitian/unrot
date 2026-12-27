@@ -47,8 +47,12 @@ jobs:
         run: |
           uv run --locked mypy --strict src study/batch.py
           uv run --locked mypy src tests
+      # First, or every worker would start building it.
+      - name: Build the image
+        run: uv run --locked python -c "from unrot.image import ensure_image; ensure_image()"
+      # -n: one worker for each of the runner's cores.
       - name: Tests
-        run: uv run --locked pytest -q -W error -m "not network"
+        run: uv run --locked pytest -q -W error -m "not network" -n 4
       # Kept apart so a PyPI or GitHub outage shows up as its own step.
       - name: Tests that download from PyPI or GitHub
         run: uv run --locked pytest -q -W error -m network
