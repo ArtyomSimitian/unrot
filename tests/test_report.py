@@ -639,6 +639,31 @@ def test_a_step_that_only_sets_a_key(code: str, verdict: str) -> None:
     assert noted is (verdict == "pass")
 
 
+def test_a_step_that_says_it_waits_for_one_that_only_the_reader_can_do() -> None:
+    md = f"{FIRST}```sh\ndemo init <key>\n```\n\n```sh\ndemo send\n```\n\n```sh\ndemo send --all\n```\n"
+    says = BlockResult(1, "demo is not set up. Run `demo init` first.\n", 1, 0.1)
+    r = _judged(md, GOOD, says, says)
+    assert r.verdict == "works-so-far"
+    assert [b.reason for b in r.blocks[1:]] == ["placeholder"] * 3
+    assert r.blocks[2].detail == "placeholder, as line 10 does (exit 1 at line 14)"
+    # Any other error may be the README's mistake.
+    r = _judged(md, GOOD, says, BAD)
+    assert (r.verdict, r.blocks[3].reason) == ("couldn't-verify", "may depend on an earlier step")
+    # What failed for a reason of its own that isn't clear excuses nothing.
+    unclear = md.replace("demo init <key>", "demo init")
+    assert _judged(unclear, GOOD, BAD, says, says).verdict == "couldn't-verify"
+
+
+def test_a_release_file_that_the_reader_downloads() -> None:
+    md = (f"{FIRST}Or download `demo-linux-x64` from the [releases](https://x.org/releases):\n\n"
+          "```sh\nchmod +x demo-linux-x64\n```\n")
+    gone = BlockResult(1, "chmod: cannot access 'demo-linux-x64': No such file or directory\n", 1, 0.1)
+    r = _judged(md, GOOD, gone)
+    assert (r.verdict, r.blocks[1].reason) == ("works-so-far", "needs your file")
+    built = md.replace("chmod", "demo build demo-linux-x64\nchmod")
+    assert _judged(built, GOOD, BlockResult(1, gone.output, 2, 0.1)).verdict == "couldn't-verify"
+
+
 @pytest.mark.parametrize(("above", "code", "result", "verdict"), [
     ("### From source", "maturin develop", BAD, "works-so-far"),
     ("Or from a local checkout:", "maturin develop", BAD, "works-so-far"),
@@ -774,7 +799,7 @@ def test_a_command_that_the_package_calls_something_else() -> None:
 def test_a_program_that_does_not_start_does_not_depend_on_its_own_earlier_steps() -> None:
     crash = ('Traceback (most recent call last):\n  File "/opt/lib/python3.12/site-packages/demo/a.py", '
              "line 3, in <module>\n    import gone\nModuleNotFoundError: No module named 'gone'\n")
-    md = f"{FIRST}```sh\ncd <folder> && demo build\n```\n\nThen:\n\n```sh\ndemo serve-it\n```\n"
+    md = f"{FIRST}```sh\nls <folder> && demo build\n```\n\nThen:\n\n```sh\ndemo serve-it\n```\n"
     assert _judged(md, GOOD, BlockResult(1, crash, 1, 0.1)).blocks[2].status == "fail"
     for code in ("pip install demo-extras", "demo install extras", "python3.11 -m pip install demo-extras"):
         b = _judged(md.replace("demo build", code), GOOD, BlockResult(1, crash, 1, 0.1)).blocks[2]
@@ -834,12 +859,31 @@ def test_strict_blames_a_missing_tool_whatever_came_before() -> None:
     assert _judged(md, GOOD, lacks).verdict == "couldn't-verify"
 
 
-def test_what_fails_after_a_lost_shell_is_never_clear() -> None:
-    md = f"{FIRST}```sh\ndemo spin\n```\n\nThen:\n\n```sh\npip install demo-extras\n```\n"
+@pytest.mark.parametrize(("stuck", "code", "status"), [
+    ("demo spin", "pip install demo-extras", "fail"),
+    ("export V=2\ndemo spin", "pip install demo-extras==$V", "fail"),  # the new shell has it, too
+    ("V=2\ndemo spin", "pip install demo-extras==$V", "couldn't-verify"),
+    ("V=2\ndemo spin", "pip install demo-extras", "fail"),
+    ("alias pip=uv\ndemo spin", "pip install demo-extras", "couldn't-verify"),
+    (". ./settings.sh\ndemo spin", "pip install demo-extras", "couldn't-verify"),  # sets who knows what
+    ("bash setup-index.sh", "pip install demo-extras", "couldn't-verify"),  # it wasn't done
+])
+def test_what_fails_after_a_lost_shell(stuck: str, code: str, status: str) -> None:
+    md = f"{FIRST}```sh\n{stuck}\n```\n\nThen:\n\n```sh\n{code}\n```\n"
     dead = BlockResult(1, "ERROR: No matching distribution found for demo-extras\n", 1, 0.1)
     forever = BlockResult(None, "", None, 600.0, timed_out=True, went_on=True)
-    assert _judged(md, GOOD, GOOD, dead).blocks[2].status == "fail"
-    assert _judged(md, GOOD, forever, dead).blocks[2].reason == "may depend on an earlier step"
+    b = _judged(md, GOOD, forever, dead).blocks[2]
+    assert b.status == status and (b.status == "fail" or b.reason == "may depend on an earlier step")
+
+
+def test_the_folder_after_a_lost_shell() -> None:
+    clone = "git clone https://github.com/demo/demo\ncd demo\npip install -r requirements.txt"
+    md = f"{FIRST}```sh\ndemo spin\n```\n\nThen:\n\n```sh\n{clone}\n```\n"
+    gone = BlockResult(1, "ERROR: Could not open requirements file: [Errno 2] No such file or directory: "
+                          "'requirements.txt'\n", 3, 0.1)
+    forever = BlockResult(None, "", None, 600.0, timed_out=True, went_on=True)
+    assert _judged(md, GOOD, GOOD, gone).blocks[2].status == "fail"
+    assert _judged(md, GOOD, forever, gone).blocks[2].reason == "may depend on an earlier step"
 
 
 def test_what_runs_until_it_is_stopped_is_left_to_the_reader() -> None:
@@ -851,8 +895,8 @@ def test_what_runs_until_it_is_stopped_is_left_to_the_reader() -> None:
     b = r.blocks[1]
     assert (b.reason, b.line, r.verdict) == ("runs until stopped", b.start_line + 1, "works-so-far")
     assert b.detail == f"runs until stopped at line {b.line} (unrot stopped it after 600s)"
-    # The next shell isn't the one that ran `VERSION=2`.
-    assert _judged(md, GOOD, watches, dead).blocks[2].reason == "may depend on an earlier step"
+    # The next shell isn't the one that ran `VERSION=2`, but this needs nothing from that.
+    assert _judged(md, GOOD, watches, dead).blocks[2].status == "fail"
     # With --strict it takes too long, like anything else.
     strict = _judged(md, GOOD, watches, GOOD, strict=True)
     assert (strict.verdict, strict.blocks[1].reason) == ("fail", "timed out")

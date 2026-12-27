@@ -37,7 +37,7 @@ from unrot.published import Published, published, read_settings
 from unrot.runner import (DEFAULT_LIFETIME, DEFAULT_MEMORY, DEFAULT_PIDS, BlockResult, Limits, SessionError,
                           ShellSession)
 from unrot import report, summary
-from unrot.check import Mismatch, compare, compare_help, only_asks_help
+from unrot.check import Mismatch, compare, compare_help, only_asks_help, package_name
 from unrot.evidence import NO_REPO, allows, pip_installs, python_for
 from unrot.needs import ONLY_THE_READER, missing_need
 from unrot.planner import COULDNT_VERIFY, Step, apt_without_update, prepare_all
@@ -361,7 +361,7 @@ def _package_names(checkout: Checkout) -> set[str]:
     """What the repo's package is called: the repo's name, also on GitHub, and the
     one in its pyproject.toml."""
     names = (checkout.name, (checkout.slug or "").partition("/")[2], _project(checkout, "name"))
-    return {report.package_name(name) for name in names if name}
+    return {package_name(name) for name in names if name}
 
 
 def _in_a_folder_of(checkout: Checkout, step: Step, steps: list[Step]) -> bool:
@@ -397,7 +397,7 @@ def _setting(checkout: Checkout, name: str, *keys: str) -> str:
 
 def _own_package(checkout: Checkout) -> str:
     """What the repo's own files call its package, or ""."""
-    return report.package_name(
+    return package_name(
         _project(checkout, "name") or _setting(checkout, "pyproject.toml", "tool", "poetry", "name")
         or _setting(checkout, "package.json", "name").rpartition("/")[2]
         or _setting(checkout, "Cargo.toml", "package", "name"))
@@ -415,9 +415,9 @@ def _as_cloned(checkout: Checkout, steps: list[Step]) -> tuple[Checkout, str | N
     cloned = list(dict.fromkeys(slug for s in steps for slug in cloned_slugs(s.script or "")))
     if checkout.inside or checkout.slug in cloned:
         return checkout, None, False
-    package, here = _own_package(checkout), report.package_name(checkout.name)
-    names = {report.package_name(checkout.slug.split("/")[1])} if checkout.slug else {package, here}
-    found = [(slug, name) for slug in cloned if (name := report.package_name(slug.split("/")[1])) in names]
+    package, here = _own_package(checkout), package_name(checkout.name)
+    names = {package_name(checkout.slug.split("/")[1])} if checkout.slug else {package, here}
+    found = [(slug, name) for slug in cloned if (name := package_name(slug.split("/")[1])) in names]
     if len(found) != 1:
         return checkout, None, False
     slug, name = found[0]
@@ -680,6 +680,7 @@ def _run(args: argparse.Namespace) -> int:
                 return {b.index: b for b in r.blocks}
 
             in_project: str | None = None  # the tool whose project of the reader's the shell went to
+            in_folder = False  # a `cd your-project` went to the reader's project
             in_files = False
             has = _repo_files(checkout.path)
             back_for_repo = False  # a step after that worked on the repo
@@ -727,6 +728,13 @@ def _run(args: argparse.Namespace) -> int:
                     shell.pick_project(uses, [p for p in _needs(step)
                                               if p.removeprefix("./") not in _shown(step)])
                     back_for_repo = back_for_repo or for_repo and made.isdisjoint(uses)
+                if step.readers_folder:
+                    shell.make_project(re.search(r"\b(?:uv|poetry|pdm) add\b", step.script or "") is not None)
+                    in_folder = True
+                elif in_folder:
+                    # As if the `cd your-project` hadn't run, for what only the repo has.
+                    shell.leave_project_for(_needs(step), said_for_contributors(step.block)
+                                            or _in_a_folder_of(checkout, step, steps))
                 if in_project not in (None, "uv"):
                     made |= _shown(step) | _writes(step)
                 if step.files:
@@ -946,13 +954,6 @@ def _annotation_path(checkout: Checkout, rel: Path) -> str:
 
 
 ANNOTATION_TAIL_LINES = 5
-
-
-def _annotations(file: str, steps: list[Step], results: dict[int, BlockResult],
-                 out_of_time: int | None, total_timeout: float,
-                 mismatches: dict[int, Mismatch] | None = None) -> list[str]:
-    r = report.build(file, steps, results, out_of_time, total_timeout, mismatches, strict=True)
-    return _github_annotations(file, r)
 
 
 def _github_annotations(file: str, r: report.RunReport) -> list[str]:
@@ -1262,18 +1263,7 @@ def _inside(root: Path, path: Path, label: str) -> Path:
     return p
 
 
-def _print_table(rel: Path, steps: list[Step], results: dict[int, BlockResult],
-                 out_of_time: int | None, total_timeout: float = 0,
-                 mismatches: dict[int, Mismatch] | None = None) -> bool:
-    """Print the table; return True if any block failed."""
-    r = report.build(rel, steps, results, out_of_time, total_timeout, mismatches, strict=True)
-    report.print_table(r)
-    return r.failed
-
-
-# Kept under their old names: the printing helpers live in report.py now.
 _clean = report.clean
-_screen_lines = report.screen_lines
 
 
 if __name__ == "__main__":

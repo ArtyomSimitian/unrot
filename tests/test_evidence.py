@@ -60,9 +60,6 @@ def _what(output: str, command: str = "x", **kw) -> str | None:
      "pip._vendor.pyproject_hooks._impl.BackendUnavailable: Cannot import 'setuptools.build_meta'",
      "a package doesn't build"),
     ("package github.com/o/r/v4 is not a main package", "what it installs isn't there under that name"),
-    ("■  [SKILLS_NO_MATCHING_SKILLS] No matching skills found for: demo\n│\n│  Available skills:\n"
-     + "│    - other\n" * 20 + "npm notice\nnpm notice New major version of npm available!",
-     "what it installs isn't there under that name"),
     ("no such option: --group", "no such option or command"),
     ("error: too many arguments. Expected 0 arguments but got 3: a, b, c.", "no such option or command"),
     ("error: The lockfile at `uv.lock` needs to be updated, but `--locked` was provided.\n"
@@ -824,6 +821,23 @@ def test_a_readme_that_says_pip_does_it_too(line: str, above: str, expected: boo
     steps = prepare_all(parse(md), md)
     status = report.build("README.md", steps, {0: missing}, markdown=md).blocks[0].status
     assert status == ("couldn't-verify" if expected else "fail")
+
+
+@pytest.mark.parametrize(("between", "first", "expected"), [
+    ("Or:", True, True), ("### uv workspaces", True, False),
+    ("### Using `uv`", True, True), ("With uv:", True, True), ("Then:", True, False),
+    ("Or:", False, True), ("### Using pip", False, True), ("Then:", False, False),
+])
+@pytest.mark.parametrize("pip", ["pip install -e '.[dev]'", "pip install -r requirements.txt"])
+def test_a_readme_that_installs_its_project_with_pip_too(between: str, first: bool, expected: bool,
+                                                         pip: str) -> None:
+    ways = [pip, "uv sync"] if first else ["uv sync", pip]
+    md = f"# T\n\n## Install\n\n```sh\n{ways[0]}\n```\n\n{between}\n\n```sh\n{ways[1]}\n```\n"
+    missing = BlockResult(127, "/tmp/unrot/block_1.sh: line 1: uv: command not found\n", 1, 0.1)
+    steps = prepare_all(parse(md), md)
+    fine = BlockResult(0, "", None, 0.1)
+    r = report.build("README.md", steps, {int(first): missing, 1 - int(first): fine}, markdown=md)
+    assert r.blocks[int(first)].status == ("couldn't-verify" if expected else "fail")
 
 
 def test_what_an_earlier_step_makes_is_no_missing_package() -> None:

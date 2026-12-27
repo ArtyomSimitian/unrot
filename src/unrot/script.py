@@ -33,12 +33,13 @@ _QUOTED = re.compile(r"\"[^\"]*\"?|'[^']*'?")
 
 # A prompt, at the start of a line: "$ cmd" or "% cmd" (zsh), optionally
 # after "(venv) " groups and who/where the shell is: "user@host:~/dir",
-# macOS's "user@host ~", "[user@host ~]" (Fedora), "bash-5.2". The space
+# macOS's "user@host ~", "[user@host ~]" (Fedora), "[folder]$", "bash-5.2". The space
 # (or tab) after the symbol is required, so "$HOME/bin" is not a prompt.
 # "#" (root) counts only after a user@host part: alone it is a comment.
 _PROMPT = re.compile(
     r"^(?P<indent>[ \t]*)(?:\([\w.-]+\)[ \t]*)*"
-    r"(?:(?P<who>\[[\w.-]+@[\w.-]+(?:[ \t:][^\]]*)?\]|[\w.-]+@[\w.-]+(?:[: \t][^\s$%#]*)?|bash-\d+(?:\.\d+)*)"
+    r"(?:(?P<who>\[[\w.-]+@[\w.-]+(?:[ \t:][^\]]*)?\]|\[[\w./~-]+\](?=\$ )"
+    r"|[\w.-]+@[\w.-]+(?:[: \t][^\s$%#]*)?|bash-\d+(?:\.\d+)*)"
     r"[ \t]?)?"
     r"(?P<sym>[$%#])(?:[ \t](?P<cmd>.*))?$"
 )
@@ -103,8 +104,8 @@ _OTHER_PROMPT = re.compile(r"[ \t]*(?:> (?=[A-Za-z#]\S* )|(?:(?:~ )?[➜❯λ] |
 def with_dollars(lines: list[str]) -> list[str]:
     """`> pip install x`: some READMEs use another prompt, which bash would
     take for a command, or for writing to a file `pip`. Only if the first line
-    has it."""
-    m = _OTHER_PROMPT.match(next((line for line in lines if line.strip()), ""))
+    that isn't a comment has it."""
+    m = _OTHER_PROMPT.match(next((line for line in lines if line.strip() and not line.startswith("#")), ""))
     if m is None:
         return lines
     before = m[0]

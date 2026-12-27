@@ -18,23 +18,23 @@ from pathlib import Path
 from typing import Any
 
 from unrot.annotate import shorten
-from unrot.check import Mismatch, is_installer
+from unrot.check import Mismatch, is_installer, package_name
 from unrot.checkout import wants_branch
 from unrot.evidence import (BUILD, CLEAR, COMMAND, CONFLICT, CUT, EXTRA, FLAG, IMPORT, INSTALLED_IMPORT,
                             LINK, NEEDS_ARGUMENT, NEEDS_OPTION, NOT_ACTIVATED, NOT_IN_PACKAGE, NOT_ON_PYPI,
-                            NO_COMMAND, NO_FOLDER, NO_OPTION, NO_REPO, OLD_PYTHON, PACKAGE, SCRIPT, TOOL,
-                            UNCLEAR, WRONG_FOLDER, WRONG_PYTHON, Kind, after_cd, asks_extra, bad_line,
-                            clear_error, comes_otherwise, last_cd, last_error, left_to_reader, may_come_from,
-                            misnames,
-                            missing_extra, names_program, needs_python, no_such_extra, not_activated,
-                            not_pythons, only_formats, only_tells, pip_beside, pip_does_it_too, pip_installs,
-                            pip_works, runs_only, told_to_have, wants_other_python)
+                            NO_COMMAND, NO_FOLDER, NO_OPTION, NO_REPO, NO_TARGET, OLD_PYTHON, PACKAGE,
+                            SCRIPT, TOOL, UNCLEAR, WRONG_FOLDER, WRONG_PYTHON, Kind, after_cd, asks_extra,
+                            bad_line, clear_error, comes_otherwise, last_cd, last_error, left_to_reader,
+                            may_come_from, misnames, missing_extra, names_program, needs_python,
+                            no_such_extra, not_activated, not_pythons, only_formats, only_tells, pip_beside,
+                            pip_does_it_too, pip_installs, pip_installs_project_too, pip_works, runs_only,
+                            told_to_have, wants_other_python)
 from unrot.installs import block_for_contributors, gets_only_others
 from unrot.needs import (DISPLAY, GIT_REPO, NETWORK, ONLY_THE_READER, PRODUCT, PROMPT, PYTHON_VERSION,
-                         RATE_LIMIT, ROOT, STAYS, SYSTEMD, YOUR_ENV, YOUR_PROJECT, assumed_product,
+                         RATE_LIMIT, ROOT, STAYS, SYSTEMD, YOUR_ENV, YOUR_PROJECT, assumed_product, by_hand,
                          chooses_python, file_not_found, gets_input, in_new_folder, lacks_program,
                          last_to_print, made_above, makes_environment, missing_need, needs_first_shell,
-                         only_reads, open_question, readers_file, refuses_key, stays)
+                         only_reads, open_question, readers_file, refuses_key, stays, waits_for)
 from unrot.runner import BLOCK_DIR, BlockResult, unhandled
 from unrot.planner import BACKGROUND, BY_HAND, IN_PROSE, RUN, SKIP, UNKNOWN_COMMENT, Step, notes
 from unrot.rules import (DOCKER, GPU, OTHER_OS, OTHER_SHELL, PLACEHOLDER, SECRET, YOUR_FILE,
@@ -48,7 +48,7 @@ from unrot.usage import Import, does_something, only_installs
 from unrot.verdict import (ASSUMES_TOOL, COMMON_TOOLS, COULDNT_VERIFY, DOWNLOAD, MAY_DEPEND, PORT_TAKEN,
                            PRINTED_ERROR, SHOWN_FIRST, SSH_KEY, UNCLEAR_ERROR, before_tool,
                            command_at, downloads, installs, installs_repo, missing_tool, readme_verdict,
-                           sets_up_repo, ssh_key_missing, WORKS_SO_FAR)
+                           sets_up_repo, ssh_key_missing, uses_repo, WORKS_SO_FAR)
 
 SCHEMA = 1  # bump only for a change that breaks existing JSON consumers
 TAIL_LINES = 20  # failure tail in the table
@@ -514,9 +514,10 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
     cause: int | None = None  # the same, but of one that may leave something for later ones
     shown_line: int | None = None  # of a command shown before its install
     undone: list[tuple[str, bool, str]] = []  # what couldn't be verified, and the `cd` before it
+    theirs: list[tuple[str, str, int]] = []  # of that, what only the reader can do, why, and its line
     serving: int | None = None
     serves_on: tuple[int, int] | None = None  # that line, and its port
-    lost_shell = False  # a block never ended, and its variables, functions and aliases went with it
+    old_shell: str | None = None  # what ran in one that a block never left: its variables are gone
     left: tuple[str, int] | None = None  # what ran in a terminal that a server has now, and its line
     yours: set[str] = set()  # files of the reader's own that a step asked for
     unnamed: dict[str, list[str]] = {}  # tools that the README should name, though it isn't to blame
@@ -590,8 +591,16 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                 b = replace(b, status=COULDNT_VERIFY, reason=SHOWN_FIRST,
                             detail=f"{SHOWN_FIRST} ({b.detail})")
             if b.status == "fail" and kind is None and not _cut_below(s, b) and (
-                    path := readers_file(_failed_command(s, b), screen_lines(result.output))) and (
+                    path := readers_file(_failed_command(s, b), screen_lines(result.output),
+                                         uses_repo(markdown))) and (
                     path in yours or not made_above(path, _scripts_before(s, b, steps), before)):
+                yours.add(path)
+                b = replace(b, status=COULDNT_VERIFY, reason=YOUR_FILE,
+                            detail=f"{YOUR_FILE}: {path} ({b.detail})")
+            if b.status == "fail" and kind is None and (path := by_hand(
+                    _failed_command(s, b), screen_lines(result.output), "\n".join([
+                        *b.headings[-1:], s.block.prose_before or "", s.script or ""]))) and (
+                    path not in _scripts_before(s, b, steps)):
                 yours.add(path)
                 b = replace(b, status=COULDNT_VERIFY, reason=YOUR_FILE,
                             detail=f"{YOUR_FILE}: {path} ({b.detail})")
@@ -615,6 +624,11 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                 b = replace(b, status=COULDNT_VERIFY, reason=YOUR_FILE,
                             files=tuple((f.name, f.line) for f in files),
                             detail=f"may come from what unrot wrote: {wrote} ({b.detail})")
+            if b.status == "fail" and in_readers_folder(s, b, kind, result):
+                assert s.readers_folder is not None
+                b = replace(b, status=COULDNT_VERIFY, reason=PLACEHOLDER,
+                            detail=f"{PLACEHOLDER}: may come from the empty folder that unrot made for "
+                                   f"{s.readers_folder[1]} ({b.detail})")
             if partial and wants_branch(_failed_command(s, b), result.output):
                 b = replace(b, status=COULDNT_VERIFY, reason=PARTIAL, detail=f"{PARTIAL} ({b.detail})")
         if b.status == "pass" and b.port is None and result is not None:
@@ -630,6 +644,8 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                 unverified_line = b.line or b.start_line
                 undone.append((_undone(s, b), b.for_contributors, went))
                 cause = cause if only_tells(undone[-1][0]) and not took_shell else unverified_line
+                if b.reason in ONLY_THE_READER:
+                    theirs.append((_undone(s, b), b.reason or "", unverified_line))
             else:
                 shown_line = b.line
         elif b.status == "fail":
@@ -638,7 +654,10 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                     and _NOT_THERE.search("\n".join(screen_lines(result.output)[-TAIL_LINES:]))):
                 unverified_line = cause = shown_line
             near = [after_cd(kind, cd, u) for u, _, cd in undone]
-            lost = lost_shell and kind not in (NOT_IN_PACKAGE, NO_FOLDER)  # not of the shell
+            # The new shell has the old one's exports. What the stuck block still had to do is in `undone`,
+            # but no kind says that a wrong folder comes from there.
+            lost = old_shell is not None and kind not in (NOT_IN_PACKAGE, NO_FOLDER) and (
+                kind in (WRONG_FOLDER, NO_TARGET) or needs_first_shell(s.script or "", old_shell))
             if result is not None and result.kept_terminal and result.at_line and (
                     (b.line or 0) > (beside := s.readme_line(result.at_line))):
                 # It failed next to a command that still runs, which may be no server.
@@ -658,8 +677,16 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                     or blamed is not None and may_come_from(blamed, near, _failed_command(s, b),
                                      {*own, *(result.own_commands if result is not None else ())},
                                      "\n".join([*worked, _script_before(s, b, result)]))):
-                b = replace(b, status=COULDNT_VERIFY, reason=MAY_DEPEND,
-                            detail=f"may depend on line {cause or unverified_line} ({b.detail})")
+                why = None
+                if result is not None and result.exit_code is not None and blamed is None:
+                    command, output = _failed_command(s, b), screen_lines(result.output)
+                    why = next(((reason, line) for script, reason, line in reversed(theirs)
+                                if waits_for(script, command, output, serving is not None)), None)
+                if why is not None:
+                    theirs.append((_undone(s, b), *why))
+                b = replace(b, status=COULDNT_VERIFY, reason=MAY_DEPEND if why is None else why[0],
+                            detail=f"may depend on line {cause or unverified_line} ({b.detail})"
+                            if why is None else f"{why[0]}, as line {why[1]} does ({b.detail})")
                 # What comes next points at that line too, where the trouble began.
                 undone.append((_undone(s, b), b.for_contributors, went))
                 if not only_tells(undone[-1][0]):
@@ -681,7 +708,13 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                             evidence_reason=None if shown is None else shown.what,
                             sure=kind is not None and kind.sure)
                 stopped = b.status
-        lost_shell = lost_shell or took_shell
+        if took_shell:
+            old_shell = "\n".join(t.script or "" for t in steps if t.block.index <= s.block.index)
+        if s.readers_folder is not None and b.status in ("pass", "fail"):
+            # What an empty folder has may not be all that a later step needs.
+            to = s.readers_folder[0]
+            undone.append((_undone(s, replace(b, line=to)), b.for_contributors, went))
+            unverified_line, cause = unverified_line or to, cause or to
         if s.block.index == out_of_time or result is not None and (
                 result.shell_exited or result.timed_out and not result.went_on):
             stopped = b.status  # out of memory, say: no shell, or no time, for what comes next
@@ -985,6 +1018,14 @@ def _not_from_files(step: Step, b: BlockReport, kind: Kind | None, result: Block
         option in command.replace("=", " ").split() for option in _ASKED.findall(text))
 
 
+def in_readers_folder(step: Step, b: BlockReport, kind: Kind | None, result: BlockResult) -> bool:
+    """Whether a command failed after `cd your-project`, which went to an empty folder, in a
+    way that the reader's own code could make a difference to."""
+    if step.readers_folder is None or b.line is not None and b.line < step.readers_folder[0]:
+        return False
+    return kind is NEEDS_OPTION or not _not_from_files(step, b, kind, result)
+
+
 def _command_shown(step: Step, b: BlockReport) -> str | None:
     """The command that failed, on one line. bash can name any line of one
     that has several: of a JSON text in quotes, say, or of a loop."""
@@ -1181,7 +1222,9 @@ def _reader_can_do_without(step: Step, b: BlockReport, command: str, markdown: s
     lines = split_lines(step.block.text)
     at = (b.line or b.start_line) - b.start_line
     comment = lines[at - 1] if at and lines[at - 1].lstrip().startswith("#") else ""
-    return (pip_does_it_too(lines[at], step.block.prose_before or "")
+    prose = step.block.prose_before or ""
+    return (pip_does_it_too(lines[at], prose)
+            or pip_installs_project_too(tool, comment or prose, "".join(b.headings[-1:]), markdown)
             or any(pip_beside(tool, title) for title in (*b.headings[-1:], comment)))
 
 
@@ -1241,11 +1284,6 @@ def text_before(step: Step, steps: list[Step], markdown: str) -> str:
         return "\n".join(re.split(r"\r\n?|\n", markdown)[:step.block.start_line - 1])
     earlier = [s.block for s in steps if s.block.start_line < step.block.start_line]
     return "\n".join([*(f"{b.prose_before or ''}\n{b.text}" for b in earlier), step.block.prose_before or ""])
-
-
-def package_name(name: str) -> str:
-    """A package's name as pip compares it."""
-    return re.sub(r"[-_.]+", "-", name).lower()
 
 
 def own_installed_later(step: Step, markdown: str, own: Collection[str]) -> Collection[str]:

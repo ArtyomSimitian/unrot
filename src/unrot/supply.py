@@ -1,6 +1,8 @@
 """Tools that unrot installs itself, when a README runs one without saying how
 to get it: the README still fails, but the rest of it can be tried."""
 
+import re
+
 # Each Python tool gets a virtual environment of its own, so nothing it needs
 # ends up among the README's packages.
 _PIP = {"uv": "uv", "uvx": "uv", "pipx": "pipx", "poetry": "poetry", "pdm": "pdm", "hatch": "hatch",
@@ -90,15 +92,22 @@ trap 'rm -rf "$tools"' EXIT
 python3 -m venv "$tools/venv"
 "$tools/venv/bin/pip" install -q --no-cache-dir uv
 export UV_PYTHON_INSTALL_DIR=/opt/python UV_PYTHON_INSTALL_BIN=0 UV_CACHE_DIR="$tools/cache"
-"$tools/venv/bin/uv" python install -q 3.%d
-py=$(readlink -f "$("$tools/venv/bin/uv" python find --managed-python --no-project 3.%d)")
+"$tools/venv/bin/uv" python install -q 3.%s
+py=$(readlink -f "$("$tools/venv/bin/uv" python find --managed-python --no-project 3.%s)")
 bin=$(dirname "$py")
 rm -rf "$bin"/../lib/python3*/EXTERNALLY-MANAGED
 "$py" -m ensurepip --upgrade >/dev/null
-"$py" --version | grep -q "^Python 3[.]%d[.]"
-for n in python python3 python3.%d; do sudo ln -sfn "$py" /usr/local/bin/$n; done
+"$py" --version | grep -q "^Python 3[.]%s[.]"
+for n in python python3 python3.%s; do sudo ln -sfn "$py" /usr/local/bin/$n; done
 for n in pip pip3; do sudo ln -sfn "$bin/pip3" /usr/local/bin/$n; done
 ln -sfn "$(dirname "$bin")" /opt/python/current
+"""
+
+# One more, for a README that calls it by its name (`python3.11 -m venv x`): what `python` is stays.
+# Its pip installs for the user, as Ubuntu's does, so that programs come where the shell looks.
+_BESIDE = f"""{_PYTHON[:_PYTHON.index("for n in python ")]}\
+printf '[install]\\nuser = true\\n' >"$bin/../pip.conf"
+sudo ln -sfn "$py" /usr/local/bin/python3.%s
 """
 
 
@@ -136,4 +145,6 @@ def install_command(tool: str) -> str | None:
                 f" && sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y {package}")
     if tool in ("conda", "mamba"):
         return _MINIFORGE
+    if version := re.fullmatch(r"python3\.(\d{1,2})", tool):
+        return _BESIDE % ((version[1],) * 4)
     return _MICROMAMBA if tool == "micromamba" else None

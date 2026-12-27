@@ -340,16 +340,18 @@ def test_readme_timeout_is_a_failure(capsys) -> None:
     from unrot.planner import prepare
     steps = [prepare(b) for b in parse("```sh\ntrue\n```\n\n```sh\ntrue\n```\n\n```sh\ntrue\n```\n")]
     results = {0: BlockResult(0, "", None, 1.0)}
-    assert cli._print_table(Path("README.md"), steps, results, out_of_time=1, total_timeout=60) is True
+    r = report.build(Path("README.md"), steps, results, 1, 60, strict=True)
+    report.print_table(r)
+    assert r.failed
     out = capsys.readouterr().out
     assert "fail         README timeout: --total-timeout 60s" in out
     assert "not reached" in out
 
 
 def test_screen_lines_collapse_progress_bars() -> None:
-    assert cli._screen_lines("10%\r50%\r100%\nerror: boom\n") == ["100%", "error: boom"]
-    assert cli._screen_lines("") == []
-    assert cli._screen_lines("a\r\nb\n") == ["a", "b"]
+    assert report.screen_lines("10%\r50%\r100%\nerror: boom\n") == ["100%", "error: boom"]
+    assert report.screen_lines("") == []
+    assert report.screen_lines("a\r\nb\n") == ["a", "b"]
 
 
 def _steps(md: str):
@@ -453,13 +455,13 @@ def test_tail_cuts_on_character_boundaries() -> None:
 
 
 def test_screen_lines_crlf_only_output_is_no_output() -> None:
-    assert cli._screen_lines("\r\n\r\n") == []
-    assert cli._screen_lines("\n\n  \n") == []
+    assert report.screen_lines("\r\n\r\n") == []
+    assert report.screen_lines("\n\n  \n") == []
 
 
 def test_escapes_are_stripped_from_output_and_cells(capsys) -> None:
     raw = "\x1b[31mred\x1b[0m \x1b]0;title\x07\x1b]8;;http://x\x1b\\link\x1b]8;;\x1b\\ \x9b2J\x07end"
-    assert cli._screen_lines(raw) == ["red link end"]
+    assert report.screen_lines(raw) == ["red link end"]
     assert cli._clean("a\nb\r\nc") == "a b c"
     from pathlib import Path
     from unrot.runner import BlockResult
@@ -467,7 +469,7 @@ def test_escapes_are_stripped_from_output_and_cells(capsys) -> None:
     md = "<!-- unrot: skip \x1b[2J -->\n```sh\ntrue\n```\n\n```sh\nfalse\n```\n"
     steps = [prepare(b) for b in parse(md)]
     results = {1: BlockResult(1, "boom\x1b]52;c;ZXZpbA==\x07\n", 1, 0.1)}
-    cli._print_table(Path("README.md"), steps, results, None)
+    report.print_table(report.build(Path("README.md"), steps, results, strict=True))
     out = capsys.readouterr().out
     assert "\x1b" not in out
     assert "  | boom" in out
@@ -770,7 +772,8 @@ def test_end_of_block_points_at_the_last_command_not_shown_output(capsys) -> Non
     from unrot.runner import BlockResult
     from unrot.planner import prepare
     steps = [prepare(b) for b in parse("```console\n$ false\nshown output\nmore\n```\n")]
-    cli._print_table(Path("README.md"), steps, {0: BlockResult(1, "", None, 0.1)}, None)
+    results = {0: BlockResult(1, "", None, 0.1)}
+    report.print_table(report.build(Path("README.md"), steps, results, strict=True))
     assert "at the end of the block (line 2)" in capsys.readouterr().out
 
 
@@ -781,7 +784,7 @@ def test_lang_column_shows_the_language(info, shown, capsys) -> None:
 
     from unrot.planner import prepare
     steps = [prepare(b) for b in parse(f"```{info}\nx\n```\n")]
-    cli._print_table(Path("README.md"), steps, {}, None)
+    report.print_table(report.build(Path("README.md"), steps, {}, strict=True))
     row = capsys.readouterr().out.splitlines()[1]
     assert row.split()[1] == shown
 
@@ -1056,6 +1059,12 @@ class FakeShell:
     def leave_project(self) -> None:
         self.calls.append(("leave_project",))
 
+    def make_project(self, for_python: bool) -> None:
+        self.calls.append(("make_project", for_python))
+
+    def leave_project_for(self, needs: list[str], anyway: bool) -> None:
+        self.calls.append(("leave_project_for", tuple(needs), anyway))
+
     def pick_project(self, uses: list[str], needs: list[str]) -> None:
         self.calls.append(("pick_project", tuple(uses), tuple(needs)))
 
@@ -1261,6 +1270,39 @@ def test_a_file_that_the_readme_shows_is_written_first(fake_run) -> None:
                      ("leave_files", "a/b.txt"), ("run", "cat a/b.txt\n")]
     _, _, calls = fake_run(f"```sh\npip install -e .\n```\n\n{CREATE}", OK, OK)
     assert calls[1] == ("write_files", {"main.py": "print('hi')\n"}, False)  # in the repo
+
+
+def test_a_folder_for_the_readers_project(fake_run) -> None:
+    code, blocks, calls = fake_run("```sh\ncd your-project\nuv add demo\n```\n\n```sh\ncat a/b.txt\n```\n\n"
+                                   "## Development\n\n```sh\npytest\n```\n", OK, OK, OK)
+    assert code == EXIT_PASS and [b["status"] for b in blocks] == ["pass"] * 3
+    assert calls == [("make_project", True), ("run", "cd ~/my-project\nuv add demo\n"),
+                     ("leave_project_for", ("a/b.txt",), False), ("run", "cat a/b.txt\n"),
+                     ("leave_project_for", (), True), ("run", "pytest\n")]
+
+
+@pytest.mark.parametrize(("error", "line", "status"), [
+    ("no source files here", 3, "couldn't-verify"),
+    ("Error: No such option: --all", 3, "fail"),
+    ("Error: No such option: --other", 3, "couldn't-verify"),
+    ("ERROR: No matching distribution found for demo-x", 1, "fail"),
+])
+def test_what_fails_in_a_folder_for_the_readers_project(fake_run, error: str, line: int, status: str) -> None:
+    script = "pip install demo-x\ncd your-project && demo init\ndemo check --all"
+    lost = BlockResult(2, f"{error}\n", line, 0.1)
+    _, [b, _], _ = fake_run(f"```sh\n{script}\n```\n\n```sh\nls\n```\n", lost, OK)
+    assert b["status"] == status
+    if status != "fail":
+        assert (b["reason"], b["detail"]) == (
+            "placeholder", "placeholder: may come from the empty folder that unrot made for your-project "
+                           "(exit 2 at line 4)")
+
+
+def test_what_fails_after_an_empty_folder_may_depend_on_it(fake_run) -> None:
+    md = "```sh\ncd your-project && demo init\n```\n\n```sh\ndemo check\n```\n"
+    _, [a, b], _ = fake_run(md, OK, BlockResult(1, "nothing to check\n", 1, 0.1))
+    assert (a["status"], b["status"]) == ("pass", "couldn't-verify")
+    assert b["detail"].startswith("may depend on line 2")
 
 
 def test_what_fails_with_a_guessed_file_is_not_the_readmes_fault(fake_run) -> None:

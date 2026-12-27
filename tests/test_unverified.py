@@ -135,7 +135,8 @@ def test_table_shows_the_output_of_the_block_that_went_wrong(capsys) -> None:
 
 
 def test_no_annotation_for_what_could_not_be_verified() -> None:
-    assert cli._annotations("README.md", _steps("STOP\n", "echo b\n"), {1: BAD}, None, 60) == []
+    r = report.build("README.md", _steps("STOP\n", "echo b\n"), {1: BAD}, None, 60, strict=True)
+    assert cli._github_annotations("README.md", r) == []
 
 
 @pytest.fixture

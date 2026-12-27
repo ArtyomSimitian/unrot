@@ -19,7 +19,7 @@ from itertools import pairwise, takewhile
 from textwrap import dedent
 
 from unrot.rules import (DOCKER, EDITOR, GPU, PLACEHOLDER, SECRET, YOUR_FILE, Simple, commands_by_line,
-                         given_to_tool)
+                         given_to_tool, written_by)
 from unrot.script import split_lines, statements
 
 DISPLAY, PROMPT, RATE_LIMIT = "display", "prompt", "rate limit"
@@ -193,15 +193,21 @@ _THEIRS = re.compile(
     r"|ya?ml|toml|json|ini|cfg|conf|properties|env|lock|in|example|sample|template|tmpl|j2|service|db|sqlite3?"
     r"|log|out|com|org|net|io|dev|ai|app)$)"
     r"(?:[A-Za-z]\w{1,9}|\d{3})$")
+# JSON, XML and SQL hold data as often as settings: `demo import trace.json`.
+_RECORDS = re.compile(r"(?!(?:\w*[_.-])?(?:config\w*|conf|settings?|package|manifest|schema|tsconfig|spec"
+                      r"|examples?|samples?|demo|test)\b)[A-Za-z][\w-]*\.(?:json|xml|sql)", re.IGNORECASE)
+_SAMPLE = re.compile(r"example|sample|demo|test|toy", re.IGNORECASE)
+_RUNS_IT = {"run", "start", "serve", "up", "launch", "deploy", "train", "build", "new", "init", "create"}
 _OF_A_FILE = re.compile(r"file|path|director|folder|open|read", re.IGNORECASE)
 
 
-def readers_file(command: str, output: list[str]) -> str | None:
+def readers_file(command: str, output: list[str], in_repo: bool = True) -> str | None:
     """The file of the reader's own that a failed command didn't find: data
     by its name (`demo run scan.vcf`), something in their home folder
     (`cd ~/projects/app`) or on a disk of theirs (`/media/x/y`), a project of
     theirs (`cd my-app`), or what an installed tool is to work on (`demo build
-    talk.md`, `demo check ./site`), unless it is code or settings. The error has to name it."""
+    talk.md`, `demo check ./site`), unless it is code or settings. The error has to name it. `in_repo`: the
+    README's reader has a copy of the project."""
     errors = [line[:_LINE_CHARS] for line in output[-_LAST_LINES:] if _ISNT_THERE.search(line[:_LINE_CHARS])]
     if not errors:
         return None
@@ -218,14 +224,88 @@ def readers_file(command: str, output: list[str]) -> str | None:
             for path in given_to_tool(c):
                 name = path.removeprefix("./").rstrip("/")
                 base = name.rpartition("/")[2]
-                if _OF_THE_REPO.match(name) if "/" in path else not _THEIRS.match(name):
+                data = _DATA.match(base) or name == base and _RECORDS.fullmatch(name) and not (
+                    _RUNS_IT.intersection(starts(c)))
+                # `demo train data/x.csv` may be a file that the project has moved.
+                if (in_repo or not data or name != f"data/{base}" or _SAMPLE.search(base)) and (
+                        _OF_THE_REPO.match(name) if "/" in path else not (data or _THEIRS.match(name))):
                     continue
-                if "." in base and not (_THEIRS.match(base) or _DATA.match(base)):
+                if "." in base and not (data or _THEIRS.match(base)):
                     continue
                 named = re.compile(rf"(?<![\w-]){re.escape(name)}(?![\w-])")
                 if any(named.search(line) and _OF_A_FILE.search(line) for line in errors):
                     return path
     return None
+
+
+# A program as a project's releases have it: `demo-linux-amd64`, `demo-1.2-x86_64.AppImage`.
+_RELEASED = re.compile(
+    r"[\w+-][\w.+-]*?(?:[-_](?:linux|manylinux)\w*(?:[-_.](?:x86_64|x64|amd64|aarch64|arm64|musl|gnu))?"
+    r"(?:\.(?:tar\.\w+|tgz|zip|deb))?|\.AppImage)", re.IGNORECASE)
+_BY_HAND = re.compile(r"\bdownload(?:ed|ing|s)?\b|\breleases?\b", re.IGNORECASE)
+
+
+def by_hand(command: str, output: list[str], prose: str) -> str | None:
+    """The release file (`chmod +x demo-linux-amd64`) that a failed command didn't find, if the
+    `prose` above it has the reader download it, which isn't a command."""
+    errors = [line for line in output[-_LAST_LINES:] if _ISNT_THERE.search(line[:_LINE_CHARS])]
+    if not _BY_HAND.search(prose):
+        return None
+    return next((name for _, commands in commands_by_line(split_lines(command)) for c in commands
+                 for w in c.words if _RELEASED.fullmatch(name := w.text.removeprefix("./"))
+                 and any(name in line for line in errors)), None)
+
+
+# "Unknown theme: 'night'"
+_UNKNOWN = re.compile(rf"{_ISNT_THERE.pattern}|\bunknown\b", re.IGNORECASE)
+_NOT_A_THING = re.compile(r"\b(?:command|subcommand|option|argument|flag|module|package)s?\b", re.IGNORECASE)
+# "Run `", "Please initialize it by running", but not after what went wrong ("Next: run"), nor in passing.
+_TELLS_TO = (r"^(?!\W*(?:info|debug|tip|hint|next)\b)[^\n]*\b(?:run|running|first|start with)\b:?"
+             r"(?: (?!or\b)\w+){0,2}[\s`'\"]{1,4}(?:\$ )?")
+_CALLED = re.compile(r"-n|--(?:\w+-)?name")
+_NAMES = re.compile(r"[A-Za-z][\w-]{2,}")
+_NOBODY_ANSWERS = re.compile(
+    r"\bconnection refused\b|\bcouldn't connect to server\b|\berror 111\b", re.IGNORECASE)
+_HERE_AT = re.compile(r"\b(?:localhost|127\.0\.0\.1|0\.0\.0\.0)\b(?:[:, ]|port[ =])*(\d{2,5})\b")
+_STARTS_SERVER = re.compile(
+    r"\bdocker[- ]compose\b[^\n]* up\b|\b(?:docker|podman) run\b"
+    r"|[\w.] (?:serve|server|start|up|runserver)\b|\b(?:uvicorn|gunicorn)\b")
+_GIVES_PORT = re.compile(r"(?<![\w.])(?:\d{1,3}(?:\.\d{1,3}){3}:)?(\d{4,5})(?=:\d|\s|$)|--port[ =](\d+)")
+
+
+def waits_for(undone: str, command: str, output: list[str], serving: bool) -> bool:
+    """Whether a failed command's error says that it lacks what the commands `undone`, which
+    weren't run, would have left: it names one of them ("Run `demo init` first"), a file that they
+    write (`-o rules.csv`), or what they give a name to (`demo add night x.png`), or nothing
+    answers on this machine, where they start a server. `serving`: one of the README's runs, so
+    another may be the mistake."""
+    lines = [line[:_LINE_CHARS] for line in output[-_LAST_LINES:]]
+    text = "\n".join(lines)
+    missed = commands_in(undone)
+    itself = {starts(c)[:2] for c in commands_in(command)}
+    for c in missed:
+        words = starts(c)[:3 if starts(c)[1:2] == ("compose",) else 2]
+        if len(words) < 2 or not all(map(_NAMES.fullmatch, words)) or words[:2] in itself:
+            continue
+        name = rf"(?<![\w./-]){re.escape(' '.join(words))}(?![\w-])(?! +(?:--help|-h)\b)"
+        m = re.search(rf"(?i:{_TELLS_TO}){name}|{name}[`'\"]? first\b", text, re.MULTILINE)
+        if m and not _WENT_WRONG.search(text[m.end():].partition("\n")[2]):
+            return True
+    failed = commands_in(command)
+    given = {a.rpartition("=")[2].removeprefix("./") for c in failed for a in c.args() if c.name != "cd"}
+    given -= {a for c in failed for a in (c.name, *c.args()[:1]) if a.replace("_", "-") in starts(c)[:1]}
+    for c in missed:
+        named = {*starts(c)[2:], *(b.text for a, b in pairwise(c.words) if _CALLED.fullmatch(a.text))}
+        named = {a for a in named if _NAMES.fullmatch(a) and not _OF_THE_REPO.match(a)}
+        for name in given & (written_by(c) | named):
+            asked = re.compile(rf"(?<![\w-]){re.escape(name)}(?![\w-])")
+            if any(asked.search(ln) and _UNKNOWN.search(ln) and not _NOT_A_THING.search(ln) for ln in lines):
+                return True
+    asked_on = {m[1] for m in _HERE_AT.finditer(f"{text}\n{command}")}
+    if serving or not asked_on or not _NOBODY_ANSWERS.search(text) or not _STARTS_SERVER.search(undone):
+        return False
+    ports = {m[1] or m[2] for m in _GIVES_PORT.finditer(undone)}
+    return not ports or not asked_on.isdisjoint(ports)
 
 
 def file_not_found(command: str, error: str) -> str | None:
@@ -457,6 +537,7 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
             r"(?:open|connect to) (?:x )?display\b)",
             r"\bNoSuchDisplayException\b|\bDisplayNameError\b|\bNo available video device\b",
             r"\bheaded browser without having a XServer\b",
+            r"^ImportError: libgtk-\d[^\s:]*: cannot open shared object file",  # each desktop has it
         )),
         (PROMPT, (
             # Python's input() without anyone to answer, however a program passes it on; prompt_toolkit's.
@@ -475,9 +556,11 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
             r"\S.*\]:\s*Error making certificate request$",  # openssl req
             r"(?i:\b(?:requires?|needs?) (?:an interactive|a) terminal\b"
             r"|\binteractive (?:session|terminal) (?:is )?required\b|\bcan only be used in a terminal\b"
-            r"|\bcould not find terminal\b|\berror: not a terminal$"
+            r"|\bfailed to initialize terminal\b|\bcould not find terminal\b|\berror: not a terminal$"
             r"|\bstdin is not a (?:tty|terminal)\b|\bunable to run interactively\b"
-            r"|\bcould not open (?:a (?:new )?)?tty\b)",
+            r"|\bcould not open (?:a (?:new )?)?tty\b|\bhas no terminal to prompt in\b)",
+            # Go's, right below what it asks: "Enter password for your key:"
+            r"(?i:\b(?:enter|password|passphrase)\b[^\n]*:\s*\n[^\n]*\binappropriate ioctl for device$)",
             # Only a remark, if another error comes after it.
             r"(?:(?i:\binput is not a (?:tty|terminal)\b"
             r"|\bnon-interactive (?:environment|terminal|shell) detected\b"
@@ -485,7 +568,10 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
             rf"|/dev/tty: No such device or address){_NO_LATER_ERROR}",
         )),
         (PLACEHOLDER, (  # nobody can have a host by these names (RFC 2606, 6761)
-            rf"{_NO_SUCH_HOST}[^\n]*{_EXAMPLE_HOST}|{_EXAMPLE_HOST}[^\n]*{_NO_SUCH_HOST}",)),
+            rf"{_NO_SUCH_HOST}[^\n]*{_EXAMPLE_HOST}|{_EXAMPLE_HOST}[^\n]*{_NO_SUCH_HOST}",
+            # What a README, or a file that it shows, leaves for the reader to fill in.
+            rf"^(?=[^\n]*(?i:{_ISNT_THERE.pattern}))[^\n]*(?:(?<![\w-])path/to|(?<![\w./-])your)/",
+            r"\b0x[Yy]our[A-Z]\w*|==X\.Y\.Z")),
         (DEVICE, (
             r"(?i:\b(?:cannot|can't|could not|couldn't|unable to|failed to) (?:open|access)\b)[^\n]{0,40}"
             r"/dev/(?:tty(?:USB|ACM|AMA)\d|video\d|hidraw\d|bus/usb|i2c-\d|spidev\d)",
@@ -589,7 +675,7 @@ def open_question(output: list[str], line_end: bool) -> bool:
     nobody answered: the program had no input, and just left. `line_end`: whether the output
     ends with one, which a question mostly doesn't."""
     lines = [line for line in output if line.strip()][-_MENU_LINES:]
-    if any(_FORCE_CLOSED in line for line in lines):
+    if left_a_menu(output):
         return True
     if gave_up := bool(lines) and _GAVE_UP.fullmatch(lines[-1]) is not None:
         lines.pop()
@@ -597,11 +683,23 @@ def open_question(output: list[str], line_end: bool) -> bool:
         return False
     if _YES_OR_NO.search(lines[-1][-200:]) and not _OF_HELP.match(lines[-1]):
         return True
-    hint = next((i for i in reversed(range(len(lines))) if _ARROWS.search(lines[i][:_LINE_CHARS])), None)
-    if hint is not None and any(map(_POINTS.match, lines)) and all(map(_ENTRY.match, lines[hint + 1:])):
+    if gave_up and left_a_menu(lines):
         return True
     return ((gave_up or not line_end) and _WAITS.search(lines[-1][-200:]) is not None
             and sum(_NUMBERED.match(line) is not None for line in lines[:-1]) > 1)
+
+
+_NO_INPUT = re.compile(r"\bprompt\b[^\n]*\bstdin is not a (?:tty|terminal)\b", re.IGNORECASE)
+
+
+def left_a_menu(output: list[str]) -> bool:
+    """Whether a program that exits 0 left at a menu for arrow keys, as Node.js programs do
+    when their input ends. That took no default, as one that asks "[Y/n]" may have."""
+    lines = [line for line in output if line.strip()][-_MENU_LINES:]
+    if any(_FORCE_CLOSED in line for line in lines):
+        return True
+    hint = next((i for i in reversed(range(len(lines))) if _ARROWS.search(lines[i][:_LINE_CHARS])), None)
+    return hint is not None and any(map(_POINTS.match, lines)) and all(map(_ENTRY.match, lines[hint + 1:]))
 
 
 def missing_need(lines: list[str]) -> str | None:
@@ -625,6 +723,9 @@ def missing_need(lines: list[str]) -> str | None:
     errors = "\n".join(line[:_LINE_CHARS] for line in error_lines(lines))
     if _CUT_OFF.search("\n".join(lines[-60:])) or _WRONG_USE.search(errors):
         return None
+    # What it says last comes before its tips: "set DEMO_TOKEN to go faster".
+    if _NO_INPUT.search(errors[errors.rfind("\n") + 1:]):
+        return PROMPT
     return _named(errors) or (NETWORK if _no_network(lines) else None)
 
 

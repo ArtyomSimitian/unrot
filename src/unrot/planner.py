@@ -13,8 +13,9 @@ from collections.abc import Collection, Iterator
 from dataclasses import dataclass, replace
 
 from unrot.check import is_installer
+from unrot.check import package_name as _plain
 from unrot.commands import (cannot_be_commands, is_folder_tree, is_shown_output, looks_like_commands,
-                            readme_commands, usage_syntax)
+                            printed_lines, readme_commands, usage_syntax)
 from unrot.installs import (Candidate, LeftOut, alternatives, install_in_blocks, install_in_prose,
                             only_pip_installs, prose_block, slug, without)
 from unrot.parser import Block, first_heading, inline_code
@@ -28,6 +29,7 @@ from unrot.verdict import uses_repo
 IN_PROSE = "install command in prose"
 USAGE = "usage syntax"
 CHAT = "typed in an AI assistant"
+PRINTED = "not a command"
 BY_HAND = "noted by hand"
 UNKNOWN_COMMENT = "unsupported directive"
 RUN, BACKGROUND, SKIP, COULDNT_VERIFY = "run", "background", "skip", "couldn't-verify"
@@ -80,6 +82,10 @@ class Step:
     files: tuple[ShownFile, ...] = ()
     """Files the README shows and tells the reader to make, which the block
     needs: written where it starts."""
+
+    readers_folder: tuple[int, str] | None = None
+    """The README line of a `cd your-project`, and that name, where `script` has a folder
+    of unrot's: what comes next starts something there (rules.READERS_FOLDER)."""
 
     in_prose: bool = False
     """Not a code block, but an install command in the README's prose:
@@ -137,6 +143,9 @@ class Step:
             why = f"shell block ({lang})"
         if self.files:
             why += ", writes " + ", ".join(f"{f.name} from line {f.line}" for f in self.files)
+        if self.readers_folder:
+            line, name = self.readers_folder
+            why += f", in an empty folder instead of {name} at line {line}"
         for line, instead in self.left_out:
             why += f", line {line} left out ({instead})"
         if self.server_line is not None:
@@ -285,16 +294,6 @@ def _prints_nothing(step: Step) -> bool:
 _RUNS_TESTS = re.compile(r"(?:^|[\s/])(?:py\.?test|tox|nox|unittest|test)(?=\s|$)", re.MULTILINE)
 FOLDER_TREE = "a drawing of folders, not commands"
 _TREE = re.compile(r"\b(?:tree|eza|exa|lsd)\b")
-_USAGE_LEAD_IN = re.compile(r"\b(?:usage|syntax|synopsis)\b", re.IGNORECASE)
-_HELP = re.compile(r"\s(?:--help|-h|help)$")
-_TAKES = re.compile(r"(?i)(?!\s*usage\b).*[\[<](?:options?|flags?|args?|arguments?|commands?)\b")
-
-
-def _shows_usage(step: Step, text: str, lead_in: str) -> bool:
-    """`demo [options] FILE`, how to call a command. Output looks much the
-    same (`INFO [main] started`, or the `Usage:` that --help prints)."""
-    asked = _HELP.search((step.script or "").rstrip())
-    return usage_syntax(text) and not asked and bool(_USAGE_LEAD_IN.search(lead_in) or _TAKES.match(text))
 
 
 def _is_other_option(step: Step, nxt: Step, lead_in: str) -> bool:
@@ -303,8 +302,7 @@ def _is_other_option(step: Step, nxt: Step, lead_in: str) -> bool:
     if _SHOWS_OUTPUT.search(lead_in):
         return False
     reason = nxt.skip_reason or ""
-    return (reason in (OTHER_OS, OTHER_SHELL, USAGE) or _shows_usage(step, nxt.block.text, lead_in)
-            or reason.startswith("alternative to line ")
+    return (reason in (OTHER_OS, OTHER_SHELL, USAGE) or reason.startswith("alternative to line ")
             or (for_other_os(nxt.block) and not for_other_os(step.block)))
 
 
@@ -340,10 +338,6 @@ def _without_uninstalls(steps: list[Step]) -> list[Step]:
         if _runs_next(names, (c for commands in runs[i + 1:] for c in commands)):
             out[i] = Step(s.block, None, (), "uninstalls what later steps use")
     return out
-
-
-def _plain(name: str) -> str:
-    return re.sub(r"[-_.]+", "-", name).lower()
 
 
 def _runs_next(names: Collection[str], commands: Iterator[Simple]) -> bool:
@@ -441,6 +435,9 @@ def notes(steps: list[Step]) -> list[str]:
               "new one, and nothing enters it: a `cd` is missing"
               for s in steps if (s.skip_reason or "").startswith("alternative to line ")
               and (line := _outside_the_clone(s)) is not None]
+    found += [f"`cd {name}` on line {line} went to a new, empty git repository: what the commands after "
+              "it do in a project with code wasn't tried"
+              for line, name in (s.readers_folder for s in steps if s.readers_folder and s.script)]
     if (line := apt_without_update(steps)) is not None:
         if (update := _update_not_run(steps, line)) is not None:
             found.append(f"the `apt update` on line {update} isn't run here: unrot runs one before "
@@ -560,6 +557,12 @@ def _until_unverified(rules: Rules, step: Step, stop_lines: Collection[int] = ()
     found = rules.check(step.script, step.line_map, forced=step.forced)
     if rules.files:
         step = replace(step, files=tuple(rules.files.values()))
+    if rules.readers_folder and not step.forced:
+        at, name, instead = rules.readers_folder
+        lines = split_lines(step.script or "")
+        lines[at] = instead
+        step = replace(step, script="".join(f"{ln}\n" for ln in lines),
+                       readers_folder=(step.line_map[at], name))
     if found is not None and step.forced:
         found = None
     # The command with that line in it, which may start above.
@@ -712,6 +715,12 @@ def prepare(block: Block, names: frozenset[str] = frozenset()) -> Step:
     else:
         numbers = tuple(block.start_line + i for i in range(len(lines)))
         step = Step(block, text, numbers, forced=bool(forced))
+        if lang and not forced and (printed := printed_lines(lines, names)):
+            keep = [i for i in range(len(lines)) if i not in printed]
+            starts = [i for i, before in zip([i for i, ln in enumerate(lines) if ln.strip()][1:],
+                                             [i for i, ln in enumerate(lines) if ln.strip()], strict=False)
+                      if i in printed and before not in printed]
+            step = replace(_only(step, keep), left_out=tuple((numbers[i], PRINTED) for i in starts))
     if not forced and usage_syntax(step.script or ""):
         return Step(block, None, (), USAGE)
     if not forced:

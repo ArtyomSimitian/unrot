@@ -386,10 +386,12 @@ def _simple(words: list[Word], writes: list[str], reads: list[str], subshell: bo
 
 _OS = (r"(?:mac ?os(?: ?x)?|os ?x|mac|macbook|homebrew|windows|win(?:32|64|1[01])|powershell|freebsd"
        r"|fedora|centos|rhel|red ?hat|rocky(?: linux)?|arch(?: ?linux)?|manjaro|alpine(?! based)|opensuse"
-       r"|gentoo|nixos)(?![-\w])")
+       r"|gentoo|nixos|alma ?linux|(?:alt|amazon|oracle|void) linux|slackware|mageia|guixos|openbsd"
+       r"|netbsd)(?![-\w])")
 # The reader's own system, or everyone's.
 _OURS = re.compile(r"\b(?:linux|ubuntu|debian|unix|wsl2?|posix|any (?:os|platform)|all platforms)\b", re.I)
-_NOT_OURS = re.compile(r"\b(?:arch|alpine|rocky|void|calculate) linux\b", re.I)
+_NOT_OURS = re.compile(
+    r"\b(?:arch|alpine|rocky|void|calculate|alma|alt|amazon|gentoo|opensuse|oracle|slackware) linux\b", re.I)
 # A label: "macOS", "On Windows:", "For Mac users", "macOS (Homebrew)",
 # "If you're on a Mac, run".
 _LABEL = re.compile(
@@ -586,6 +588,9 @@ def _needs_other_os(command: Simple) -> bool:
     if name in _OTHER_OS_COMMANDS:
         # `port`, `pkg`, `defaults`, `nix` are also plausible names of the README's own tool.
         return name != "port" or "install" in command.args()
+    # Python's launcher, `py -m pip` and `py -3.12`, and what reads the clipboard of a Mac.
+    if name == "pbpaste" or name == "py" and re.match(r"-(?:m$|\d)", "".join(command.args()[:1])):
+        return True
     return bool(_WINDOWS.search(command.name)) or bool(
         name in ("source", ".") and command.args() and _WINDOWS.search(command.args()[0]))
 
@@ -647,7 +652,8 @@ _HTML = {"a", "b", "body", "br", "button", "code", "div", "em", "form", "h1", "h
 _QUOTED_ANGLE = re.compile(r"(?<![A-Za-z<])<(?![\s<(&=/!?|])([^<>\n]{1,60})>")
 _ASKS = re.compile(r"(?i)your|key|token|secret|password|path|name|url|\bid\b|[_-]")
 _YOURS = re.compile(
-    r"(?i)(?<![a-z])your(?:[-_.]?[a-z]\w*|$)|(?<![\w.])(?<!--)/?path(?:[/\\]to\b|[_-]to[_-])"
+    r"(?i)(?<![a-z])your(?:[-_.]?[a-z]\w*|$)|(?<![\w.])(?<!--)/?path(?:[/\\](?:to|of)\b|[_-]to[_-])"
+    r"|^/some/(?:file|path|folder|dir(?:ectory)?)(?![\w-])"
     r"|(?<![a-z0-9])x{3,}(?![a-z0-9])|(?<=[a-wyz0-9])x{4,}(?![a-z0-9])"
     r"|^(?:--[\w-]+=)?/abs(?:olute)?[/_-]path/"
     r"|(?<![\w.])path\.to\.\w|://(?:user|username):\w+@(?:host|hostname)\b"
@@ -828,6 +834,40 @@ def _plain_name(name: str) -> str:
     return re.sub(r"[-_.]+", "", name).lower()  # `mytool` is what my-tool installs
 
 
+# `cd my-app`, `cd ~/code/your-project`
+_MY_FOLDER = re.compile(r"(?:~/|\./)?(?:[\w.-]+/)*(?:my|your)[-_][\w.-]+/?")
+_CD = re.compile(r"""(\s*cd\s+)("[^"]*"|'[^']*'|<[^<>]*>[^\s;&|]*|[^\s;&|#]+)""")
+READERS_FOLDER = "~/my-project"
+"""Where unrot has the reader's own project: ShellSession.enter_project."""
+_STARTS = {"init", "new", "create", "setup", "bootstrap", "scaffold", "quickstart", "onboard", "startproject"}
+
+
+def _starts_a_project(c: Simple, own: Collection[str]) -> bool:
+    """Whether a command makes something in the folder it runs in and needs nothing there:
+    `git init`, `python -m venv .venv`, `uv add x`, `demo init`. `own`: the project's names."""
+    words = [w.text for w in c.words]
+    if words[:2] in (["uv", "run"], ["poetry", "run"], ["python", "-m"], ["python3", "-m"]):
+        words = words[2:]
+    elif words[:1] in (["uvx"], ["npx"]):
+        words = words[3:] if words[1:2] == ["--from"] else words[1:]
+        words = words[1:] if words[:1] == ["-y"] else words
+    if not words:
+        return False
+    name, args = words[0], words[1:]
+    if name in ("venv", "virtualenv") or [name, *args[:1]] in (["git", "clone"], ["uv", "venv"]):
+        return True
+    if name in ("pip", "pip3", "uv", "poetry", "pdm", "npm", "pnpm", "yarn", "bun"):
+        args = args[1:] if [name, *args[:1]] == ["uv", "pip"] else args
+        what = [a for a in args[1:] if not a.startswith("-")]
+        return args[:1] in (["install"], ["add"]) and bool(what) and not {"-r", "-e", "-c", "--editable"} & {
+            *args} and all(re.match(r"(?:@[\w.-]+/)?[A-Za-z][\w-]*(?![\w-]*/)", a) for a in what) or (
+            args[:1] in (["init"], ["create"], ["new"]))
+    if name == "git" or name not in _PLAIN | _RUNS_A_FILE:
+        return args[:1] == ["init"] or name != "git" and bool(args) and (
+            args[0] in _STARTS or args[0] == "install" and _plain_name(name) in own)
+    return False
+
+
 def _makes_nothing(c: Simple) -> bool:
     """Whether a command makes no file but those that it names: it shows
     something, or installs a package."""
@@ -890,6 +930,11 @@ class Rules:
         self._went = False  # to another folder, in this block
         self.files: dict[str, ShownFile] = {}
         """What the block that `check` looked at last needs written first."""
+        self.readers_folder: tuple[int, str, str] | None = None
+        """The first `cd` of that block to a project of the reader's that can as well be a
+        new one: its 0-based script line, what it says, and with READERS_FOLDER instead."""
+        self._blocks = blocks
+        self._names: set[str] | None = None
 
     @staticmethod
     def _asked_for(blocks: list[Block], markdown: str) -> dict[str, int]:
@@ -966,6 +1011,8 @@ class Rules:
             if _is_placeholder(w, c, makes, flag):
                 return PLACEHOLDER
             flag = w.text
+        if any(re.match(r"/path/(?:to|of)/", path) for path in c.writes):
+            return PLACEHOLDER
         if any(_IN_WORDS.match(w.text) for _, w in c.assigns) or c.name == "curl" and _no_host(c.args()):
             return PLACEHOLDER
         own = {name for name, _ in c.assigns}
@@ -1218,6 +1265,31 @@ class Rules:
 
     # -- one block --------------------------------------------------------------
 
+    def _named(self, name: str) -> bool:
+        """Whether a block names a folder other than to go there, and so may make it."""
+        if self._names is None:
+            self._names = {word for b in self._blocks for word in re.findall(
+                r"[\w.-]+", re.sub(r"\bcd \S+", "", b.text))}
+        return name in self._names
+
+    def _to_readers_folder(self, line: str, commands: list[Simple],
+                           then: list[Simple]) -> re.Match[str] | None:
+        """`cd your-project`, if what comes next starts something there (`demo init`), so that an
+        empty folder will do. `then`: the commands of the next line."""
+        c = commands[0]
+        m = _CD.match(line)
+        if m is None or c.name != "cd" or c.subshell or len(c.words) != 2 or c.assigns:
+            return None
+        word, after = c.words[1], [*commands[1:], *then][:1]
+        name = posixpath.basename(word.text.rstrip("/"))
+        if _plain_name(name) in self._own or not after or not _starts_a_project(after[0], self._own):
+            return None
+        if not _is_placeholder(word, c, False, "") and (
+                not _MY_FOLDER.fullmatch(word.text) or self._is_there(word.text)
+                or self._named(name)):
+            return None
+        return m
+
     def check(self, script: str, line_map: tuple[int, ...], forced: bool = False) -> tuple[int, str] | None:
         """The 0-based script line of the first command that needs something
         this machine doesn't have, and what; None if all can run. A `forced`
@@ -1225,14 +1297,26 @@ class Rules:
         lines = split_lines(script)
         stop: tuple[int, str] | None = None
         needs_key = copied = False
-        self._went, self.files = False, {}
-        for first, last in _spans(lines):
+        self._went, self.files, self.readers_folder = False, {}, None
+        needs: int | None = None  # the line that what the folder is for ends at
+        spans = list(_spans(lines))
+        for n, (first, last) in enumerate(spans):
             if last == first:
                 text = lines[first][:300]
                 if _KEY_STEP.search(text) and not _NOT_NEEDED.search(text):
                     needs_key, copied = True, False
                 continue
             commands, _ = simple_commands("\n".join(lines[first:last]))
+            if stop is None and self.readers_folder is None and commands and commands[0].name == "cd":
+                after = n + 1
+                while after < len(spans) and spans[after][0] == spans[after][1]:  # comments
+                    after += 1
+                then = spans[after] if after < len(spans) else (0, 0)
+                if m := self._to_readers_folder(lines[first], commands,
+                                                simple_commands("\n".join(lines[slice(*then)]))[0]):
+                    self.readers_folder = first, m[2], f"{m[1]}{READERS_FOLDER}{lines[first][m.end():]}"
+                    needs = first if len(commands) > 1 else then[0]
+                    commands[0].words[1] = Word(READERS_FOLDER)
             # Under "# Add your API keys", `cp .env.example .env` is the step
             # itself; it and the installs after it need no key yet.
             copies = needs_key and _copies_env(commands)
@@ -1248,6 +1332,9 @@ class Rules:
                     continue
                 stop = first, reason
             self.ran(commands, stopped=not forced)
+        if self.readers_folder is not None and stop is not None and needs is not None and stop[0] <= needs:
+            at, self.readers_folder = self.readers_folder[0], None
+            return at, PLACEHOLDER
         return stop
 
 
@@ -1396,7 +1483,7 @@ def paths_here(script: str, after_cd: bool = False) -> list[str]:
     if after_cd and any(re.search(r"(?:^|=)\.\.(?:/|$)", p) for c in commands
                         for p in [c.name, *c.args(), *c.reads, *c.writes]):
         return []
-    written = {p.removeprefix("./") for c in commands for p in _written(c)} if after_cd else set()
+    written = {p.removeprefix("./") for c in commands for p in written_by(c)} if after_cd else set()
     for c in commands:
         args = c.args()
         if c.name in ("cd", "pushd"):
@@ -1416,7 +1503,7 @@ def paths_here(script: str, after_cd: bool = False) -> list[str]:
     return [p for p in found if p.removeprefix("./") not in written]
 
 
-def _written(c: Simple) -> set[str]:
+def written_by(c: Simple) -> set[str]:
     """The files that a command says it writes."""
     args = c.args()
     found = {*c.writes, *(args if c.name in ("touch", "mkdir", "tee") else ()),

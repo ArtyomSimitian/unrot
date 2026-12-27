@@ -38,6 +38,21 @@ def test_a_package_of_its_own_for_every_tool() -> None:
     assert install_command("some-project") is None and shell_command("uv") is None
 
 
+def test_a_python_beside_the_images_own() -> None:
+    script = install_command("python3.11") or ""
+    assert "install -q 3.11\n" in script and '"$py" /usr/local/bin/python3.11\n' in script
+    assert "%" not in script and "/usr/local/bin/$n" not in script  # `python` stays what it is
+    assert install_command("python3") is None and install_command("python3.11-config") is None
+
+
+def test_a_step_with_another_python_counts_once_it_is_there() -> None:
+    lacks = _result(127, "/tmp/unrot/block_1.sh: line 1: python3.11: command not found")
+    r = _build(["python3.11 -m venv x"], [_result(0)], {0: [lacks]})
+    assert r.verdict == "pass" and "with python3.11 installed by unrot" in r.blocks[0].detail
+    r = _build(["python3.11 -m venv x"], [lacks], {})
+    assert (r.verdict, r.blocks[0].reason) == ("couldn't-verify", "another Python version")
+
+
 def test_conda_and_mamba_come_together() -> None:
     conda = install_command("conda") or ""
     assert conda == install_command("mamba") != install_command("micromamba")

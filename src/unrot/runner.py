@@ -40,6 +40,7 @@ from typing import IO, NamedTuple, Self, TypeVar
 
 from unrot import causes
 from unrot.answer import called_off, press_enter
+from unrot.check import CONDAS, package_name
 from unrot.checkout import Checkout
 from unrot.image import IMAGE_PYTHON, check_name, default_tag
 from unrot.script import Scanner, statements
@@ -112,8 +113,6 @@ _CHANGES_SHELL = re.compile(
     r"|\A\s*\w+=[\"']?(?:\$\(|`)")  # x=$(ask)
 # Variables that every bash has.
 _OF_BASH = re.compile(r"BASH\w*|E?UID|HOSTNAME|HOSTTYPE|MACHTYPE|OSTYPE|PPID|RANDOM|SECONDS|SHELL|TERM")
-# Functions that only pass on to the program of the same name, except for `activate`.
-_CONDA = {"conda", "mamba", "micromamba"}
 _FINDS = "import sys, importlib.util as u; sys.exit(u.find_spec(sys.argv[1]) is None)"
 # Both addresses: some servers listen on only one of them. Then over TLS, with any certificate.
 _ASK_HTTP = (
@@ -1151,10 +1150,21 @@ class ShellSession:
         project = shlex.quote(self._project_folder())
         self._go(rf"if [[ $PWD == {shlex.quote(self._repo_folder())} || ! -e pyproject.toml ]]; then "
                  rf"\builtin command mkdir -p {project} && \builtin cd -- {project} && "
-                 r"""{ [[ -e pyproject.toml ]] || \builtin printf '%s\n' '[project]' """
-                 rf"""'name = "my-project"' 'version = "0.1.0"' 'requires-python = ">=3.{self._python}"' """
-                 r"""'dependencies = []' >pyproject.toml; }; """
+                 rf"{{ [[ -e pyproject.toml ]] || {self._pyproject()} >pyproject.toml; }}; "
                  "fi 2>/dev/null")
+
+    def make_project(self, for_python: bool) -> None:
+        """The same folder for `cd your-project`, which goes there itself: a git repository
+        with nothing in it, but with a `pyproject.toml` if it is `for_python` (`uv add x`)."""
+        project = shlex.quote(self._project_folder())
+        file = (rf"{{ [[ -e {project}/pyproject.toml ]] || {self._pyproject()} >{project}/pyproject.toml; }}"
+                if for_python else "true")
+        self._go(rf"\builtin command mkdir -p {project} && {{ [[ -e {project}/.git ]] || "
+                 rf"\builtin command git init --quiet {project}; }} && {file} 2>/dev/null")
+
+    def _pyproject(self) -> str:
+        return (r"""\builtin printf '%s\n' '[project]' 'name = "my-project"' 'version = "0.1.0"' """
+                rf"""'requires-python = ">=3.{self._python}"' 'dependencies = []'""")
 
     def enter_project_of(self, tool: str) -> None:
         """The same for `npm install x`, `go get x` and `cargo add x`, but only from the
@@ -1173,6 +1183,10 @@ class ShellSession:
         """Back to the repo, for the parts of a README about working on it."""
         self._go(rf"if [[ $PWD == {shlex.quote(self._project_folder())}* ]]; then "
                  rf"\builtin cd -- {shlex.quote(self._repo_folder())}; fi 2>/dev/null")
+
+    def leave_project_for(self, needs: Collection[str], anyway: bool) -> None:
+        """Back to the repo if only that has one of the paths that the next block `needs`, or `anyway`."""
+        self._leave_if_only_there(self._project_folder(), needs, anyway)
 
     def pick_project(self, uses: Collection[str], needs: Collection[str]) -> None:
         """Go to the reader's project if that has one of the paths that the next block
@@ -1556,10 +1570,10 @@ class ShellSession:
                                 "sh", _ASK_PYPI, name, timeout=60)
         except SessionError:
             return False
-        plain = re.sub(r"[-_.]+", "-", extra).lower()
+        plain = package_name(extra)
         lines = [line.split(" ", 1) for line in told.splitlines() if " " in line]
         return ["version", version] in lines and not any(
-            what == "extra" and re.sub(r"[-_.]+", "-", value).lower() == plain
+            what == "extra" and package_name(value) == plain
             or what == "needs" and f"-{plain}-" in f"-{re.sub(r'[^a-z0-9]+', '-', value.lower())}-"
             for what, value in lines)
 
@@ -1615,8 +1629,9 @@ class ShellSession:
         used = set(re.findall(r"\$\{?[#!]?(\w+)", command))
         # A loop's or an assignment's own.
         used -= {a or b for a, b in re.findall(r"\bfor\s+(\w+)\s|(?<![\w-])(\w+)=", command)}
+        # conda's functions only pass on to the program of the same name, except for `activate`.
         return (any(name in variables - exported and not _OF_BASH.fullmatch(name) for name in used)
-                or bool(set(re.findall(r"[\w.:+-]+", command)) & (functions - _CONDA | aliases)))
+                or bool(set(re.findall(r"[\w.:+-]+", command)) & (functions - CONDAS | aliases)))
 
     def run_server(self, text: str, server_line: int, timeout: float = 600,
                    wait: float = SERVER_WAIT, guessed: bool = False,

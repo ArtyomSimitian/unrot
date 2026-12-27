@@ -7,8 +7,8 @@ from tests.test_checkout import _make_repo
 from tests.timing import cpu_limit
 from unrot import report
 from unrot.cli import EXIT_FAIL, EXIT_PASS, main
-from unrot.needs import (lacks_program, made_above, missing_need, needs_first_shell, readers_file,
-                         refuses_key, stays)
+from unrot.needs import (by_hand, lacks_program, made_above, missing_need, needs_first_shell, readers_file,
+                         refuses_key, stays, waits_for)
 from unrot.parser import parse
 from unrot.planner import prepare_all
 from unrot.runner import BlockResult
@@ -79,6 +79,8 @@ def _need(output: str) -> str | None:
     ("GPU", "src/cpp/cuda.hpp:14:10: fatal error: cuda.h: No such file or directory\n"
             "ERROR: Failed building wheel for foo"),
     ("display", "qt.qpa.xcb: could not connect to display\nAborted (core dumped)"),
+    ("display", TRACE + "ImportError: libgtk-3.so.0: cannot open shared object file: "
+                        "No such file or directory"),
     ("secret", "Usage: tool [OPTIONS]\n\nError: Missing option '--token' (env var: 'API_TOKEN')."),
     ("rate limit", "curl: (22) The requested URL returned error: 429 Too Many Requests"),
     ("rate limit", "fatal: unable to access 'https://github.com/a/b/': "
@@ -223,6 +225,17 @@ def _need(output: str) -> str | None:
     ("placeholder", "curl: (6) Could not resolve host: git.example.com"),
     ("placeholder", "curl: (6) Could not resolve host: demo.invalid"),
     ("placeholder", "ConnectError: could not reach https://demo.example"),
+    ("placeholder", "Config error: folder does not exist: /path/to/your/videos"),
+    ("placeholder", "x.sh: line 1: your/app/bin/demo: No such file or directory"),
+    ("placeholder", "ValueError: not an address: 0xYourWallet"),
+    ("placeholder", "error: expected a version\n    demo==X.Y.Zrc1\n         ^"),
+    ("prompt", "thread 'main' panicked at x.rs:1\nfailed to initialize terminal: Os { code: 6 }"),
+
+
+    ("prompt", "Tip: run `gh auth login` or set GITHUB_TOKEN to go faster.\n"
+               "[X_TTY] Interactive prompt required but stdin is not a TTY. Use -y."),
+    ("prompt", "Error: `demo init` asks for the rest, and this shell has no terminal to prompt in."),
+    ("prompt", "Enter password for your new key:\nERROR: inappropriate ioctl for device"),
     ("another product", "Error: keyring_backend is fail_keyring_backend"),
     ("another product", TRACE + "keyring.errors.NoKeyringError: No recommended backend was available. "
                         "Install a recommended 3rd party backend package; or, install keyrings.alt"),
@@ -245,6 +258,7 @@ def test_an_error_that_names_the_need(need: str, output: str) -> None:
     TRACE + "EOFError: Ran out of input",
     "fatal: not a git repository (or any of the parent directories): .git",  # no `git init` above
     "Error: Cannot open /dev/shm/demo",
+    "Reading the flags of a.img\nchattr: Inappropriate ioctl for device",
     "'demo' was not found on PATH. Install it and run `demo login`.",
     TRACE + "django.core.exceptions.ImproperlyConfigured: The SECRET_KEY setting must not be empty.",
     "Usage: tool [OPTIONS]\nError: Missing option '--api-key'.",
@@ -360,6 +374,7 @@ def test_an_error_that_names_the_need(need: str, output: str) -> None:
     "error: unable to resolve reference app.settings.example",
     "Missing required configuration: port, token_ttl, password hashing scheme",
     "Missing required configuration: max-token",
+    "error: no such file: src/yourself/a.csv", "saved to /path/to/x\nerror: odd value",
 ])
 def test_an_error_that_stays_a_failure(output: str) -> None:
     assert _need(output + "\n") is None
@@ -383,6 +398,67 @@ def test_a_path_that_only_the_reader_has(command: str, path: str | None) -> None
     name = command.split(" && ")[0].split()[-1].removeprefix("./").rstrip("/")
     for says in ("No such file or directory", "No such folder", "Not a directory"):
         assert readers_file(command, [f"Error: {says}: '{name}'"]) == path
+
+
+@pytest.mark.parametrize(("command", "in_repo", "found"), [
+    ("demo import trace.json", True, True), ("demo migrate old.sql", True, True),
+    ("demo import config.json", True, False), ("demo import my_settings.json", True, False),
+    ("demo import flows/trace.json", True, False), ("python load.py trace.json", True, False),
+    ("demo copy data/in.jsonl", False, True), ("demo copy data/in.jsonl", True, False),
+    ("demo copy data/sample.csv", False, False), ("demo copy data/in", False, False),
+    ("demo copy examples/in.csv", False, False),
+])
+def test_data_that_only_the_reader_has(command: str, in_repo: bool, found: bool) -> None:
+    path = command.split()[-1]
+    says = [f"error: file '{path}' does not exist"]
+    assert readers_file(command, says, in_repo) == (path if found else None)
+
+
+@pytest.mark.parametrize(("command", "above", "found"), [
+    ("chmod +x demo-linux-x64", "Download it from the releases page.", True),
+    ("tar -xzf ./demo-1.2-linux-amd64.tar.gz", "Get the latest release:", True),
+    ("chmod +x demo-linux-x64", "Then run it:", False),
+    ("chmod +x demo", "Download it from the releases page.", False),
+    ("chmod +x install-linux.sh", "Download it from the releases page.", False),
+])
+def test_a_release_file_to_download_by_hand(command: str, above: str, found: bool) -> None:
+    name = command.split()[-1].removeprefix("./")
+    assert by_hand(command, [f"x: cannot access '{name}': No such file or directory"], above) == (
+        name if found else None)
+    assert by_hand(command, ["x: permission denied"], above) is None
+
+
+REFUSED = "curl: (7) Failed to connect to localhost port 8000 after 0 ms: Couldn't connect to server"
+
+
+@pytest.mark.parametrize(("undone", "command", "output", "waits"), [
+    ("demo setup", "demo send hi", "demo is not configured. Run: demo setup", True),
+    ("demo init <key>", "demo ls", 'Set it up by running "demo init <key>" and try again', True),
+    ("demo index <dir>", "demo ask x", "No index. Run `demo index` first.", True),
+    ("demo init <key>", "demo ls", "Run `demo init --help` for more.", False),
+    ("demo init <key>", "demo init --force", "Run `demo init` first", False),
+    ("demo setup", "demo ls", "Next: run demo setup\nFetch failed: timeout", False),
+    ("demo setup", "demo ls", "[INFO] make sure to run demo setup\nno such column: x", False),
+    ("demo setup", "demo ls", "error: x is odd; inspect with: demo setup", False),
+    ("docker compose build", "demo doctor", "Run docker compose run demo doctor", False),
+    ("demo scan ~/x.csv -o r.csv", "demo draw --rules r.csv", "File 'r.csv' does not exist.", True),
+    # Both only read it, so it may be the README's mistake.
+    ("demo scan a.csv --key <key>", "demo draw a.csv", "File 'a.csv' does not exist.", False),
+    ("demo add night ~/x.png", "demo use night", "Unknown theme: 'night'", True),
+    ("demo add night ~/x.png", "demo use night", "night: the file is odd", False),
+    ("demo add night ~/x.png", "demo night", "Unknown command 'night'", False),
+    ("tool add demo -- x", "demo check", "demo: folder ~/x does not exist", False),
+    ("demo migrate app_x --key <key>", "cd app_x", "bash: cd: app_x: No such file or directory", False),
+    ("docker compose up -d", "curl localhost:8000/health", REFUSED, True),
+    ("docker run -p 8000:80 x", "curl localhost:8000", REFUSED, True),
+    ("docker run -p 9000:80 x", "curl localhost:8000", REFUSED, False),
+    ("demo serve --key <key>", "curl localhost:8000", REFUSED, True),
+    ("demo scan <dir>", "curl localhost:8000", REFUSED, False),
+])
+def test_what_a_step_left_undone_would_have_made(undone: str, command: str, output: str, waits: bool) -> None:
+    assert waits_for(undone, command, output.split("\n"), False) is waits
+    if output == REFUSED:  # the README's own server runs, so this may be a wrong port
+        assert not waits_for(undone, command, [output], True)
 
 
 @pytest.mark.parametrize(("program", "output"), [

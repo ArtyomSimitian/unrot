@@ -1254,6 +1254,19 @@ def test_a_project_of_the_readers_own(base_image: str, tmp_path) -> None:
         assert shell.run("pwd\n").output == "/tmp/x\n"
 
 
+def test_an_empty_folder_for_the_readers_project(base_image: str, tmp_path) -> None:
+    with ShellSession(base_image, checkout=_repo(tmp_path)) as shell:
+        shell.make_project(False)
+        assert shell.run("pwd; cd ~/my-project; ls -A\n").output == "/home/ubuntu/demo\n.git\n"
+        shell.leave_project_for(["gone"], False)
+        assert shell.run("echo x >a; pwd\n").output == "/home/ubuntu/my-project\n"
+        shell.make_project(True)
+        assert shell.run("ls -A; grep name pyproject.toml\n").output == (
+            '.git\na\npyproject.toml\nname = "my-project"\n')
+        shell.leave_project_for([], True)
+        assert shell.run("pwd\n").output == "/home/ubuntu/demo\n"
+
+
 def test_a_project_of_the_readers_own_for_other_tools(base_image: str, tmp_path) -> None:
     repo = _repo(tmp_path)
     for tool, file in ("go", "go.mod"), ("cargo", "Cargo.toml"), ("npm", "package.json"):

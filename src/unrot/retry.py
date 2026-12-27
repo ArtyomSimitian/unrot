@@ -16,8 +16,8 @@ from unrot import report
 from unrot.check import is_installer
 from unrot.evidence import bad_line, missing_extra, unknown_option, wants_login
 from unrot.installs import installs_into_active, own_programs
-from unrot.needs import (PROMPT, command_from, commands_in, missing_need, needs_first_shell, only_reads,
-                         prepares, starts)
+from unrot.needs import (PROMPT, command_from, commands_in, gets_input, last_to_print, left_a_menu,
+                         missing_need, needs_first_shell, only_reads, prepares, starts)
 from unrot.planner import Step
 from unrot.published import Published
 from unrot.rules import Simple, commands_by_line
@@ -158,6 +158,12 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
         else:  # it may need an answer that isn't empty
             result, count, since = asked
             del lacked[count:]
+    if (result.ok and not result.answered and step.server_line is None and result.port is None
+            and budget.left() > 0 and (line := _left_at_menu(step, result)) is not None):
+        print("unrot: it left at its menu; again, with Enter for the defaults ...", file=sys.stderr)
+        answered = shell.answer(step.script or "", line, budget.step()[0])
+        if answered is not None and answered.ok:
+            result = replace(answered, duration=result.duration + answered.duration)
     if behind is not None and not result.kept_terminal and not result.shell_exited and not result.timed_out:
         result = replace(result, kept_terminal=True, port=behind[0], at_line=behind[1])
     if (not result.ok and not result.timed_out and not result.shell_exited
@@ -225,6 +231,19 @@ def _with_sudo(step: Step, result: BlockResult) -> tuple[Step, tuple[str, int]] 
         rest = from_failure(step, result)
         return (step, rest) if rest else None
     return step, ("\n".join([*[""] * at, again, *lines[end:]]), at)
+
+
+def _left_at_menu(step: Step, result: BlockResult) -> int | None:
+    """The 1-based script line of the block's last command, if that exits 0 at a menu that
+    nobody could use. Nothing comes after it that would run twice."""
+    script = step.script or ""
+    lines = script.split("\n")
+    spans = [a for a, b in statements(script) if commands_in("\n".join(lines[a:b]))]
+    if (not spans or last_to_print(script) != spans[-1]
+            or gets_input(command_at(lines, spans[-1] + 1)[1])
+            or not left_a_menu(report.screen_lines(result.output))):
+        return None
+    return spans[-1] + 1
 
 
 def _next_way(step: Step, after: int) -> tuple[str, int] | None:
