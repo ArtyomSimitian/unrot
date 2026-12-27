@@ -1,0 +1,129 @@
+"""The page of a GitHub Actions run (summary.py)."""
+
+import re
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+from markdown_it import MarkdownIt
+
+from unrot import report, summary
+from unrot.checkout import Checkout
+from unrot.cli import _clones_the_original, _github_annotations, _released, main
+from unrot.parser import parse
+from unrot.planner import prepare_all
+from unrot.runner import BlockResult
+
+OK = BlockResult(0, "", None, 0.1)
+SHA = "a" * 40
+TARGET = report.Target("local", "me/demo", "/x", None, SHA)
+
+
+def _built(md: str, *results: BlockResult, strict: bool = True, name: str = "README.md") -> report.RunReport:
+    steps = prepare_all(parse(md), md)
+    runnable = [s.block.index for s in steps if s.script is not None]
+    ran = dict(zip(runnable, results, strict=False))
+    r = report.build(name, steps, ran, markdown=md, strict=strict)
+    r.target = TARGET
+    return r
+
+
+def _html(text: str) -> str:
+    return str(MarkdownIt("commonmark", {"html": True}).enable("table").render(text))
+
+
+def test_a_failure_names_the_command_and_shows_its_output() -> None:
+    r = _built("```sh\npip install x\nls nope\n```\n\n```sh\necho\n```\n",
+               BlockResult(2, "ls: cannot access 'nope'", 2, 0.1))
+    text = summary.markdown("docs/README.md", r)
+    page = _html(text)
+    assert text.startswith("### \u274c docs/README.md is probably broken, please check\n")
+    link = f"https://github.com/me/demo/blob/{SHA}/README.md?plain=1#L3"
+    assert f'<code>ls nope</code> at <a href="{link}">docs/README.md:3</a>: exit 2 at line 3</p>' in page
+    assert "ls: cannot access 'nope'\n```" in text and "If the README is right, put" in text
+    assert page.count("<tr>") == 3 and "not reached" in page
+
+
+@pytest.mark.parametrize(("md", "results", "head"), [
+    ("```sh\ntrue\n```\n", [OK], "\u2705 README.md works"),
+    ("```sh\npip install x\n```\n\n```sh\ndocker ps\n```\n", [OK],
+     "\u2705 README.md works as far as unrot can check"),
+    ("```sh\ndocker ps\n```\n", [],
+     "\u26a0\ufe0f README.md: nothing failed for certain, but unrot couldn't verify 1 block"),
+    ("```python\nx\n```\n", [], "\u26a0\ufe0f Nothing in README.md was checked"),
+])
+def test_the_headline_does_not_hide_what_was_not_checked(md, results, head) -> None:
+    text = summary.markdown("README.md", _built(md, *results))
+    assert text.splitlines()[0] == f"### {head}"
+
+
+def test_nothing_from_the_readme_or_the_container_becomes_markup() -> None:
+    evil = "</code><img src=x>|[a](http://x)`b`**c**&lt;"
+    r = _built(f"```sh\nfalse '{evil}'\n```\n", BlockResult(1, f"```\n{evil}\n````\n# x\n\x1b[31m", 1, 0.1),
+               name=f"{evil}.md")
+    page = _html(summary.markdown(f"{evil}.md", r))
+    assert "<img" not in page and "<strong>" not in page and "<h1>" not in page
+    assert re.findall('href="([^"]*)"', page) == [
+        f"https://github.com/me/demo/blob/{SHA}/%3C/code%3E%3Cimg%20src%3Dx%3E%7C%5Ba%5D%28http%3A//x%29%60b%60"
+        "%2A%2Ac%2A%2A%26lt%3B.md?plain=1#L2"] * 2
+    assert page.count("<td>") == 3  # the | stayed inside its cell
+    assert "&lt;/code&gt;&lt;img src=x&gt;" in page  # and is there to be read
+
+
+def test_no_link_without_a_proper_address() -> None:
+    r = _built("```sh\nfalse\n```\n", BlockResult(1, "", 1, 0.1))
+    for target in (None, replace(TARGET, sha=None), replace(TARGET, slug=None), replace(TARGET, slug='a/"')):
+        r.target = target
+        assert "<a " not in summary.markdown("README.md", r)
+
+
+def test_nothing_that_github_links_by_itself() -> None:
+    r = _built("```sh\nfalse www.example.com a@example.com @me\n```\n", BlockResult(1, "", 1, 0.1))
+    command = next(line for line in summary.markdown("README.md", r).split("\n") if line.startswith("<code>"))
+    assert "www&#46;example.com a<span>&#64;</span>example.com <span>&#64;</span>me" in command
+
+
+def test_a_long_reason_stays_in_its_row() -> None:
+    r = _built("```sh\nfalse\n```\n", BlockResult(1, "", 1, 0.1))
+    r.blocks[0] = replace(r.blocks[0], detail="x" * 900)
+    assert _html(summary.markdown("README.md", r)).count("<tr>") == 2
+
+
+def test_it_is_added_to_the_file_only_with_annotations(tmp_path, monkeypatch, capsys) -> None:
+    (tmp_path / "README.md").write_text("```python\nx\n```\n")
+    page = tmp_path / "summary"
+    page.write_text("before\n")
+    monkeypatch.setenv(summary.ENV, str(page))
+    assert main(["run", str(tmp_path)]) == 0
+    assert page.read_text() == "before\n"
+    assert main(["run", str(tmp_path), "--annotations"]) == 0
+    assert page.read_text().startswith("before\n### \u26a0\ufe0f Nothing in README.md was checked\n")
+    monkeypatch.setenv(summary.ENV, str(tmp_path / "no" / "folder"))
+    assert main(["run", str(tmp_path), "--annotations"]) == 0
+
+
+def test_a_huge_report_is_cut(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(summary.ENV, str(tmp_path / "s"))
+    monkeypatch.setattr(summary, "MAX_BYTES", 100)
+    summary.write("README.md", _built("```sh\ntrue\n```\n" * 5, *[OK] * 5))
+    assert "too long for this page" in (tmp_path / "s").read_text()
+
+
+def test_a_job_that_checks_nothing_gets_a_warning() -> None:
+    [line] = _github_annotations("README.md", _built("```python\nx\n```\n"))
+    assert line.startswith("::warning file=README.md,title=unrot::Nothing was checked: ")
+
+
+def test_a_readme_that_installs_the_last_release_says_so() -> None:
+    md = "```sh\npip install my-tool\nmy-tool --new\n```\n"
+    steps = prepare_all(parse(md), md)
+    assert "installs my-tool from PyPI" in (_released({"my-tool"}, steps) or "")
+    assert _released({"other"}, steps) is None
+
+
+def test_a_folder_whose_readme_clones_the_repo_says_so(tmp_path) -> None:
+    md = "```sh\ngit clone https://github.com/me/demo\n```\n"
+    steps = prepare_all(parse(md), md)
+    checkout = Checkout(path=tmp_path, name="pkg", slug=None, sha=None, inside="me/demo")
+    assert "not your copy" in (_clones_the_original(checkout, steps) or "")
+    assert _clones_the_original(Checkout(path=tmp_path, name="pkg", slug=None, sha=None), steps) is None

@@ -145,10 +145,33 @@ def test_file_target(tmp_path, capsys) -> None:
     repo = _make_repo(tmp_path)
     _write(repo, "# x\n")
     assert main(["run", "--strict", str(repo / "README.md")]) == EXIT_PASS  # what is meant is clear
-    (repo / "docs.md").write_text("# x\n")
-    assert main(["run", "--strict", str(repo / "docs.md")]) == EXIT_ERROR
-    err = capsys.readouterr().err
-    assert "is a file" in err and f"unrot run . --file {repo / 'docs.md'}" in err
+    (repo / "docs").mkdir()
+    (repo / "docs" / "setup.md").write_text("# x\n")
+    (repo / "setup.py").write_text("x\n")
+    assert main(["run", str(repo / "docs" / "setup.md")]) == EXIT_PASS
+    assert "docs/setup.md: 0 of 0 blocks" in capsys.readouterr().err
+    for target in ([str(repo / "setup.py")], [str(repo / "README.md"), "--file", "docs/setup.md"]):
+        assert main(["run", *target]) == EXIT_ERROR
+        assert "is a file; give the project's folder" in capsys.readouterr().err
+
+
+def test_a_file_of_a_repo_starts_in_its_top_folder(tmp_path, capsys) -> None:
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "my docs").mkdir()
+    _write(tmp_path / "my docs", "```sh\nls setup.py\n```\n")
+    assert main(["plan", str(tmp_path / "my docs" / "README.md")]) == EXIT_PASS
+    out, err = capsys.readouterr()
+    assert "my docs/README.md:2" in out
+    assert "starting in the project's top folder" in err and f"unrot plan '{tmp_path / 'my docs'}'\n" in err
+    (tmp_path / "my docs" / "x.md").write_text("x\n")
+    assert main(["plan", str(tmp_path / "my docs" / "x.md")]) == EXIT_PASS
+    assert f"unrot plan '{tmp_path / 'my docs'}' --file x.md\n" in capsys.readouterr().err
+
+
+def test_a_readme_in_another_language_only(tmp_path, capsys) -> None:
+    (tmp_path / "README.zh.md").write_text("x\n")
+    assert main(["plan", str(tmp_path)]) == EXIT_ERROR
+    assert "for README.zh.md, add --file README.zh.md" in capsys.readouterr().err
 
 
 def test_a_linked_readme_as_target_is_not_followed(tmp_path, capsys) -> None:
@@ -156,7 +179,7 @@ def test_a_linked_readme_as_target_is_not_followed(tmp_path, capsys) -> None:
     (tmp_path / "secret").write_text("x")
     (repo / "README.md").symlink_to(tmp_path / "secret")
     assert main(["run", str(repo / "README.md")]) == EXIT_ERROR
-    assert "is a file" in capsys.readouterr().err
+    assert "it links to a file outside it" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("name", ["../outside.md", "/etc/hostname"])
@@ -191,6 +214,62 @@ def test_a_reader_that_stops_reading_is_no_internal_error(tmp_path) -> None:
     assert p.wait() == EXIT_ERROR and "rror" not in err, err
 
 
+@pytest.mark.parametrize(("args", "code"), [
+    (["run", "nothing-here", "--annotations"], EXIT_ERROR),
+    (["run", "--annotations", "--nope"], EXIT_ERROR),
+    (["run", "--json", "--nope"], EXIT_ERROR),
+    (["run", ".", "--annotations"], EXIT_ERROR),  # a pass, but nobody can read the report
+])
+@pytest.mark.parametrize("stdout", ["closed", "full", "shut"])
+def test_exit_1_is_never_about_stdout(args, code, stdout, tmp_path) -> None:
+    (tmp_path / "README.md").write_text("```python\nx\n```\n")
+    if stdout == "shut":
+        r = subprocess.run(["sh", "-c", '"$@" >&-', "sh", sys.executable, "-m", "unrot.cli", *args],
+                           cwd=tmp_path, stderr=subprocess.PIPE, check=False)
+        assert r.returncode == (EXIT_PASS if args[1] == "." else code), r.stderr
+        return
+    if stdout == "full":
+        out = os.open("/dev/full", os.O_WRONLY)
+    else:
+        nobody, out = os.pipe()
+        os.close(nobody)
+    try:
+        r = subprocess.run([sys.executable, "-m", "unrot.cli", *args], cwd=tmp_path, stdout=out,
+                           stderr=subprocess.PIPE, check=False)
+    finally:
+        os.close(out)
+    assert r.returncode == code, r.stderr
+
+
+@pytest.mark.parametrize("target", [".", "nothing-here"])
+def test_exit_1_is_never_about_stderr(target, tmp_path) -> None:
+    (tmp_path / "README.md").write_text("```python\nx\n```\n")
+    with open("/dev/full", "w") as full:
+        r = subprocess.run([sys.executable, "-m", "unrot.cli", "run", target], cwd=tmp_path, stderr=full,
+                           stdout=subprocess.DEVNULL, check=False)
+    assert r.returncode == EXIT_ERROR
+
+
+def test_a_usage_error_in_a_locale_without_the_character(tmp_path) -> None:
+    r = subprocess.run([sys.executable, "-m", "unrot.cli", "run", "caf\xe9", "--annotations"], cwd=tmp_path,
+                       capture_output=True, check=False, env={**os.environ, "PYTHONIOENCODING": "ascii"})
+    assert r.returncode == EXIT_ERROR and rb"caf\xe9" in r.stdout, r.stderr
+
+
+@pytest.mark.parametrize(("name", "near"), [
+    ("install.md", "INSTALL.md"), ("SETUP.md", "'docs/set up.md'"), ("docs/USAGE.md", "docs/usage.md"),
+    ("INSTAL.md", "INSTALL.md"), ("other.md", None),
+])
+def test_a_wrong_file_gets_the_nearest_one(name, near, tmp_path, capsys) -> None:
+    (tmp_path / "docs").mkdir()
+    for file in ("INSTALL.md", "docs/usage.md", "docs/set up.md"):
+        (tmp_path / file).write_text("x\n")
+    name = "set up.md" if name == "SETUP.md" else name
+    assert main(["plan", str(tmp_path), "--file", name]) == EXIT_ERROR
+    err = capsys.readouterr().err
+    assert (f"did you mean --file {near}?" in err) if near else ("did you mean" not in err)
+
+
 def test_a_locale_without_the_character(tmp_path) -> None:
     repo = _make_repo(tmp_path)
     (repo / "caf\xe9.md").write_text("```sh\necho hi\n```\n")
@@ -205,14 +284,15 @@ def test_a_folder_of_a_repo_is_told_what_its_clone_gets(tmp_path, capsys) -> Non
     for url, noted in ("https://github.com/example/demo", True), ("https://x.org/y", False):
         _write(repo / "pkg", f"```sh\ngit clone {url}\n```\n")
         assert main(["plan", str(repo / "pkg")]) == EXIT_PASS
-        assert ("a folder of example/demo" in capsys.readouterr().err) == noted
+        assert ("a folder of example/demo" in capsys.readouterr().out) == noted
+        assert main(["plan", str(repo / "pkg"), "--json"]) == EXIT_PASS
+        assert bool(json.loads(capsys.readouterr().out)["notes"]) == noted
 
 
 @pytest.mark.parametrize("value", ["0", "-5", "nan", "inf", "soon"])
 def test_bad_timeouts(tmp_path, value, capsys) -> None:
-    with pytest.raises(SystemExit) as e:
-        main(["run", "--strict", str(tmp_path), "--block-timeout", value])
-    assert e.value.code == 2  # argparse's usage error
+    assert main(["run", "--strict", str(tmp_path), "--block-timeout", value]) == EXIT_ERROR
+    assert "--block-timeout: give a number of seconds" in capsys.readouterr().err
 
 
 def test_docker_missing_is_exit_2(tmp_path, capsys, monkeypatch) -> None:
@@ -246,10 +326,10 @@ def test_empty_and_all_skipped_readmes(tmp_path, capsys) -> None:
     repo = _make_repo(tmp_path)
     _write(repo, "# Nothing here\n")
     assert main(["run", "--strict", str(repo)]) == EXIT_PASS
-    assert "No code blocks in README.md." in capsys.readouterr().out
+    assert "README.md has no code blocks, so there is nothing to check." in capsys.readouterr().out
     _write(repo, "```python\nx\n```\n")
     assert main(["run", "--strict", str(repo)]) == EXIT_PASS
-    assert "Nothing was verified" in capsys.readouterr().out
+    assert "Nothing was checked" in capsys.readouterr().out
 
 
 def test_readme_timeout_is_a_failure(capsys) -> None:
@@ -520,6 +600,8 @@ def test_owner_repo_targets(target, slug, tmp_path, capsys, monkeypatch) -> None
     (["https://github.com/Psf/Requests/tree/main/?tab=readme-ov-file#install"], "main", None),
     (["github.com/Psf/Requests/blob/v2.0/docs/my%20page.md"], "v2.0", "docs/my page.md"),
     (["https://github.com/Psf/Requests/tree/main", "--ref", "dev"], "dev", None),
+    (["https://github.com/Psf/Requests/blob/a/b/docs/x.md", "--ref", "a/b"], "a/b", "docs/x.md"),
+    (["www.github.com/Psf/Requests"], None, None),
 ])
 def test_links_from_the_browser(args, ref, file, tmp_path, monkeypatch) -> None:
     seen = []
@@ -548,9 +630,16 @@ def test_links_from_the_browser(args, ref, file, tmp_path, monkeypatch) -> None:
     ("https://gitlab.com/a/b", "can only download from GitHub"),
     ("C:\\proj", "no folder 'C:\\proj' here"),
     ("docs/README.md", "no file or folder 'docs/README.md' here"),
+    ("a/b/c", "no folder 'a/b/c' here"),
+    ("a/b/tree", "no folder 'a/b/tree' here"),
+    ("a/b/blob/main/x.md", "For the page on GitHub: unrot plan github.com/a/b/blob/main/x.md\n"),
+    ("https://github.com/a/b/tree", "For the repo itself: unrot plan a/b\n"),
+    ("~nobody-here/x", "no folder '~nobody-here/x' here"),
+    ("demo", "did you mean Demo?"),
 ])
 def test_what_to_type_instead(target, said, tmp_path, capsys, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
+    (tmp_path / "Demo").mkdir()
     assert main(["plan", target]) == EXIT_ERROR
     err = capsys.readouterr().err
     assert said in err and "cloning" not in err
@@ -561,7 +650,7 @@ def test_what_to_type_instead(target, said, tmp_path, capsys, monkeypatch) -> No
      "there is no folder 'psf/requestz' here, and no public repo github.com/psf/requestz."),
     ("clone", "fatal: unable to access 'x': Could not resolve host: github.com", "can't reach github.com"),
     ("clone", "fatal: early EOF", "could not clone psf/requestz: fatal: early EOF"),
-    ("checkout", "fatal: invalid reference: nope", "psf/requestz has no branch, tag or commit 'nope'"),
+    ("checkout", "fatal: invalid reference: nope", "psf/requestz has no branch, tag or commit 'nope'\n"),
 ])
 def test_why_a_clone_failed(command, stderr, said, tmp_path, capsys, monkeypatch) -> None:
     def fake_clone(url, dest, ref):
@@ -783,13 +872,13 @@ def test_ssh_clone_is_couldnt_verify(tmp_path, base_image, capsys) -> None:
     ))
     assert main(["run", "--strict", str(repo), "--image", base_image]) == EXIT_PASS
     out = capsys.readouterr().out
-    assert "README.md:2   bash  couldn't-verify  SSH key (exit 128 at line 3)" in out
+    assert "README.md:2   bash  couldn't-verify  needs an SSH key (exit 128 at line 3)" in out
     assert "README.md:7   bash  pass" in out
     assert "README.md:11  bash  couldn't-verify  may depend on line 3 (exit 1 at line 11)" in out
     assert "README.md:15  bash  pass" in out
     assert "2 pass, 2 couldn't-verify" in out
     assert "README: couldn't-verify" in out
-    assert "Nothing was verified" not in out
+    assert "Nothing was checked" not in out
 
 
 @pytest.mark.docker
@@ -1348,9 +1437,46 @@ def test_the_limits_reach_the_container(tmp_path, monkeypatch, capsys) -> None:
     "--runtime=--privileged", "--runtime=", "--runtime=a b",
 ])
 def test_bad_limits_are_refused(flag: str, capsys) -> None:
+    assert main(["run", ".", flag]) == EXIT_ERROR
+    assert flag.split("=")[0] in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("argv", "said"), [
+    (["run"], "For the project in this folder: unrot run .\n"),
+    (["plan"], "For one on GitHub: unrot plan owner/repo\n"),
+    (["rn", "."], "no command 'rn'; did you mean `unrot run`?"),
+    (["pallets/flask"], "`unrot run pallets/flask` runs it"),
+    (["README.md"], "`unrot plan README.md` shows what would run"),
+    (["run", "--stirct", "."], "no option --stirct; did you mean --strict?"),
+    (["run", "--js", "."], "no option --js"),
+    (["plan", "--strict", "."], "--strict is for `unrot run`, not `unrot plan`\n"),
+    (["plan", "--jsn", "."], "no option --jsn; did you mean --json?"),
+    (["--strict", "run", "a b"], "options go after the command: unrot run --strict 'a b'\n"),
+    (["run", "--timeout", "5", "."], "no option --timeout"),
+    (["plan", "a", "b"], "what is 'b' for?"),
+])
+def test_usage_errors_say_what_to_type(argv, said, capsys) -> None:
+    assert main(argv) == EXIT_ERROR
+    out, err = capsys.readouterr()
+    assert out == "" and said in err and "usage:" not in err
+
+
+def test_usage_errors_reach_scripts_and_the_action(capsys) -> None:
+    assert main(["run", "--json", "--memory=x", "."]) == EXIT_ERROR
+    assert json.loads(capsys.readouterr().out)["exit_code"] == EXIT_ERROR
+    assert main(["run", "--annotations", "--strict", "--block-timeout=10m", "--", "."]) == EXIT_ERROR
+    assert capsys.readouterr().out.startswith(
+        "::error title=unrot::unrot couldn't run: argument --block-timeout: give a number of seconds")
+
+
+@pytest.mark.parametrize(("argv", "code", "said"), [
+    ([], EXIT_ERROR, "examples:"), (["help"], 0, "examples:"), (["help", "run"], 0, "--strict"),
+])
+def test_help(argv, code, said, capsys) -> None:
     with pytest.raises(SystemExit) as e:
-        main(["run", ".", flag])
-    assert e.value.code == EXIT_ERROR and flag.split("=")[0] in capsys.readouterr().err
+        main(argv)
+    out, err = capsys.readouterr()
+    assert e.value.code == code and said in (out if code == 0 else err)
 
 
 def test_the_blocks_after_a_clone_may_need_its_folder(fake_run) -> None:

@@ -25,11 +25,12 @@ from unrot.evidence import (BUILD, CLEAR, COMMAND, CONFLICT, CUT, EXTRA, IMPORT,
                             may_come_from, misnames, missing_extra, names_program, needs_python,
                             not_pythons, only_formats, pip_does_it_too, pip_works, wants_other_python)
 from unrot.installs import block_for_contributors
-from unrot.needs import (GIT_REPO, ONLY_THE_READER, PRODUCT, PYTHON_VERSION, YOUR_PROJECT, assumed_product,
-                         in_new_folder, lacks_program, made_above, missing_need, readers_file)
-from unrot.runner import BlockResult, unhandled
-from unrot.planner import BACKGROUND, IN_PROSE, RUN, SKIP, Step, notes
-from unrot.rules import PLACEHOLDER, SECRET, YOUR_FILE, commands_by_line
+from unrot.needs import (DISPLAY, GIT_REPO, ONLY_THE_READER, PRODUCT, PROMPT, PYTHON_VERSION, RATE_LIMIT,
+                         ROOT, SYSTEMD, YOUR_PROJECT, assumed_product, in_new_folder, lacks_program,
+                         made_above, missing_need, readers_file)
+from unrot.runner import BLOCK_DIR, BlockResult, unhandled
+from unrot.planner import BACKGROUND, BY_HAND, IN_PROSE, RUN, SKIP, UNKNOWN_COMMENT, Step, notes
+from unrot.rules import DOCKER, GPU, OTHER_OS, PLACEHOLDER, SECRET, YOUR_FILE, commands_by_line
 from unrot.script import language, split_lines, statements
 from unrot.second_look import MODEL, MODEL_NAME, NO_ANSWER, NOT_ASKED, OUTPUT, PROBLEM, README, Look
 from unrot.supply import install_command
@@ -65,7 +66,8 @@ class BlockReport:
     status: str
     """pass, fail, couldn't-verify, skipped or not reached."""
     detail: str
-    """The table's DETAIL column: the reason, or the duration on a pass."""
+    """The table's DETAIL column, which has plainer words for some reasons
+    (in_words): the reason, or the duration on a pass."""
     skip_reason: str | None = None
     line: int | None = None
     """README line a failure points at, if any."""
@@ -108,6 +110,8 @@ class BlockReport:
     sure: bool = False
     """For `clear`: whether an error like it is nearly always the README's
     mistake (evidence.Kind)."""
+    command: str | None = None
+    """For a failure: the command that failed."""
     bad_line: str | None = None
     """For `printed an error`: the line that shows that a command failed,
     though the block exits 0 (evidence.bad_line)."""
@@ -123,6 +127,8 @@ class BlockReport:
     `export API_KEY=your-key`."""
     unnamed_key: bool = False
     """It stopped for want of a key that the README doesn't mention."""
+    opens: int = 0
+    """README line where the block starts, with its fence."""
     does_something: bool = True
     """Whether it installs or uses anything, not only `git clone` and `cd`."""
 
@@ -423,6 +429,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
     yours: set[str] = set()  # files of the reader's own that a step asked for
     unnamed: dict[str, list[str]] = {}  # tools that the README should name, though it isn't to blame
     lacking = lacking or {}
+    readme_lines = re.split(r"\r\n?|\n", markdown)
     supplied: set[str] = set()  # tools that unrot installed, where the README wasn't to blame
     for s in steps:
         without: BlockReport | None = None
@@ -503,7 +510,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                                      {*own, *(result.own_commands if result is not None else ())})):
                 b = replace(b, status=COULDNT_VERIFY, reason=MAY_DEPEND,
                             detail=f"may depend on line {unverified_line} ({b.detail})")
-                unverified_line = b.line or b.start_line
+                # What comes next points at that line too, where the trouble began.
                 undone.append((_undone(s, b), b.for_contributors))
             elif kind is None and not strict:
                 # What happened is clear for these, if not whose mistake it is.
@@ -563,7 +570,8 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
         if b.reason == SECRET and result is not None and not result.ok:
             b = replace(b, unnamed_key=_unnamed_key(screen_lines(result.output)[-TAIL_LINES:], markdown))
         blocks.append(replace(b, runs_own=any(package_name(name) in own for name, _ in _tools(s)),
-                              only_sets=sets, does_something=does_something(s.script or "")))
+                              only_sets=sets, command=_command_shown(s, b),
+                              opens=_opens(s, readme_lines), does_something=does_something(s.script or "")))
     r = RunReport(readme=str(readme), blocks=blocks, notes=notes(steps))
     ran = [s.script or "" for s, b in zip(steps, blocks, strict=True) if b.status == "pass" or b.only_sets]
     r.only_installs = r.verdict in ("pass", WORKS_SO_FAR) and only_installs(ran)
@@ -626,6 +634,24 @@ def _failed_command(step: Step, b: BlockReport) -> str:
     lines = (step.script or "").split("\n")
     at = step.line_map.index(b.line) + 1 if b.line in step.line_map else None
     return command_at(lines, at)[1]
+
+
+def _command_shown(step: Step, b: BlockReport) -> str | None:
+    """The command that failed, on one line. bash can name any line of one
+    that has several: of a JSON text in quotes, say, or of a loop."""
+    if b.status != "fail" or b.line not in step.line_map:
+        return None
+    script, at = step.script or "", step.line_map.index(b.line)
+    start, end = next(((a, z) for a, z in statements(script) if a <= at < z), (at, at + 1))
+    lines = re.sub(r"\\\n", " ", "\n".join(script.split("\n")[start:end])).strip().split("\n")
+    return " ".join([*lines[0].split(), *(["..."] if len(lines) > 1 else [])]) or None
+
+
+def _opens(step: Step, readme: list[str]) -> int:
+    """The README line that a block starts at: its ``` or <pre>, if that is above its text."""
+    at = step.block.start_line
+    above = "" if at == 1 else readme[at - 2] if at <= len(readme) else "```"
+    return at - (not step.block.indented and re.search(r"```|~~~|<pre", above, re.IGNORECASE) is not None)
 
 
 def _installs(step: Step, b: BlockReport) -> bool:
@@ -898,32 +924,91 @@ _STOPS_ONE = re.compile(r"(?:^|[;&|]|\bsudo )\s*(?:pkill|killall|kill|fuser -k)\
 # -- the terminal tables ------------------------------------------------------
 
 
+# For people, what `reason` calls by one of its fixed words (docs/design.md, 3.5).
+_IN_WORDS = {
+    PLACEHOLDER: "has a blank for the reader to fill in",
+    SECRET: "needs an API key or password",
+    GPU: "needs a GPU",
+    DOCKER: "needs Docker, which unrot's container doesn't have",
+    OTHER_OS: "for another system",
+    SSH_KEY: "needs an SSH key",
+    DISPLAY: "needs a screen",
+    PROMPT: "asks a question",
+    RATE_LIMIT: "hit a download limit",
+    ROOT: "needs to run as root",
+    SYSTEMD: "needs systemd",
+    PRODUCT: "needs another program",
+    PYTHON_VERSION: "needs another Python version",
+    UNCLEAR_ERROR: "failed, but the cause isn't clear",
+    f"directive: skip ({BY_HAND})": "left out by --skip-line or --stop-line",
+    "directive: skip": "skipped by an unrot comment",
+    "directive: run": "run by an unrot comment",
+    "directive: background": "server, by an unrot comment",
+    UNKNOWN_COMMENT: "unknown unrot comment",
+}
+
+
+_SHELL_ONLY = "unrot runs shell commands: a code block marked sh, bash or console, or not marked at all."
+
+
+def nothing_checked(report: RunReport) -> str:
+    """For a README of which no block ran: why, if it's one thing."""
+    return "Nothing was checked: no block could be run." + _only_other_languages(
+        b.skip_reason for b in report.blocks)
+
+
+def _only_other_languages(skipped: Iterable[str | None]) -> str:
+    others = all((r or "").startswith("not shell") or (r or "").endswith("not commands") for r in skipped)
+    return f" {_SHELL_ONLY}" if others else ""
+
+
+def in_words(reason: str) -> str:
+    """`secret (exit 1 at line 9)` as `needs an API key or password (exit 1 at line 9)`."""
+    for word, meaning in _IN_WORDS.items():
+        if reason == word or reason.startswith((f"{word} (", f"{word}: ", f"{word}, ")):
+            return meaning + reason.removeprefix(word)
+        if reason.startswith(f"{word} at line "):
+            return f"{meaning} ({reason.removeprefix(f'{word} at ')})"
+    return reason
+
+
+# bash names the file that unrot put the block in, and the line in that file.
+_BLOCK_FILE = re.compile(rf"^{re.escape(BLOCK_DIR)}/block_\w+\.sh: (?:line \d+: )?")
+
+
+def shown_output(output: str) -> list[str]:
+    """What the commands printed, as a reader's own terminal would show it."""
+    return [_BLOCK_FILE.sub("bash: ", line) for line in screen_lines(output)]
+
+
 def _print_rows(header: tuple[str, str, str, str], rows: list[tuple[str, str, str, str]]) -> None:
     widths = [max(len(r[i]) for r in [header, *rows]) for i in range(3)]
     for row in [header, *rows]:
         print(f"{row[0]:<{widths[0]}}  {row[1]:<{widths[1]}}  {row[2]:<{widths[2]}}  {row[3]}")
 
 
-def print_plan(readme: Path | str, steps: list[Step], start_in_repo: bool) -> None:
-    """`unrot plan`: every block, what would happen to it, and why."""
+def print_plan(readme: Path | str, steps: list[Step], start_in_repo: bool, more: Iterable[str] = ()) -> None:
+    """`unrot plan`: every block, what would happen to it, and why. `more`: notes to add."""
     rel = clean(str(readme))
     if not steps:
-        print(f"No code blocks in {rel}.")
+        print(_quote(f"{rel} has no code blocks, so there is nothing to check."))
         return
     _print_rows(("BLOCK", "LANG", "ACTION", "REASON"), [
         (_quote(f"{rel}:{s.block.start_line}"), clean(language(s.block.info) or "-"), s.action,
-         clean(s.reason)) for s in steps])
+         clean(in_words(s.reason))) for s in steps])
     counts = {a: sum(s.action == a for s in steps) for a in (RUN, BACKGROUND, COULDNT_VERIFY, SKIP)}
     print()
     print(", ".join(f"{n} {a}" for a, n in counts.items() if n))
     if counts[RUN] or counts[BACKGROUND]:
-        print("The shell starts " + ("inside the repo." if start_in_repo
-                                     else "in the home folder, because the README clones the repo."))
-    for note in notes(steps):
+        print("The commands start in the project's folder." if start_in_repo
+              else "The commands start in the home folder, because the README clones the project itself.")
+    else:
+        print("No block would run." + _only_other_languages(s.skip_reason for s in steps))
+    for note in [*notes(steps), *more]:
         print(f"Note: {clean(note)}")
 
 
-def _all_notes(report: RunReport) -> list[str]:
+def all_notes(report: RunReport) -> list[str]:
     note = usage_note(report)
     aside = report.set_aside if report.verdict in ("pass", WORKS_SO_FAR) else []
     left = report.not_checked if report.verdict == WORKS_SO_FAR else []
@@ -941,30 +1026,90 @@ def _lines(blocks: list[BlockReport]) -> str:
 
 def _with_reasons(blocks: list[BlockReport]) -> str:
     """What wasn't checked: the rest of the block, too, as the shell stopped there."""
-    lines = [(b.line or b.start_line, b.end_line, b.reason) for b in blocks]
-    return ", ".join((f"lines {at}-{end}" if end > at else f"line {at}") + f" ({why})"
-                     for at, end, why in lines)
+    lines: dict[str, list[str]] = {}
+    for b in blocks:
+        at = b.line or b.start_line
+        lines.setdefault(in_words(b.reason or ""), []).append(
+            f"{at}-{b.end_line}" if b.end_line > at else f"{at}")
+    return ", ".join(f"line{'s' * (len(at) > 1 or '-' in at[0])} {', '.join(at)} ({why})"
+                     for why, at in lines.items())
 
 
-def _table_detail(b: BlockReport) -> str:
+def why(b: BlockReport) -> str:
+    """What went wrong in a block, in words."""
+    # For these two, the detail says it already.
+    said = b.reason == "assumes a tool" or b.evidence_reason in (COMMAND.what, CUT.what)
+    return in_words(b.detail) + (f": {b.evidence_reason}" if b.evidence == CLEAR and not said else "")
+
+
+def table_detail(b: BlockReport) -> str:
     left_out = "".join(f", line {line} left out ({why})" for line, why in b.left_out)
-    sure = (f" [clear: {b.evidence_reason}]" if b.evidence == CLEAR
-            else " [unclear]" if b.evidence and b.status == "fail" else "")
     rest = b.supplied
-    then = "" if rest is None else f"; with {b.missing_tool} installed by unrot, " + (
-        "the rest of the block passes" if rest.status == "pass" else f"{rest.status}: {rest.detail}")
-    return f"{b.detail}{f' ({IN_PROSE})' if b.in_prose else ''}{sure}{then}{left_out}"
+    did = "" if rest is None else ("the rest of the block passes" if rest.status == "pass"
+                                   else f"{rest.status}: {in_words(rest.detail)}")
+    then = f"; with {b.missing_tool} installed by unrot, {did}" if did else ""
+    return f"{why(b)}{f' ({IN_PROSE})' if b.in_prose else ''}{then}{left_out}"
+
+
+def _unclear(report: RunReport) -> list[BlockReport]:
+    """The steps that went wrong, and nobody knows through whose fault."""
+    return [b for b in report.blocks if b.evidence == UNCLEAR and (
+        b.status == "fail" or b.status == COULDNT_VERIFY and b.reason == UNCLEAR_ERROR)]
+
+
+def unsure_error(report: RunReport) -> bool:
+    """Whether the error shown may as well be unrot's own mistake, and matters."""
+    b = to_show(report)
+    return b is not None and report.verdict in ("fail", COULDNT_VERIFY) and (
+        b.status == "fail" and not b.sure or b in _unclear(report))
+
+
+def _went_wrong(report: RunReport) -> list[BlockReport]:
+    """The blocks whose output says something, in order. One whose commands
+    passed up to a placeholder has nothing to show."""
+    return [b for b in report.blocks if b.status in ("fail", COULDNT_VERIFY) and b.output is not None
+            and (b.exit_code != 0 or b.server_error is not None or b.diff is not None or b.status == "fail")]
+
+
+def also_wrong(report: RunReport) -> str | None:
+    """What to know about the blocks whose output isn't shown."""
+    shown = to_show(report)
+    others = [b for b in _went_wrong(report) if b is not shown]
+    if not others:
+        return None
+    return (f"{len(others)} other block{'s' * (len(others) > 1)} went wrong too ({_lines(others)}): "
+            "`unrot run --json` shows their output")
+
+
+def to_show(report: RunReport) -> BlockReport | None:
+    """The block whose output explains the result: the one the run stopped
+    at, or else the first with an error nobody could judge, as what went
+    wrong later may come from it."""
+    shown = _went_wrong(report)
+    failed = [b for b in shown if b.status == "fail"]
+    unclear = [b for b in shown if b in _unclear(report)]
+    own = [b for b in shown if b.reason != MAY_DEPEND]
+    return failed[-1] if failed else next(iter(unclear or own or shown), None)
+
+
+SKIP_COMMENT = '<!-- unrot: skip "why" -->'
+
+
+def can_skip(report: RunReport, b: BlockReport) -> bool:
+    """Whether to tell the user how to leave a block out that unrot may be wrong about."""
+    theirs = report.target is None or report.target.kind == "local"
+    return theirs and b in _unclear(report) and not b.in_prose
 
 
 def print_table(report: RunReport) -> None:
     rel = clean(report.readme)
     if not report.blocks:
-        print(f"No code blocks in {rel}.")
+        print(_quote(f"{rel} has no code blocks, so there is nothing to check."))
         return
     # The one line here that starts with repo-controlled text (a file may be
     # named "::error::x.md"); every other one starts with unrot's own.
     rows = [(_quote(clean(f"{rel}:{b.start_line}")), clean(b.lang or "-"), b.status,
-             clean(_table_detail(b))) for b in report.blocks]
+             clean(table_detail(b))) for b in report.blocks]
     counts: dict[str, int] = {}
     for b in report.blocks:
         counts[b.status] = counts.get(b.status, 0) + 1
@@ -974,26 +1119,22 @@ def print_table(report: RunReport) -> None:
     order = ["pass", "fail", COULDNT_VERIFY, "skipped", "not reached"]
     print(", ".join(f"{counts[k]} {k}" for k in order if k in counts))
     if not any(k in counts for k in ("pass", "fail", COULDNT_VERIFY)):
-        print("Nothing was verified: no block could be run.")
+        print(nothing_checked(report))
     else:
         unsure = report.failed and not report.sure
         said = {"fail": "probably broken, please check" if unsure else "broken",
                 WORKS_SO_FAR: "works as far as unrot can check"}
         print("README: " + said.get(report.verdict, report.verdict))
-        if unsure or any(
-                b.evidence == UNCLEAR and b.detail.startswith(UNCLEAR_ERROR) for b in report.blocks):
+        if unsure_error(report):
             print("An error like this can be the README's mistake or unrot's: read the output to tell.")
-    for note in _all_notes(report):
+        elif report.verdict == COULDNT_VERIFY:
+            print("Nothing failed for certain, but not every step could be checked.")
+    for note in all_notes(report):
         print(f"Note: {clean(note)}")
 
-    # The block the run stopped at is the last that went wrong. One whose
-    # commands passed up to a placeholder has nothing to show.
-    failure = next((b for b in reversed(report.blocks)
-                    if b.status in ("fail", COULDNT_VERIFY) and b.output is not None
-                    and (b.exit_code != 0 or b.server_error is not None or b.diff is not None
-                         or b.status == "fail")), None)
+    failure = to_show(report)
     if failure is not None:
-        tail = screen_lines(failure.output or "")[-TAIL_LINES:]
+        tail = shown_output(failure.output or "")[-TAIL_LINES:]
         print(f"\nOutput from {rel}:{failure.start_line} (last {TAIL_LINES} lines):")
         for line in tail or ["(no output)"]:
             print(f"  | {line}")
@@ -1001,20 +1142,25 @@ def print_table(report: RunReport) -> None:
             print(f"\nShown output not found in the real output (from {rel}:{failure.line}):")
             for line in failure.diff:
                 print(f"  {clean(line)}")
+        if can_skip(report, failure):
+            print(f"\nIf the README is right, put {SKIP_COMMENT} on a line of its own above line "
+                  f"{failure.opens}, where the code block starts.")
+        if more := also_wrong(report):
+            print(f"\n{more}.")
     if report.ai is not None:
         print()
-        for line in _ai_lines(report.ai, rel):
+        for line in ai_lines(report.ai, rel):
             print(line)
 
 
-def _ai_lines(ai: Look, rel: str) -> list[str]:
+def ai_lines(ai: Look, rel: str) -> list[str]:
     """What the AI check adds. `rel` is the README, cleaned."""
     if ai.status == NOT_ASKED:
         return [f"AI check: not needed, {ai.note}. Nothing was sent, and it cost nothing."]
     cost = "under $0.01" if 0 < ai.cost < 0.01 else f"${ai.cost:.2f}"
     by = f"AI check ({MODEL_NAME}, {cost}): "
     if ai.status == NO_ANSWER:
-        return [f"{by}no answer: {shorten(clean(ai.note), 500)}"]
+        return [f"{by}no answer: {short(ai.note, 500)}"]
     unseen = [] if ai.saw_files else [
         "Claude saw only the README and the output, not your files: this folder isn't a git repository."]
     if ai.status != PROBLEM:
@@ -1022,8 +1168,8 @@ def _ai_lines(ai: Look, rel: str) -> list[str]:
                 f"{COULDNT_VERIFY}.", *unseen]
     where = {README: "the README", OUTPUT: "the output"}.get(ai.source, clean(ai.source))
     return [f"{by}line {ai.line} is probably broken, please check",
-            f"  Why: {shorten(clean(ai.reason), 1000)}",
-            f"  Proof, from {where}: {shorten(clean(ai.quote), 300)}",
+            f"  Why: {short(ai.reason, 1000)}",
+            f"  Proof, from {where}: {short(ai.quote, 300)}",
             f"Found by AI in {rel}, not by unrot's rules, whose answer stays as it is above.", *unseen]
 
 
@@ -1074,7 +1220,7 @@ def to_json(report: RunReport) -> dict[str, Any]:
         "sure": report.sure,
         "exit_code": report.exit_code,
         "duration": None if report.duration is None else round(report.duration, 3),
-        "notes": [_plain(n) for n in _all_notes(report)],
+        "notes": [_plain(n) for n in all_notes(report)],
         "only_installs": report.only_installs,
         "import": None if report.imported is None else {
             "module": _plain(report.imported.module), "error": text(report.imported.error)},
@@ -1110,6 +1256,7 @@ def to_json(report: RunReport) -> dict[str, Any]:
             "evidence": b.evidence,
             "evidence_reason": b.evidence_reason,
             "sure": b.sure,
+            "command": text(b.command),
             "bad_line": text(b.bad_line),
             "supplied": None if b.supplied is None else {
                 "status": b.supplied.status, "detail": _plain(b.supplied.detail),
@@ -1121,7 +1268,8 @@ def to_json(report: RunReport) -> dict[str, Any]:
     }
 
 
-def plan_json(readme: Path | str, steps: list[Step], target: Target, start_in_repo: bool) -> dict[str, Any]:
+def plan_json(readme: Path | str, steps: list[Step], target: Target, start_in_repo: bool,
+              more: Iterable[str] = ()) -> dict[str, Any]:
     """The `unrot plan --json` object (docs/design.md, section 3.5)."""
     return {
         "schema": SCHEMA,
@@ -1129,7 +1277,7 @@ def plan_json(readme: Path | str, steps: list[Step], target: Target, start_in_re
         "target": _target_json(target),
         "readme": _plain(str(readme)),
         "start_in_repo": start_in_repo,
-        "notes": [_plain(n) for n in notes(steps)],
+        "notes": [_plain(n) for n in [*notes(steps), *more]],
         "blocks": [{
             "index": s.block.index,
             "start_line": s.block.start_line,
@@ -1202,6 +1350,11 @@ def clean(text: str, one_line: bool = True) -> str:
     else:
         plain = "\n".join(map(_quote, _plain_lines(text).split("\n")))
     return _OLD_COMMAND.sub(r"#\1#\2 [", plain)
+
+
+def short(text: str, limit: int) -> str:
+    """clean(), and still on one line if it has to be cut."""
+    return shorten(clean(text), limit).replace("\n", " ")
 
 
 def _plain(text: str) -> str:
