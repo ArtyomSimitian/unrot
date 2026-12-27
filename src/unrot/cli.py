@@ -27,7 +27,7 @@ from unrot import causes
 from unrot.annotate import command
 from unrot.checkout import (Checkout, CheckoutError, clone, clone_folder, clones_another, clones_into,
                             clones_itself, enters, from_local, github_page, github_path, top_folder)
-from unrot.image import IMAGE_PYTHON, ImageError, ensure_image, find_docker
+from unrot.image import IMAGE_PYTHON, ImageError, ensure_image, find_docker, still
 from unrot.installs import adds_to_project, said_for_contributors
 from unrot.parser import parse
 from unrot.runner import (DEFAULT_LIFETIME, DEFAULT_MEMORY, DEFAULT_PIDS, BlockResult, Limits, SessionError,
@@ -47,6 +47,7 @@ EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
 _README_NAMES = ("readme.md", "readme.markdown")  # in order of preference
 _OTHER_MARKUP = (".rst", ".adoc", ".asciidoc", ".org", ".html")
 MAX_README_BYTES = 5 * 1024 * 1024
+STILL_RUNNING = 60  # seconds after which to say that a block isn't done yet, and again
 PLAN_TIMEOUT = 60  # seconds; a real README takes well under one
 # owner/repo as typed; github_path then normalizes it and rejects "." and
 # ".." repo names (those are missing local paths, e.g. "foo/..").
@@ -590,7 +591,8 @@ def _run(args: argparse.Namespace) -> int:
                     shell.write_files(step.files, outside=not in_repo, needs=_needs(step))
                 elif in_files:
                     shell.leave_files(_needs(step), said_for_contributors(step.block))
-                ran = run_step(shell, step, steps, budget, markdown, own)
+                with still(f"running {rel}:{step.block.start_line}", every=STILL_RUNNING):
+                    ran = run_step(shell, step, steps, budget, markdown, own)
                 result = ran.result
                 if ran.lacked:
                     lacking[step.block.index] = ran.lacked
@@ -622,7 +624,8 @@ def _run(args: argparse.Namespace) -> int:
                           file=sys.stderr)
                     if step.files:
                         shell.write_files(step.files, outside=not in_repo, needs=_needs(step))
-                    ran = run_step(shell, step, steps, budget, markdown, own)
+                    with still(f"running {rel}:{step.block.start_line}", every=STILL_RUNNING):
+                        ran = run_step(shell, step, steps, budget, markdown, own)
                     if ran.result.shell_exited or ran.result.timed_out and not ran.result.went_on:
                         break
                     late = {**results, step.block.index: ran.result}

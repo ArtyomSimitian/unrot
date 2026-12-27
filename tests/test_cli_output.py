@@ -3,6 +3,7 @@
 import pytest
 
 from tests.test_checkout import _make_repo
+from unrot import cli
 from unrot.cli import EXIT_FAIL, EXIT_PASS, main
 
 pytestmark = pytest.mark.docker
@@ -103,3 +104,11 @@ def test_mismatch_after_truncated_output_is_a_failure(tmp_path, base_image, caps
     readme = "```console\n$ echo start; seq 100000; echo end\nstart\n100000\nthe end\n```\n"
     assert _run(tmp_path, base_image, readme) == EXIT_FAIL
     assert "output differs at line 5" in capsys.readouterr().out
+
+
+def test_a_slow_block_says_that_it_is_still_running(tmp_path, base_image, capsys, monkeypatch) -> None:
+    monkeypatch.setattr(cli, "STILL_RUNNING", 0.5)
+    assert _run(tmp_path, base_image, "```sh\nsleep 2\n```\n\n```sh\ntrue\n```\n") == EXIT_PASS
+    out, err = capsys.readouterr()
+    assert "unrot: still running README.md:2 (0.5s) ...\n" in err and "still" not in out
+    assert "still running README.md:6" not in err
