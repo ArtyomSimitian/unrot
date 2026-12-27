@@ -1256,6 +1256,28 @@ def test_what_fails_with_a_guessed_file_is_not_the_readmes_fault(fake_run) -> No
                                        "(exit 1 at line 10)")
 
 
+@pytest.mark.parametrize(("name", "command", "error", "status"), [
+    ("tasks.toml", "pip install acme", "ERROR: No matching distribution found for acme", "fail"),
+    ("tasks.toml", "pip install acme", "ERROR: No matching distribution found for other", "couldn't-verify"),
+    ("tasks.toml", "demo --texxt hi", "demo: error: unrecognized arguments: --texxt hi", "fail"),
+    ("tasks.toml", "demo up", "demo: error: unrecognized arguments: --texxt hi", "couldn't-verify"),
+    ("tasks.toml", "demo -x", "demo: error: the following arguments are required: -t/--text", "fail"),
+    ("tasks.toml", "demo -x", "demo: error: the following arguments are required: --task-name",
+     "couldn't-verify"),
+    ("tasks.py", "demo --texxt hi", "demo: error: unrecognized arguments: --texxt hi", "couldn't-verify"),
+    ("tasks.toml", "wget https://x.org/a.zip", "2026-01-01 10:00:00 ERROR 404: Not Found.", "fail"),
+    ("tasks.toml", "demo up", "2026-01-01 10:00:00 ERROR 404: Not Found.", "couldn't-verify"),
+    ("tasks.toml", "demo upp", "Error: No such command 'upp'.", "couldn't-verify"),
+])
+def test_what_a_file_that_unrot_wrote_cannot_cause(
+        fake_run, name: str, command: str, error: str, status: str) -> None:
+    lang, text = ("python", "a = 1") if name.endswith(".py") else ("toml", "task_name = 1")
+    md = f"Create a `{name}`:\n\n```{lang}\n{text}\n```\n\n```sh\n{command}\ndemo go\n```\n"
+    _, blocks, _ = fake_run(md, BlockResult(1, f"{error}\n", 1, 0.1), strict=False)
+    assert blocks[1]["files"] and blocks[1]["status"] == status
+    assert (blocks[1]["reason"] == "needs your file") is (status != "fail")
+
+
 def test_a_question_of_the_shell_gets_enter(fake_run) -> None:
     md = "```sh\nls\nread -p 'Name: ' NAME  # yours\nread X\necho $NAME\n```\n"
     first, second = (BlockResult(1, "", line, 0.1) for line in (2, 3))
@@ -1630,10 +1652,14 @@ def test_a_readme_that_clones_the_project_under_another_name(
     for output, note in (("Cloning into 'demo'...\n", said), ("fatal: could not read Username\n", "")):
         Shell.results, Shell.calls = [BlockResult(0, output, None, 0.1)], []
         assert main(["run", str(repo), "--json"]) == EXIT_PASS
-        r = json.loads(capsys.readouterr().out)
+        printed = capsys.readouterr()
+        assert ("(it gets your copy" in printed.err) == (cloned in (slug, also))
+        r = json.loads(printed.out)
         assert r["target"]["slug"] == (None if url == origin else origin)  # not the README's
         notes = [n for n in r["notes"] if "clones" in n]
         assert note in notes[0] if note else not notes
+        behind = any(f"git pull https://github.com/{cloned}" in n for n in notes)
+        assert behind == bool(note and shares is False)
     assert seen[0] == (slug, also, slug is None or cloned == "org/tools")
     assert main(["plan", str(repo)]) == EXIT_PASS
     assert said in " ".join(capsys.readouterr().out.split())

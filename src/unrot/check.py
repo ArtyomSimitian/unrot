@@ -19,6 +19,7 @@ from dataclasses import dataclass
 # date and time forms (they hold digits a version or duration would eat).
 _MONTH = (r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?"
           r"|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)")
+_WEEKDAY = r"(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day"
 _MASKS: list[tuple[re.Pattern[str], str]] = [
     # /abs/path, ~/path; not the path part of a URL (after ":" or "/").
     # A list of paths, like PATH's, is one.
@@ -34,8 +35,9 @@ _MASKS: list[tuple[re.Pattern[str], str]] = [
     # "Sunday, 27 December 2026", "27 Dec", "December 2026"
     (re.compile(rf"\b(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*,?\s+)?\d{{1,2}}(?:st|nd|rd|th)?\s+{_MONTH}\b\.?"
                 rf"(?:,?\s+\d{{4}}\b)?|\b{_MONTH}\s+\d{{4}}\b"), "<date>"),
-    (re.compile(r"\b(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day\b"), "<date>"),
     (re.compile(r"\b\d{1,2}/\d{1,2}/\d{2,4}\b"), "<date>"),
+    # "Sunday 2026-12-27", "2026-12-27 (Sunday)"; one on its own may be what the command worked out.
+    (re.compile(rf"\b{_WEEKDAY}\b,?\s+<date>|<date>,?\s+(?:{_WEEKDAY}\b|\({_WEEKDAY}\))"), "<date>"),
     (re.compile(r"\b\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d+)?(?:\s?[AP]M)?\b"), "<time>"),
     # 0.12s, 3 ms, 1m2s, 1h 2m, 5 seconds
     (re.compile(r"\b(?:\d+(?:\.\d+)?\s?(?:ns|us|µs|ms|s|sec|secs|seconds?|m|mins?|minutes?|h|hrs?|hours?)\s?)+\b"),
@@ -44,8 +46,9 @@ _MASKS: list[tuple[re.Pattern[str], str]] = [
     # 1.2.3, v1.2, 1.2.3rc1, 2.0.0-beta.1, 1.2.3+local
     (re.compile(r"\bv?\d+(?:\.\d+)+(?:[-.]?(?:a|b|c|rc|alpha|beta|pre|preview|dev|post)\.?\d*)*"
                 r"(?:\+[\w.]+)?\b"), "<version>"),
-    # A year on its own, not how many of something: "2024 rows", "2,024", "x=2024".
-    (re.compile(r"(?<![\w.,:=/$+#-])20[1-3]\d(?![\w=/%+-]|[.,]\d|\s+[a-z])"), "<year>"),
+    # "The year is 2026", "Copyright (c) 2026 Demo". Any other number like it may be a count.
+    (re.compile(r"((?i:\b(?:year|date|copyright)\b:?(?:\s+is\b)?|\(c\)|©)(?:\s*(?:©|\([cC]\)))?(?:\s+|(?<=©)))"
+                r"20[1-3]\d(?![\w=/%+-]|[.,]\d|\s+[a-z])"), r"\1<year>"),
     # git and docker ids: 7+ hex characters with at least one digit and one
     # letter, so plain numbers and words like "defaced" stay.
     (re.compile(r"\b(?=[0-9a-fA-F]*\d)(?=[0-9a-fA-F]*[a-fA-F])[0-9a-fA-F]{7,}\b"), "<hex>"),

@@ -114,6 +114,7 @@ def test_placeholders(command: str) -> None:
     "x --style='{based_on: pep8}'", 'curl -d \'{"a": {"b": 1}}\' http://localhost', "awk '{print $1}' f",
     "echo $HOME $PATH $USER", "for f in a b; do echo $f; done", "X=1\necho $X", "export PATH=$PATH:~/bin",
     "read NAME\necho $NAME", "[ -f x ] && make", "export DEBUG=TRUE", "PID=$!\nkill $PID", "x <<< word",
+    'TITLE="The Lord of the Rings"', 'MSG="the best part of the show"',
     'MSG="the best of all"', 'TITLE="the state of affairs"',
     "x run --model SMALL", "x --lang EN", "x show [ab]", "[ALL]", "mkdir -p out/path",
 ])

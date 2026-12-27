@@ -42,8 +42,11 @@ def _shown(*lines: str) -> list[tuple[int, str]]:
         ("5.6 kb of 12 mb", "7.1 kb of 9.5 mb"),
         ("Today is 3 March 2024.", "Today is 27 December 2026."), ("due 1st May", "due 22nd Aug"),
         ("Sunday, 27 Dec 2026", "Monday, December 28, 2026"), ("since May 2024", "since December 2026"),
-        ("Today is Sunday", "Today is Friday"), ("The year is 2024", "The year is 2026"),
-        ("(c) 2024 Demo", "(c) 2026 Demo"), ("2024", "2026"),
+        ("2026-12-27 (Sunday)", "2026-12-28 (Monday)"), ("Sunday 1/2/2026", "Friday 2/2/2026"),
+        ("The year is 2024", "The year is 2026"),
+        ("(c) 2024 Demo", "(c) 2026 Demo"), ("Copyright (c) 2024 Demo", "Copyright (c) 2026 Demo"),
+        ("Copyright 2024", "Copyright 2026"), ("\u00a92024 Demo", "\u00a92026 Demo"),
+        ("Year: 2024", "Year: 2026"),
     ],
 )
 def test_masked_lines_compare_equal(a: str, b: str) -> None:
@@ -62,6 +65,8 @@ def test_masked_lines_compare_equal(a: str, b: str) -> None:
         # A number like a year, but of something, or in something else.
         ("2024 rows", "2026 rows"), ("n=2024", "n=2026"), ("$2024", "$2026"),
         ("id-2024", "id-2026"), ("1999", "1998"), ("3 marbles", "4 marbles"), ("5 Junk", "6 Junk"),
+        ("Total: 2015", "Total: 2031"), ("2024", "2026"), ("(2024)", "(2026)"),
+        ("Monday is the weekday", "Tuesday is the weekday"), ("Today is Sunday", "Today is Friday"),
     ],
 )
 def test_real_differences_stay(a: str, b: str) -> None:

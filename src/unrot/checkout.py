@@ -524,7 +524,7 @@ def shares_history(path: Path, slug: str) -> bool | None:
     try:
         r = subprocess.run(
             [*_ISOLATED_GIT, "ls-remote", "--quiet", "--heads", "--tags", "--", _GITHUB + slug],
-            capture_output=True, check=False, stdin=subprocess.DEVNULL, env=_git_env(), timeout=60,
+            capture_output=True, check=False, stdin=subprocess.DEVNULL, env=_git_env(), timeout=10,
             cwd=_home())
     except (OSError, subprocess.TimeoutExpired):
         return None

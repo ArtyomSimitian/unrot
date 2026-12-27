@@ -664,8 +664,10 @@ def prepare(block: Block, names: frozenset[str] = frozenset()) -> Step:
     lines = split_lines(text)
     if lang in SHELL_LANGS:
         lines = with_dollars(lines)
-        if "<<" not in text:
-            lines = [f"# {ln.strip()}" if _ONLY_OR.match(ln) else ln for ln in lines]
+        if any(map(_ONLY_OR.match, lines)):  # not in a text in quotes or a heredoc
+            alone = {start for start, end in statements("\n".join(lines)) if end == start + 1}
+            lines = [f"# {ln.strip()}" if i in alone and _ONLY_OR.match(ln) else ln
+                     for i, ln in enumerate(lines)]
         text = "\n".join(lines) + "\n" * text.endswith("\n")
     # No shell language, or console without prompts: may be output or prose.
     prompts = lang in PROMPT_LANGS and any(map(prompt, lines))

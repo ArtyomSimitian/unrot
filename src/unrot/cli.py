@@ -401,31 +401,30 @@ def _own_package(checkout: Checkout) -> str:
         or _setting(checkout, "Cargo.toml", "package", "name"))
 
 
-def _as_cloned(checkout: Checkout, steps: list[Step]) -> tuple[Checkout, str | None]:
+def _as_cloned(checkout: Checkout, steps: list[Step]) -> tuple[Checkout, str | None, bool]:
     """The checkout, with the slug under which its README clones it, if that
     isn't its own: a fork's README names the original, and a new project may have
     no remote yet. The name alone doesn't say so, as another project can have
     it (the one that this wraps, say): the two must share a commit, or
     there is nothing to compare, neither at GitHub nor a remote here. Nor is a folder
     that is no Git repo: a package's source has less in it than its repo.
-    And that slug, if it is or may be the same project."""
+    And that slug, if it is or may be the same project, and whether they share no
+    commit: a fork that is behind doesn't have the original's last one."""
     cloned = list(dict.fromkeys(slug for s in steps for slug in cloned_slugs(s.script or "")))
     if checkout.inside or checkout.slug in cloned:
-        return checkout, None
+        return checkout, None, False
     package, here = _own_package(checkout), report.package_name(checkout.name)
     names = {report.package_name(checkout.slug.split("/")[1])} if checkout.slug else {package, here}
     found = [(slug, name) for slug in cloned if (name := report.package_name(slug.split("/")[1])) in names]
     if len(found) != 1:
-        return checkout, None
+        return checkout, None, False
     slug, name = found[0]
     if name != (package or name) or not (checkout.path / ".git").exists():
-        return checkout, slug
+        return checkout, slug, False
     same = shares_history(checkout.path, slug)
-    if same is None:
-        same = not has_remote(checkout.path)
-    if not same:
-        return checkout, slug
-    return replace(checkout, also=slug) if checkout.slug else replace(checkout, slug=slug), slug
+    if same is False or same is None and has_remote(checkout.path):
+        return checkout, slug, same is False
+    return replace(checkout, also=slug) if checkout.slug else replace(checkout, slug=slug), slug, False
 
 
 class _Loaded(NamedTuple):
@@ -489,10 +488,12 @@ def _load(args: argparse.Namespace, tmp: str) -> _Loaded:
     target = report.Target(kind="github" if cloned else "local", slug=checkout.slug,
                            path=None if cloned else str(checkout.path), ref=args.ref,
                            sha=checkout.sha)
-    tested, other = _as_cloned(checkout, steps)
+    tested, other, behind = _as_cloned(checkout, steps)
     mine = f"the copy of {checkout.slug}" if cloned else "your copy"
     note = None if other is None else (
         f"the README clones {other} from GitHub, so what comes after that is tested there, not in {mine}"
+        + (f"; if this is a fork of it, it may be behind: update it (git pull https://github.com/{other}), "
+           f"and unrot takes {mine} instead" if behind else "")
         if tested is checkout else
         f"the README clones {other}: that is the same project, so unrot takes {mine} instead")
     return _Loaded(tested, target, rel, markdown, steps, _start_in_repo(steps, tested.slug), note)
@@ -655,7 +656,8 @@ def _run(args: argparse.Namespace) -> int:
                 if budget.left() <= 0:
                     out_of_time = step.block.index
                     break
-                yours = target.kind == "local" and clones_itself(step.script or "", checkout.slug)
+                yours = target.kind == "local" and not {checkout.slug, checkout.also}.isdisjoint(
+                    cloned_slugs(step.script or ""))
                 print(f"unrot: running {rel}:{step.block.start_line}: {_first_command(step)} ..."
                       + (" (it gets your copy, not GitHub's)" if yours else ""), file=sys.stderr)
                 if checkout.slug and (name := clones_into(step.script or "", checkout.slug)):

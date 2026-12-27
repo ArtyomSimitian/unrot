@@ -227,7 +227,9 @@ Rules run in order; the first match wins, and the match is the reason:
      command makes it ("This creates a `config.yaml`:"). Code that isn't said to be
      that file, but comes right before the command, is tried too; what fails with
      it, or with a config file, which may need more than the README shows, couldn't
-     be verified ("may come from what unrot wrote: main.py from line 9").
+     be verified ("may come from what unrot wrote: main.py from line 9"). Unless the
+     error is one that no such file can cause: a package or address in the command
+     that isn't there, a program that isn't installed, an option it doesn't know.
 
    The commands of one line are checked in order, so `cd x && python y.py`
    looks for `y.py` in `x`; if one of them can't run, none of the line does.
@@ -541,7 +543,8 @@ named repo is at (`git ls-remote`, from the host, as a stranger) must be in the 
 that repo, it depends on the copy: with any remote (GitLab's, say) a dead URL is the README's mistake, and without one
 the project isn't published yet. Never if the package in `pyproject.toml`, `package.json` or `Cargo.toml` has
 another name, or in a folder that isn't a Git repo: a package's unpacked source has less in it than its repo.
-In all other cases the clone is the real git's. A note says what was taken, and if the copy wasn't tested.
+In all other cases the clone is the real git's. A note says what was taken, and if the copy wasn't tested. A fork
+that is behind has no such commit, so where the two share none, the note says how to update it.
 
 **Where the shell starts.** Inside the repo, unless the README clones the
 repo in the same top-level section as its first runnable block (then in
@@ -740,8 +743,8 @@ what counts as shown output):
   output is dropped. A block takes no output fence if its last command is an installer, or if it has one and ends with
 tests (how many pass changes all the time). After `pip install demo`, `demo run`, the fence is what `demo` prints.
 - **Masks** (both sides): absolute and `~/` paths (not URL paths), UUIDs,
-  dates and times (ISO, `Dec 21`, `27 December 2026`, `Sunday`, `12:30:05`), a year on its own (2010 to 2039;
-  not `2024 rows` or `n=2024`), durations (`0.12s`, `3 ms`,
+  dates and times (ISO, `Dec 21`, `27 December 2026`, `12:30:05`, a weekday only beside a date), a year (2010 to
+  2039) after `year`, `date`, `copyright` or ©, durations (`0.12s`, `3 ms`,
   `1m2s`), sizes (`62 kB`), versions (`1.2.3`, `v1.2`, `1.2.3rc1`) and hex ids
   (7+ characters with a digit and a letter). Plain numbers are compared.
 - **Skipped shown lines:** `...`, `…`, `[...]`, and progress bars or meters
@@ -1087,7 +1090,7 @@ each `fail` says whether its error shows what's wrong with the README:
   old for this Python, a missing system library, a requirement that pip can't read, a dead link, a download
   address that has moved, a GitHub repository that a stranger can't clone, because it's gone
   or private (GitHub asks for a login, does so again, and serves a public one in between), an option the tool doesn't have, a command that the installed package calls
-  something else (`my_demo` for `my-demo`) or doesn't have (it is installed, and brings no command), a module of the
+  something else (`my_demo` for `my-demo`) or doesn't have (it is installed, brings no command, and the README shows no other way to get one), a module of the
   project's own that its installed package doesn't have, or that is only installed as a tool of its own
   (`uv tool install demo`, then `python -m demo`), a `make` target that a clone made right above doesn't have,
   an argument that the command needs, shell completions written to a folder that nobody makes, a crash that is a mistake in the project's own code (a name that isn't
@@ -1160,7 +1163,7 @@ but don't get a verdict. A README's verdict is `fail` if any block fails,
 otherwise `couldn't-verify` if any block couldn't be verified, otherwise
 `pass`. Steps for contributors (under "Development" or "Running tests", below a line
 like "For development:" or "To run tests:", a block that only runs the project's tests or
-checks, or one that publishes a release)
+checks, or one with a command that publishes a release: the heading "Releases" alone isn't enough)
 that couldn't be verified don't count if a step for users passed that installs or
 uses something, and all of those steps ran: the README can still pass, with a note
 that names those lines. One that fails still counts, and so does one that runs the
@@ -1176,7 +1179,7 @@ the only ones that couldn't be verified lack what nobody but the reader has (a k
 a value to fill in, a file of their own, Docker, a GPU, a display, another product, an answer
 to a question, an SSH key, systemd) or only end when the reader ends them, more tries wouldn't tell more. The same goes for a block that builds the
 project from source ("Build from source", "From a checkout:") where the published package was installed, unless it
-fails: a reader who has the package doesn't need it. That is its own verdict, between `pass` and
+installs another project or fails: a reader who has the package doesn't need it. That is its own verdict, between `pass` and
 `couldn't-verify`, with a note that lists those lines and what each of them needs. Any other
 reason (an unclear error, a step that may depend on another) keeps the README at
 `couldn't-verify`, and so does a key that the README never mentions: something there went wrong, and it may be the README's mistake. The detail names that key.

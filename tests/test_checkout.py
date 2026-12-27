@@ -446,3 +446,9 @@ def test_shares_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     git("up/demo", "tag", "-a", "v1", "-m", "v1", "HEAD~1")
     assert shares("fork", "demo") is True
     assert has_remote(tmp_path / "fork") and not has_remote(tmp_path / "own")
+
+    def silent(*args: object, timeout: float, **more: object) -> None:
+        assert timeout <= 10  # `unrot plan` waits for it
+        raise subprocess.TimeoutExpired("git", timeout)
+    monkeypatch.setattr(subprocess, "run", silent)
+    assert shares("fork", "demo") is None

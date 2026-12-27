@@ -1077,7 +1077,7 @@ def adds_to_project(script: str, names: Collection[str]) -> bool:
 # "Development" or "Foo development setup" for the first heading, which may be
 # the README's title: not "Robot Development Kit".
 _ABOUT_CONTRIBUTING = re.compile(
-    r"contribut(?!ions? (?!welcome|guide|to\b)\w)|贡献|\bhacking on\b|"
+    r"^\W*(?:\d+\W+)?contribut|contribut(?!ions? (?!welcome|guide|to\b|are\b)\w)|贡献|\bhacking on\b|"
     r"^\W*(?:\d+\W+)?(?:how to|(?:set(?:ting)?[ -]?up|running|installing)\b[^\n]{0,80})"
     r" develop(?:ment|ing)?\b(?:\W*$| (?:environment|set|server|mode|install))|"
     r"^\W*(?:\d+\W+)?(?:[\w.-]+ )?(?:for (?:local )?)?(?:hacking|develop(?:ment|ers?|ing))\W*(?:$|"
@@ -1328,9 +1328,23 @@ _INSTALLS_IT = re.compile(
     r"(?:\S*python[\d.]* -m |uv )?(?:pip3? install|uv add|pipx install)\s|curl .*/install\.|powershell ")
 
 
+# What nobody but a maintainer runs. Not `demo upload`, which may be what the project is for.
+_PUBLISHES_IT = re.compile(
+    r"(?:(?:uv|poetry|hatch|pdm) run (?:--with twine )?)?(?:\S*python[\d.]* -m )?"
+    r"(?:twine (?:upload|check)|bump2version|bumpversion|bump-my-version)(?![\w-])"
+    r"|\S*python[\d.]* -m build(?![\w-])"
+    r"|(?:uv|poetry|hatch|flit|pdm) (?:publish|build|version)(?![\w-])"
+    r"|(?:npm|cargo) (?:publish|version)(?![\w-])|poetry config pypi-token\."
+    r"|export (?:TWINE|(?:TEST)?PYPI)_\w+="
+    r"|git tag (?!-l\b|--list\b)\S|gh (?:release (?:create|upload)|workflow run)\b"
+    r"|(?:make|just|task|mise run) (?:prepare-)?(?:release|publish)(?![\w])"
+    r"|(?:(?:\S*python[\d.]*|bash|sh) )?(?:[\w.-]*/)*(?:release|publish)[\w-]*\.(?:sh|py)(?=\s|$)")
+_COMMITS_IT = re.compile(r"^[ \t]*(?:\$ )?git commit\b[^;&|]{0,200}\brelease\b", re.IGNORECASE | re.MULTILINE)
+
+
 def _is_a_release(block: Block) -> bool:
-    """A block under "Release" or "Publishing to PyPI", in a README that shows
-    no command of its own there; or one that uploads what was built."""
+    """A block under "Release" or "Publishing to PyPI" with a command for that, in
+    a README that shows none of its own there; or one that uploads what was built."""
     commands, _ = _pieces(block)
     own = slug("".join(block.headings[:1]))
     if any(own and c.split()[0].lower().startswith(own.split("-")[0]) for c in commands):
@@ -1339,7 +1353,8 @@ def _is_a_release(block: Block) -> bool:
         return False  # "Install from PyPI:", once it is there
     levels = zip(block.headings, block.heading_levels, strict=True)
     if any(_ITS_RELEASES.match(h) for i, (h, level) in enumerate(levels) if i or level > 1):
-        return bool(commands)
+        return _COMMITS_IT.search(block.text) is not None or any(
+            _PUBLISHES_IT.match(c) or _installs_only(c, _FOR_RELEASES) for c in commands)
     return len(commands) > 1 and any(
         re.match(r"(?:python[\d.]* -m )?twine upload\b", c) for c in commands) and all(
         _RELEASES.match(c) or _READIES.match(c) or _installs_only(c, _FOR_RELEASES) for c in commands)
@@ -2033,6 +2048,16 @@ def only_pip_installs(block: Block) -> bool:
     found = [parse_install(words) for words in parts]
     return bool(found) and all(i is not None and i.tool in ("pip", "pipx", "uv") and not i.project
                                and _unwrap(w)[0] != "uvx" for w, i in zip(parts, found, strict=True))
+
+
+def gets_only_others(script: str, names: Collection[str]) -> bool:
+    """Whether what a script installs with pip or uv is other projects, by their
+    address or with nothing else in it: not `pip install maturin` and `maturin develop`."""
+    parts = [words for c in commands(script) for words in c.parts or [("?",)]]
+    every = [i for i in map(parse_install, parts) if i is not None and i.tool in ("pip", "pipx", "uv")]
+    found = {p.split("[", 1)[0] for i in every for p in i.packages}
+    return bool(found) and not any(p in names or p.startswith((".", "-")) for p in found) and (
+        len(every) == len(parts) or any(i.origin == "git" for i in every))
 
 
 def install_in_blocks(blocks: list[Block], own: Collection[str] = (), stays: bool = False) -> bool:

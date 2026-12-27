@@ -1193,6 +1193,7 @@ def test_headings_that_are_not_two_ways(first: str, second: str, conda: list[str
     (("🛠️ Development",), True),
     (("Foo", "For developers"), True),
     (("Foo Contributions Analysis", "Usage"), False),
+    (("Contributions are welcome",), True), (("Contributions from the community",), True),
     (("Foo", "Entwicklung"), True), (("Foo", "3. 開發"), True), (("Foo", "Entwicklung von Apps"), False),
     (("Foo", "Testing"), False),
     (("Foo", "Write your first test case"), False),
@@ -1271,6 +1272,12 @@ def test_sections_for_contributors(headings: tuple[str, ...], expected: bool) ->
     ("## Usage", "python tests/run.py", False),
     ("## Benchmarks", "python bench/speed.py", True), ("## Benchmarks", "demo bench", False),
     ("## Release", "bump2version patch", True), ("## Release", "demo publish", False),
+    ("## Releases", "wget https://x.org/releases/download/v1/demo.tar.gz\ntar xf demo.tar.gz", False),
+    ("## Releases", "uv tool install acme", False), ("## Release", "docker pull x/demo", False),
+    ("## Releases", "npm install -g acme", False), ("## Upload", "acme --texxt hi", False),
+    ("## Upload", "python -m demo upload a.txt", False), ("## Release", "gh release create v1", True),
+    ("## Release", "git commit -m 'Release 1.2'", True), ("## Publishing", "./scripts/publish.sh", True),
+    ("## Publishing", "export TWINE_USERNAME=__token__", True), ("## Release", "make release", True),
     ("## Release", "pip install acme", False), ("## Publishing", "curl https://x.org/install.sh | sh", False),
     ("## Usage", "python -m build\ntwine upload dist/*", True),
     ("## Usage\n\nTo run tests:", "make check", True), ("## Usage\n\nTo run tests:", "demo check", False),
@@ -1420,3 +1427,6 @@ def test_an_install_is_shell_whatever_its_fence_says(info: str, code: str, runs:
 def test_or_between_two_commands_is_no_command() -> None:
     [step] = _steps(_sh("demo a\nOR\ndemo b\n或者\ndemo c\nor x"))
     assert step.script == "demo a\n# OR\ndemo b\n# 或者\ndemo c\nor x\n"
+    for text in ('demo "a = 1\nOR\nb = 2" --csv\n', "cat <<X\na\nOR\nX\n", "demo a \\\nor\n"):
+        [step] = _steps(_sh(text.rstrip("\n")))
+        assert step.script == text
