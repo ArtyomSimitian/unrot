@@ -540,6 +540,13 @@ def _left_behind(checkout: Checkout) -> str | None:
     return f"left out what git ignores in your folder, as a new user doesn't have it: {shown}"
 
 
+def _metadata_open(shell: ShellSession | None) -> str | None:
+    if shell is None or shell.metadata_open is None:
+        return None
+    return ("on a cloud machine, the README's commands could ask for its credentials (169.254.169.254): "
+            + shell.metadata_open)
+
+
 def _released(own: set[str], steps: list[Step]) -> str | None:
     """What to know if a step fails after the README installed the project
     from PyPI: the README may be about a version that isn't out yet."""
@@ -622,7 +629,8 @@ def _run(args: argparse.Namespace) -> int:
                 r.notes.append(f"line{'s' * (len(as_root) > 1)} {', '.join(map(str, sorted(as_root)))} only "
                                f"work{'s' * (len(as_root) == 1)} as root: unrot put `sudo` in front")
             r.notes += [note for note in (
-                    _shown_on_github(checkout, args.file), inside, _left_behind(checkout)) if note]
+                    _shown_on_github(checkout, args.file), inside, _left_behind(checkout),
+                    _metadata_open(shell)) if note]
             if r.failed and target.kind == "local" and (released := _released(own, runnable)):
                 r.notes.append(released)
             if target.kind == "local" and not (checkout.slug or checkout.inside) and any(

@@ -23,6 +23,7 @@ is not caught; in practice the next line that needs `a` fails.
 
 from __future__ import annotations
 
+import contextlib
 import math
 import os
 import re
@@ -180,6 +181,22 @@ for need in info.get("requires_dist") or []:
     print("needs", need.split(";")[0].strip())
 """
 _PUBLIC = "https://github.com/git/git"
+# Where a cloud machine gives its credentials to any program that asks: AWS, Google
+# Cloud, Azure and others at 169.254.169.254, the first two over IPv6 as well.
+# "unreachable": a program that asks is told at once, and doesn't wait.
+_CLOSE_METADATA = r"""
+command -v ip >/dev/null || { echo no-ip; exit 0; }
+! grep -qE '(^|[^0-9.])169\.254\.|fd20:ce::254' /etc/resolv.conf || { echo dns; exit 0; }
+ip route add unreachable 169.254.0.0/16 || exit
+for a in fd00:ec2::254 fd20:ce::254; do ip -6 route add unreachable "$a" 2>/dev/null; done
+:
+"""
+_STAYS_OPEN = {
+    "no-ip": "unrot can't block that address, as the image has no `ip` command; to change that, "
+             "install iproute2 in the image",
+    "dns": "the container's DNS server has such an address too, so unrot didn't block them",
+    "host": "the container shares this machine's network, so unrot didn't change it",
+}
 LABEL = "dev.unrot.session"  # `docker ps --filter label=dev.unrot.session` finds strays
 # The control shell keeps its own copy of the output pipe here, so a block's
 # `exec >/dev/null` can't swallow the sentinel. Far from the fds READMEs use
@@ -706,6 +723,9 @@ class ShellSession:
         self._eof = False
         self._error_pattern: re.Pattern[bytes] | None = None
         self._screen_since: float | None = None  # when a program took over the whole terminal
+        self._helper: str | None = None  # the name of a second container that may still be there
+        self.metadata_open: str | None = None
+        """Why the README's commands could ask a cloud machine for its credentials, if so."""
         self._python = IMAGE_PYTHON
         self._hooks: list[str] = []  # what each new shell runs, for the tools that unrot installed
         self._awaited: bytes | None = None  # how the sentinel line starts that _control waits for
@@ -765,6 +785,7 @@ class ShellSession:
             raise SessionError(
                 f"image {self.image!r} runs as a user without a home directory (HOME={self.home!r})"
             )
+        self.metadata_open = self._close_metadata(cid)
         # Root-owned and not writable by the README, like BLOCK_DIR, where a
         # block can't plant or replace the next block's file.
         self._docker("exec", "-u", "root", cid, "sh", "-c", "mkdir -p /opt/unrot && chmod 755 /opt/unrot")
@@ -813,6 +834,41 @@ class ShellSession:
             self._setup_shell([f"export PATH={WRAPPER_DIR}:$PATH"])
         else:
             self._setup_shell()
+
+    def _close_metadata(self, cid: str) -> str | None:
+        """Leave the container no route to where a cloud machine hands out its
+        credentials; if that can't be done, why. The README can't undo it, but
+        with sudo it can write to the network without asking the routes.
+        By a second container on the same network, which ends at once: `docker
+        exec` could only do it with all rights over this machine, and the image
+        may be anyone's. For that reason, and as most images have no `ip`, it is
+        of unrot's own image if that is here already."""
+        why = routes = ""
+        try:
+            network = self._docker("inspect", "-f", "{{.HostConfig.NetworkMode}}", cid, timeout=30)
+            if network.strip() == "host":  # as podman can be set to
+                return _STAYS_OPEN["host"]
+            image = default_tag()
+            try:
+                self._docker("image", "inspect", "-f", "{{.Id}}", image, timeout=30)
+            except SessionError:
+                image = self.image
+            self._helper = f"unrot-network-{self.session_id}"
+            why = self._docker_run("run", "--rm", "--pull", "never", "--name", self._helper,
+                                   "--label", f"{LABEL}={self.session_id}", "--entrypoint", "",
+                                   "--log-driver", "none", *self.limits.options(),
+                                   "--network", f"container:{cid}", "-u", "root",
+                                   "--cap-drop", "ALL", "--cap-add", "NET_ADMIN",
+                                   image, "sh", "-c", _CLOSE_METADATA, timeout=30)
+            self._helper = None
+            # As the README's container sees them: gVisor, for one, has routes of its own.
+            routes = "" if why else self._docker("exec", cid, "cat", "/proc/net/route", timeout=30)
+        except SessionError:
+            pass
+        # Any interface, 169.254.0.0 and the mask with their bytes the other way round, "reject" (0x200).
+        if re.search(r"^\*\s+0000FEA9\s+0+\s+02\d\d\s.*\s0000FFFF\s", routes, re.MULTILINE):
+            return None
+        return _STAYS_OPEN.get(why, "unrot couldn't block that address")
 
     def _open_shell(self, command: list[str], workdir: str) -> None:
         assert self.container_id is not None
@@ -997,6 +1053,7 @@ class ShellSession:
                 p.kill()
 
             timer = threading.Timer(timeout, give_up)
+            timer.daemon = True  # or unrot waits for it after an interruption
             timer.start()
             unread: OSError | None = None
             try:
@@ -1061,7 +1118,8 @@ class ShellSession:
                         pass
         if self.container_id:
             try:
-                subprocess.run([self.docker, "rm", "-f", "-v", self.container_id],
+                subprocess.run([self.docker, "rm", "-f", "-v", self.container_id,
+                                *([self._helper] if self._helper else [])],
                                capture_output=True, check=False, timeout=30)
             except subprocess.TimeoutExpired:
                 pass  # the container still removes itself when `sleep` ends
@@ -2021,18 +2079,21 @@ class ShellSession:
             raise SessionError(_docker_failed(args[0], code, err))
         return _decode(out)
 
-    def _docker_run(self, *args: str) -> str:
+    def _docker_run(self, *args: str, timeout: float = 120) -> str:
         """`docker run -d`, giving the container's id. Once asked, the daemon
         creates the container even if we are interrupted, and only its id
         lets close() remove it: so wait for that, a little, before giving
-        in. In a session of its own, or Ctrl-C would reach docker too."""
+        in. In a session of its own, or Ctrl-C would reach docker too.
+        Without -d, for a second container that ends by itself: what that printed."""
         p = subprocess.Popen([self.docker, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, start_new_session=True)
         try:
             try:
-                out, err = p.communicate(timeout=120)
+                out, err = p.communicate(timeout=timeout)
             except BaseException:
-                self.container_id = _decode(p.communicate(timeout=_RUN_GRACE)[0]).strip() or None
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    out, err = p.communicate(timeout=_RUN_GRACE)
+                    self.container_id = self.container_id or _decode(out).strip() or None
                 raise
         except subprocess.TimeoutExpired:
             raise SessionError("docker run did not finish in time") from None
