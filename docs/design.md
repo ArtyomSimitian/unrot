@@ -820,6 +820,15 @@ rules alone, and the AI's answer stands next to them, marked as AI.
   `line`, `reason`, `source` (`README`, `output` or a file), `quote`, `note`
   (why there is no answer, or why Claude wasn't asked) and `cost_usd`.
 
+- **GitHub Action.** `ai: true` with `anthropic-api-key` from a repository
+  secret. The key is passed on to unrot only, not to what installs it.
+  A mistake in the AI inputs, or no answer from Claude, is a warning too. A finding is a
+  `::warning` on its line and doesn't fail the job. Without a key, as in a
+  pull request from a fork or Dependabot, the action says "AI check skipped: no key" and goes on.
+  It must never be run on `pull_request_target`, where a stranger's README
+  would run next to the repository's secrets. As the action uses `--strict`,
+  an unclear error is a failure there and Claude isn't asked about it.
+
 Anthropic's Python package is an optional dependency (the `ai` extra).
 
 ## 4. Verdicts

@@ -131,10 +131,19 @@ jobs:
         #   file: docs/INSTALL.md  # relative to path; default README.md
         #   block-timeout: 600  # seconds per block, installs included; default 600, longer while it installs
         #   total-timeout: 1800 # seconds per README
+        #   ai: true            # a second look by AI, see above
+        #   anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+        #   ai-limit: 0.50      # dollars per run
 ```
 
 The action uses `--strict`. The job fails when a README step fails, or when unrot can't run. The action's
 `exit-code` output (1 or 2) says which.
+
+For `ai`, add your API key as a repository secret (Settings, then Secrets and variables, then Actions). What
+the AI finds is a warning on the README line and doesn't fail the job. As the action uses `--strict`, unrot
+nearly always has an answer of its own, and then Claude isn't asked. Pull requests from forks and from
+Dependabot don't get your secrets, so the AI check is skipped there. Don't use `pull_request_target` to get around that:
+it would run a stranger's commands next to your secrets.
 
 ## When unrot guesses wrong
 

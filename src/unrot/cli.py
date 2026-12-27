@@ -36,8 +36,8 @@ from unrot.needs import ONLY_THE_READER, missing_need
 from unrot.planner import COULDNT_VERIFY, Step, apt_without_update, prepare_all
 from unrot.rules import paths_here
 from unrot.retry import BLOCK_TIMEOUT, Budget, Ran, run_step
-from unrot.second_look import (DEFAULT_LIMIT, KEY, MODEL_NAME, NOT_ASKED, AiError, Look, connect, look,
-                               take_key)
+from unrot.second_look import (DEFAULT_LIMIT, KEY, MODEL_NAME, NO_ANSWER, NOT_ASKED, PROBLEM, AiError, Look,
+                               connect, look, take_key)
 from unrot.verdict import WORKS_SO_FAR, uses_repo
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
@@ -153,7 +153,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--annotations",
         action="store_true",
-        help="also print GitHub Actions ::error annotations on the failing README lines",
+        help="also print GitHub Actions annotations on the failing README lines",
     )
     return p
 
@@ -569,7 +569,8 @@ def _github_annotations(file: str, r: report.RunReport) -> list[str]:
     with the last few lines of its output, or for `output differs` the diff
     (the tail may not show the difference). Only failures: a skipped or
     not-reached block is in the table, and a PR diff full of warnings
-    would hide the one line that matters."""
+    would hide the one line that matters. What the AI check found is a
+    warning: it doesn't fail the run."""
     lines = []
     for b in r.blocks:
         if b.status != "fail":
@@ -581,6 +582,14 @@ def _github_annotations(file: str, r: report.RunReport) -> list[str]:
         fails = "fails" if b.sure else "probably fails"
         message = "\n".join([f"This step {fails} for a new user: {_clean(b.detail)}", *evidence])
         lines.append(command("error", message, file=file, line=b.line or b.start_line, title="unrot"))
+    if r.ai is not None and r.ai.status == PROBLEM:
+        message = "\n".join([f"Found by AI ({MODEL_NAME}), so please check: this step probably fails for a "
+                             "new user.", _clean(r.ai.reason), f"Proof, from {_clean(r.ai.source)}: "
+                             f"{_clean(r.ai.quote)}"])
+        lines.append(command("warning", message, file=file, line=r.ai.line or 1, title="unrot AI check"))
+    if r.ai is not None and r.ai.status == NO_ANSWER:
+        message = f"No answer from Claude: {_clean(r.ai.note)}\nThe README's own result doesn't change."
+        lines.append(command("warning", message, title="unrot AI check"))
     return lines
 
 

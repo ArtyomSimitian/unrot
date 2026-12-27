@@ -13,7 +13,7 @@ import pytest
 from anthropic import Anthropic
 
 from unrot import report, second_look
-from unrot.cli import main
+from unrot.cli import _github_annotations, main
 from unrot.parser import parse
 from unrot.planner import prepare_all
 from unrot.runner import BlockResult
@@ -431,6 +431,16 @@ def test_a_finding_stands_next_to_the_verdict(capsys: pytest.CaptureFixture[str]
 def test_no_finding(ai: Look, said: str, capsys: pytest.CaptureFixture[str]) -> None:
     report.print_table(_report(ai))
     assert said in capsys.readouterr().out
+
+
+def test_a_finding_is_a_warning_on_its_line() -> None:
+    found = Look(PROBLEM, 0.1, 8, "No such\n::error::option.", "cli.py", "100%\r\n::error::x")
+    lines = _github_annotations("docs/README.md", _report(found))
+    assert len(lines) == 1 and "\n" not in lines[0]
+    assert lines[0].startswith("::warning file=docs/README.md,line=8,title=unrot AI check::Found by AI")
+    assert _github_annotations("README.md", _report(Look(NOT_ASKED, note="no"))) == []
+    [line] = _github_annotations("README.md", _report(Look(NO_ANSWER, note="no\n::error::key")))
+    assert line.startswith("::warning title=unrot AI check::No answer from Claude: no ") and "\n" not in line
 
 
 # -- unrot run -----------------------------------------------------------------

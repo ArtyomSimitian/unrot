@@ -82,6 +82,7 @@ jobs:
           UV_NO_BUILD: "1"
         with:
           path: tests/action/pass
+          ai: "true"  # without a key, as in a pull request from a fork: skipped
       - name: Action stops if the folder isn't there
         id: missing
         continue-on-error: true
