@@ -10,7 +10,7 @@ from unrot import report
 from unrot.check import Mismatch
 from unrot.evidence import (BUILD, NO_REPO, Kind, bad_line, clear_error, effects, left_to_reader,
                             may_come_from, misnames, needs_python, only_formats, pip_does_it_too,
-                            pip_installs, pip_works, python_for, wants_login,
+                            pip_installs, pip_works, python_for, unknown_option, wants_login,
                             wants_other_python)
 from unrot.parser import parse
 from unrot.planner import prepare_all
@@ -252,6 +252,58 @@ def test_the_table_says_how_sure_it_is(capsys) -> None:
         report.print_table(report.build("README.md", steps, {0: BlockResult(1, output, 1, 0.1)}, strict=True))
         out = capsys.readouterr().out
         assert shown in out and ("read the output to tell" in out) is (shown == "[unclear]")
+
+
+INSTALLED = ("Traceback (most recent call last):\n"
+             '  File "/opt/python/lib/python3.12/site-packages/demo/cli.py", line 3, in <module>\n'
+             "    from other import gone\n")
+
+
+@pytest.mark.parametrize(("command", "output", "sure"), [
+    ("pip install old", "ERROR: No matching distribution found for old", True),
+    ("npm install old", "npm error code E404", False),
+    ("pip install old", "error: failed-wheel-build-for-install", False),
+    ("demo --old", "demo: error: unrecognized arguments: --old", True),
+    ("demo", f"{INSTALLED}ImportError: cannot import name 'gone' from 'other'", True),
+    ("python x.py", f"{INSTALLED.replace('/opt/python/lib/python3.12/site-packages', '/home/ubuntu')}"
+                    "ImportError: cannot import name 'gone' from 'other'", False),
+])
+def test_broken_or_only_probably(command: str, output: str, sure: bool, capsys) -> None:
+    r = _one(f"```sh\n{command}\n```\n", output, 1, 1)
+    [b] = r.blocks
+    assert (b.status, b.evidence, b.sure, r.exit_code) == ("fail", "clear", sure, 1)
+    assert (r.verdict, r.sure, report.to_json(r)["sure"]) == ("fail", sure, sure)
+    assert report.to_json(r)["blocks"][0]["sure"] is sure
+    report.print_table(r)
+    out = capsys.readouterr().out
+    assert ("README: broken\n" in out) is sure
+    assert ("README: probably broken, please check\n" in out and "read the output to tell" in out) is not sure
+
+
+def test_what_the_projects_own_program_knows_depends_on_its_version_only() -> None:
+    output = ["demo: error: unrecognized arguments: --old"]
+    kind = clear_error(output, "demo --old")
+    assert kind is not None and unknown_option(output) and not unknown_option(["demo: error: boom"])
+    for undone, may in (("git clone <url>\npip install -e .", False), ("make setup", False),
+                        ("pip install demo[all]", False), ("conda create -n x python=3.13", True),
+                        ("pip install -U demo", True), ("pip install 'demo>=2'", True)):
+        assert may_come_from(kind, [undone], "demo --old", {"demo"}) is may, undone
+    # Another program may get it from a plugin, and this one a command.
+    assert may_come_from(kind, ["pip install demo[all]"], "demo --old", {"other"})
+    assert may_come_from(kind, ["pip install -r x.txt"], "demo dump | python plot.py --old", {"demo"})
+    command = clear_error(["Error: No such command 'gpt'."], "demo gpt hi")
+    assert command is not None
+    assert may_come_from(command, ["pip install -r plugins.txt"], "demo gpt hi", {"demo"})
+
+
+def test_strict_is_as_sure_as_without_when_unrot_brought_the_tool() -> None:
+    md = "You need [uv](https://docs.astral.sh/uv/).\n\n```sh\nuv pip install nope\n```\n"
+    lacks = BlockResult(127, "bash: line 1: uv: command not found\n", 1, 0.1)
+    fails = {0: BlockResult(1, "ERROR: No matching distribution found for nope\n", 1, 0.1)}
+    steps = prepare_all(parse(md), md)
+    for strict in (False, True):
+        r = report.build("README.md", steps, fails, markdown=md, lacking={0: [lacks]}, strict=strict)
+        assert (r.verdict, r.sure) == ("fail", True)
 
 
 def test_a_named_virtualenv_python_is_not_another_version() -> None:

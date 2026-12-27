@@ -698,7 +698,7 @@ what counts as shown output):
   `schema` (1; bumped only for a breaking change, new keys may appear any
   time), `unrot` (version), `target` (`kind` github/local, `slug`, `path`,
   `ref`, `sha`), `readme`, `verdict` (fail, couldn't-verify, works-so-far, pass, or
-  none when nothing ran), `exit_code`, `duration`, `notes`, and `blocks`: one entry per code
+  none when nothing ran), `sure` (of a `fail`: true for "broken", false for "probably broken", section 4), `exit_code`, `duration`, `notes`, and `blocks`: one entry per code
   block with `index`, `start_line`, `end_line`, `lang`, `info`, `headings`,
   `in_prose`,
   `left_out` (lines of the block that weren't run and why, as in `plan`; the
@@ -708,7 +708,7 @@ what counts as shown output):
   `skip_reason`, `reason`, `missing_tool`, `server_error`, `line` (README
   line a failure, or a step that can't be verified, points at), `exit_code`,
   `evidence` (of a failure: `clear` or `unclear`, section 4) and
-  `evidence_reason` (what shows it), `bad_line` (for `printed an error`: the line that shows it,
+  `evidence_reason` (what shows it), `sure` (whether that kind of error is rarely unrot's mistake, section 4), `bad_line` (for `printed an error`: the line that shows it,
   section 4), `for_contributors` (the steps that a `pass` may leave out, section 4), `supplied` (how a block that lacked a tool did once unrot had installed it:
   `status`, `detail`, `reason`, `line` and `output_tail`, else null), `timed_out`, `shell_exited`, `duration`, `port` (a background dev server's port, else null), `answered` (a command got Enter for an answer, 3.3), `output_diff` (for `output differs`: the missing shown line and nearby real lines) and `output_tail` (last 50
   lines, at most 8000 characters, control characters stripped). Beside `notes`, `only_installs` says
@@ -767,10 +767,10 @@ what counts as shown output):
   pure JSON.
 - Exit codes: `0` no block failed (all passed, some couldn't be verified, or
   nothing could run), `1`
-  the README is broken (a block failed, or the README ran out of time),
+  the README is broken or probably broken (a block failed, or the README ran out of time),
   `2` unrot itself couldn't do the job (bad target, no Docker, image build
   failed, a bug). CI and the study key on these, so `1` never means
-  anything but a broken README.
+  anything but a README that failed.
 - Escape sequences, control characters and those that reorder text on screen
   (U+202A to U+202E, U+2066 to U+2069) in output and README text are
   stripped before printing, so a block can't rewrite the user's terminal or
@@ -928,9 +928,21 @@ worse than missing a failure. With `--strict`, for a maintainer's own README and
 GitHub Action, it stays a `fail`. Wherever this section says `fail`, that is
 with `--strict`, or if the error is clear.
 
+**Broken and probably broken** (both `fail` in the JSON, with `sure` true or false; decided Dec 26). A clear
+failure can still be unrot's mistake, and some kinds of error are far more often than others. So a README
+is "broken" only if a step fails with an error of a kind that proved right again and again when
+READMEs were judged one by one (`Kind.sure`): a well-known tool that the README doesn't install, a
+package that pip doesn't find, an option or command that doesn't exist, a dead link, a repository
+that is gone, versions that conflict, and an import that fails inside an installed package. With any
+other failure (a package that doesn't build, code of the project's own folder that doesn't import, a wrong
+folder, and with `--strict` an unclear one) it is "probably broken, please check". Both exit with 1, and the
+block's own status is `fail` for both, with a `sure` of its own. A kind moves up only when new READMEs, judged after the rule was written, show that it is
+rarely wrong.
+
 Each kind names what an earlier step could have done about it (made a
 folder, installed something, set a variable). Only a step like that makes
-"may depend" of a clear failure. The kinds were tuned on the study's READMEs, with
+"may depend" of a clear failure. An option that the project's own program doesn't have is not
+excused by anything but another version of it. The kinds were tuned on the study's READMEs, with
 labels made by Claude that no person checked.
 
 A README that says which Python versions it supports, without the image's
@@ -966,7 +978,7 @@ that names those lines. One that fails still counts, and so does one that runs t
 project's own command: `demo run` under "Running tests" may be what the project is
 for. The same goes for a step that only sets a value of the reader's own (`export API_KEY=your-key`,
 also after an install in the same block): there is nothing to check, and a command that needs the key is a
-step that couldn't be verified itself. The terminal summary ends with `README: <verdict>` if any block has one.
+step that couldn't be verified itself. The terminal summary ends with `README:` and the verdict in words if any block has one.
 
 **Works as far as unrot can check** (`works-so-far` in the JSON; decided Dec 26). When a step
 for users that installs or uses something passed, all of those steps were tried, and

@@ -46,36 +46,45 @@ class Kind:
     """For the report: what is wrong."""
     causes: frozenset[str]
     """What could be behind it, if an earlier step didn't do it."""
+    sure: bool = False
+    """Whether an error like it has nearly always been the README's mistake.
+    The others were unrot's own about as often (design doc, section 4)."""
 
 
 def _kind(what: str, *causes: str) -> Kind:
     return Kind(what, frozenset(causes))
 
 
+def _sure(what: str, *causes: str) -> Kind:
+    return Kind(what, frozenset(causes), sure=True)
+
+
 PACKAGE = _kind("package not found", _PYTHON, _SOURCES, _SETUP)
-CONFLICT = _kind("the versions it asks for conflict", _PYTHON, _SOURCES, _SETUP)
+NOT_ON_PYPI = _sure(PACKAGE.what, *PACKAGE.causes)  # says pip
+CONFLICT = _sure("the versions it asks for conflict", _PYTHON, _SOURCES, _SETUP)
 EXTRA = _kind("the project has no such extra or group", _FOLDER)
 BUILD = _kind("a package doesn't build", _PYTHON, _PACKAGES, _NODE, _SETUP)
 NO_VENV = _kind("no virtual environment", _VENV, _PYTHON, _SETUP)
 IMPORT = _kind("an import fails", _PYTHON, _VENV, _PACKAGES, _FOLDER, _SETUP)
-INSTALLED_IMPORT = _kind(IMPORT.what, *IMPORT.causes - {_FOLDER})  # by what is installed, wherever it's run
+INSTALLED_IMPORT = _sure(IMPORT.what, *IMPORT.causes - {_FOLDER})  # by what is installed, wherever it's run
 CRASH = _kind("its own code has a mistake", _PYTHON, _VENV, _PACKAGES, _SETUP)
 CLASH = _kind("the installed versions don't fit together", *IMPORT.causes)
-INSTALLED_CLASH = _kind(CLASH.what, *CLASH.causes - {_FOLDER})
+INSTALLED_CLASH = _sure(CLASH.what, *CLASH.causes - {_FOLDER})
 NO_MODULE = _kind("no package has a module of that name", _FOLDER, _SETUP)
 NO_MAIN = _kind("the package can't be run with `python -m`", _PYTHON, _VENV, _PACKAGES, _FOLDER, _SETUP)
 WRONG_FOLDER = _kind("wrong folder after its own `git clone`")
 OLD_PYTHON = _kind("needs another Python version, which the README doesn't say", _PYTHON)
 LIBRARY = _kind("a system library is missing", _PYTHON, _PACKAGES, _SETUP)
-LINK = _kind("dead link")
-NO_REPO = _kind("the repository it gets isn't there, or isn't public")
+LINK = _sure("dead link")
+NO_REPO = _sure("the repository it gets isn't there, or isn't public")
 MOVED = _kind("its download address has moved, and the command doesn't follow it")
 MISNAMED = _kind("what it installs isn't there under that name")
 LOCKFILE = _kind("its lockfile is out of date", _FOLDER, _PACKAGES, _NODE, _SETUP)
-OPTION = _kind("no such option or command", _PYTHON, _VENV, _PACKAGES, _NODE, _SETUP)
+OPTION = _sure("no such option or command", _PYTHON, _VENV, _PACKAGES, _NODE, _SETUP)
+NO_OPTION = _sure(OPTION.what, *OPTION.causes)  # not a command, which a plugin or a setup may add
 SCRIPT = _kind("the project has no such script", _FOLDER, _SETUP)
-TOOL = _kind("the README doesn't install it", _SETUP, _LISTED)
-COMMAND = _kind("the installed package has no command of that name", _VENV, _PACKAGES, _NODE, _SETUP)
+TOOL = _sure("the README doesn't install it", _SETUP, _LISTED)
+COMMAND = _sure("the installed package has no command of that name", _VENV, _PACKAGES, _NODE, _SETUP)
 NEEDS_OPTION = _kind("the command needs an option that isn't there", _PYTHON, _VENV, _PACKAGES, _NODE, _SETUP)
 CUT = _kind("a line break cuts the command in two")
 
@@ -288,9 +297,15 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
         # Not in a file: code that the README has on its command line.
         if kind is CRASH and (not frames or frames[-1].startswith("<") or _UNBUILT.search(text)):
             return None
-    return kind
+    if kind is PACKAGE and _PIP_FINDS_NONE.search(text):
+        return NOT_ON_PYPI
+    return NO_OPTION if kind is OPTION and _NO_SUCH_OPTION.search(text) else kind
 
 
+_NO_SUCH_OPTION = re.compile(
+    r"^[\w. -]+: error: unrecognized arguments: |^(?:Error: |\u2502 )?[Nn]o such option\b"
+    r"|^(?:Error: |\u2502 )Got unexpected extra argument|^error: unexpected argument '", re.MULTILINE)
+_PIP_FINDS_NONE = re.compile(r"^ERROR: No matching distribution found for ", re.MULTILINE)
 # "Demo.old is deprecated since 1.0", from a module that is only there to say so. Not what
 # depends on the machine.
 _RAISED_IMPORT = re.compile(
@@ -708,15 +723,36 @@ def _from_a_list(name: str, args: list[str]) -> bool:
             or all(a.startswith("-") for a in rest))
 
 
-def may_come_from(kind: Kind, undone: Iterable[str], command: str = "") -> bool:
+def may_come_from(kind: Kind, undone: Iterable[str], command: str = "",
+                  own: Collection[str] = ()) -> bool:
     """Whether commands that weren't run (their scripts) could be the cause
     of what went wrong with this one. A program that doesn't even start, or
-    knows no such option, wouldn't after `demo build` or `demo init` either."""
+    knows no such option, wouldn't after `demo build` or `demo init` either.
+    `own`: the names of the project's own programs."""
     programs: set[str] = set()
-    if kind in (INSTALLED_IMPORT, INSTALLED_CLASH, OPTION, NEEDS_OPTION, CRASH, COMMAND):
+    if kind in (INSTALLED_IMPORT, INSTALLED_CLASH, OPTION, NO_OPTION, NEEDS_OPTION, CRASH, COMMAND):
         programs = {c.name for _, line in commands_by_line([command]) for c in line if c.words}
         programs = {name for name in programs if not _RUNS_OTHERS.fullmatch(name.rsplit("/", 1)[-1])}
+    if kind is NO_OPTION and _runs_only(command, own):
+        # It is installed, and says itself what it knows. Only another version would know more.
+        return any(_PYTHON in effects(script, programs) or _ANOTHER_VERSION.search(script)
+                   for script in undone)
     return any(kind.causes & effects(script, programs) for script in undone)
+
+
+_ANOTHER_VERSION = re.compile(r"\s(?:-U|--upgrade|--pre|upgrade)(?=\s|$)|\binstall\b[^\n]*(?:[=<>]=|git\+)",
+                              re.MULTILINE)
+
+
+def _runs_only(command: str, own: Collection[str]) -> bool:
+    """Whether nothing else runs in this line that could have printed the error."""
+    names = {_plain(c.name) for _, line in commands_by_line([command]) for c in line if c.words} - {"cd"}
+    return bool(names) and names <= {*map(_plain, own)}
+
+
+def unknown_option(output: list[str]) -> bool:
+    """Whether the error says that a program has no such option."""
+    return _NO_SUCH_OPTION.search("\n".join(error_lines(output))) is not None
 
 
 _NEEDS_PYTHON = re.compile(

@@ -50,7 +50,7 @@ text { font: 14px ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Lib
 <g class="on" style="animation-delay:6.79s"><text x="22.0" y="522" textLength="716.5">README.md:9   sh    fail         exit 2 at line 10 [clear: no such option or command]</text></g>
 <g class="on" style="animation-delay:6.79s"><text x="22.0" y="542" textLength="472.1">README.md:14  sh    not reached  an earlier block failed</text></g>
 <g class="on" style="animation-delay:6.79s"><text x="22.0" y="582" textLength="244.5">1 pass, 1 fail, 1 not reached</text></g>
-<g class="on" style="animation-delay:6.79s"><text x="22.0" y="602" textLength="101.2">README: fail</text></g>
+<g class="on" style="animation-delay:6.79s"><text x="22.0" y="602" textLength="118.0">README: broken</text></g>
 <g class="on" style="animation-delay:6.79s"><text x="22.0" y="642" textLength="337.2">Output from README.md:9 (last 20 lines):</text></g>
 <g class="on" style="animation-delay:6.79s"><text x="38.9" y="662" textLength="210.8">| Added: Water the plants</text></g>
 <g class="on" style="animation-delay:6.79s"><text x="38.9" y="682" textLength="320.3">| usage: todo [-h] {add,list,done} ...</text></g>

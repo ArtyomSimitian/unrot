@@ -23,7 +23,7 @@ inputs:
 outputs:
   exit-code:
     description: >-
-      1 when the README is broken, 2 when unrot itself couldn't do the job
+      1 when the README is broken or probably broken, 2 when unrot itself couldn't do the job
       (no Docker, bad input), 0 otherwise.
     value: ${{ steps.unrot.outputs.exit-code }}
 

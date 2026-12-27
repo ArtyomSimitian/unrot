@@ -47,8 +47,8 @@ README.md:11  bash  fail         exit 1 at line 11 [unclear]
 README.md:17  bash  not reached  an earlier block failed
 
 1 pass, 1 fail, 1 not reached
-README: fail
-An unclear error can be the README's mistake or unrot's: read the output to tell.
+README: probably broken, please check
+An error like this can be the README's mistake or unrot's: read the output to tell.
 
 Output from README.md:11 (last 20 lines):
   | cp: cannot stat '.env.example': No such file or directory
@@ -61,14 +61,17 @@ README shows a command's output, that has to appear too, though versions,
 dates, paths and extra lines may differ. unrot stops at the first failure, as a
 new user would, but usually carries on after a `couldn't-verify`. If everything it could check
 works and only such steps are left, the README "works as far as unrot can check",
-with a list of those steps. A README that
+with a list of those steps. If something
+fails, the README is "broken" when the error is of a kind that unrot rarely gets wrong,
+such as a package or an option that doesn't exist, and "probably broken, please check"
+when it could also be unrot's own mistake, such as a package that doesn't build. A README that
 uses a tool such as uv without saying how to get it fails too; unrot then installs
 the tool and runs the rest. When a command
 asks something, unrot presses Enter for the default. A web server stays up for the
 steps after it.
 
 The exit code is 0 if nothing failed (even if some of it couldn't be verified),
-1 if the README is broken, and 2 if unrot itself couldn't do the job. `--json` prints everything for a script to read, and
+1 if the README is broken or probably broken, and 2 if unrot itself couldn't do the job. `--json` prints everything for a script to read, and
 `unrot run --help` lists the limits you can change: by default 10 minutes per
 block (longer while it is still installing something), 30 minutes in total and 8 GB of
 memory.

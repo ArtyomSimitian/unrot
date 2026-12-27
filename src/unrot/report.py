@@ -20,9 +20,9 @@ from unrot.annotate import shorten
 from unrot.check import Mismatch, is_installer
 from unrot.checkout import wants_branch
 from unrot.evidence import (BUILD, CLEAR, COMMAND, CONFLICT, CUT, IMPORT, INSTALLED_IMPORT, NO_REPO,
-                            OLD_PYTHON, PACKAGE, TOOL, UNCLEAR, WRONG_FOLDER, Kind, bad_line, clear_error,
-                            left_to_reader, may_come_from, misnames, needs_python, not_pythons, only_formats,
-                            pip_does_it_too, pip_works, wants_other_python)
+                            NOT_ON_PYPI, OLD_PYTHON, PACKAGE, TOOL, UNCLEAR, WRONG_FOLDER, Kind, bad_line,
+                            clear_error, left_to_reader, may_come_from, misnames, needs_python, not_pythons,
+                            only_formats, pip_does_it_too, pip_works, wants_other_python)
 from unrot.installs import block_for_contributors
 from unrot.needs import (ONLY_THE_READER, PRODUCT, PYTHON_VERSION, assumed_product, made_above, missing_need,
                          readers_file)
@@ -33,9 +33,9 @@ from unrot.script import language, split_lines, statements
 from unrot.supply import install_command
 from unrot.usage import Import, does_something, only_installs
 from unrot.verdict import (ASSUMES_TOOL, COMMON_TOOLS, COULDNT_VERIFY, DOWNLOAD, MAY_DEPEND, PORT_TAKEN,
-                           PRINTED_ERROR, SHOWN_FIRST, SSH_KEY, UNCLEAR_ERROR, before_tool, command_at,
-                           downloads, installs, installs_repo, missing_tool, readme_verdict, sets_up_repo,
-                           ssh_key_missing, WORKS_SO_FAR)
+                           PRINTED_ERROR, SHOWN_FIRST, SSH_KEY, UNCLEAR_ERROR, before_tool,
+                           command_at, downloads, installs, installs_repo, missing_tool, readme_verdict,
+                           sets_up_repo, ssh_key_missing, WORKS_SO_FAR)
 
 SCHEMA = 1  # bump only for a change that breaks existing JSON consumers
 TAIL_LINES = 20  # failure tail in the table
@@ -103,6 +103,9 @@ class BlockReport:
     work for a new user, else `unclear` (evidence.py)."""
     evidence_reason: str | None = None
     """For `clear`: what the error shows, e.g. `package not found`."""
+    sure: bool = False
+    """For `clear`: whether an error like it is nearly always the README's
+    mistake (evidence.Kind)."""
     bad_line: str | None = None
     """For `printed an error`: the line that shows that a command failed,
     though the block exits 0 (evidence.bad_line)."""
@@ -160,6 +163,12 @@ class RunReport:
         aside = {b.index for b in self.set_aside}
         verdict = readme_verdict(b.status for b in self.blocks if b.index not in aside)
         return WORKS_SO_FAR if verdict == COULDNT_VERIFY and self.not_checked else verdict
+
+    @property
+    def sure(self) -> bool:
+        """For `fail`: whether a step failed in a way that is nearly always
+        the README's mistake. If not, it could well be unrot's own."""
+        return any(b.status == "fail" and b.sure for b in self.blocks)
 
     @property
     def not_checked(self) -> list[BlockReport]:
@@ -418,7 +427,8 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                     kind, [u for u, dev in undone if not dev or without.for_contributors]):
                 kind = None  # an earlier step that didn't happen may bring the tool
             without = replace(without, evidence=UNCLEAR if kind is None else CLEAR,
-                              evidence_reason=None if kind is None else kind.what)
+                              evidence_reason=None if kind is None else kind.what,
+                              sure=kind is not None and kind.sure)
             if kind is not None:
                 break  # one that the README should have told about
             supplied.add(without.missing_tool or "")
@@ -476,7 +486,8 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                 blamed = TOOL
             if unverified_line is not None and (
                     lost_shell or blamed is None
-                    or may_come_from(blamed, (u for u, _ in undone), _failed_command(s, b))):
+                    or may_come_from(blamed, (u for u, _ in undone), _failed_command(s, b),
+                                     {*own, *(result.own_commands if result is not None else ())})):
                 b = replace(b, status=COULDNT_VERIFY, reason=MAY_DEPEND,
                             detail=f"may depend on line {unverified_line} ({b.detail})")
                 unverified_line = b.line or b.start_line
@@ -492,7 +503,8 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                 undone.append((_undone(s, b), b.for_contributors))
             else:
                 b = replace(b, evidence=UNCLEAR if kind is None else CLEAR,
-                            evidence_reason=None if kind is None else kind.what)
+                            evidence_reason=None if kind is None else kind.what,
+                            sure=kind is not None and kind.sure)
                 stopped = b.status
         lost_shell = lost_shell or result is not None and result.went_on
         if s.block.index == out_of_time or result is not None and (
@@ -516,7 +528,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                         evidence_reason=CUT.what, detail=f"{CUT.what}: the backslash in line {at} isn't "
                                                          "the last character of its line")
         if without is not None and (strict or without.evidence == CLEAR):
-            b = replace(without, supplied=b)
+            b = replace(without, supplied=b, sure=without.sure or b.status == "fail" and b.sure)
         elif without is not None:
             # The README tells the reader about the tool, or the step is for
             # contributors: nothing to blame, so what the step came to counts.
@@ -742,7 +754,7 @@ def _other_python(kind: Kind | None, result: BlockResult) -> bool:
     """Whether another Python version could be all that a failure needs."""
     if kind is OLD_PYTHON:
         return True
-    if kind in (PACKAGE, BUILD, CONFLICT):
+    if kind in (PACKAGE, NOT_ON_PYPI, BUILD, CONFLICT):
         return not not_pythons(screen_lines(result.output))
     return needs_python(screen_lines(result.output))
 
@@ -924,11 +936,13 @@ def print_table(report: RunReport) -> None:
     if not any(k in counts for k in ("pass", "fail", COULDNT_VERIFY)):
         print("Nothing was verified: no block could be run.")
     else:
-        so_far = report.verdict == WORKS_SO_FAR
-        print("README: " + ("works as far as unrot can check" if so_far else report.verdict))
-        if any(b.evidence == UNCLEAR and (b.status == "fail" or b.detail.startswith(UNCLEAR_ERROR))
-               for b in report.blocks):
-            print("An unclear error can be the README's mistake or unrot's: read the output to tell.")
+        unsure = report.failed and not report.sure
+        said = {"fail": "probably broken, please check" if unsure else "broken",
+                WORKS_SO_FAR: "works as far as unrot can check"}
+        print("README: " + said.get(report.verdict, report.verdict))
+        if unsure or any(
+                b.evidence == UNCLEAR and b.detail.startswith(UNCLEAR_ERROR) for b in report.blocks):
+            print("An error like this can be the README's mistake or unrot's: read the output to tell.")
     for note in _all_notes(report):
         print(f"Note: {clean(note)}")
 
@@ -992,6 +1006,7 @@ def to_json(report: RunReport) -> dict[str, Any]:
         "target": _target_json(report.target),
         "readme": _plain(report.readme),
         "verdict": report.verdict,
+        "sure": report.sure,
         "exit_code": report.exit_code,
         "duration": None if report.duration is None else round(report.duration, 3),
         "notes": [_plain(n) for n in _all_notes(report)],
@@ -1024,6 +1039,7 @@ def to_json(report: RunReport) -> dict[str, Any]:
             "for_contributors": b.for_contributors,
             "evidence": b.evidence,
             "evidence_reason": b.evidence_reason,
+            "sure": b.sure,
             "bad_line": text(b.bad_line),
             "supplied": None if b.supplied is None else {
                 "status": b.supplied.status, "detail": _plain(b.supplied.detail),

@@ -48,7 +48,7 @@ _OWNER_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[\w.-]+")
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Exit 1 must only ever mean "the README is broken", because CI and the
+    """Exit 1 must only ever mean "the README failed", because CI and the
     study key on it. Every other problem, expected or not, exits 2."""
     args = _parser().parse_args(argv)
     error: str | None = None
@@ -540,7 +540,8 @@ def _github_annotations(file: str, r: report.RunReport) -> list[str]:
             evidence = [_clean(line) for line in b.diff]
         else:
             evidence = _screen_lines(b.output or "")[-ANNOTATION_TAIL_LINES:]
-        message = "\n".join([f"This step fails for a new user: {_clean(b.detail)}", *evidence])
+        fails = "fails" if b.sure else "probably fails"
+        message = "\n".join([f"This step {fails} for a new user: {_clean(b.detail)}", *evidence])
         lines.append(command("error", message, file=file, line=b.line or b.start_line, title="unrot"))
     return lines
 
