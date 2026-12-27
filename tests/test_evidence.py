@@ -495,6 +495,9 @@ def test_a_program_that_asks_for_a_package_the_readme_never_names() -> None:
     assert clear_error(click, "python -m foo --help", readme="The command line needs click.") is None
     assert clear_error(extra, "foo-mcp", readme="pip install foo") is not None
     assert clear_error(extra, "foo-mcp", readme="`pip install foo[mcp]` for the server") is None
+    left_out = ["ImportError: The Bar module requires that the Python 'greenlet' library is installed. X"]
+    assert clear_error(left_out, "foo new", readme="pip install foo") is not None
+    assert clear_error(left_out, "foo new", readme="pip install foo greenlet") is None
 
 
 def test_a_tool_that_the_readme_leaves_to_the_reader() -> None:

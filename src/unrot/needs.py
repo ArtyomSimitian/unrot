@@ -17,12 +17,14 @@ from __future__ import annotations
 import re
 from textwrap import dedent
 
-from unrot.rules import DOCKER, GPU, PLACEHOLDER, SECRET, YOUR_FILE, commands_by_line
+from unrot.rules import DOCKER, GPU, PLACEHOLDER, SECRET, YOUR_FILE, commands_by_line, given_to_tool
 from unrot.script import split_lines
 
 DISPLAY, PROMPT, RATE_LIMIT = "display", "prompt", "rate limit"
 DISK = "out of disk space"  # the container's limit, or the machine's
 ROOT, SYSTEMD = "root", "systemd"  # a README for a server, where you are root
+DEVICE = "needs your device"
+GIT_REPO, YOUR_PROJECT = "needs your Git repository", "needs your project"
 PRODUCT, PYTHON_VERSION = "another product", "another Python version"
 ALREADY_THERE = "folder already there"
 
@@ -43,12 +45,13 @@ def assumed_product(tool: str) -> str | None:
 
 
 # What only the reader has, so no run of unrot can tell how such a step goes.
-ONLY_THE_READER = frozenset({PLACEHOLDER, SECRET, GPU, DOCKER, YOUR_FILE, PRODUCT, PROMPT, DISPLAY, SYSTEMD})
+ONLY_THE_READER = frozenset({PLACEHOLDER, SECRET, GPU, DOCKER, YOUR_FILE, PRODUCT, PROMPT, DISPLAY, SYSTEMD,
+                             DEVICE, GIT_REPO, YOUR_PROJECT})
 
 _ISNT_THERE = re.compile(
     r"no such file|not found|n't exist|not exist|not a file"
     r"|cannot (?:find|stat|open|read)|can(?:'|\u2019)t (?:find|open|read)|FileNotFound"
-    r"|could not (?:find|open|read)", re.IGNORECASE)
+    r"|could not (?:be )?(?:find|open|read)|\bno file at\b", re.IGNORECASE)
 # Data by its name. A script, a template or a settings file is as likely part
 # of the project, moved or never added.
 _DATA = re.compile(
@@ -60,10 +63,31 @@ _DATA = re.compile(
 _MAKES_IT = r"\b(?:writes?|creates?|generates?|saves?|saved|produces?|outputs?|exports?)\b[^\n]{0,80}"
 
 
+# `cd my-app`: a project that the reader has.
+_THEIR_FOLDER = re.compile(r"(?i)(?:my|your|existing|legacy)[-_][\w.-]+/?")
+# Folders that a project has itself: `demo run examples/a.md` may have been moved.
+_OF_THE_REPO = re.compile(
+    r"(?i)\.|(?:examples?|samples?|demos?|test\w*|fixtures?|scripts?|tools?|docs?|src|configs?|conf|data"
+    r"|assets?|resources?|templates?|bench\w*|skills?|packages?|plugins?|tutorials?|notebooks?|recipes?"
+    r"|golden|models?|out|outputs?|results?|reports?|build|dist|agents?|prompts?|workflows?|tasks?|schemas?"
+    r"|specs?|evals?|commands|rules|apps?|lib|bin|static|public|migrations|deploy)(?![\w-])")
+# What a tool may be given to work on: `demo build talk.md`. Not code or settings, nor what repos have.
+_THEIRS = re.compile(
+    r"(?!README|LICENSE|CHANGELOG|requirements)[A-Za-z][\w+-]*(?:\.[\w+-]+)*"
+    r"\.(?!(?:py[cw]?|ipynb|[cm]?[jt]sx?|sh|bash|zsh|fish|ps1|bat|rb|rs|go|java|kts?|scala|clj|swift|dart|cs|fs"
+    r"|[ch](?:pp|c|h|xx)?|lua|php|pl|zig|nix|jl|exs?|erl|hs|ml|sol|vue|svelte|s?css|proto|graphql|sql|hcl|tf"
+    r"|ya?ml|toml|json|ini|cfg|conf|properties|env|lock|in|example|sample|template|tmpl|j2|service|db|sqlite3?"
+    r"|log|out|com|org|net|io|dev|ai|app)$)"
+    r"[A-Za-z]\w{1,9}$")
+_OF_A_FILE = re.compile(r"file|path|director|folder|open|read", re.IGNORECASE)
+
+
 def readers_file(command: str, output: list[str]) -> str | None:
     """The file of the reader's own that a failed command didn't find: data
-    by its name (`demo run scan.vcf`), or something in their home folder
-    (`cd ~/projects/app`). The error has to name it."""
+    by its name (`demo run scan.vcf`), something in their home folder
+    (`cd ~/projects/app`), a project of theirs (`cd my-app`), or what an
+    installed tool is to work on (`demo build talk.md`, `demo check ./site`),
+    unless it is code or settings. The error has to name it."""
     errors = [line[:_LINE_CHARS] for line in output[-_LAST_LINES:] if _ISNT_THERE.search(line[:_LINE_CHARS])]
     if not errors:
         return None
@@ -73,16 +97,94 @@ def readers_file(command: str, output: list[str]) -> str | None:
                 path = (word.rpartition("=")[2] if word.startswith("-") else word).removeprefix("./")
                 home = re.match(r"~/[^\s.]", path) is not None
                 name = path[2:] if home else path
-                if (home or _DATA.match(name)) and any(name in line for line in errors):
+                if (home or _DATA.match(name) or c.name == "cd" and _THEIR_FOLDER.fullmatch(name)) and any(
+                        name in line for line in errors):
+                    return path
+            for path in given_to_tool(c):
+                name = path.removeprefix("./").rstrip("/")
+                base = name.rpartition("/")[2]
+                if _OF_THE_REPO.match(name) if "/" in path else not _THEIRS.match(name):
+                    continue
+                if "." in base and not (_THEIRS.match(base) or _DATA.match(base)):
+                    continue
+                named = re.compile(rf"(?<![\w-]){re.escape(name)}(?![\w-])")
+                if any(named.search(line) and _OF_A_FILE.search(line) for line in errors):
                     return path
     return None
 
 
+# What makes a whole folder, whatever its parts are called: `demo init`, `npx create-demo`.
+_SETS_UP = re.compile(r"(?<![\w./-])(?:init|new|create(?:-[\w-]+)?|startproject|scaffold|generate"
+                      r"|cookiecutter|copier)(?![\w./-])")
+# The last command above gets a folder, so `cd my-app` right after it is where it should be.
+_JUST_GOT = re.compile(r"\b(?:git clone|gh repo clone|degit|unzip|tar)\b[^\n]*\s*\Z")
+
+
 def made_above(path: str, commands: str, prose: str) -> bool:
     """Whether the README has the reader make this file, or its folder,
-    above: a command names it, or the text says that one writes it."""
+    above: a command names it or sets up a project, or the text says that one
+    writes it."""
     home = "/".join(path.split("/")[:2]) if path.startswith("~/") else path
+    if _THEIR_FOLDER.fullmatch(path) and _JUST_GOT.search(commands):
+        return True
+    if re.match(r"(?i)(?!~|existing|legacy)", path) and not _DATA.match(path) and (
+            "/" in path or _THEIR_FOLDER.fullmatch(path)) and _SETS_UP.search(commands):
+        return True
     return home in commands or re.search(_MAKES_IT + re.escape(home), prose, re.IGNORECASE) is not None
+
+
+def in_new_folder(commands: str) -> bool:
+    """Whether the README has the reader make a folder (`mkdir x`, `demo init
+    x`) and go there: then it has to say how to set up a project or a Git
+    repository in it, too."""
+    made = {word for line in commands.split("\n") if (m := _MAKES_FOLDER.search(line))
+            for word in line[m.end():].split()}
+    return not made.isdisjoint(re.findall(r"\bcd ([\w./~-]+)", commands))
+
+
+_MAKES_FOLDER = re.compile(rf"\bmkdir\b|{_SETS_UP.pattern}")
+
+
+# How programs say that another one isn't there: "tmux is required but not installed", "The glab CLI is
+# not on PATH", "adb not found. Install it from ...". "Package is not installed" names none.
+_NAME = (r"(?<![\w./-])['\"`]?(?P<%s>Claude Code|(?!(?:or|is|was|are|it|th(?:is|at|ey|ese)|which|one|tools?"
+         r"|packages?|programs?|commands?|scripts?|binary|executables?|files?|folder|directory|location|plugins?"
+         r"|extensions?|modules?|models?|servers?|services?|config|library|dependency|environment|project)\b)"
+         r"[a-z][\w+-]*)['\"`]?(?: (?:cli|compiler|binary|executable))?")
+# Commands that only macOS has: no README for Linux can ask for them.
+_MACS = {"say", "afplay", "osascript", "pbcopy", "pbpaste", "sips", "launchctl"}
+_LACKS_PROGRAM = re.compile("|".join((
+    _NAME % "path" + r",?(?: (?:is|was))?(?: required but)?(?: (?:is|was))? not "
+                     r"(?:installed,? \(?or not |found )?(?:on|in) (?:your |the )?(?:system )?\$?path\b",
+    r"^\W*(?:(?:error|fatal)\W+)?" + _NAME % "required"
+    + r" is required but (?:is )?not installed\b(?![^\n]*\b(?:pip|run)\b)",
+    # A Python package, as likely, unless it is a product.
+    r"^\W*(?:(?:error|fatal)\W+)?" + _NAME % "none" + r" is not installed\b(?![^\n]*\b(?:pip|run)\b)",
+    _NAME % "get" + r" (?:(?:is|was) )?not found[.;:] (?:please )?install\b",
+    r"^FileNotFoundError: \[Errno 2\] No such file or directory: '(?P<run>[\w+-]+)'$",
+    # PostgreSQL's own client.
+    r"^\s*Is the (?P<server>)server running on that host and accepting TCP/IP connections\?",
+)), re.MULTILINE | re.IGNORECASE)
+
+
+_STARTS_PROGRAM = re.compile(r"\b(?:_execute_child|child_exception_type)\b")
+
+
+def lacks_program(output: list[str]) -> str | None:
+    """The program that a command says it needs and can't find: a tool, or
+    PostgreSQL's server. Whether the README tells about it is another matter."""
+    lines = [line[:_LINE_CHARS] for line in error_lines(output) if not _NOT_IT.search(line[:_LINE_CHARS])]
+    m = _LACKS_PROGRAM.search("\n".join(lines))
+    # Python says the same of a file, unless it was starting a program.
+    if m is None or m["run"] and not any(_STARTS_PROGRAM.search(line) for line in output):
+        return None
+    if m["none"] and assumed_product(m["none"].lower()) is None:
+        return None
+    name = "PostgreSQL" if m["server"] is not None else (
+        m["path"] or m["required"] or m["none"] or m["get"] or m["run"])
+    if name[0].isupper() and assumed_product(name.lower()) is None and f"{name} CLI" in m[0]:
+        name += " CLI"  # "Azure CLI was not found in PATH": it isn't enough that the README speaks of Azure
+    return None if name.lower() in _MACS else name
 
 
 _LAST_LINES = 15  # how far up from the end an error can start
@@ -93,13 +195,18 @@ _LINE_CHARS = 1000  # a minified bundle in a stack trace is one long line
 # doesn't say to set them is missing a step.
 _KEY = (r"\b(?!(?:DJANGO_|FLASK_|APP_)?SECRET_KEY\b)(?:[A-Z][A-Z0-9_]*_)?"
         r"(?:API_?KEY|API_TOKEN|ACCESS_TOKEN|AUTH_TOKEN|TOKEN|ACCESS_KEY(?:_ID)?|SECRET_KEY|CLIENT_SECRET"
-        r"|CREDENTIALS)\b")
+        r"|CREDENTIALS|(?<=_)APP_KEY|(?<=_)CLIENT_ID)\b")
 _UNSET = (r"(?i:not (?:been )?(?:set|found|provided|defined|configured|specified)|n't (?:set|found|provided)"
-          r"|missing|required|must be|undefined|unset|unbound|empty)")
-_SET_IT = r"(?i:please|\bset (?:the|your|an?)\b|\bsetting\b|\bprovide\b|\bno\b|missing)"
+          r"|missing|required|must be|undefined|unset|unbound|empty|absent)")
+_SET_IT = (r"(?i:please|\bset (?:the|your|an?)\b|\bsetting\b|\bprovide\b|\bno\b|missing"
+           r"|\bneeds?\b|\brequires?\b|\bnot configured:|\bneither\b)")
+_KEY_WORDS = r"api[ _-]?(?:keys?|tokens?)"
 
 # What Python says when a command (or a file) isn't there.
 _NO_COMMAND = r"FileNotFoundError: \[Errno 2\] [^\n]*:"
+
+# Not 172.16.0.0/12, where Docker has its containers.
+_THEIR_NETWORK = r"(?:192\.168|10\.\d{1,3})(?:\.\d{1,3}){2}\b"
 
 _NO_LATER_ERROR = r"(?![\s\S]*\n\W*(?i:error|fatal)\b(?![^\n]*(?i:terminal|interactive|tty)))"
 
@@ -126,11 +233,17 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
             r"(?i:^\W*(?:error|fatal)\b[^\n]*\b(?:requires?|needs|runs on) docker\b)",
             r"\bError while fetching server API version\b",  # docker's Python package
         )),
-        (SYSTEMD, (r"^System has not been booted with systemd as init system\b",)),
+        # What a tool says, not git itself: `git status` before any `git init` is a mistake.
+        (GIT_REPO, (r"(?i:^(?!fatal: )[^\n]*(?:\bnot (?:in(?:side)? )?a git repository\b"
+                    r"|\bare you in a git repository directory\?))",)),
+        (SYSTEMD, (r"^System has not been booted with systemd as init system\b",
+                   # `systemctl --user`
+                   rf"\bFailed to connect to (?:user scope )?bus: [^\n]*{_NO_LATER_ERROR}")),
         (ROOT, (
             r"^E: [^\n]*\bare you root\?$|^E: [^\n]*/var/lib/(?:apt|dpkg)/[^\n]*\(13: Permission denied\)$",
             r"(?i:\b(?:must|needs? to|has to|should) be run (?:as|with) (?:the )?(?:root|sudo)\b"
-            r"|\bplease run (?:this (?:script )?)?(?:as|with) (?:root|sudo)\b)",
+            r"|\bplease run (?:this (?:script )?)?(?:as|with) (?:root|sudo)\b"
+            r"|\broot privileges (?:are )?required\b)",
         )),
         # The README shows two ways to clone, or unrot started inside the repo.
         (ALREADY_THERE, (
@@ -141,13 +254,23 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
             rf"^KeyError: ['\"]{_KEY}['\"]$",
             rf"{_KEY}[^\n]{{0,80}}{_UNSET}",
             rf"^\s*export {_KEY}=",
-            rf"{_SET_IT}[^\n]{{0,60}}{_KEY}",
-            r"(?i:\bapi[ _-]?key\b[^\n]{0,60}(?:not (?:set|found|provided|configured|specified|valid)"
-            r"|missing|is required|must be (?:set|provided)|is invalid))",
-            r"(?i:\b(?:no|missing|invalid|incorrect) (?:\w+ ){0,2}api[ _-]?key\b"
-            r"(?! (?:argument|option|parameter)))",
+            # "It needs DEMO_API_KEY", "Set DEMO_API_KEY", "Variables not configured: DEMO_API_KEY"
+            rf"{_SET_IT}[^\n]{{0,60}}{_KEY}"
+            # Not "Set DEMO_API_KEY if the server asks for one", which is only a hint.
+            rf"|\b[Ss]et [`'\"$]*{_KEY}(?!=)(?![^\n.]*\b(?:if|to override)\b)",
+            rf"(?i:\b{_KEY_WORDS}\b[^\n]{{0,60}}(?:not (?:set|found|provided|configured|specified|valid)"
+            r"|missing|(?:is|are) required|must be (?:set|provided)|is invalid))",
+            rf"(?i:\b(?:no|missing|invalid|incorrect|needs|requires) (?:\w+ ){{0,2}}{_KEY_WORDS}\b"
+            rf"(?! (?:argument|option|parameter))|\b{_KEY_WORDS} required\b)",
             r"(?i:\w*api_?key\n\s+Field required)",  # pydantic settings
-            r"(?i:\bmissing credentials\b|\bunable to locate credentials\b|\bcredentials were not found\b)",
+            r"(?i:\bmissing credentials\b|\bunable to locate credentials\b"
+            r"|\bcredentials (?:were |are )?not (?:found|configured|set)\b"
+            r"|\bno (?:credentials (?:found|configured)|stored credentials?)\b"
+            r"|\bplease configure (?:your )?(?:\w+ ){1,2}credentials\b)",
+            r"(?i:\bunable to authenticate (?:to|with)\b)",
+            # Not of another program, which has to be installed first.
+            r"(?i:^(?![^\n]*\bnot (?:found on|installed)\b)[^\n]*"
+            r"\b(?:run|use):? [`'\"][\w.-]+(?: auth)? login\b)",
             r"\bCould not resolve authentication method\b",
             r"^[\w.]*AuthenticationError:",
             r"(?i:\bnot (?:currently )?logged in\b|\byou (?:must|need to) (?:be logged|log) in\b)",
@@ -166,33 +289,52 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
         )),
         (DISPLAY, (
             r"\bCould not load the Qt platform plugin \"xcb\"",
-            r"\bno \$DISPLAY\b|\bDISPLAY environment variable is missing|\bMissing X server\b",
+            r"\bno \$DISPLAY\b|\$DISPLAY is not set\b|^KeyError: 'DISPLAY'$",
+            r"\bDISPLAY environment variable is missing|\bMissing X server\b",
             r"(?i:\b(?:cannot|can't|could not|couldn't|unable to|failed to) "
             r"(?:open|connect to) (?:x )?display\b)",
             r"\bNoSuchDisplayException\b|\bDisplayNameError\b|\bNo available video device\b",
             r"\bheaded browser without having a XServer\b",
         )),
         (PROMPT, (
-            r"^(?:\W*)EOFError:(?: |\s*\n\W*)EOF when reading a line$",
+            # Python's input() without anyone to answer, however a program passes it on; prompt_toolkit's.
+            r"\bEOF when reading a line\W*$|^EOFError$",
             # epoll says so of an input that is no terminal, without a file's name.
             r"^PermissionError: \[Errno 1\] Operation not permitted$",
             r"\breadline: No such device or address\b"
             rf"|(?i:\bno (?:terminal|tty) (?:is )?(?:available|detected|found)\b"
             rf"(?![^\n]*(?:using|disabl|falling)))(?![\s\S]*\n[^\n]*(?i:\berror:)){_NO_LATER_ERROR}",
-            r"^termios\.error: \(25, 'Inappropriate ioctl for device'\)$",
+            r"(?:^|: )\(25, 'Inappropriate ioctl for device'\)$",
             r"\[ERR_USE_AFTER_CLOSE\]: readline was closed$",
             r"^(?:click\.exceptions\.)?Abort$",
             # The prompt has no line end: `Name: Aborted!` (click), `Do you
             # want to continue? [Y/n] Abort.` (apt, if told to ask). A lone `Aborted!` can be anything.
             r"\S.*[\])?:]\s*Abort(?:ed)?[.!]$",
             r"\S.*\]:\s*Error making certificate request$",  # openssl req
-            r"(?i:\b(?:requires|needs) (?:an interactive|a) terminal\b"
+            r"(?i:\b(?:requires?|needs?) (?:an interactive|a) terminal\b"
+            r"|\binteractive (?:session|terminal) (?:is )?required\b|\bcan only be used in a terminal\b"
+            r"|\bcould not find terminal\b|\berror: not a terminal$"
             r"|\bstdin is not a (?:tty|terminal)\b|\bunable to run interactively\b)",
             # Only a remark, if another error comes after it.
             r"(?:(?i:\binput is not a (?:tty|terminal)\b"
             r"|\bnon-interactive (?:environment|terminal|shell) detected\b"
             r"|\bin (?:an? )?non-interactive (?:mode|(?:session|environment|shell|terminal)s?)\b)"
             rf"|/dev/tty: No such device or address){_NO_LATER_ERROR}",
+        )),
+        (DEVICE, (
+            r"(?i:\b(?:cannot|can't|could not|couldn't|unable to|failed to) (?:open|access)\b)[^\n]{0,40}"
+            r"/dev/(?:tty(?:USB|ACM|AMA)\d|video\d|hidraw\d|bus/usb|i2c-\d|spidev\d)",
+            # Not a name that settings lack: "no device found in demo.toml".
+            r"(?i:^(?:[^\w\n]*(?:(?:error|fatal)\b\W*|[\w.-]+: ))?[^\w\n]*no (?:[\w-]+ )?devices? "
+            r"(?:was |were )?(?:found|connected|detected)\b(?! (?:in|for|with|named|matching)\b))",
+            # In the reader's own network: "Error 111 connecting to 192.168.1.20:6379"
+            r"(?i:\b(?:connect|connecting|connection|talking|reach) (?:to )?)"
+            rf"(?:https?://)?{_THEIR_NETWORK}",
+        )),
+        (YOUR_PROJECT, (
+            r"^\W*'?go get'? is no longer supported outside a module\b",
+            r"^error: `cargo add` could not determine which package to modify\b",
+            r"^error: cannot add `[^`\n]+` as a dependency to itself$",
         )),
         (RATE_LIMIT, (
             r"(?i:\bAPI rate limit exceeded\b|\breached your (?:\w+ )?pull rate limit\b"
@@ -214,6 +356,14 @@ _NOT_IT = re.compile(
     r"(?:required|needed|necessary)\b"
     r"|(?:api[ _-]?key|token)s? (?:is |are )?not (?:required|needed|necessary)\b)"
     r"|^(?:NameError|ReferenceError|AttributeError|SyntaxError|ModuleNotFoundError):")
+# An `EOFError` that says no more: a file or a connection that ended, if what raised it asks no questions.
+_CUT_OFF = re.compile(r'^\s+File "(?![^"\n]*\b(?:getpass|prompt_toolkit)\b)[^\n]*\n'
+                      r'(?:(?!\s+File ")\s[^\n]*\n)*EOFError\s*\Z', re.MULTILINE)
+# The command itself is wrong, whatever else it says: "No such command 'run'. To begin, use `demo login`".
+_WRONG_USE = re.compile(
+    r"^[\w. -]+: error: unrecognized arguments: |^(?:Error: |\u2502 )?(?i:no such (?:option|command)\b)"
+    r"|^error: (?:unexpected argument|unrecognized subcommand) '"
+    r"|^(?:Error: |\u2502 )Got unexpected extra argument", re.MULTILINE)
 # Not pip's: it prints a build's traceback indented, and goes on after it.
 _TRACEBACK = re.compile(r"^(?!\s).*Traceback \(most recent call last\):\s*$")
 # pytest's summary, and the title of a failed test's own section. Tracebacks
@@ -245,7 +395,10 @@ def missing_need(lines: list[str]) -> str | None:
         counts = [m[1] for line in lines if (m := _UNITTEST_SUMMARY.match(line))]
         whole = len(counts) == 1 and sum(map(int, _UNITTEST_COUNT.findall(counts[0]))) == len(tests)
         return _same_need(["\n".join(error_lines(t)) for t in tests]) if whole else None
-    return _named("\n".join(error_lines(lines)))
+    errors = "\n".join(line[:_LINE_CHARS] for line in error_lines(lines))
+    if _CUT_OFF.search("\n".join(lines[-60:])) or _WRONG_USE.search(errors):
+        return None
+    return _named(errors)
 
 
 def _sections(lines: list[str], starts: list[int]) -> list[list[str]]:

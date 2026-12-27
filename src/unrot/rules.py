@@ -17,6 +17,7 @@ import posixpath
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
+from itertools import pairwise
 
 from unrot.check import is_installer
 from unrot.parser import Block
@@ -69,9 +70,10 @@ class Simple:
 # redirections: `sort <in >out` has a space before the ">", and
 # `x </dev/null 2>&1` or `x <in.txt 2>&1` isn't one either. With a "|", a ")"
 # or a quote in it (`<en|de>`, `<language (optional)>`) it must end the word,
-# and not start with a file: `x <in.txt|y>`.
+# and not start with a file: `x <in.txt|y>`. An apostrophe in a word is no
+# quote: `<your server's name>`.
 _ANGLE = re.compile(
-    r"<(?!/dev/null\s)(?![\s<(&=-])[^<>\n|;&()`\"']{0,59}[^<>\n|;&()`\"'\s](?!(?<=\s\d)>[&/])>(?!\w)"
+    r"<(?!/dev/null\s)(?![\s<(&=-])(?:[^<>\n|;&()`\"']|(?<=\w)'(?=\w)){0,59}[^<>\n|;&()`\"'\s](?!(?<=\s\d)>[&/])>(?!\w)"
     r"|<(?![\w./-]*\.\w+[ |])[A-Za-z](?:[^<>\n;&|`$\s]{0,60}\|[^<>\n;&`$\s]{1,60}|[^<>\n;&|`$]{0,80}[)\"'])"
     r">(?=\s|$)")
 _HEREDOC = re.compile(r"<<(-?)[ \t]*(?:'([^']*)'|\"([^\"]*)\"|\\?([^\s;&|<>()'\"]+))")
@@ -526,6 +528,9 @@ _SECRET_FLAG = re.compile(r"(?i)^--?(?!(?:eos|bos|pad|unk|sep)[-_])"  # not a to
                           r"(?:[a-z]+[-_])*(?:api[-_]?key|key|token|secret|password)$")
 # NAME=value inside a longer word: echo "OPENAI_API_KEY=sk-..." >> .env
 _SECRET_PAIR = re.compile(r"(?i)(?<![\w-])([a-z]\w{0,60})\s?=\s?[\"']?([^\s\"']{0,200})")
+# curl -H "Authorization: Bearer YOUR_TOKEN"
+_SECRET_HEADER = re.compile(
+    r"(?i)(?:authorization|(?:[a-z]+-)*(?:api-?key|token)):\s*(?:(?:bearer|token|basic)\s+)?(\S+)$")
 # What a README writes where a key goes.
 _FAKE = re.compile(
     r"(?i)\.\.\.|…|\*\*\*|^<|x{3,}|(?<![a-z])your|here$|^\[|^\{|你的|您的|替换|填")
@@ -533,6 +538,7 @@ _FAKE = re.compile(
 _FAKE_KEY = re.compile(
     r"(?i)^\W*$|^my[-_]?(?:api|key|token|secret)"
     r"|^(?:sk|pk|ghp|gho|hf|key|token|api[-_]?key|secret|password|github_pat|nvapi|gsk)[-_]?\w{0,12}$")
+_MADE_UP = re.compile(r"(?i)my[-_]?secret")
 # Commands that need an account, besides `x login` and `x auth login`.
 _LOGINS: dict[str, tuple[str, ...]] = {
     "aws": ("configure", "sso"), "gcloud": ("init", "auth"), "gh": ("auth",), "git": ("push",),
@@ -572,6 +578,7 @@ _ASKS = re.compile(r"(?i)your|key|token|secret|password|path|name|url|\bid\b|[_-
 _YOURS = re.compile(
     r"(?i)(?<![a-z])your(?:[-_.]?[a-z]\w*|$)|(?<![\w.])(?<!--)/?path(?:[/\\]to\b|[_-]to[_-])"
     r"|(?<![a-z0-9])x{3,}(?![a-z0-9])|(?<=[a-wyz0-9])x{4,}(?![a-z0-9])"
+    r"|^(?:--[\w-]+=)?/abs(?:olute)?[/_-]path/"
     r"|(?<![\w.])path\.to\.\w|://(?:user|username):\w+@(?:host|hostname)\b"
     r"|(?<![\w-])(?:user|username|me|root)@(?:host|hostname|server|remote|ip|your)\b"
     r"|(?<![\w-])(?:user|username|owner|org|organization)/(?:repo|repository|project|private-repo)\b"
@@ -585,6 +592,7 @@ _DOTS = re.compile(r"(?:^|[\w=:?&-])(?:\.\.\.|…)$")
 _BRACKETS = re.compile(
     r"(?i)^\[(?:--?[\w-]+|(?:[-\w]{1,40}[-_ ])?(?:options?|args?|arguments?|flags?|commands?|files?|paths?"
     r"|file_name\.\w+)(?:\.\.\.)?)\]")
+_BRACKETED = re.compile(r"\[[A-Z]{2,}(?:_[A-Z]+)*\]")  # [RUN_ID]
 # {name}, but not the brace expansions {a,b} and {1..5}.
 _CURLY = re.compile(r"(?<![$\w{])\{(?!\w+\.\.\w+\})[A-Za-z_][\w./-]{0,80}\}")
 # FILE, MODEL_PATH, SCRIPT.py, IP_ADDRESS:PORT, --data=DIR
@@ -593,6 +601,7 @@ _CAPS = re.compile(
     r"|DIRECTORY|DIR|PATH|USERNAME|URL|IP|ADDRESS|DEVICE)|(?!PCI_BUS_ID$)(?:[A-Z0-9]+_){1,5}ID"
     r"|HOST(?=:))(?=$|[/:]|\.[a-z]{1,5}$)"
     r"|^(?:PATH_TO|MY|YOUR)_[A-Z_]+$")
+_IN_CAPS = re.compile(r"[A-Z]{2,}")
 # A file in a top folder that Linux doesn't have: /user/tf/example.tf,
 # /voices/me.wav. From `app` on: folders that Colab and Docker images do have.
 _SOMEWHERE = re.compile(
@@ -618,7 +627,8 @@ def _is_placeholder(w: Word, command: Simple, makes: bool, flag: str) -> bool:
         return True
     text = w.text
     if makes:
-        return False
+        # `mkdir your-app` works as it is, but nobody has a /path or may make one.
+        return re.match(r"/path/to/", text) is not None
     says = command.name in _SAYS
     markup = _HTML.union(t.lower() for t in _CLOSING_TAG.findall(text))  # "<lvl>{message}</lvl>"
     for inner in _QUOTED_ANGLE.findall(text):
@@ -640,9 +650,27 @@ def _is_placeholder(w: Word, command: Simple, makes: bool, flag: str) -> bool:
         return True  # whichever process the reader means
     if flag in ("-e", "--env") or command.name in ("export", "unset", "read", "for", "make"):
         return False
+    name, eq, value = text.partition("=")
+    if (_IN_CAPS.fullmatch(value if eq else text)
+            and (name if eq else flag).startswith("--")
+            and re.split("[-_]", name if eq else flag)[-1].upper() == (value if eq else text)):
+        return True  # --model MODEL
     if _SOMEWHERE.match(text) and not _OUTPUT_FLAG.match(flag):
         return True
+    if _BRACKETED.fullmatch(text) and text != command.name:
+        return True
     return bool(_BRACKETS.match(text) or _CURLY.search(text) or _CAPS.match(text))
+
+
+_LOCAL = re.compile(r"(?:^|//|=)(?:localhost|127\.0\.0\.1)(?![\w.])")
+
+
+def _deploys(args: list[str]) -> bool:
+    """Whether it puts something on somebody's cloud, and not only on this
+    machine, or as a trial: `demo deploy --dry-run`."""
+    if args[:1] != ["deploy"] or args[1:2] in (["init"], ["doctor"], ["status"], ["list"]):
+        return False
+    return not any(a in ("--help", "--dry-run", "--mock", "--local") or _LOCAL.search(a) for a in args)
 
 
 def _no_host(args: list[str]) -> bool:
@@ -697,6 +725,8 @@ _SHOWS = {"cat", "head", "tail", "less", "more", "wc", "ls"}
 _INPUT = re.compile(r"(?i)^(?:my|your|input)(?![a-z])")
 _WRITE_IT = re.compile(
     r"(?i)\b(?:creat(?:e|ing)|sav(?:e|ed|ing)|writ(?:e|ing)|past(?:e|ing)|put|named|called|following|contents?)\b")
+# After one of these a name is that of a file it writes: `demo export a.json`.
+_WRITES = _MAKES | {"export", "screenshot", "backup", "dump"}
 # After one of these the folder may hold files the README didn't mention.
 _GENERATES = {"init", "new", "create", "startproject", "startapp", "generate", "scaffold", "quickstart",
               "download", "setup", "bootstrap"}
@@ -834,8 +864,7 @@ class Rules:
                 _GPU_WORD.search(w.text) or (name == "CUDA_VISIBLE_DEVICES" and w.text not in ("", "-1"))
                 for name, w in c.assigns):
             return GPU
-        # Deploying puts something on somebody's cloud.
-        if c.args()[:1] == ["deploy"] and c.name not in _BUILDS and "--help" not in c.args():
+        if c.name not in _BUILDS and _deploys(c.args()):
             return SECRET
         if any(self._is_yours(name, line) and not self._write(name, line) for name in _files(c)) or any(
                 self._not_there(name) and not self._write(name, line) for name in _inputs(c)):
@@ -871,24 +900,33 @@ class Rules:
                 del words[0]
             inner = Simple(words=words)
             if inner.words and inner.name not in _RUN_A_TOOL and (
-                    inner.args()[:1] == ["deploy"] or self._secret(inner, line)):
+                    _deploys(inner.args()) or self._secret(inner, line)):
                 return True
         if args and args[0] in _LOGINS.get(c.name, ()):
             return "--dry-run" not in args and "--help" not in args
         login = args[1:2] if args[:1] in (["auth"], ["account"], ["user"], ["cloud"]) else args[:1]
         if login == ["login"] and c.name not in _SAYS:
             return "--help" not in args
-        if any(_SECRET_NAME.search(name) and _is_fake(name, w.text) for name, w in c.assigns):
+        # `demo serve --token mysecret`: the reader makes it up, for a server of their own.
+        own = bool(c.words) and c.name != "export" and not any(
+            "://" in a and not _LOCAL.search(a) for a in args)
+
+        def fake(name: str, value: str) -> bool:
+            return _is_fake(name, value) and not (own and _MADE_UP.fullmatch(value))
+
+        if any(_SECRET_NAME.search(name) and fake(name, w.text) for name, w in c.assigns):
             return True
         flag = ""
         for w in c.words:
             key, eq, value = w.text.partition("=")
             # `--api-key ""` says there is none, as for a server of one's own.
-            if _SECRET_FLAG.match(flag) and w.text and _is_fake(flag, w.text):
+            if _SECRET_FLAG.match(flag) and w.text and fake(flag, w.text):
                 return True
-            if eq and _SECRET_FLAG.match(key) and (value or not w.quoted) and _is_fake(key, value):
+            if eq and _SECRET_FLAG.match(key) and (value or not w.quoted) and fake(key, value):
                 return True
-            if w.quoted and any(_SECRET_NAME.search(k) and _is_fake(k, v)
+            if w.quoted and (m := _SECRET_HEADER.match(w.text)) and fake("token", m[1]):
+                return True
+            if w.quoted and any(_SECRET_NAME.search(k) and fake(k, v)
                                 for k, v in _SECRET_PAIR.findall(w.text)):
                 return True
             if any(_SECRET_NAME.search(v) and self._unset(v, line) for v in w.variables):
@@ -1222,6 +1260,7 @@ def _files(c: Simple) -> Iterator[str]:
         yield name  # Django makes it for each project
     if name in ("source", ".") and args[:1] and posixpath.basename(args[0]) == ".env":
         yield args[0]
+    writes = name not in _PLAIN | _RUNS_A_FILE and any(a in _WRITES for a in args[:2])
     runs = name in _RUNS_A_FILE and not any(a in ("-m", "-c", "-e") for a in args[:2])
     flag = ""
     for a in args:
@@ -1232,26 +1271,30 @@ def _files(c: Simple) -> Iterator[str]:
             elif runs and ext in _SCRIPTS:
                 yield a
                 runs = False
-            elif not _OUTPUT_FLAG.match(flag) and _stands_for_yours(posixpath.basename(a)):
+            elif not writes and not _OUTPUT_FLAG.match(flag) and _stands_for_yours(posixpath.basename(a)):
                 yield a
         flag = a
+
+
+def _installed_tool(words: list[str]) -> list[str]:
+    """The command without what runs it (`uv run`), if it is a tool that may
+    work on a file of the reader's and doesn't make one; else nothing."""
+    if len(words) > 2 and words[0] in _RUNNERS and words[1] == "run":
+        words = words[2:]
+    elif len(words) > 1 and words[0] in ("uvx", "npx"):
+        words = words[1:]
+    elif len(words) > 2 and words[0] in ("python", "python3") and words[1] == "-m":
+        words = words[2:]
+    if not words or not re.fullmatch(r"[A-Za-z][\w.-]*", words[0]) or words[0] in _PLAIN | _RUNS_A_FILE:
+        return []
+    return [] if any(w in _WRITES or w in _GENERATES for w in words[1:3]) else words
 
 
 def _inputs(c: Simple) -> Iterator[str]:
     """The files in the current folder that an installed tool is given to work
     on: `labelme photo.jpg`, `ludwig train --dataset reviews.csv`."""
     yield from (r for r in c.reads if _extension(r) in _DATA and _BARE.fullmatch(r))
-    words = [w.text for w in c.words]
-    if len(words) > 2 and words[0] in _RUNNERS and words[1] == "run":
-        del words[:2]
-    elif len(words) > 1 and words[0] in ("uvx", "npx"):
-        del words[0]
-    elif len(words) > 2 and words[0] in ("python", "python3") and words[1] == "-m":
-        del words[:2]
-    if not words or not re.fullmatch(r"[A-Za-z][\w.-]*", words[0]) or words[0] in _PLAIN | _RUNS_A_FILE:
-        return
-    if any(w in _MAKES or w in _GENERATES for w in words[1:3]):
-        return
+    words = _installed_tool([w.text for w in c.words])
     flag, first = "", True
     for w in words[1:]:
         name = w.removeprefix("./")
@@ -1262,3 +1305,15 @@ def _inputs(c: Simple) -> Iterator[str]:
         elif "://" in w:  # `x get https://x.dev out.md`
             first = first and flag.startswith("-")
         flag = w
+
+
+def given_to_tool(c: Simple) -> Iterator[str]:
+    """What an installed tool is given that may be a file or a folder, at
+    most one folder down: `demo build talk.md`, `demo check ./site`. What
+    lies deeper is likely the project's own, or what an earlier step wrote."""
+    words = _installed_tool([w.text for w in c.words])
+    for flag, a in pairwise(words):
+        flag, _, value = a.partition("=") if a.startswith("-") else (flag, "", a)
+        if (m := re.fullmatch(r"(?:\./)?(\w[\w.-]*)(?:/[\w.-]+)?/?", value)) and (
+                m[1] != words[0] and not _OUTPUT_FLAG.match(flag)):
+            yield value
