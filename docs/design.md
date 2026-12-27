@@ -1272,6 +1272,7 @@ src/unrot/
   report.py      # one run report -> table, JSON
   annotate.py    # GitHub ::error lines, escaped
   checkout.py    # repo on the host + "does this block clone it?"
+  files.py       # what the optional AI check may read of a project
   image.py       # download or build unrot-base on first use
   cli.py         # `unrot plan`, `unrot run`
   docker/Dockerfile  # the unrot-base image, shipped inside the package
