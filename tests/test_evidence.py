@@ -296,6 +296,30 @@ def test_what_the_projects_own_program_knows_depends_on_its_version_only() -> No
     assert may_come_from(command, ["pip install -r plugins.txt"], "demo gpt hi", {"demo"})
 
 
+def test_a_tool_with_its_address_behind_it() -> None:
+    assert left_to_reader("hatch", "Install Hatch: https://hatch.pypa.io/latest/")
+    assert not left_to_reader("hatch", "Install it with Hatch. See https://example.org")
+
+
+def test_the_minimum_python_in_a_sentence() -> None:
+    for said in ("Minimum Python remains 3.14.", "The minimum supported Python version is 3.14"):
+        assert wants_other_python(said, 12) and not wants_other_python(said, 14)
+    assert not wants_other_python("Minimum Python 3.10", 12)
+
+
+def test_an_import_that_stops_in_compiled_code() -> None:
+    output = [*INSTALLED.splitlines()[:2], '  File "other/lib.pyx", line 42, in init other.lib',
+              "ImportError: other requires NumPy 2.0 or newer, found 1.26.4"]
+    assert clear_error(output, "demo") is not None
+
+
+def test_too_many_arguments_and_a_template_that_nobody_filled_in() -> None:
+    assert unknown_option(["error: /opt/bin/demo sub: too many arguments, expected 1 argument, got 3"])
+    kind = clear_error(["fatal: could not read Username for 'https://github.com'"],
+                       "pip install git+https://github.com/GIT_USER_ID/GIT_REPO_ID.git")
+    assert kind is not None and "template" in kind.what and not kind.sure
+
+
 def test_strict_is_as_sure_as_without_when_unrot_brought_the_tool() -> None:
     md = "You need [uv](https://docs.astral.sh/uv/).\n\n```sh\nuv pip install nope\n```\n"
     lacks = BlockResult(127, "bash: line 1: uv: command not found\n", 1, 0.1)
