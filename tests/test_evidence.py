@@ -339,6 +339,30 @@ def test_a_badge_that_says_which_python() -> None:
         assert wants_other_python(md, 12) is other, badge
 
 
+def test_a_value_an_address_and_a_crate_that_do_not_work() -> None:
+    value = "demo: error: argument --mode: invalid choice: 'Fast' (choose from fast, slow)"
+    for error, command, what in (
+            (value, "demo --mode Fast", "the option takes no such value"),
+            ("Error: Invalid value for '--mode': 'Fast' is not one of 'fast', 'slow'.", "demo --mode Fast",
+             "the option takes no such value"),
+            ("curl: (3) URL rejected: Malformed input to a URL function", "curl 'http://x.org/?q=a b'",
+             "curl can't read the address"),
+            ("curl: (3) URL rejected: Malformed input to a URL function", 'curl "$HOST/x"', None),
+            ("error: there is nothing to install in `demo v0.3.0`, because it has no binaries",
+             "cargo install demo", "what it installs isn't there under that name")):
+        kind = clear_error([error], command)
+        assert (kind and kind.what) == what, error
+        assert kind is None or not kind.sure
+
+
+def test_what_could_add_a_command_to_the_own_program() -> None:
+    kind = clear_error(["Error: No such command 'remote'."], "demo remote --help")
+    assert kind is not None
+    for undone, may in (("demo review URL", False), ("demo config list", False), ("demo plugin add x", True),
+                        ("pip install demo-remote", True)):
+        assert may_come_from(kind, [undone], "demo remote --help", {"demo"}) is may, undone
+
+
 def test_a_virtual_environment_that_the_text_asks_for() -> None:
     error = ["error: No virtual environment found; run `uv venv` to create an environment"]
     assert clear_error(error, "uv pip install x", readme="Install:") is not None
