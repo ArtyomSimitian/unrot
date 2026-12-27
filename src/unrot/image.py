@@ -16,7 +16,12 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from importlib.resources import as_file, files
+
+from unrot import causes
 
 REPO = "unrot-base"
 PUBLISHED = "ghcr.io/artyomsimitian/unrot-base"  # pushed by .github/workflows/image.yml
@@ -79,7 +84,10 @@ def ensure_image(tag: str | None = None, docker: str = "docker") -> str:
     if "no such image" not in exists.stderr.lower():
         # The daemon is down, or we may not talk to it: say so now, rather
         # than "building..." and a second, more confusing failure.
-        raise ImageError(f"can't reach Docker: {exists.stderr.strip() or 'docker image inspect failed'}")
+        said = exists.stderr.strip()
+        if advice := causes.docker(said):
+            raise ImageError(f"{advice}\nDocker said: {causes.last_line(said)}")
+        raise ImageError(f"can't reach Docker: {said or 'docker image inspect failed'}")
     if not is_default(tag):
         print(f"unrot: pulling {tag}...", file=sys.stderr)
         r = _docker(docker, ["pull", "-q", tag], PULL_TIMEOUT)
@@ -88,17 +96,21 @@ def ensure_image(tag: str | None = None, docker: str = "docker") -> str:
         return tag
     if not os.environ.get(BASE_ENV) and _pull_published(tag, docker):
         return tag
-    print(f"unrot: building {tag} (first run only, a few minutes)...", file=sys.stderr)
+    print(f"unrot: building the image that READMEs run in, {tag} (first run only, a few minutes) ...",
+          file=sys.stderr)
     # --progress=plain rather than -q: the output is captured either way,
     # and on failure it holds the failing step's own error messages.
     args = ["build", "--progress=plain", "-t", tag]
     if base := os.environ.get(BASE_ENV):
         args += ["--build-arg", f"BASE={base}"]
-    with as_file(files("unrot") / "docker") as context:
+    with as_file(files("unrot") / "docker") as context, _still("building"):
         r = _docker(docker, [*args, str(context)], BUILD_TIMEOUT)
     if r.returncode != 0:
         log = (r.stderr.strip() + "\n" + r.stdout.strip()).strip()  # the legacy builder logs to stdout
-        raise ImageError(f"building {tag} failed:\n{log[-3000:]}")
+        advice = causes.docker(log)
+        raise ImageError("building the image that READMEs run in failed, which isn't your README's fault"
+                         + (f": {advice}" if advice else ".")
+                         + f"\nThe step that failed said:\n{causes.failed_step(log)}")
     return tag
 
 
@@ -109,9 +121,11 @@ def _pull_published(tag: str, docker: str) -> bool:
     from unrot.report import clean  # here, as report imports runner, which imports this module
 
     published = published_tag()
-    print(f"unrot: downloading {published} (first run only)...", file=sys.stderr)
+    print(f"unrot: downloading the image that READMEs run in, {published} "
+          "(first run only, a few minutes) ...", file=sys.stderr)
     try:
-        r = _docker(docker, ["pull", "-q", published], PUBLISHED_TIMEOUT)
+        with _still("downloading"):
+            r = _docker(docker, ["pull", "-q", published], PUBLISHED_TIMEOUT)
         if r.returncode == 0:
             r = _docker(docker, ["tag", published, tag], INSPECT_TIMEOUT)
         if r.returncode == 0:
@@ -122,10 +136,30 @@ def _pull_published(tag: str, docker: str) -> bool:
     if re.search(r"^denied$|manifest unknown|manifest for \S+ not found"
                  r"|(?:from registry|to the resource is|https://ghcr\.io\S*): denied", reason):
         # What a registry says of an image that nobody published.
-        print(f"unrot: there is no ready-made image for this version ({clean(reason)})", file=sys.stderr)
+        print("unrot: there is no ready-made image for this version yet", file=sys.stderr)
     else:
         print(f"unrot: couldn't download it: {clean(reason)}", file=sys.stderr)
     return False
+
+
+@contextmanager
+def _still(doing: str, every: float = 30) -> Iterator[None]:
+    """Say now and then that the code inside is still busy."""
+    done = threading.Event()
+
+    def tell() -> None:
+        seconds = 0.0
+        while not done.wait(every):
+            seconds += every
+            print(f"unrot: still {doing} ({seconds:g}s) ...", file=sys.stderr, flush=True)
+
+    teller = threading.Thread(target=tell, daemon=True)
+    teller.start()
+    try:
+        yield
+    finally:
+        done.set()
+        teller.join()
 
 
 # Where Docker Desktop puts its commands on a Mac. It adds the first to the PATH in
@@ -148,6 +182,6 @@ def _docker(docker: str, args: list[str], timeout: float) -> subprocess.Complete
         return subprocess.run([docker, *args], capture_output=True, text=True, errors="replace", check=False,
                               stdin=subprocess.DEVNULL, timeout=timeout)
     except FileNotFoundError:
-        raise ImageError(f"{docker}: not found (is Docker installed?)") from None
+        raise ImageError(causes.NO_DOCKER) from None
     except subprocess.TimeoutExpired:
         raise ImageError(f"docker {args[0]} took longer than {timeout:g}s") from None

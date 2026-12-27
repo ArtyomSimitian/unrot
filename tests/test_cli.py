@@ -69,7 +69,7 @@ def test_stops_at_first_failure_and_points_at_line(tmp_path, base_image, capsys)
 
 def test_bad_target(capsys) -> None:
     assert main(["run", "not a repo!"]) == EXIT_ERROR
-    assert "not a folder" in capsys.readouterr().err
+    assert "there is no folder 'not a repo!' here" in capsys.readouterr().err
 
 
 # -- errors are exit 2, never exit 1 (exit 1 means "the README is broken") --
@@ -144,7 +144,18 @@ def test_where_is_cleaned_before_printing(tmp_path, capsys) -> None:
 def test_file_target(tmp_path, capsys) -> None:
     repo = _make_repo(tmp_path)
     _write(repo, "# x\n")
-    assert main(["run", "--strict", str(repo / "README.md")]) == EXIT_ERROR
+    assert main(["run", "--strict", str(repo / "README.md")]) == EXIT_PASS  # what is meant is clear
+    (repo / "docs.md").write_text("# x\n")
+    assert main(["run", "--strict", str(repo / "docs.md")]) == EXIT_ERROR
+    err = capsys.readouterr().err
+    assert "is a file" in err and f"unrot run . --file {repo / 'docs.md'}" in err
+
+
+def test_a_linked_readme_as_target_is_not_followed(tmp_path, capsys) -> None:
+    repo = _make_repo(tmp_path)
+    (tmp_path / "secret").write_text("x")
+    (repo / "README.md").symlink_to(tmp_path / "secret")
+    assert main(["run", str(repo / "README.md")]) == EXIT_ERROR
     assert "is a file" in capsys.readouterr().err
 
 
@@ -211,7 +222,7 @@ def test_docker_missing_is_exit_2(tmp_path, capsys, monkeypatch) -> None:
         raise FileNotFoundError(2, "No such file or directory", "docker")
     monkeypatch.setattr(cli, "ensure_image", no_docker)
     assert main(["run", "--strict", str(repo)]) == EXIT_ERROR
-    assert "docker: not found" in capsys.readouterr().err
+    assert "needs Docker" in capsys.readouterr().err
 
 
 def test_unexpected_error_is_exit_2(tmp_path, capsys, monkeypatch) -> None:
@@ -453,8 +464,13 @@ def test_missing_readme_names_the_repo_not_a_temp_path(tmp_path, capsys) -> None
     assert "no README.md in example/demo" in capsys.readouterr().err
     (repo / "Readme.rst").write_text("x")
     assert main(["run", "--strict", str(repo)]) == EXIT_ERROR
-    assert "no README.md in example/demo (only Readme.rst, which isn't Markdown)" in capsys.readouterr().err
-    (repo / "Readme.rst").unlink()
+    assert "no README.md in example/demo (only Readme.rst, which isn't Markdown" in capsys.readouterr().err
+    assert main(["run", "--strict", str(repo), "--file", "Readme.rst"]) == EXIT_ERROR
+    assert "can only read Markdown" in capsys.readouterr().err
+    (repo / "Readme.rst").rename(repo / "README")
+    assert main(["run", "--strict", str(repo)]) == EXIT_ERROR
+    assert "if README is Markdown, add --file README" in capsys.readouterr().err
+    (repo / "README").unlink()
     (repo / "docs").mkdir()
     _write(repo / "docs", "# x\n")
     assert main(["run", "--strict", str(repo)]) == EXIT_ERROR
@@ -477,13 +493,14 @@ def test_broken_link_target(tmp_path, capsys) -> None:
 def test_empty_ref_on_local_target(tmp_path, capsys) -> None:
     repo = _make_repo(tmp_path)
     assert main(["run", "--strict", str(repo), "--ref", ""]) == EXIT_ERROR
-    assert "--ref only works with remote targets" in capsys.readouterr().err
+    assert "--ref only works with owner/repo" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(("target", "slug"), [
     ("psf/requests", "psf/requests"),
     ("Psf/Requests.git", "Psf/Requests"),  # not requests.git.git; the case is kept
     ("https://github.com/psf/requests?tab=readme-ov-file", "psf/requests"),
+    ("psf/requests/", "psf/requests"),
 ])
 def test_owner_repo_targets(target, slug, tmp_path, capsys, monkeypatch) -> None:
     seen = []
@@ -496,6 +513,64 @@ def test_owner_repo_targets(target, slug, tmp_path, capsys, monkeypatch) -> None
     monkeypatch.setattr(cli, "clone", fake_clone)
     assert main(["run", target]) == EXIT_ERROR
     assert seen == [f"https://github.com/{slug}.git"]
+
+
+@pytest.mark.parametrize(("args", "ref", "file"), [
+    (["https://github.com/Psf/Requests/tree/main"], "main", None),
+    (["https://github.com/Psf/Requests/tree/main/?tab=readme-ov-file#install"], "main", None),
+    (["github.com/Psf/Requests/blob/v2.0/docs/my%20page.md"], "v2.0", "docs/my page.md"),
+    (["https://github.com/Psf/Requests/tree/main", "--ref", "dev"], "dev", None),
+])
+def test_links_from_the_browser(args, ref, file, tmp_path, monkeypatch) -> None:
+    seen = []
+
+    def fake_clone(url, dest, ref):
+        seen.append((url, ref))
+        dest.mkdir()
+        return Checkout(path=dest, name="Requests", slug="psf/requests", sha=None)
+
+    def find_readme(root, name, where):
+        seen.append(name)
+        raise cli.UnrotError("stop here")
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "clone", fake_clone)
+    monkeypatch.setattr(cli, "_find_readme", find_readme)
+    assert main(["plan", *args]) == EXIT_ERROR
+    assert seen == [("https://github.com/Psf/Requests.git", ref), file]
+
+
+@pytest.mark.parametrize(("target", "said"), [
+    ("https://github.com/psf/requests/issues/12", "For the repo itself: unrot plan psf/requests\n"),
+    ("https://github.com/psf/requests/tree/main/docs", "unrot plan psf/requests --ref main\n"),
+    ("psf/requests@v2.0", "unrot plan psf/requests --ref v2.0\n"),
+    ("https://github.com/psf", "is an account, not a repo"),
+    ("https://gitlab.com/a/b", "can only download from GitHub"),
+    ("C:\\proj", "no folder 'C:\\proj' here"),
+    ("docs/README.md", "no file or folder 'docs/README.md' here"),
+])
+def test_what_to_type_instead(target, said, tmp_path, capsys, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert main(["plan", target]) == EXIT_ERROR
+    err = capsys.readouterr().err
+    assert said in err and "cloning" not in err
+
+
+@pytest.mark.parametrize(("command", "stderr", "said"), [
+    ("clone", "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+     "there is no folder 'psf/requestz' here, and no public repo github.com/psf/requestz."),
+    ("clone", "fatal: unable to access 'x': Could not resolve host: github.com", "can't reach github.com"),
+    ("clone", "fatal: early EOF", "could not clone psf/requestz: fatal: early EOF"),
+    ("checkout", "fatal: invalid reference: nope", "psf/requestz has no branch, tag or commit 'nope'"),
+])
+def test_why_a_clone_failed(command, stderr, said, tmp_path, capsys, monkeypatch) -> None:
+    def fake_clone(url, dest, ref):
+        raise subprocess.CalledProcessError(128, ["git", command], stderr=stderr)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "clone", fake_clone)
+    assert main(["plan", "psf/requestz", "--ref", "nope"]) == EXIT_ERROR
+    assert said in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("target", ["psf/requests\n", "psf/req uests", "a/b/c"])
@@ -522,7 +597,14 @@ def test_missing_git_is_not_blamed_on_docker(tmp_path, capsys, monkeypatch) -> N
     monkeypatch.setattr(cli, "clone", no_git)
     assert main(["run", "psf/requests"]) == EXIT_ERROR
     err = capsys.readouterr().err
-    assert "git: not found (is git installed?)" in err and "Docker" not in err
+    assert "needs git, which isn't installed" in err and "Docker" not in err
+
+
+def test_missing_git_is_not_blamed_on_the_folder(tmp_path, capsys, monkeypatch) -> None:
+    _write(tmp_path, "# x\n")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert main(["plan", str(tmp_path)]) == EXIT_ERROR
+    assert "needs git, which isn't installed" in capsys.readouterr().err
 
 
 def test_signal_handlers_are_restored(monkeypatch) -> None:
@@ -1166,7 +1248,7 @@ def test_a_copy_that_cannot_be_read_says_why(tmp_path, monkeypatch) -> None:
             raise PermissionError(13, "Permission denied", str(name))
         return real(name, *args, **kwargs)
     monkeypatch.setattr("tarfile.bltn_open", no_secrets)
-    with pytest.raises(SessionError, match=r"couldn't read the repo .*Permission denied.*secret"):
+    with pytest.raises(SessionError, match=r"can't read \S*/repo/secret \(permission denied\)"):
         _session(tmp_path / "docker", "cat >/dev/null; exit 2")._copy_in(tmp_path / "repo", "/x")
 
 

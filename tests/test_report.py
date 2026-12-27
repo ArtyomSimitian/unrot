@@ -98,8 +98,8 @@ def test_error_is_json_too(capsys: pytest.CaptureFixture[str]) -> None:
     captured = capsys.readouterr()
     obj = json.loads(captured.out)
     assert obj["schema"] == 1 and obj["exit_code"] == EXIT_ERROR
-    assert "not a folder" in obj["error"]
-    assert "not a folder" in captured.err  # still said on stderr for a human
+    assert "there is no folder" in obj["error"]
+    assert "there is no folder" in captured.err  # still said on stderr for a human
 
 
 def test_no_runnable_blocks_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

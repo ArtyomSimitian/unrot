@@ -133,7 +133,7 @@ def test_unrot_errors_become_an_annotation_without_a_line(capsys) -> None:
     assert main(["run", "not a repo!", "--annotations"]) == EXIT_ERROR
     out = capsys.readouterr().out
     assert out.startswith("::error title=unrot::unrot couldn't run: ")
-    assert "not a folder" in out
+    assert "there is no folder" in out
 
 
 def test_no_annotations_without_the_flag(tmp_path, capsys) -> None:
