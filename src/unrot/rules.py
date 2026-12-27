@@ -28,6 +28,7 @@ PLACEHOLDER, SECRET, GPU, DOCKER, YOUR_FILE = (
     "placeholder", "secret", "GPU", "needs Docker", "needs your file")
 OTHER_OS = "other OS"
 OTHER_SHELL = "other shell"
+EDITOR = "opens an editor"
 
 Exists = Callable[[str], bool]
 """Whether the repo has this path, relative to its root."""
@@ -476,6 +477,13 @@ def project_for_other_os(markdown: str) -> bool:
 _ABOUT = re.compile(r"(?i)\s+(?:is|isn't|are|aren't|support\w*|users? (?:may|can) skip)\b")
 
 
+# "Windows: download it from python.org.", which is all there is to do there.
+_GET_IT = re.compile(
+    r"(?i)(?: users?)?[^\w\n]{1,6}(?:please |you can )?(?:download|get|grab|install|visit|see|go to)\b"
+    r"(?!.*\b(?:run|then|type|execute|open|use|in)\b)"
+    r".*(?:https?://|\b[\w-]+\.(?:org|com|net|io|dev|sh)\b|\binstaller\b|\bMicrosoft Store\b)[^:\n]*$")
+
+
 # "foo is built for macOS, and it needs Chrome.", "It requires macOS and approval:"
 _REQUIRES_OS = re.compile(
     r"(?:^|[.!:]\s+)(?!If\b|When\b)(?:[\w`*-]+ ){1,3}(?:is (?:built|made|only) for"
@@ -504,7 +512,8 @@ def for_other_os(block: Block) -> bool:
     # starts, with the OS. "On macOS, MPS was tested with 2.3." isn't one.
     if len(prose) <= 60 or prose.endswith((":", "：")):
         last = re.split(r"[.!?]\s+", prose)[-1]
-        if any((m := _LABEL.match(p)) and not _ABOUT.match(p, m.end()) for p in (prose, last)):
+        if any((m := _LABEL.match(p)) and not _ABOUT.match(p, m.end()) and not _GET_IT.match(p, m.end())
+               for p in (prose, last)):
             return True
         if _DO_IT_ON.match(last):
             return True
@@ -721,6 +730,20 @@ def _no_host(args: list[str]) -> bool:
     return len(urls) == 1 and re.match(r"/\w", urls[0]) is not None
 
 
+_EDITORS = {"nano", "pico", "vi", "vim", "nvim", "emacs", "micro", "gedit", "kate", "code", "subl", "mate",
+            "notepad", "notepad.exe"}
+
+
+def _opens_editor(c: Simple) -> bool:
+    """`nano .env`, `code .`, `$EDITOR config.py`, which a reader works in and
+    closes. Not with an option: `code --install-extension x`, `vim -es`."""
+    args = c.args()
+    if c.name == "crontab":
+        return args[:1] == ["-e"]
+    return ((c.name in _EDITORS or re.fullmatch(r"\$\{?(?:EDITOR|VISUAL)\b.*", c.name) is not None)
+            and not any(re.match(r"-(?!nw$|w$)|\+(?!\d*$)", a) for a in args) and not c.reads and not c.piped)
+
+
 # -- files the reader writes
 
 _FILE_NAME = re.compile(r"[\w./-]+")
@@ -773,6 +796,37 @@ _GENERATES = {"init", "new", "create", "startproject", "startapp", "generate", "
 _UNPACKS = {"tar", "unzip", "cookiecutter", "copier", "7z", "gunzip"}
 
 
+# Names in a sample: `python script.py`, `python example_app.py`.
+_SAMPLE_SCRIPT = re.compile(
+    r"(?i)(?:(?:example|sample|script|hello|some|your|my|foo|bar|test|demo)\w*|file(?:name)?|program|module"
+    r"|code|[a-z]|quick_?start|usage|snippet)$")
+# What a project is run by, in its top folder.
+_RUN_BY_NAME = re.compile(r"(?i)(?:main|app|run|server|index|start|bot|game|cli|gui)\.\w+")
+_WRITES_CODE = re.compile(r"(?i)gen|creat|build|init|set_?up|make|scaffold|convert|compile|write|download")
+_FENCES = re.compile(r"^[ \t]*(`{3,}|~{3,}).*?(?:^[ \t]*\1|\Z)", re.MULTILINE | re.DOTALL)
+# A README that starts so is about something that other projects use.
+_PART_OF_ANOTHER = re.compile(
+    r"(?i)\b(?:plug-?ins?|extensions?|custom[ _-]nodes?|add-?ons?|templates?|librar(?:y|ies)|sdk|framework"
+    r"|package|middleware|wrapper)\b")
+_TO_RUN = re.compile(r"(?i)\b(?:run|start|launch|execute)(?:s|ning|ing)?\b")
+_TO_MAKE = re.compile(
+    r"(?i)\b(?:your|own|mak\w+|creat\w+|writ\w+|sav\w+|add\w*|put|cop(?:y|ies)|renam\w+|download\w*|generat\w+"
+    r"|past\w+|for example|e\.g|like|such as|replac\w+|called|named|if you)\b")
+_LANGUAGES = {"py": {"python", "py", "python3", "pycon"}, "rb": {"ruby", "rb"},
+              **dict.fromkeys(("js", "mjs", "ts"),
+                              {"js", "javascript", "jsx", "mjs", "ts", "typescript", "tsx"})}
+_LOOKS_LIKE_CODE = re.compile(
+    r"^(?:import \w|from [\w.]+ import |def \w+\(|class \w|(?:const|let|var) \w+ = |require |#!)",
+    re.MULTILINE)
+
+
+def _is_code(block: Block, ext: str) -> bool:
+    """Whether a block shows what could be in a script of that kind."""
+    lang = language(block.info)
+    return lang in _LANGUAGES.get(ext, ()) or (not lang or ext == "sh") and bool(
+        _LOOKS_LIKE_CODE.search(block.text))
+
+
 def _plain_name(name: str) -> str:
     return re.sub(r"[-_.]+", "", name).lower()  # `mytool` is what my-tool installs
 
@@ -804,12 +858,22 @@ class Rules:
     earlier blocks set, write and download decides about later ones."""
 
     def __init__(self, blocks: list[Block], markdown: str, exists: Exists | None = None,
-                 in_repo: bool = True, own: Collection[str] = ()) -> None:
+                 in_repo: bool = True, own: Collection[str] = (), scripts: Collection[str] = ()) -> None:
         """`in_repo`: the README has its reader work in a copy of the repo. `own`:
-        what the repo's package is called."""
+        what the repo's package is called. `scripts`: the paths of its scripts."""
         self._exists = exists
         self._in_repo = in_repo
         self._own = {_plain_name(name) for name in own}
+        self._markdown = markdown
+        self._scripts = {posixpath.basename(p) for p in scripts}
+        self._run_by = {_extension(p) for p in scripts if _RUN_BY_NAME.fullmatch(p)}
+        self._code = {ext for ext in self._run_by if any(_is_code(b, ext) for b in blocks)}
+        self._only_run: dict[str, bool] = {}
+        self._other_repo = False
+        self._may_write = False
+        """Whether a command ran that may have written a script."""
+        self.absent: str | None = None
+        """A script that the block runs, and that the project should have."""
         self._may_make = False
         """Whether a command ran that may have written any file."""
         self._set_at: dict[str, int] = {}
@@ -903,6 +967,8 @@ class Rules:
         """`into`: the command that its output goes to."""
         if c.name in _DOCKER:
             return DOCKER
+        if _opens_editor(c) and _plain_name(c.name) not in self._own:
+            return EDITOR
         if self._secret(c, line):
             return SECRET
         makes = any(w in _MAKES for w in [c.name, *c.args()[:2]])
@@ -1071,10 +1137,31 @@ class Rules:
             guess = bare and (self._exists is not None or not self._elsewhere)
         else:
             guess = bare and self._exists is not None and not self._elsewhere and not self._cloned
+        if bare and not self._elsewhere and self._should_be_there(name):
+            self.absent = self.absent or name
+            return False
         if asked or guess:
             self._yours.add(name)
             return True
         return False
+
+    def _should_be_there(self, name: str) -> bool:
+        """Whether a missing script is the README's mistake, not the reader's to
+        write: `python app.py`, in a project that has a `main.py` in its top folder.
+        Not in a library's README, which shows code, or a plugin's; nor if the name
+        is a sample's, or the text speaks of the file other than to run it."""
+        stem, ext = posixpath.splitext(name)[0], _extension(name)
+        if (ext not in _SCRIPTS or ext in self._code or name == "manage.py" or _SAMPLE_SCRIPT.match(stem)
+                or name in self._asked or self._other_repo or self._may_write
+                or name in self._scripts or ext not in self._run_by
+                or self._exists is None):
+            return False
+        if name not in self._only_run:
+            text = _FENCES.sub("", self._markdown)
+            intro = "\n#".join(text.split("\n#")[:2])
+            self._only_run[name] = not _PART_OF_ANOTHER.search(intro) and all(
+                _TO_RUN.search(ln) and not _TO_MAKE.search(ln) for ln in text.split("\n") if name in ln)
+        return self._only_run[name]
 
     def _is_there(self, path: str) -> bool:
         """Whether the repo has it, seen from its root or the current folder."""
@@ -1136,8 +1223,11 @@ class Rules:
         """The files a command makes and uses."""
         args = c.args()
         self._may_make |= not _makes_nothing(c)
+        self._may_write |= not (_makes_nothing(c) or c.name in ("git", "apt", "apt-get")
+                                or c.name in _RUNS_A_FILE | _APPS and not _WRITES_CODE.search(" ".join(args)))
         if c.name == "git" and "clone" in args:
             names = {posixpath.basename(a.rstrip("/")).removesuffix(".git") for a in args}
+            self._other_repo |= not any(_plain_name(name) in self._own for name in names)
             self._change(self._cloned, names, add=True)
         elif self._makes_files(c):
             self._elsewhere = True
@@ -1167,7 +1257,7 @@ class Rules:
         lines = split_lines(script)
         stop: tuple[int, str] | None = None
         needs_key = copied = False
-        self._went, self.files = False, {}
+        self._went, self.files, self.absent = False, {}, None
         for first, last in _spans(lines):
             if last == first:
                 text = lines[first][:300]

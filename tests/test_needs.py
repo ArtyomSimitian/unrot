@@ -7,7 +7,8 @@ from tests.test_checkout import _make_repo
 from tests.timing import cpu_limit
 from unrot import report
 from unrot.cli import EXIT_FAIL, EXIT_PASS, main
-from unrot.needs import lacks_program, made_above, missing_need, needs_first_shell, readers_file, stays
+from unrot.needs import (lacks_program, made_above, missing_need, needs_first_shell, readers_file,
+                         refuses_key, stays)
 from unrot.parser import parse
 from unrot.planner import prepare_all
 from unrot.runner import BlockResult
@@ -494,7 +495,7 @@ def test_run_goes_on_after_a_missing_key(tmp_path, base_image, capsys) -> None:
     assert main(["run", "--strict", str(repo)]) == EXIT_PASS
     out = capsys.readouterr().out
     assert "needs an API key or password (exit 1 at line 2)" in out and "1 pass, 2 couldn't-verify" in out
-    assert "asks a question (exit 1 at line 10)" in out
+    assert "asks a question or needs a terminal (exit 1 at line 10)" in out
     (repo / "README.md").write_text("```sh\npython3 -c 'import demo_api_key'\n```\n")
     assert main(["run", "--strict", str(repo)]) == EXIT_FAIL
 
@@ -627,3 +628,27 @@ def test_what_a_new_shell_does_not_have(before: str, script: str) -> None:
 ])
 def test_what_a_new_shell_has_too(before: str, script: str) -> None:
     assert not needs_first_shell(script, before)
+
+
+@pytest.mark.parametrize(("output", "command", "readme", "theirs"), [
+    ("requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://x.dev/v1", "demo ask",
+     "Set your API key", True),
+    ("Error: 401 Unauthorized", "demo ask", "cp .env.example .env", True),
+    ("curl: (22) The requested URL returned error: 401", "curl -f https://x.dev", "export X_TOKEN=abc", True),
+    ("urllib.error.HTTPError: HTTP Error 401: Unauthorized", "demo ask", "an access token", True),
+    ("Error: 401 Unauthorized", "demo ask", "Ask it anything", False),  # the README leaves it out
+    ("curl: (22) The requested URL returned error: 401", "curl -f http://localhost:80", "Set API_KEY", False),
+    ("Error: 401 Unauthorized: http://127.0.0.1:80/a", "demo ask", "Set your API key", False),
+    ("Error: 404 Not Found", "demo ask", "Set your API key", False),
+    ("Warning: 401 Unauthorized\nError: no such file", "demo ask", "Set your API key", False),
+    ("Error: 401 tests failed", "demo ask", "Set your API key", False)])
+def test_a_key_that_is_refused_is_the_readers(output: str, command: str, readme: str, theirs: bool) -> None:
+    assert refuses_key(output.split("\n"), command, readme) == theirs
+
+
+@pytest.mark.parametrize(("need", "output"), [
+    ("prompt", "Error: could not open a new TTY: open /dev/tty: no such device or address"),
+    ("prompt", "could not open TTY"),
+    ("root", "dpkg: error: requested operation requires superuser privilege")])
+def test_more_needs(need: str, output: str) -> None:
+    assert missing_need([output]) == need

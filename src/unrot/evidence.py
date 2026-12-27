@@ -89,6 +89,7 @@ OPTION = _sure("no such option or command", _PYTHON, _VENV, _PACKAGES, _NODE, _S
 NO_OPTION = _sure(OPTION.what, *OPTION.causes)  # not a command, which a plugin or a setup may add
 VALUE = _kind("the option takes no such value", *OPTION.causes)
 SCRIPT = _kind("the project has no such script", _FOLDER, _SETUP)
+NO_SCRIPT = _kind("there is no such file in the project", _FOLDER, _SETUP)
 TOOL = _sure("the README doesn't install it", _SETUP, _LISTED, _TOOL)
 COMMAND = _sure("the installed package has no command of that name", _VENV, _PACKAGES, _NODE, _SETUP, _SYSTEM)
 NO_COMMAND = _kind(COMMAND.what, *COMMAND.causes)  # it has none at all
@@ -1099,6 +1100,17 @@ def _runs_only(command: str, own: Collection[str]) -> bool:
     """Whether nothing else runs in this line that could have printed the error."""
     names = {_plain(c.name) for _, line in commands_by_line([command]) for c in line if c.words} - {"cd"}
     return bool(names) and names <= {*map(_plain, own)}
+
+
+def isnt_there(script: str, output: list[str]) -> bool:
+    """Whether Python, Node.js, a shell, Streamlit or uvicorn says that it doesn't find the
+    script that it is to run."""
+    name, stem = re.escape(script.rpartition("/")[2]), re.escape(script.rpartition("/")[2].rpartition(".")[0])
+    return re.search(
+        rf"can't open file '(?:[^'\n]*/)?{name}': \[Errno 2\]|Cannot find module '(?:[^'\n]*/)?{name}'"
+        rf"|^\S*sh: (?:\d+: )?(?:cannot open )?(?:\S*/)?{name}: No such file|\bFile does not exist: {name}$"
+        rf"|^ruby: No such file or directory -- {name}\b|\bCould not import module \"{stem}\"",
+        "\n".join(output[-_NEAR_END:]), re.MULTILINE) is not None
 
 
 def unknown_option(output: list[str]) -> bool:

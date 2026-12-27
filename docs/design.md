@@ -152,7 +152,8 @@ Rules run in order; the first match wins, and the match is the reason:
    Nothing left but comments and such commands -> `skip: other OS`. These drop nothing: a comment that gives the
    other system's own command (`# On Windows: .venv\Scripts\activate`), a
    comment after a command with text after a colon (`x  # Windows: y`), and a
-   sentence about a system ("Windows is not supported."). Text that also
+   sentence about a system ("Windows is not supported.", or "Windows: download
+   it from x.org", which is all there is to do there). Text that also
    names Linux doesn't count.
    A block for another shell (fish, zsh, Nushell, Elvish, Xonsh, tcsh, PowerShell) is
    `skip: other shell`: the line above it, the `<summary>` it is under or its heading
@@ -186,6 +187,8 @@ Rules run in order; the first match wins, and the match is the reason:
      `--device cuda`, `CUDA_VISIBLE_DEVICES=0`, a build with
      `-DGGML_CUDA=on`. Installing CUDA builds of a package works without a
      GPU, so that runs.
+   - `opens an editor`: `nano .env`, `code .`, `$EDITOR x`, which wait for
+     the reader.
    - `needs your file`: a script, app module or config that the repo doesn't
      have and no earlier command writes or downloads. Without the README
      saying "create `main.py`", only for a bare name: a missing
@@ -199,6 +202,14 @@ Rules run in order; the first match wins, and the match is the reason:
      after `export`, `dump`, `backup` or `screenshot`). Also to `cat notes.txt | x`, if `x` is the project's
      own tool and no command before it could have made the file. A file that
      only a command that didn't run would have written is missing too.
+     A bare script name runs all the same, and is a "probably broken" `fail` if
+     it isn't there, when it can't be the reader's to write: `python app.py` in
+     a project with a `main.py` (or `app`, `run`, `server`, ...) in its top
+     folder. Not if the README shows code in that language, says to make or
+     save the file, or starts by calling itself a library, a plugin or the
+     like; nor for a sample name (`script.py`), after a command that may write
+     it, or if not all of the project may be here (`PKG-INFO`, submodules, a
+     name in `.gitignore`).
      If the README shows the whole file, unrot makes it, as the reader would, and
      runs the command (`shown.py`): "create `main.py` with:", a fence titled
      `main.py` or beginning with `# main.py`, "save the code as `main.py`". The
@@ -579,7 +590,7 @@ that nothing is selected, a space goes first, which ticks the entry under
 the cursor. If the command then exits 0, the block goes on after it, and
 passes with "after Enter at each question" in its detail (`answered` in the
 JSON). Otherwise the first result stands, `couldn't-verify: prompt`: after 5
-minutes, 40 Enters, or the same question for the fourth time (it wants a
+minutes, 40 Enters (3 in a full-screen program), or the same question for the fourth time (it wants a
 real answer; whole lines without a question count as neither), if the command fails, or if it ends with "cancelled" or
 "aborted" (Enter meant no). The second run is never a failure of the
 README's, as Enter may be the wrong answer. A command that changes the shell itself (`cd`, `source`,
@@ -663,10 +674,12 @@ nothing before it in the block could have said that). If the output has no word 
 something, and nothing comes after the command in its block, those are `couldn't-verify: runs until
 stopped`: they started, and the rest is for the reader to try. Commands after it didn't run, so the
 README can't come to `works-so-far` on them. With `--strict` they are `timed out`, like any other.
+A program that has loaded SDL (pygame, most games) where there is no display draws to nothing, for ever.
+After 60 s without output it is stopped, `couldn't-verify: display`, and the run goes on.
 Variables that weren't exported, functions and aliases are lost, so whatever fails after that may
 depend on that block, however clear its error is.
 
-A port that doesn't answer HTTP proves less: a training run opens one for its
+A port that answers neither HTTP nor HTTPS (with any certificate) proves less: a training run opens one for its
 workers. Such a block goes on until its time is up, and is then
 `couldn't-verify: still serving`, with no shell left for the blocks after it.
 
@@ -795,7 +808,7 @@ tests (how many pass changes all the time). After `pip install demo`, `demo run`
   same), `SSH key`, `unclear error`, `printed an error` and `may depend on an earlier step`
   (what went wrong is in `detail` and the other fields), or for a step unrot
   doesn't run `placeholder`, `secret`, `GPU`, `needs Docker`, `needs your
-  file` or `other OS`. `still serving` is a server on `port` that the plan
+  file`, `opens an editor` or `other OS`. `still serving` is a server on `port` that the plan
   didn't see coming and that kept something else from running (3.3), `runs until
   stopped` a watcher or a full-screen program. `checkout without branches` is a `git pull` or
   `git checkout x` that fails because CI checked the repo out shallow or on no
@@ -919,7 +932,7 @@ Decided: three verdicts, always with a reason.
 |---|---|
 | `pass` | exit 0, shown output matched |
 | `fail` | exit 1 at README line 42; output differs; timed out; shell exited; assumes a tool the README doesn't install |
-| `couldn't-verify` | placeholder, secret, GPU, needs Docker, needs your file, other OS, SSH key, display, prompt, needs your device, needs your Git repository, needs your project, rate limit, root, systemd, folder already there, another product, another Python version, no network, out of memory, out of disk space, install by download, installed further down, port taken, runs until stopped, noted by hand, unclear error, printed an error, may depend on an earlier step |
+| `couldn't-verify` | placeholder, secret, GPU, needs Docker, needs your file, opens an editor, other OS, SSH key, display, prompt, needs your device, needs your Git repository, needs your project, rate limit, root, systemd, folder already there, another product, another Python version, no network, out of memory, out of disk space, install by download, installed further down, port taken, runs until stopped, noted by hand, unclear error, printed an error, may depend on an earlier step |
 
 `SSH key`: a `git clone git@github.com:...` is never intercepted, so real git
 runs and fails, as it would for a new user. The block is `couldn't-verify:
@@ -946,7 +959,7 @@ names something only this machine lacks:
 | `needs Docker` | `Docker daemon is not running`; `docker is required but was not found` |
 | `another product` | `'claude' not found in PATH`; `No such file or directory: 'claude'` |
 | `display` | `no display name and no $DISPLAY environment variable` |
-| `prompt` | `EOF when reading a line`; click's `Name: Aborted!`; `/dev/tty: No such device or address` |
+| `prompt` | `EOF when reading a line`; click's `Name: Aborted!`; `/dev/tty: No such device or address`; `could not open a new TTY` |
 | `needs your device` | `could not open port /dev/ttyUSB0`; a line that starts with `no device found`; no connection to `192.168.1.20` |
 | `needs your Git repository` | a tool's `Error: Not a git repository`; pre-commit's `are you in a Git repository directory?`. Not git's own `fatal: not a git repository`, which may be the README's mistake |
 | `root` | apt's `are you root?`; `must be run as root` |
@@ -1046,6 +1059,13 @@ More kinds of missing things are `couldn't-verify` (Dec 24):
   the project is only set up below it (`uv sync`, `pip install -r ...`). For any
   other tool, too late is a `fail`. If it
   was the block's first command, an install that fails later doesn't "depend" on it.
+  At the end, a block whose tool is there by then runs again, whatever installed it: all of it, or from
+  the failed line on if what is above that worked.
+- `secret`, also when a service answers 401 and the README tells of a key. Not for a server on the
+  reader's own computer, and not for 403.
+
+`apt install x` or `dpkg -i x` without `sudo`, which says itself that it needs root, runs again with it
+(`retry._with_sudo`), and a note names the line: a reader has `sudo` or is root.
 
 `port taken` is a command that couldn't listen on a port, after an earlier block
 of the README started a server that still runs. A reader stops the first one,

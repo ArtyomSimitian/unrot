@@ -9,6 +9,7 @@ fields here, and JSON consumers that ignore unknown keys keep working.
 from __future__ import annotations
 
 import json
+import posixpath
 import re
 from itertools import groupby
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
@@ -22,15 +23,16 @@ from unrot.check import Mismatch, is_installer
 from unrot.checkout import wants_branch
 from unrot.evidence import (BUILD, CLEAR, COMMAND, CONFLICT, CUT, EXTRA, IMPORT, INSTALLED_IMPORT,
                             NEEDS_ARGUMENT, NEEDS_OPTION, NOT_IN_PACKAGE, NOT_ON_PYPI, NO_COMMAND,
-                            NO_FOLDER, NO_REPO, OLD_PYTHON, PACKAGE, SCRIPT, TOOL, UNCLEAR,
-                            WRONG_FOLDER, Kind, asks_extra, bad_line, clear_error, left_to_reader,
-                            may_come_from, misnames, missing_extra, names_program, needs_python,
-                            no_such_extra, not_pythons, only_formats, only_tells, pip_beside,
+                            NO_FOLDER, NO_REPO, NO_SCRIPT, OLD_PYTHON, PACKAGE, SCRIPT, TOOL, UNCLEAR,
+                            WRONG_FOLDER, Kind, asks_extra, bad_line, clear_error, isnt_there,
+                            left_to_reader, may_come_from, misnames, missing_extra, names_program,
+                            needs_python, no_such_extra, not_pythons, only_formats, only_tells, pip_beside,
                             pip_does_it_too, pip_works, wants_other_python)
 from unrot.installs import block_for_contributors
 from unrot.needs import (DISPLAY, GIT_REPO, ONLY_THE_READER, PRODUCT, PROMPT, PYTHON_VERSION, RATE_LIMIT,
                          ROOT, STAYS, SYSTEMD, YOUR_PROJECT, assumed_product, in_new_folder, lacks_program,
-                         made_above, missing_need, needs_first_shell, only_reads, readers_file, stays)
+                         made_above, missing_need, needs_first_shell, only_reads, readers_file, refuses_key,
+                         stays)
 from unrot.runner import BLOCK_DIR, BlockResult, unhandled
 from unrot.planner import BACKGROUND, BY_HAND, IN_PROSE, RUN, SKIP, UNKNOWN_COMMENT, Step, notes
 from unrot.rules import (DOCKER, GPU, OTHER_OS, OTHER_SHELL, PLACEHOLDER, SECRET, YOUR_FILE,
@@ -317,6 +319,9 @@ def _unless_needs(r: BlockReport, result: BlockResult, before: str, lines: list[
     need = missing_need(screen_lines(result.output))
     if need is None and result.exit_code == 1 and only_reads(command_at(lines, result.failed_line)[1]):
         need = PROMPT
+    if need is None and refuses_key(screen_lines(result.output), command_at(lines, result.failed_line)[1],
+                                    "\n".join([before, *lines])):
+        need = SECRET
     if need is None:
         return r
     if need in (GIT_REPO, YOUR_PROJECT) and in_new_folder("\n".join([before, *lines])):
@@ -385,6 +390,10 @@ def _block_report(step: Step, result: BlockResult | None, out_of_time: bool, tot
         # It did what it should, but unrot has no shell left for what comes next.
         return BlockReport(**base, **ran, status=COULDNT_VERIFY, reason=STILL_SERVING, port=result.port,
                            detail=f"{STILL_SERVING} on port {result.port} after {result.duration:.0f}s")
+    if result.timed_out and result.no_screen:
+        return BlockReport(**base, **ran, status=COULDNT_VERIFY, reason=DISPLAY, line=still,
+                           detail=f"{DISPLAY} ({f'line {still}, ' if still is not None else ''}"
+                                  f"stopped after {result.duration:.0f}s)")
     if result.timed_out:
         listens = "" if step.server_line is None or result.at_line != step.server_line + 1 else (
             ", without opening a port")
@@ -540,7 +549,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                     and _NOT_THERE.search("\n".join(screen_lines(result.output)[-TAIL_LINES:]))):
                 unverified_line = cause = shown_line
             near = [u for u, _ in undone]
-            lost = lost_shell and kind not in (NOT_IN_PACKAGE, NO_FOLDER)  # not of the shell
+            lost = lost_shell and kind not in (NOT_IN_PACKAGE, NO_FOLDER, NO_SCRIPT)  # not of the shell
             if result is not None and result.kept_terminal and result.at_line and (
                     (b.line or 0) > (beside := s.readme_line(result.at_line))):
                 # It failed next to a command that still runs, which may be no server.
@@ -904,6 +913,10 @@ def _clear_kind(step: Step, b: BlockReport, result: BlockResult, markdown: str,
             and not left_to_reader(b.missing_tool, markdown)
             and not re.search(rf"{_OTHER_INSTALL}{re.escape(b.missing_tool)}(?![\w-])", markdown)):
         return NO_COMMAND
+    if b.missing_tool is None and step.absent and result.earlier_error is None and (
+            posixpath.basename(step.absent) in command or step.absent.rpartition(".")[0] in command) and (
+            isnt_there(step.absent, screen_lines(result.output))):
+        return NO_SCRIPT
     if b.reason == "assumes a tool":
         known = b.missing_tool in COMMON_TOOLS and not _reader_can_do_without(step, b, command, markdown, own)
         return TOOL if known else None
@@ -1147,7 +1160,7 @@ _IN_WORDS = {
     OTHER_SHELL: "for another shell than bash",
     SSH_KEY: "needs an SSH key",
     DISPLAY: "needs a screen",
-    PROMPT: "asks a question",
+    PROMPT: "asks a question or needs a terminal",
     RATE_LIMIT: "hit a download limit",
     ROOT: "needs to run as root",
     SYSTEMD: "needs systemd",

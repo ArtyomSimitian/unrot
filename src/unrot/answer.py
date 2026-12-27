@@ -20,6 +20,8 @@ _LONGEST_QUIET = 30.0
 _MOST_ENTERS = 40
 _MOST_REPEATS = 3
 _KEPT = 64 * 1024
+# How a full-screen program gets the terminal to itself, and how it gives it back.
+_SCREEN = re.compile(r"\x1b\[\?1049([hl])")
 
 _ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_=>])")
 _NONE_SELECTED = re.compile(
@@ -59,6 +61,7 @@ def press_enter(command: Sequence[str], timeout: float, quiet: float = QUIET) ->
         seen = 0  # chunks
         last_output = time.monotonic()
         wait, pressed, repeats = quiet, 0, 0
+        on_screen, full_screen = 0, False
         said, asked = "", ""  # since the last Enter, and before it
         while time.monotonic() < until:
             try:
@@ -76,6 +79,11 @@ def press_enter(command: Sequence[str], timeout: float, quiet: float = QUIET) ->
             wait = quiet if plain(said).strip() else min(2 * wait, _LONGEST_QUIET)
             now = _last_lines(said, 3)
             working = plain(said).endswith("\n") and not _QUESTION.search(now)
+            full_screen = (_SCREEN.findall(said) or ["h" if full_screen else "l"])[-1] == "h"
+            if full_screen:  # with a few more it would have ended, if Enter ends it
+                on_screen += 1
+                if on_screen > _MOST_REPEATS:
+                    break
             if now and not working:
                 repeats = repeats + 1 if now == asked else 0
                 asked = now

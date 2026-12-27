@@ -5,7 +5,7 @@ import pytest
 from tests.timing import cpu_limit
 from unrot.parser import parse
 from unrot.planner import Step, prepare_all
-from unrot.rules import paths_here, simple_commands
+from unrot.rules import EDITOR, paths_here, simple_commands
 
 
 def _steps(md: str, files: set[str] | None = None) -> list[Step]:
@@ -970,3 +970,69 @@ def test_the_number_of_a_process_is_the_readers(command: str, why: str | None) -
 def test_django_makes_manage_py_for_each_project() -> None:
     assert _why("./manage.py doctor", set()) == "needs your file"
     assert _why("./manage.py doctor", {"./manage.py", "manage.py"}) is None
+
+
+@pytest.mark.parametrize(("note", "skipped"), [
+    ("Windows: download from python.org", False), ("On Windows, install it from https://x.dev/get.", False),
+    ("**Windows:** [download the installer](https://x.dev/a)", False), ("- Mac: get it from x.org", False),
+    ("Windows: open cmd and run", True), ("Windows: install it from x.dev and then run", True),
+    ("Windows: install it from x.dev:", True), ("Windows: install", True), ("Windows (PowerShell)", True)])
+def test_where_to_get_it_on_another_system_is_no_label(note: str, skipped: bool) -> None:
+    [s] = _steps(f"# X\n\n{note}\n\n```bash\npython main.py\n```\n")
+    assert (s.reason == "other OS") == skipped
+
+
+@pytest.mark.parametrize(("command", "opens"), [
+    ("nano config.py", True), ("sudo vim /etc/demo.conf", True), ("$EDITOR .env", True), ("code .", True),
+    ("${EDITOR:-vi} .env", True), ("vim +12 a.py", True), ("emacs -nw a.py", True), ("crontab -e", True),
+    ("code --install-extension x", False), ("vim -es +q a.py", False), ("nvim --headless +qa", False),
+    ("vim +PlugInstall +qall", False), ("nano --version", False), ("crontab a.txt", False)])
+def test_an_editor_waits_for_the_reader(command: str, opens: bool) -> None:
+    s = _one(f"pip install x\n{command}\ndemo run")
+    assert (s.unverified == EDITOR) == opens
+    if opens:
+        assert (s.script, s.stop_line) == ("pip install x\n", 5)
+
+
+def test_a_projects_own_editor_is_run() -> None:
+    md = "# Micro\n\n```sh\nmicro a.txt\n```\n"
+    [s] = prepare_all(parse(md), md, own={"micro"})
+    assert s.unverified != EDITOR
+
+
+def _absent(text: str, commands: str = "python app.py",
+            scripts: tuple[str, ...] = ("main.py", "create_app.py")) -> str | None:
+    md = f"# Demo\n\n{text}\n\n```bash\n{commands}\n```\n"
+    return prepare_all(parse(md), md, scripts.__contains__, own={"demo"}, scripts=scripts)[-1].absent
+
+
+@pytest.mark.parametrize("commands", [
+    "python app.py", "uvicorn app:app", "streamlit run app.py", "python main.py\npython app.py",
+    "git clone https://github.com/x/demo\ncd demo\npip install -r requirements.txt\npython app.py",
+    "python -m venv .venv\nsource .venv/bin/activate\npython app.py --port 1"])
+def test_a_script_that_is_missing_is_the_readmes_mistake(commands: str) -> None:
+    assert _absent("A quiz.", commands) == "app.py"
+    assert _absent("A quiz.\n\n## Use\n\nRun `app.py`:", commands) == "app.py"
+
+
+@pytest.mark.parametrize("commands", [
+    # A sample's, made here, elsewhere.
+    "python your_script.py", "python script.py", "python example.py", "python manage.py migrate",
+    "make app\npython app.py", "python create_app.py\npython app.py", "demo init\npython app.py",
+    "git clone https://github.com/x/other\ncd other\npython app.py", "cd web\npython app.py",
+    "python tools/app.py", "node app.js", "python main.py"])
+def test_a_script_that_may_be_the_readers_or_elsewhere(commands: str) -> None:
+    assert _absent("A quiz.", commands) is None
+
+
+@pytest.mark.parametrize("text", [
+    "A quiz library.", "A plugin for x.", "A quiz.\n\nSave this as `app.py`.", "A quiz.\n\nIn your `app.py`:",
+    "A quiz.\n\n```python\nimport demo\n```", "A quiz.\n\n```\nfrom demo import x\n```"])
+def test_a_script_that_the_text_leaves_to_the_reader(text: str) -> None:
+    assert _absent(text) is None
+
+
+@pytest.mark.parametrize("scripts", [
+    (), ("setup.py", "demo/a.py"), ("index.js",), ("main.py", "src/app.py")])
+def test_a_script_that_the_project_may_have(scripts: tuple[str, ...]) -> None:
+    assert _absent("A quiz.", scripts=scripts) is None

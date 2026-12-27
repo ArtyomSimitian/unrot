@@ -211,3 +211,33 @@ def test_only_so_much_time_does_not_count(monkeypatch: pytest.MonkeyPatch) -> No
         with budget.paused():
             now[0] += took
         assert budget.left() == left
+
+
+@pytest.mark.parametrize(("script", "line", "error", "again"), [
+    ("ls\napt install demo", 2, "E: Unable to acquire the dpkg frontend lock, are you root?",
+     "\nsudo apt install demo\n"),
+    ("cd x && DEBIAN_FRONTEND=x apt-get update && apt-get install demo", 1,
+     "E: Could not open lock file /var/lib/apt/lists/lock - open (13: Permission denied)",
+     " sudo apt-get install demo\n"),
+    # Its first part failed, for which bash names no line.
+    ("ls\napt update && apt install demo", None,
+     "E: List directory /var/lib/apt/lists/partial is missing. - Acquire (13: Permission denied)",
+     "\nsudo apt update && sudo apt install demo\n"),
+    ("dpkg -i demo.deb\ndemo", 1, "dpkg: error: requested operation requires superuser privilege",
+     "sudo dpkg -i demo.deb\ndemo\n"),
+])
+def test_apt_without_sudo_runs_again_as_root(script: str, line: int | None, error: str, again: str) -> None:
+    shell, ran = _run(script, BlockResult(100, f"{error}\n", line, 0.1), OK)
+    assert shell.ran[1:] == [again]
+    assert ran.result.ok and ran.as_root == (3 + (line or 2),)
+
+
+@pytest.mark.parametrize(("script", "error"), [
+    ("sudo apt install demo", "E: Unable to acquire the dpkg frontend lock, are you root?"),
+    ("apt install demo", "E: Unable to locate package demo"),
+    ("./setup.sh", "E: Unable to acquire the dpkg frontend lock, are you root?"),
+    ("demo apt install", "Error: please run as root"),
+])
+def test_no_sudo_for_anything_else(script: str, error: str) -> None:
+    shell, ran = _run(script, BlockResult(100, f"{error}\n", 1, 0.1))
+    assert len(shell.ran) == 1 and not ran.result.ok and not ran.as_root

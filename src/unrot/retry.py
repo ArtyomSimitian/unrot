@@ -60,6 +60,8 @@ class Ran:
     result: BlockResult
     lacked: list[BlockResult]
     """How the step failed before unrot installed a tool, for each of them."""
+    as_root: tuple[int, ...] = ()
+    """README lines whose apt or dpkg needs root, and worked or got further with sudo."""
     since: int = 0
     """The README line where it was run again last: the result only has the
     output from there on."""
@@ -69,6 +71,7 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
              own: Collection[str]) -> Ran:
     result = _run(shell, step, step.script or "", budget)
     lacked: list[BlockResult] = []
+    as_root: list[int] = []
     tried: set[str] = set()
     since, way = 0, 0
     behind: tuple[int, int | None] | None = None  # the server that the rest runs next to, and its line
@@ -96,14 +99,19 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
                       file=sys.stderr)
             else:
                 break
-        elif report.port_taken(result.output) and (rest := _from_failure(step, result)) and (
+        elif report.port_taken(result.output) and (rest := from_failure(step, result)) and (
                 shell.stop_server_on(result.output)):
             print("unrot: an earlier server has its port; again, without it ...", file=sys.stderr)
+        elif step.server_line is None and (sudo := _with_sudo(step, result)) is not None:
+            # The reader is root, or has sudo and knows it.
+            step, rest = sudo
+            as_root.append(step.readme_line(rest[1] + 1))
+            print("unrot: apt needs root; again, with sudo ...", file=sys.stderr)
         elif result.exit_code == 1 and result.failed_line is not None and only_reads(
                 command_at((step.script or "").split("\n"), result.failed_line)[1]):
             asked = asked or (result, len(lacked), since)
             print("unrot: it asks something; again, with Enter ...", file=sys.stderr)
-            rest = _from_failure(step, result)
+            rest = from_failure(step, result)
             if rest is not None:  # in this shell, as it sets a variable
                 lines = rest[0].split("\n")
                 lines[rest[1]] = f'<<< "" {lines[rest[1]]}'
@@ -117,7 +125,7 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
             result = answered
             continue
         elif (lack := _lacks(step, steps, result, markdown, own)) and lack[0] not in tried and (
-                rest := _from_failure(step, replace(result, failed_line=lack[1]), lack[0])):
+                rest := from_failure(step, replace(result, failed_line=lack[1]), lack[0])):
             # The README fails for this, but the rest of it may work.
             tried.add(lack[0])
             print(f"unrot: {report.clean(lack[0])} is missing; again, with it installed ...", file=sys.stderr)
@@ -157,7 +165,38 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
             result = replace(result, own_commands=shell.commands_of(own))
             if result.exit_code == 127 and not result.own_commands:
                 result = replace(result, own_packages=shell.packages_of(own))
-    return Ran(result, lacked, since)
+    return Ran(result, lacked, tuple(as_root), since)
+
+
+_NEEDS_ROOT = re.compile(
+    r"^E: [^\n]*\bare you root\?$|^E: [^\n]*\(13: Permission denied\)$"
+    r"|^dpkg: error: requested operation requires superuser privilege$", re.MULTILINE)
+_APT = re.compile(r"((?:^|&&|\|\||[;(])\s*(?:(?:then|do|if|!) )?)((?:\w+=\S* +)*(?:apt|apt-get|dpkg)\s)",
+                  re.MULTILINE)
+
+
+def _with_sudo(step: Step, result: BlockResult) -> tuple[Step, tuple[str, int]] | None:
+    """The step with `sudo` in front of the apt or dpkg that failed for want
+    of it, as they say themselves, and its rest from there on (from_failure);
+    None if that isn't why."""
+    if not _NEEDS_ROOT.search("\n".join(report.screen_lines(result.output)[-5:])):
+        return None
+    script = step.script or ""
+    lines, spans, line = script.split("\n"), statements(script), result.failed_line
+    found = next(((a, b) for a, b in spans if a < line <= b), None) if line else spans[-1] if spans else None
+    if found is None:
+        return None
+    at, end = found
+    command = "\n".join(lines[at:end])
+    again = _APT.sub(r"\1sudo \2", command)
+    # Without a line it is `apt update && apt install x`, whose first part failed.
+    if again == command or not line and not _APT.match(command):
+        return None
+    step = replace(step, script="\n".join([*lines[:at], again, *lines[end:]]))
+    if line:
+        rest = from_failure(step, result)
+        return (step, rest) if rest else None
+    return step, ("\n".join([*[""] * at, again, *lines[end:]]), at)
 
 
 def _next_way(step: Step, after: int) -> tuple[str, int] | None:
@@ -266,7 +305,7 @@ def _runs(step: Step, first: int, end: int) -> bool:
 _SETS_OPTION = re.compile(r"\s*set [-+]\w")
 
 
-def _from_failure(step: Step, result: BlockResult, tool: str | None = None) -> tuple[str, int] | None:
+def from_failure(step: Step, result: BlockResult, tool: str | None = None) -> tuple[str, int] | None:
     """The step's script with empty lines in place of the commands that ran
     before the one that failed (for want of `tool`); None if it isn't known
     which one did. `cd app &&` in front of it ran too: the shell is there.

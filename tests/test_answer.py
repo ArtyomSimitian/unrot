@@ -64,3 +64,11 @@ def test_a_command_that_works_on_after_its_question(monkeypatch) -> None:
     ("Installed 1 skill", False), ("canceled one\n1\n2\n3\n4\n5\n", False)])
 def test_called_off(output: str, off: bool) -> None:
     assert called_off(output) == off
+
+
+def test_a_full_screen_program_is_left_soon() -> None:
+    start = time.monotonic()
+    assert _ask(r"import time; print('\x1b[?1049hHello', flush=True); time.sleep(60)", 60)[0] is None
+    assert time.monotonic() - start < 20
+    code, _ = _ask(r"print('\x1b[?1049h'); input('Go on? '); print('\x1b[?1049lDone')")
+    assert code == 0  # Enter was all it wanted

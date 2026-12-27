@@ -1719,3 +1719,27 @@ def test_the_commands_of_an_installed_package(shell: ShellSession) -> None:
     assert shell.commands_of(set()) == shell.commands_of({"no-such"}) == ()
     assert shell.packages_of({"no-such", "pip"}) == ("pip",)
     assert shell.run("echo still here\n").output == "still here\n"
+
+
+def test_a_server_that_speaks_only_tls(shell: ShellSession, quick: None) -> None:
+    r = shell.run(
+        "openssl req -newkey rsa:2048 -nodes -x509 -keyout /tmp/k.pem -out /tmp/c.pem -subj /CN=x 2>&-\n"
+        "python3 -c 'import http.server as h, ssl; "
+        "s = h.HTTPServer((\"\", 8161), h.SimpleHTTPRequestHandler); "
+        "c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain(\"/tmp/c.pem\", \"/tmp/k.pem\"); "
+        "s.socket = c.wrap_socket(s.socket, server_side=True); s.serve_forever()' 2>/dev/null\n", timeout=60)
+    assert (r.ok, r.port, r.kept_terminal) == (True, 8161, True), r
+
+
+@pytest.mark.parametrize("guessed", [True, False])
+def test_a_game_that_draws_on_no_screen_is_stopped_soon(shell: ShellSession, quick: None, monkeypatch,
+                                                        guessed: bool) -> None:
+    monkeypatch.setattr("unrot.runner.DRAWS", 2.0)
+    game = ("head -c 9999 /dev/zero > /tmp/libSDL2-2.0.so.0\n"
+            "python3 -c 'import mmap, time; f = open(\"/tmp/libSDL2-2.0.so.0\", \"rb\"); "
+            "m = mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ); time.sleep(99)'\n")
+    r = shell.run_server(game, 1, timeout=60, guessed=True) if guessed else shell.run(game, timeout=60)
+    assert (r.timed_out, r.no_screen, r.went_on, r.at_line) == (True, True, True, 2) and r.duration < 30, r
+    assert shell.run("echo on\n").output == "on\n"
+    r = shell.run("sleep 8\n", timeout=60)  # it draws nothing
+    assert r.ok and not r.no_screen

@@ -18,7 +18,7 @@ import re
 from itertools import takewhile
 from textwrap import dedent
 
-from unrot.rules import (DOCKER, GPU, PLACEHOLDER, SECRET, YOUR_FILE, Simple, commands_by_line,
+from unrot.rules import (DOCKER, EDITOR, GPU, PLACEHOLDER, SECRET, YOUR_FILE, Simple, commands_by_line,
                          given_to_tool)
 from unrot.script import split_lines, statements
 
@@ -155,7 +155,7 @@ def assumed_product(tool: str) -> str | None:
 
 # What only the reader has, so no run of unrot can tell how such a step goes.
 ONLY_THE_READER = frozenset({PLACEHOLDER, SECRET, GPU, DOCKER, YOUR_FILE, PRODUCT, PROMPT, DISPLAY, SYSTEMD,
-                             DEVICE, GIT_REPO, YOUR_PROJECT, STAYS})
+                             DEVICE, GIT_REPO, YOUR_PROJECT, STAYS, EDITOR})
 
 _ISNT_THERE = re.compile(
     r"no such file|not found|n't exist|not exist|not a file"
@@ -353,6 +353,7 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
             r"(?i:\b(?:must|needs? to|has to|should) be run (?:as|with) (?:the )?(?:root|sudo)\b"
             r"|\bplease run (?:this (?:script )?)?(?:as|with) (?:root|sudo)\b"
             r"|\broot privileges (?:are )?required\b)",
+            r"^dpkg: error: requested operation requires superuser privilege$",
         )),
         # The README shows two ways to clone, or unrot started inside the repo.
         (ALREADY_THERE, (
@@ -423,7 +424,8 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
             r"(?i:\b(?:requires?|needs?) (?:an interactive|a) terminal\b"
             r"|\binteractive (?:session|terminal) (?:is )?required\b|\bcan only be used in a terminal\b"
             r"|\bcould not find terminal\b|\berror: not a terminal$"
-            r"|\bstdin is not a (?:tty|terminal)\b|\bunable to run interactively\b)",
+            r"|\bstdin is not a (?:tty|terminal)\b|\bunable to run interactively\b"
+            r"|\bcould not open (?:a (?:new )?)?tty\b)",
             # Only a remark, if another error comes after it.
             r"(?:(?i:\binput is not a (?:tty|terminal)\b"
             r"|\bnon-interactive (?:environment|terminal|shell) detected\b"
@@ -600,6 +602,24 @@ def _test_error(section: list[str]) -> str:
     while start > 0 and section[start - 1].startswith("E  "):
         start -= 1
     return dedent("\n".join(line[1:] for line in section[start:end]))
+
+
+# "requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: ...", urllib's, curl's and others.
+_REFUSED = re.compile(
+    r"(?i)\b(?:401 (?:client error|unauthorized)|HTTP error 401|error code: 401|returned error: 401"
+    r"|(?:HTTP(?:/[\d.]+)?|status(?:[ _]code)?)[ :=]{1,3}401)\b")
+_TELLS_OF_KEYS = re.compile(
+    r"(?i)\bapi[ _-]?(?:keys?|tokens?)(?![a-z])|\b(?:access|auth|bearer|personal)[ _-]tokens?\b"
+    r"|_(?:key|token|secret)\b|\bcredentials\b|(?<![\w/])\.env\b")
+_HERE = re.compile(r"\blocalhost\b|\b127\.0\.0\.1\b|\b0\.0\.0\.0\b")
+
+
+def refuses_key(lines: list[str], command: str, readme: str) -> bool:
+    """Whether someone's service turned a failed command down for want of the
+    reader's own key (401), which the README tells about. Not the README's own server."""
+    return (_HERE.search(command) is None and _TELLS_OF_KEYS.search(readme) is not None
+            and any(_REFUSED.search(line[:_LINE_CHARS]) and not _HERE.search(line[:_LINE_CHARS])
+                    and not _NOT_IT.search(line[:_LINE_CHARS]) for line in error_lines(lines)))
 
 
 def error_lines(lines: list[str]) -> list[str]:

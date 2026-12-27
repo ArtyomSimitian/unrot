@@ -41,10 +41,10 @@ from unrot.evidence import NO_REPO, pip_installs, python_for
 from unrot.needs import ONLY_THE_READER, missing_need
 from unrot.planner import COULDNT_VERIFY, Step, apt_without_update, prepare_all
 from unrot.rules import paths_here
-from unrot.retry import BLOCK_TIMEOUT, Budget, Ran, run_step
+from unrot.retry import BLOCK_TIMEOUT, Budget, Ran, from_failure, run_step
 from unrot.second_look import (DEFAULT_LIMIT, KEY, MODEL_NAME, NO_ANSWER, NOT_ASKED, PROBLEM, AiError, Look,
                                connect, look, take_key)
-from unrot.verdict import WORKS_SO_FAR, uses_repo
+from unrot.verdict import SHOWN_FIRST, WORKS_SO_FAR, uses_repo
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
 _README_NAMES = ("readme.md", "readme.markdown")  # in order of preference
@@ -475,7 +475,8 @@ def _load(args: argparse.Namespace, tmp: str) -> _Loaded:
     with _time_limit(PLAN_TIMEOUT, f"planning {_clean(str(rel))} took longer than {PLAN_TIMEOUT}s"):
         try:
             steps = prepare_all(parse(markdown), markdown, _repo_files(checkout.path, checkout.ignored),
-                                args.skip_line, args.stop_line, _package_names(checkout))
+                                args.skip_line, args.stop_line, _package_names(checkout),
+                                _scripts(checkout.path) if rel.parent == Path() else ())
         except ValueError as e:
             raise UnrotError(f"{_clean(str(rel))}: {e}") from None
     cloned = checkout.path.is_relative_to(tmp)  # else a local folder, which may have a slug too
@@ -561,6 +562,7 @@ def _run(args: argparse.Namespace) -> int:
 
         results: dict[int, BlockResult] = {}
         ran_late: list[str] = []
+        as_root: list[int] = []
         lacking: dict[int, list[BlockResult]] = {}  # how blocks failed before unrot installed a tool
 
         def finish(results: dict[int, BlockResult], out_of_time: int | None = None,
@@ -579,6 +581,9 @@ def _run(args: argparse.Namespace) -> int:
             if python is not None and python != IMAGE_PYTHON:
                 r.notes.append(f"ran with Python 3.{python}, which the README asks for")
             r.notes += ran_late
+            if as_root:
+                r.notes.append(f"line{'s' * (len(as_root) > 1)} {', '.join(map(str, as_root))} only "
+                               f"work{'s' * (len(as_root) == 1)} as root: unrot put `sudo` in front")
             r.notes += [note for note in (inside, _left_behind(checkout)) if note]
             if r.failed and target.kind == "local" and (released := _released(own, runnable)):
                 r.notes.append(released)
@@ -642,7 +647,8 @@ def _run(args: argparse.Namespace) -> int:
 
             in_project = in_files = False
             at_root = False  # a block used what is in the repo's top folder
-            too_early: list[tuple[str, Step]] = []  # blocks that call a tool that isn't there yet
+            # Blocks that call a tool that isn't there yet, and from which script line on, if not all.
+            too_early: list[tuple[str, Step, int]] = []
             in_repo = not start_in_repo or uses_repo(markdown)
             cloned_to: str | None = None
             for step in runnable:
@@ -679,6 +685,7 @@ def _run(args: argparse.Namespace) -> int:
                 with still_running(step):
                     ran = run_step(shell, step, steps, budget, markdown, own)
                 result = ran.result
+                as_root += ran.as_root
                 if ran.lacked:
                     lacking[step.block.index] = ran.lacked
                 results[step.block.index] = result
@@ -696,16 +703,21 @@ def _run(args: argparse.Namespace) -> int:
                         or result.timed_out and not result.went_on):
                     break  # a new user stops at the first failure (design doc, section 4)
                 if b.missing_tool and report.did_nothing(step, b):
-                    too_early.append((b.missing_tool, step))
+                    too_early.append((b.missing_tool, step, 0))
+                elif b.missing_tool and b.reason == SHOWN_FIRST and result.failed_line and (
+                        result.earlier_error is None and (rest := from_failure(step, result))):
+                    # The commands above it ran: `curl -LO https://x.dev/a.csv`, then `demo a.csv`.
+                    too_early.append((b.missing_tool, replace(step, script=rest[0]), rest[1] + 1))
                 # No SSH key, API key, GPU, ..., or what may come from that: later blocks may still work.
 
             else:
                 # "See it at work: `demo run`", above "Install". It's no mistake if that works
                 # now, or needs what only the reader has. Anything else may come from the
                 # steps in between, or from the folder.
-                here = shell.commands_of(own) if too_early else ()
-                for tool, step in too_early:
-                    if tool not in here or budget.left() <= 0:
+                # Also what apt, dpkg, cargo and the like have installed since.
+                absent = shell.lacks({tool for tool, _, _ in too_early}) if too_early else ()
+                for tool, step, first in too_early:
+                    if tool in absent or budget.left() <= 0:
                         continue
                     print(f"unrot: running {rel}:{step.block.start_line} again, now with {tool} ...",
                           file=sys.stderr)
@@ -713,6 +725,8 @@ def _run(args: argparse.Namespace) -> int:
                         shell.write_files(step.files, outside=not in_repo, needs=_needs(step))
                     with still_running(step):
                         ran = run_step(shell, step, steps, budget, markdown, own)
+                    if first:  # the output above that line is of the first time
+                        ran = replace(ran, since=max(ran.since, step.readme_line(first)))
                     if ran.result.shell_exited or ran.result.timed_out and not ran.result.went_on:
                         break
                     late = {**results, step.block.index: ran.result}
@@ -1076,6 +1090,38 @@ def _repo_files(root: Path, ignored: Collection[str] = ()) -> Callable[[str], bo
             return False
 
     return exists
+
+
+_MOST_FILES = 20_000
+_NOT_THEIRS = {"node_modules", "venv", "env", "site-packages", "__pycache__"}
+
+
+def _scripts(root: Path) -> set[str]:
+    """The paths of a project's scripts, with the names that its .gitignore has,
+    which are the reader's own. None if not all of the project may be here:
+    a package's source archive, submodules, or too many files to look at."""
+    if any(os.path.lexists(root / name) for name in ("PKG-INFO", ".gitmodules")):
+        return set()
+    found: set[str] = set()
+    seen = 0
+    for folder, folders, files in os.walk(root):
+        folders[:] = [d for d in folders if not d.startswith(".") and d not in _NOT_THEIRS]
+        seen += len(files) + 1
+        if seen > _MOST_FILES:
+            return set()
+        at = Path(folder).relative_to(root)
+        found.update((at / name).as_posix() for name in files if _SCRIPT_NAME.search(name))
+    try:
+        if not (root / ".gitignore").is_symlink():
+            with open(root / ".gitignore", encoding="utf-8", errors="replace") as f:
+                found.update(f"ignored/{name}" for line in f.read(MAX_README_BYTES).split("\n")
+                             if _SCRIPT_NAME.search(name := line.strip().rpartition("/")[2]))
+    except OSError:
+        pass  # there is none
+    return found
+
+
+_SCRIPT_NAME = re.compile(r"\.(?:py|js|mjs|ts|sh|rb)$")
 
 
 def _inside(root: Path, path: Path, label: str) -> Path:

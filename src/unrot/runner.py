@@ -70,6 +70,7 @@ SETTLE = 10.0  # seconds a guessed one must stay up: `./start.sh` may start a se
 # A command that keeps the terminal, says nothing for HOLDS seconds and has the
 # same new port open all that time, which answers HTTP, is a server the plan didn't see.
 HOLDS = 30.0
+DRAWS = 60.0  # the same for a game or an animation, which draws where nobody sees it
 _POLL = 10.0
 # How a full-screen program gets the terminal to itself, and how it gives it back.
 _SCREEN_ON, _SCREEN_OFF = b"\x1b[?1049h", b"\x1b[?1049l"
@@ -111,11 +112,19 @@ _CHANGES_SHELL = re.compile(
 _OF_BASH = re.compile(r"BASH\w*|E?UID|HOSTNAME|HOSTTYPE|MACHTYPE|OSTYPE|PPID|RANDOM|SECONDS|SHELL|TERM")
 # Functions that only pass on to the program of the same name, except for `activate`.
 _CONDA = {"conda", "mamba", "micromamba"}
-# Both addresses: some servers listen on only one of them.
+# Both addresses: some servers listen on only one of them. Then over TLS, with any certificate.
 _ASK_HTTP = (
     "for a in 127.0.0.1 ::1; do ("
     "  exec 3<>/dev/tcp/$a/$1 && printf 'GET / HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 &&"
-    "  timeout 5 head -c 5 <&3) 2>/dev/null; done; :")
+    "  timeout 5 head -c 5 <&3) 2>/dev/null; done | grep -a HTTP/ && exit; "
+    "code=$(curl -qks --noproxy '*' --max-time 5 -o /dev/null -w '%{http_code}' \"https://localhost:$1/\"); "
+    "[ \"${code:-000}\" = 000 ] || echo HTTP/")
+# The processes that have loaded SDL, which pygame and most small games draw with. Without
+# a screen it doesn't fail, as other toolkits do, but goes on with one of its own.
+_HAS_SDL = r"""
+[ -z "$DISPLAY$WAYLAND_DISPLAY" ] || exit 0
+for m in $(grep -lsE '/libSDL[23]?-[^/]*\.so' /proc/[0-9]*/maps); do m=${m#/proc/}; echo "${m%/maps}"; done
+"""
 # The shell $1 and the programs it runs, except for these: what earlier blocks left running.
 _PAUSE = r"""
 old=$1; shift
@@ -497,6 +506,9 @@ class BlockResult:
     """With `timed_out`: it is a program that has taken over the whole
     terminal, and waits for its keys."""
 
+    no_screen: bool = False
+    """With `timed_out`: it draws with SDL, on a screen that isn't there."""
+
     answered: bool = False
     """A command of the block asked something, and passed once unrot pressed
     Enter for the defaults."""
@@ -657,6 +669,7 @@ class ShellSession:
         self._kept: list[tuple[subprocess.Popen[bytes], threading.Thread]] = []
         self._last_output = 0.0
         self._kept_pids: set[int] = set()  # their shells, in the container
+        self._draws = False  # whether the running block turned out to be a game, say
         self._serves: int | None = None  # the port, if the running block turned out to be a web server
         self._port_since: dict[int, float] = {}  # when each new port was seen first, or asked last
         # Filled by the reader thread, bounded to _BUFFER_LIMIT; _cond guards
@@ -1176,7 +1189,7 @@ class ShellSession:
         path = self._path = f"{BLOCK_DIR}/block_{self._count}_{secrets.token_hex(4)}.sh"
         at_last, at_now = f"{BG_DIR}/{self._count}.last", f"{BG_DIR}/{self._count}.at"
         start = time.monotonic()
-        self._serves, self._port_since, self._screen_since = None, {}, None
+        self._serves, self._port_since, self._screen_since, self._draws = None, {}, None, False
         text = text.replace("\r\n", "\n")
         downloader = _pipes_download(text)
         marker = _marker(at_last)
@@ -1206,7 +1219,8 @@ class ShellSession:
                                start + install_timeout if install_timeout is not None else None,
                                lambda: self._installing(before)),
                 status='"$__unrot_rc $__unrot_line/$__unrot_pipe"',
-                serving=lambda: self._web_server(before),
+                serving=lambda: self._web_server(before) or self._draws_unseen(
+                    before, time.monotonic() - max(start, self._last_output)),
             )
         except _ShellGone:
             with self._cond:
@@ -1250,7 +1264,7 @@ class ShellSession:
                 self.close()
             return BlockResult(None, output, real[0] if real else None, duration, timed_out=True,
                                truncated=truncated, port=port, went_on=went_on, at_line=at_line,
-                               full_screen=screen)
+                               full_screen=screen, no_screen=self._draws)
         rc, _, pipe = rc.partition("/")
         if downloader and pipe in _STOPPED_READING[downloader]:
             rc = "0 "  # the script had what it needed before its end
@@ -1329,6 +1343,19 @@ class ShellSession:
             return True
         self._port_since[port] = time.monotonic()  # ask again later
         return False
+
+    def _draws_unseen(self, before: _Before, quiet: float) -> bool:
+        """Whether something that started since draws with SDL, and says nothing."""
+        if quiet < DRAWS:
+            return False
+        try:
+            # As in _processes: not even root may look into another user's.
+            told = "".join(self._docker("exec", *user, self.container_id or "", "sh", "-c", _HAS_SDL,
+                                        timeout=30) for user in ((), ("-u", "root")))
+        except SessionError:
+            return False
+        self._draws = any(int(pid) not in before.pids for pid in told.split() if pid.isdecimal())
+        return self._draws
 
     def _new_terminal(self, at_last: str) -> bool | None:
         """Leave the shell to the server that it runs, and go on in a new one,
@@ -1516,7 +1543,8 @@ class ShellSession:
         if not allowed and last is not None:  # the lines before it took longer, as they installed something
             allowed = max(0.0, min(timeout, last - now))
         try:
-            port, code, error = self._await_server(allowed if guessed else min(wait, allowed), guessed, last)
+            port, code, error = self._await_server(allowed if guessed else min(wait, allowed), guessed,
+                                                   last, log)
             if port is not None:
                 pid = self._ask(r'\builtin echo "$__unrot_bg"')[1].decode().strip()
                 self._servers[port] = pid
@@ -1548,12 +1576,12 @@ class ShellSession:
         if still_at is not None:
             self._stop_server()
             return BlockResult(None, output, None, duration, timed_out=True, truncated=truncated,
-                               went_on=True, at_line=still_at)
+                               went_on=True, at_line=still_at, no_screen=self._draws)
         # Exit 0, but bash may have printed an error about the command.
         errors = _bash_errors(self._path, raw)
         return replace(_result("0", text, errors, output, duration), truncated=truncated)
 
-    def _await_server(self, allowed: float, guessed: bool, last: float | None,
+    def _await_server(self, allowed: float, guessed: bool, last: float | None, log: str,
                       ) -> tuple[int | None, int | None, str | None]:
         """Wait for the server just launched: (port, exit code, error).
         Until `last`, if it is still installing something.
@@ -1570,6 +1598,7 @@ class ShellSession:
         limit = _Limit(allowed, last, lambda: self._installing(before))
         seen: set[int] = set()
         since: float | None = None  # when the first port was seen
+        look_at = time.monotonic() + DRAWS
         while True:
             # Ports first, then the server: if it is up now, it was up when
             # the port was read.
@@ -1597,6 +1626,12 @@ class ShellSession:
                 since = time.monotonic()
             if not new and limit.due():
                 limit.look()
+            if guessed and not new and time.monotonic() >= look_at:
+                _, age = self._ask(rf'\builtin command stat -c %Y {log}; \builtin command date +%s')
+                times = [int(t) for t in age.split() if t.isdigit()]
+                if len(times) == 2 and self._draws_unseen(before, times[1] - times[0]):
+                    return None, None, None
+                look_at = time.monotonic() + LOOK_AGAIN
             settled = not guessed or (since is not None and time.monotonic() - since >= SETTLE)
             if new & seen and (settled or limit.left() <= 0):
                 return min(new & seen), 0, None

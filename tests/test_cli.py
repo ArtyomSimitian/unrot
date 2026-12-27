@@ -1729,7 +1729,7 @@ def test_a_command_above_its_install_runs_once_it_is_there(fake_run, monkeypatch
     _, blocks, _ = fake_run(md.replace("demo run", "demo my-data.csv"), missing, OK, OK, asks)
     assert blocks[0]["reason"] == "needs your file"
     # The package has another command.
-    monkeypatch.setattr(FakeShell, "commands", ("other",))
+    monkeypatch.setattr(FakeShell, "absent", {"demo"})
     _, _, calls = fake_run(md, missing, OK, OK)
     assert len([c for c in calls if c[0] == "run"]) == 3
 
@@ -1843,3 +1843,39 @@ def test_judging_has_a_time_limit(tmp_path, monkeypatch, capsys) -> None:
     with pytest.raises(cli.UnrotError, match="judging the results took longer than 1s"), cli._judging():
         time.sleep(10)
     assert time.monotonic() - start < 5
+
+
+def test_only_what_did_not_run_above_an_install_runs_late(fake_run) -> None:
+    md = ("```console\n$ echo 1\n1\n$ demo -x\none\n```\n\n"
+          "```sh\nsudo apt-get update\nsudo apt-get install demo\n```\n")
+    missing = BlockResult(127, "1\nbash: line 2: demo: command not found", 2, 0.1)
+    for output, status in (("one\n", "pass"), ("two\n", "couldn't-verify")):
+        code, blocks, calls = fake_run(md, missing, OK, BlockResult(0, output, None, 0.1))
+        assert [c[1] for c in calls if c[0] == "run"][-1] == "\ndemo -x\n"
+        assert (code, blocks[0]["status"]) == (EXIT_PASS, status)
+
+
+def test_a_script_that_the_project_should_have(tmp_path, fake_run) -> None:
+    (_make_repo(tmp_path) / "main.py").touch()
+    lost = BlockResult(2, "python: can't open file '/x/quiz.py': [Errno 2] No such file or directory", 1, 0.1)
+    md = "# Demo\n\nA quiz.\n\n```sh\npython quiz.py\n```\n"
+    for strict in (True, False):
+        code, [b], _ = fake_run(md, lost, strict=strict)
+        assert (code, b["status"], b["sure"]) == (EXIT_FAIL, "fail", False)
+        assert b["evidence_reason"] == "there is no such file in the project"
+    # It started, and misses something else.
+    other = BlockResult(1, "FileNotFoundError: [Errno 2] No such file or directory: 'a.txt'", 1, 0.1)
+    code, [b], _ = fake_run(md, other, strict=False)
+    assert (code, b["status"]) == (EXIT_PASS, "couldn't-verify")
+    code, [b], _ = fake_run(md.replace("quiz.py", "my_script.py"))
+    assert (code, b["reason"]) == (EXIT_PASS, "needs your file")
+
+
+def test_the_scripts_of_a_project(tmp_path) -> None:
+    for name in ("main.py", "web/app.js", "node_modules/x/index.js", ".venv/a.py", "notes.txt"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).touch()
+    (tmp_path / ".gitignore").write_text("*.py\n/local.py\n*.log\n")
+    assert cli._scripts(tmp_path) == {"main.py", "web/app.js", "ignored/*.py", "ignored/local.py"}
+    (tmp_path / "PKG-INFO").touch()  # not all of the project is in a package
+    assert cli._scripts(tmp_path) == set()
