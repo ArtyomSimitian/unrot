@@ -19,10 +19,11 @@ from typing import Any
 from unrot.annotate import shorten
 from unrot.check import Mismatch, is_installer
 from unrot.checkout import wants_branch
-from unrot.evidence import (BUILD, CLEAR, COMMAND, CONFLICT, CUT, IMPORT, INSTALLED_IMPORT, NO_REPO,
-                            NOT_ON_PYPI, OLD_PYTHON, PACKAGE, TOOL, UNCLEAR, WRONG_FOLDER, Kind, bad_line,
-                            clear_error, left_to_reader, may_come_from, misnames, needs_python, not_pythons,
-                            only_formats, pip_does_it_too, pip_works, wants_other_python)
+from unrot.evidence import (BUILD, CLEAR, COMMAND, CONFLICT, CUT, EXTRA, IMPORT, INSTALLED_IMPORT,
+                            NOT_ON_PYPI, NO_REPO, OLD_PYTHON, PACKAGE, TOOL, UNCLEAR, WRONG_FOLDER, Kind,
+                            bad_line, clear_error, left_to_reader, may_come_from, misnames, missing_extra,
+                            needs_python, not_pythons, only_formats, pip_does_it_too, pip_works,
+                            wants_other_python)
 from unrot.installs import block_for_contributors
 from unrot.needs import (ONLY_THE_READER, PRODUCT, PYTHON_VERSION, assumed_product, made_above, missing_need,
                          readers_file)
@@ -521,6 +522,11 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
             # Last: its commands did run, so it excuses nothing that fails later.
             b = replace(b, status=COULDNT_VERIFY, reason=PRINTED_ERROR, bad_line=bad,
                         detail=f"{PRINTED_ERROR}: {shorten(bad, 200)}")
+            if result.lacks_extra and not b.for_contributors:
+                b = replace(b, status="fail", evidence=CLEAR, evidence_reason=EXTRA.what, line=next(
+                    (n for n, text in enumerate(split_lines(s.block.text), s.block.start_line)
+                     if (lacks := missing_extra(bad)) and re.search(
+                         rf"\[[^\]]*(?<![\w-]){re.escape(lacks[2])}(?![\w-])", text)), None))
         if b.status == COULDNT_VERIFY and b.reason in (SECRET, PLACEHOLDER, YOUR_FILE) and (
                 not b.for_contributors and (at := _broken_off(s)) is not None):
             # Whatever the reader fills in, their shell runs the next line on its own.

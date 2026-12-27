@@ -9,9 +9,9 @@ from tests.timing import cpu_limit
 from unrot import report
 from unrot.check import Mismatch
 from unrot.evidence import (BUILD, NO_REPO, Kind, bad_line, clear_error, effects, left_to_reader,
-                            may_come_from, misnames, needs_python, only_formats, pip_does_it_too,
-                            pip_installs, pip_works, python_for, unknown_option, wants_login,
-                            wants_other_python)
+                            may_come_from, misnames, missing_extra, needs_python, only_formats,
+                            pip_does_it_too, pip_installs, pip_works, python_for, unknown_option,
+                            wants_login, wants_other_python)
 from unrot.parser import parse
 from unrot.planner import prepare_all
 from unrot.runner import BlockResult
@@ -361,6 +361,14 @@ def test_what_could_add_a_command_to_the_own_program() -> None:
     for undone, may in (("demo review URL", False), ("demo config list", False), ("demo plugin add x", True),
                         ("pip install demo-remote", True)):
         assert may_come_from(kind, [undone], "demo remote --help", {"demo"}) is may, undone
+
+
+def test_which_extra_is_missing() -> None:
+    warns = "WARNING: demo 1.0 does not provide the extra '{}'"
+    assert missing_extra(warns.format("gui")) == ("demo", "1.0", "gui")
+    assert missing_extra("warning: The package `demo==1.0` does not have an extra named `gui`"
+                         ) == ("demo", "1.0", "gui")
+    assert missing_extra(warns.format("extra")) is missing_extra(warns.format("all")) is None
 
 
 def test_a_virtual_environment_that_the_text_asks_for() -> None:

@@ -833,11 +833,25 @@ _EXCEPTION = re.compile(r"[A-Za-z_][\w.]*(?:: .*)?$")
 _NO_SESSION = re.compile(r"nox > Session \S+ skipped: Python interpreter \S+ not found")
 _NO_EXTRA = re.compile(r"\s*(?:WARNING: \S+ \S+ does not provide the extra '([^'\s]+)'"
                        r"|warning: The package `[^`]+` does not have an extra named `([^`\s]+)`)")
+_WITHOUT_EXTRA = re.compile(
+    r"WARNING: (?P<name>[\w.-]+) (?P<version>\S+) does not provide the extra '(?P<extra>[\w.-]+)'"
+    r"|warning: The package `(?P<name2>[\w.-]+)==(?P<version2>[^`\s]+)` does not have an extra named "
+    r"`(?P<extra2>[\w.-]+)`")
+# "pip install demo[extra]" stands for any of them, and "all" may have nothing left to add.
+_ANY_EXTRA = re.compile(r"x+|extras?|extra[-_]?names?|names?|features?|all|full", re.IGNORECASE)
 _NO_FILE = re.compile(r"(?:cat|find): ['\u2018]?(.+?)['\u2019]?: No such file or directory$")
 _FATAL = re.compile(r"fatal: ")
 # With curl in the block: its own message, a page's title, GitHub's plain "404: Not Found".
 _HTTP_ERROR = re.compile(r"curl: \(22\) |\s*(?:<head>\s*)?<title>[45]\d\d\b|404: Not Found$")
 _CURL = re.compile(r"(?:^|[\s|;&(])curl\s", re.MULTILINE)
+
+
+def missing_extra(line: str) -> tuple[str, str, str] | None:
+    """The package, its version and the extra it lacks, if this bad line says so."""
+    if (m := _WITHOUT_EXTRA.match(line)) is None:
+        return None
+    name, version, extra = (m[key] or m[f"{key}2"] for key in ("name", "version", "extra"))
+    return None if _ANY_EXTRA.fullmatch(extra) else (name, version, extra)
 
 
 def _ends_in_traceback(output: list[str]) -> bool:

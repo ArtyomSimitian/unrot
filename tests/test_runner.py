@@ -1596,6 +1596,20 @@ def test_a_repository_that_github_hides(monkeypatch, theirs: str, public: str, h
     assert session.hides("https://github.com/x/y") is hidden
 
 
+@pytest.mark.parametrize("told, lacks", [
+    ("version 1.0\nextra gui\nneeds numpy>=2\n", True),
+    ("version 1.0\nextra Foo\n", False),
+    ("version 2.0\nextra gui\n", False),  # pip took an older one
+    ("version 1.0\nneeds demo-foo>=1\n", False),  # comes with it now
+    ("", False),
+])
+def test_an_extra_that_the_newest_release_lacks(monkeypatch, told: str, lacks: bool) -> None:
+    session = ShellSession("none")
+    session.container_id = "none"
+    monkeypatch.setattr(session, "_docker", lambda *args, **_: told)
+    assert session.lacks_extra("demo", "1.0", "foo") is lacks
+
+
 def test_git_knows_who_the_reader_is(shell: ShellSession) -> None:
     made = "git init -q x && cd x && touch a && git add a && git commit -qm a"
     assert shell.run(made + "\n").ok

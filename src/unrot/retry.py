@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 from itertools import takewhile
 
 from unrot import report
-from unrot.evidence import bad_line, unknown_option, wants_login
+from unrot.evidence import bad_line, missing_extra, unknown_option, wants_login
 from unrot.needs import PROMPT, missing_need
 from unrot.planner import Step
 from unrot.rules import Simple, commands_by_line
@@ -112,6 +112,10 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
             and (url := wants_login(result.output, step.script or ""))):
         with budget.paused():
             result = replace(result, asks_login=shell.hides(url))
+    if result.ok and (bad := bad_line(report.screen_lines(result.output),
+                                      *unhandled(step.script or ""))) and (lacks := missing_extra(bad)):
+        with budget.paused():
+            result = replace(result, lacks_extra=shell.lacks_extra(*lacks))
     if not result.ok and not result.shell_exited and not result.timed_out and (
             result.exit_code == 127 or unknown_option(report.screen_lines(result.output))):
         with budget.paused():

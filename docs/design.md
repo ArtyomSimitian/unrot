@@ -965,6 +965,10 @@ doesn't exist, output that ends in a Python traceback, `cat` or `find` on a miss
 file that the block names, git's `fatal:` after a `git clone`, a nox session skipped for want of
 its Python, and curl's HTTP errors. A command that expects to fail
 (`cat x || touch x`) doesn't count, and what fails later isn't excused by it.
+One of these is a failure, a "probably broken" one: an extra that the newest release on PyPI
+doesn't have either. unrot asks PyPI from the container (`ShellSession.lacks_extra`), as pip
+may have taken an older release for its Python. It isn't one if the package now always installs what the
+extra is named after, or if the name is a sample (`[extra]`) or `all`.
 
 Skipped blocks (`not shell`, `other OS`, `illustrative`) are listed in `plan`
 but don't get a verdict. A README's verdict is `fail` if any block fails,
