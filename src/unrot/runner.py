@@ -555,6 +555,7 @@ class ShellSession:
         self._dropped = False
         self._eof = False
         self._error_pattern: re.Pattern[bytes] | None = None
+        self._awaited: bytes | None = None  # how the sentinel line starts that _control waits for
         self._dropped_errors: list[tuple[int, bytes]] = []
         self._count = 0
         self._servers: dict[int, str] = {}  # process group of each server that a block started, by port
@@ -1509,7 +1510,18 @@ class ShellSession:
         marker = f"__UNROT_{secrets.token_hex(8)}".encode()
         # The leading \n puts the sentinel on its own line even when the
         # output doesn't end in a newline; it is not part of the output.
-        self._send(f"{command}\n\\builtin printf '\\n%s %s\\n' {marker.decode()} {status} >&{OUT_FD}")
+        with self._cond:
+            self._awaited = b"\n" + marker
+        try:
+            self._send(f"{command}\n\\builtin printf '\\n%s %s\\n' {marker.decode()} {status} >&{OUT_FD}")
+            return self._wait_for(marker, timeout, serving)
+        finally:
+            with self._cond:
+                self._awaited = None
+                self._cond.notify_all()
+
+    def _wait_for(self, marker: bytes, timeout: float | _Limit,
+                  serving: Callable[[], bool] | None) -> tuple[str | None, bytes, bool, bool]:
         sentinel = re.compile(b"\n" + re.escape(marker) + rb" ([^\n]*)\n")
 
         limit = timeout if isinstance(timeout, _Limit) else _Limit(timeout)
@@ -1644,12 +1656,21 @@ class ShellSession:
                     # into a missed half and a misread half.
                     nl = self._buf.rfind(b"\n", 0, cut)
                     cut = nl + 1 if nl != -1 else cut
+                    # Nor the sentinel, which _control may not have got to see
+                    # yet if a program in the background floods the terminal.
+                    seen = -1 if self._awaited is None else self._buf.find(
+                        self._awaited, 0, cut + len(self._awaited))
+                    if seen != -1:
+                        cut = seen
                     if self._error_pattern is not None:
                         self._dropped_errors = _merge_errors(
                             self._dropped_errors, _matches(self._error_pattern, bytes(self._buf[:cut])))
                     del self._buf[:cut]
                     self._base += cut
-                    self._dropped = True
+                    self._dropped = self._dropped or cut > 0
+                    if seen != -1:
+                        self._cond.notify_all()
+                        self._cond.wait_for(lambda: self._awaited is None, timeout=1)
                 self._cond.notify_all()
 
 

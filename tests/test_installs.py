@@ -1222,6 +1222,18 @@ def test_sections_for_contributors(headings: tuple[str, ...], expected: bool) ->
     ("## Create a release", "git tag v1.0.0\npython -m demo_notes", False),
     ("## Latest release", "pip install demo-build", False),
     ("## Install from a release", "pip install --no-build-isolation demo", False),
+    ("## Speed\n\nTo run the benchmark in a checkout after `make sync`:", "uv run python bench/a.py", True),
+    ("## Speed\n\nTo run the app from a checkout:", "uv run python app.py", False),
+    ("### On Linux:", "pip install -e .[docs]\npython setup.py build_sphinx", True),
+    ("## Quickstart", "pip install -e .\nmake -C docs html\ndemo run", False),
+    ("## Usage", "sphinx-build docs out", False), ("## Usage", "make html", False),
+    ("## Docs", "cd docs && make html", True), ("## Usage", "demo run   # great for contributors", False),
+    ("## Usage\n\nYou can run the tests from a checkout, but to start the app:", "demo run", False),
+    ("## Usage\n\nTo run the tests in a fresh checkout of your project:", "demo test", False),
+    ("## Speed\n\nTo run the benchmark in a checkout after `make sync` (with\n3.14t):", "uv run a.py", True),
+    ("### Code Formatting", "black demo tests", True), ("### Type checking", "uv run mypy demo", True),
+    ("### Code style", "demo check .", False), ("## Usage", "ruff check .", False),
+    ("## Installation", "poetry install --with kg   # tools, for contributors", True),
 ])
 def test_blocks_for_contributors(above: str, code: str, expected: bool) -> None:
     [block] = parse(f"# Demo\n\n{above}\n\n{_sh(code)}")

@@ -572,6 +572,7 @@ _ASKS = re.compile(r"(?i)your|key|token|secret|password|path|name|url|\bid\b|[_-
 _YOURS = re.compile(
     r"(?i)(?<![a-z])your(?:[-_.]?[a-z]\w*|$)|(?<![\w.])(?<!--)/?path(?:[/\\]to\b|[_-]to[_-])"
     r"|(?<![a-z0-9])x{3,}(?![a-z0-9])|(?<=[a-wyz0-9])x{4,}(?![a-z0-9])"
+    r"|(?<![\w.])path\.to\.\w|://(?:user|username):\w+@(?:host|hostname)\b"
     r"|(?<![\w-])(?:user|username|me|root)@(?:host|hostname|server|remote|ip|your)\b"
     r"|(?<![\w-])(?:user|username|owner|org|organization)/(?:repo|repository|project|private-repo)\b"
     r"|github\.com/(?:username|user|owner)/|(?<![\w.])@(?:some|scope|username|my-?org)/|你的|您的|替换|填入")

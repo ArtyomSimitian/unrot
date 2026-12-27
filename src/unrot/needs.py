@@ -151,6 +151,7 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
             r"\bCould not resolve authentication method\b",
             r"^[\w.]*AuthenticationError:",
             r"(?i:\bnot (?:currently )?logged in\b|\byou (?:must|need to) (?:be logged|log) in\b)",
+            r"(?i:^error: no [^\n]{1,40} configured\b[^\n]{0,20}\b(?:run|use)\b[^\n]{0,60}\blogin\b)",
             r"\bgh auth login\b|\bENEEDAUTH\b|\bkaggle\.json\b|(?i:\bcannot access gated repo\b)",
         )),
         (GPU, (
@@ -164,6 +165,7 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
             r"(?i:\b(?:requires?|needs?) (?:an? )?(?:cuda|nvidia|gpu)\b(?! (?:toolkit|version)))",
         )),
         (DISPLAY, (
+            r"\bCould not load the Qt platform plugin \"xcb\"",
             r"\bno \$DISPLAY\b|\bDISPLAY environment variable is missing|\bMissing X server\b",
             r"(?i:\b(?:cannot|can't|could not|couldn't|unable to|failed to) "
             r"(?:open|connect to) (?:x )?display\b)",
@@ -171,7 +173,12 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
             r"\bheaded browser without having a XServer\b",
         )),
         (PROMPT, (
-            r"^EOFError: EOF when reading a line$",
+            r"^(?:\W*)EOFError:(?: |\s*\n\W*)EOF when reading a line$",
+            # epoll says so of an input that is no terminal, without a file's name.
+            r"^PermissionError: \[Errno 1\] Operation not permitted$",
+            r"\breadline: No such device or address\b"
+            rf"|(?i:\bno (?:terminal|tty) (?:is )?(?:available|detected|found)\b"
+            rf"(?![^\n]*(?:using|disabl|falling)))(?![\s\S]*\n[^\n]*(?i:\berror:)){_NO_LATER_ERROR}",
             r"^termios\.error: \(25, 'Inappropriate ioctl for device'\)$",
             r"\[ERR_USE_AFTER_CLOSE\]: readline was closed$",
             r"^(?:click\.exceptions\.)?Abort$",

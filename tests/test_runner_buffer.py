@@ -45,6 +45,17 @@ def test_trim_keeps_whole_lines() -> None:
     assert s._buf.startswith(b"+ ")
 
 
+def test_a_flood_after_the_sentinel_does_not_drop_it() -> None:
+    """A noisy program in the background can write faster than the waiting
+    thread gets to look: it must still find that its command has ended."""
+    s = ShellSession("img")
+    s._awaited = b"\n__UNROT_ab"
+    flood = b"y\n" * (_BUFFER_LIMIT // 2 + 100)
+    s._proc = SimpleNamespace(stdout=_Pipe([flood + b"\n__UNROT_ab 0\n" + flood, flood]))  # type: ignore[assignment]
+    s._read_loop(s._proc)  # type: ignore[arg-type]
+    assert s._buf.startswith(b"\n__UNROT_ab 0\n") and s._dropped
+
+
 def test_dropped_errors_stay_bounded() -> None:
     # A loop printing errors on made-up lines with long messages, far past
     # the buffer: what is kept for the result must not grow with it.

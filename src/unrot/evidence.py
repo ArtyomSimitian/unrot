@@ -181,6 +181,10 @@ _ONLY_PYTHON = re.compile(
     r"^E: (?:Unable to locate package|Couldn't find any package by \w+) '?python3\.", re.MULTILINE)
 _APT = re.compile(r"^E: ", re.MULTILINE)
 _NEAR_END = 40  # lines
+_WINDOWS_ONLY = re.compile(r"(?:win32\w*|pythoncom|pywintypes|comtypes|winreg|winsound|msvcrt|_winapi)$")
+# Ubuntu has them ready-made for its own Python; the image's Python has to build them.
+_FROM_APT = re.compile(r"\bpython3-(?:gi|gobject|cairo|dbus|pyqt\w{1,20})\b", re.IGNORECASE)
+_BUILDS_APTS = re.compile(r"\b(?:pygobject|pycairo|dbus-python|pyqt\w*)\b", re.IGNORECASE)
 # A module's package has another name often enough to matter here.
 _PACKAGE_OF = {"cv2": "opencv-python", "PIL": "pillow", "yaml": "pyyaml", "sklearn": "scikit-learn"}
 _TESTS = re.compile(r"(?:^|[\s/])(?:pytest|unittest|tox|nox|mypy|ruff|pre-commit|tests?/\S+"
@@ -205,10 +209,15 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
     kind = next((kind for kind, pattern in _KINDS if pattern.search(text)), None)
     if kind is None and _NO_SKILL.search(near):
         return MISNAMED  # followed by the ones that there are
-    if kind is None and (m := _NO_CHOICE.search(text)) and m[1] in command.split():
+    if kind is None and (m := _NO_CHOICE.search(text)) and (
+            m[1] in command.split() or f'"{m[1]}"' in command or f"'{m[1]}'" in command):
         return None if _IN_WORKSPACE.search(lead_in) and not _GOES.search(above) else OPTION
     if kind is None and _asks_for_unnamed(text, readme):
         return IMPORT
+    if kind is None and _RAISED_IMPORT.search(text) and not _TOLD.search(text) and (
+            (at := list(_IN_MODULE.finditer(near))) and _INSTALLED.search(at[-1][1])
+            and _FRAME.findall(near)[-1:] == [at[-1][1]]):
+        return INSTALLED_IMPORT  # a module that only says why it can't be imported any more
     # "In the `web` folder, run:", which unrot doesn't follow.
     elsewhere = _IN_FOLDER.search(lead_in) and not _GOES.search(above)
     if kind is None and (m := _RUN_MODULE.search(text)):
@@ -226,6 +235,8 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
         return None
     if kind is SCRIPT and elsewhere:
         return None
+    if kind is BUILD and _BUILDS_APTS.search(near) and _FROM_APT.search(readme):
+        return None  # Ubuntu's own Python has a part ready-made that this one has to build
     if kind is BUILD and "--no-build-isolation" in command:
         return None  # it needs what the README has the reader install first
     if kind is BUILD and _NOT_THE_PACKAGE.search(near):
@@ -236,6 +247,9 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
         if _TOLD.search(text) or "partially initialized module" in text:
             return None
         if m := _MODULE.search(text):
+            if _WINDOWS_ONLY.match(m[1].split(".")[0]) and re.search(
+                    r"\bWindows\b", readme, re.IGNORECASE):
+                return None
             if m[1].split(".")[0] == "torch" and _PYTORCH.search(readme):
                 return None
             if _provided(m[1], readme, own, command):
@@ -256,6 +270,14 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
     return kind
 
 
+# "Demo.old is deprecated since 1.0", from a module that is only there to say so. Not what
+# depends on the machine.
+_RAISED_IMPORT = re.compile(
+    r"^ImportError: (?![^\n]*\b(?:install|CUDA|GPU|driver|platform|Windows|macOS|Linux|Python|support for)\b)"
+    r"[^\n]*(?:\b(?:is|was|were|are|has been|have been) (?:deprecated since|removed|moved|renamed)\b"
+    r"|['`\"][\w.]+['`\"][^\n]* no longer (?:available|supported|exists?|part of)\b)",
+    re.MULTILINE | re.IGNORECASE)
+_IN_MODULE = re.compile(r'^\s+File "([^"\n]+)", line \d+, in <module>$', re.MULTILINE)
 _FRAME = re.compile(r'^\s+File "([^"\n]+)", line \d+', re.MULTILINE)
 _INSTALLED = re.compile(r"/(?:site|dist)-packages/")
 _OF_OBJECT = re.compile(r"^AttributeError: '\w+' object ", re.MULTILINE)
@@ -444,11 +466,18 @@ _UNPUBLISHED = re.compile(
     r"|\bonce (?:it's |it is |the package is )?(?:published|released)\b", re.IGNORECASE)
 
 
+# "Or `pip install` inside a venv": of what the line is about.
+_PIP_IN_VENV = re.compile(
+    r"^(?![^\n]*(?i:n't\b|\bnever\b|\bnot\b|\bcontribut|\bdevelop))[^\n]*?"
+    r"\b[Oo]r (?:just |use |plain )?`?pip3? install`? (?:it )?(?:in|into|inside) (?:a|your) "
+    r"(?:venv|virtual ?env(?:ironment)?)\b", re.MULTILINE)
+
+
 def pip_works(readme: str, own: Collection[str]) -> bool:
     """Whether the README shows how to install its own package with plain pip,
     and doesn't say in the line or right above the block that it isn't there yet."""
     return any(_UNPUBLISHED.search("\n".join([_line(readme, m.start()), *_above(readme, m.start())])) is None
-               for name in own for m in _pip_install_of(name).finditer(readme))
+               for says in (_PIP_IN_VENV, *map(_pip_install_of, own)) for m in says.finditer(readme))
 
 
 def _above(text: str, at: int) -> list[str]:
