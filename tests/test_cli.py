@@ -908,7 +908,7 @@ def test_missing_tool_is_named(tmp_path, base_image, capsys) -> None:
     out = capsys.readouterr().out
     assert ("README.md:4  bash  fail    assumes a tool the README doesn't install: uv "
             "(exit 127 at line 5)") in out
-    assert "README: broken" in out
+    assert "README: probably broken" in out
 
 
 @pytest.mark.docker
