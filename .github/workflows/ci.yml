@@ -114,6 +114,9 @@ jobs:
             echo "::error::expected failure with exit code 1, got $OUTCOME with '$CODE'"
             exit 1
           fi
+      # unrot's own README, whose report is on the run's page.
+      - name: This repo's README works
+        uses: ./
       # A step can't read another step's log, so run the same command again
       # and look at what it prints.
       - name: The annotation is on the broken line
