@@ -1030,6 +1030,9 @@ def test_the_package_that_a_program_asks_for(asked: str, readme: str, clear: boo
     ("x_pb2", "demo", "It speaks the protocol.", True),
     ("x_pb2", "demo", "python -m grpc_tools.protoc x.proto", False),
     ("train", "python demo.py examples/train.py", "", False),
+    ("yaml", "python x.py", "How to install it is in [INSTALL.md](docs/INSTALL.md).", False),
+    ("yaml", "python x.py", "pip install demo\n\nMore is in [INSTALL.md](docs/INSTALL.md).", True),
+    ("yaml", "python x.py", "Get [uv](https://docs.example.org/install.html) first.", True),
 ])
 def test_a_module_that_the_readme_may_bring(module: str, command: str, readme: str, clear: bool) -> None:
     error = [f"ModuleNotFoundError: No module named '{module}'"]
@@ -1065,6 +1068,7 @@ def test_a_module_that_the_readme_may_bring(module: str, command: str, readme: s
     ("uv", "# Demo\n\n# Requirements\n\n- uv\n", True),
     ("just", "## Requirements\n\n- just Python\n", False), ("just", "## Requirements\n\n- `just`\n", True),
     ("uv", "需要已安装的 uv 和 CPython 3.11。", True), ("uv", "不需要 uv。", False),
+    ("uv", "没有 `uv` 的话，先装 `uv`，再跑：", True), ("uv", "安装脚本用 uv。", False),
     ("uv", "uv が必要です。", True), ("uv", "uv 是可选的。", False),
     ("mamba", "Install it into an existing conda environment with `mamba install x`.", True),
     ("mamba", "It makes a conda environment.", False),

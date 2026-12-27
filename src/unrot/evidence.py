@@ -918,10 +918,16 @@ def _provided(module: str, readme: str, own: Collection[str], command: str = "")
         names = {own_name, own_name.replace(".", "-").replace("_", "-")}
     # "Install FastAPI, Uvicorn or any other framework separately."
     named = re.compile(rf"(?<![\w-])(?:{'|'.join(map(re.escape, names))})(?![\w-])", re.IGNORECASE)
-    return (any(installs(name, readme) for name in names)
+    return (_INSTALL_PAGE.search(readme) is not None and _INSTALLS_SOME.search(readme) is None
+            or any(installs(name, readme) for name in names)
             or any(map(named.search, _SEPARATELY.findall(_FENCED.sub("", readme)))))
 
 
+# "The installation instructions are in [INSTALL.md](INSTALL.md)": a page of its own, in a README
+# that installs nothing.
+_INSTALL_PAGE = re.compile(r"(?<!!)\[[^\]\n]{1,200}\]\((?:\./)?(?:[\w.-]+/){0,5}install[\w-]*\."
+                           r"(?:md|rst|txt|html)(?:#[^)\s]*)?\)", re.IGNORECASE)
+_INSTALLS_SOME = re.compile(r"\b(?:pip3?|pipx|uv(?: pip| tool)?|poetry|conda|mamba) (?:install|add|sync)\b")
 _SEPARATELY = re.compile(
     r"\binstall (?:[^.\n]|\.(?=\S)|\n(?=[ \t]*\S)){0,200}?\b(?:separately|yourself|manually)\b",
     re.IGNORECASE)
@@ -1116,6 +1122,7 @@ def left_to_reader(tool: str, readme: str) -> bool:
     said = (rf"{_YOU_NEED}[ *`]+(?:(?!uv pip|(?:pip3?|not?|neither|without)\b)[\w-]+[ *`]+){{0,2}}"
             # "You need [Git](https://git-scm.com) and conda"
             rf"(?:\[[^\]\n]{{1,40}}\]\([^)\s]{{1,300}}\) and [*`]*)?{plain}{name}(?![\w-])"
+            rf"|(?:没有|没装|沒有|先装|先裝|先安装|先安裝)[ *`]*{plain}{name}(?![\w-])"
             rf"|(?<!不)(?:需要|必须|必須)(?:先)?(?:已)?(?:安装|安裝)?(?:的)?[ *`]*{plain}{name}(?![\w-])"
             rf"|(?<![\w-]){name}[*`]* ?(?:が必要|をインストール)"
             rf"|<img [^>\n]{{0,300}}\balt=[\"']install {name}[\"']|!\[install {name}\]"
