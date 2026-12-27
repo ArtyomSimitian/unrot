@@ -997,6 +997,7 @@ def test_a_build_whose_headers_the_readme_installs_further_down() -> None:
     assert clear_error(error, "pip install demo", readme="# Demo") is BUILD
     assert clear_error(error, "pip install demo", readme=f"On Linux, first:\n\n{get}\n") is None
     assert clear_error(error, "pip install demo", readme=f"On Linux, first:\n\n{get}\n", ran=get) is BUILD
+    assert clear_error(error, "pip install demo", readme=get, above=f"{get}\n") is BUILD
 
 
 @pytest.mark.parametrize(("frame", "name", "clear"), [
@@ -1084,6 +1085,9 @@ def test_many_links_to_an_install_page_take_no_time() -> None:
     ("just", "## Requirements\n\n- just Python\n", False), ("just", "## Requirements\n\n- `just`\n", True),
     ("uv", "需要已安装的 uv 和 CPython 3.11。", True), ("uv", "不需要 uv。", False),
     ("uv", "没有 `uv` 的话，先装 `uv`，再跑：", True), ("uv", "无需先安装 uv。", False),
+    ("uv", "不需要先安装 uv。", False), ("uv", "请先安装 uv。", True),
+    ("uv", "Needs macOS, `tmux`, `uv`, CAO 2.5.4 and `git`.", True), ("uv", "Needs no `uv`.", False),
+    ("uv", "Needs `uv` for development only.", False),
     ("uv", "本项目没有 uv 依赖。", False),
     ("uv", "uv が必要です。", True), ("uv", "uv 是可选的。", False),
     ("mamba", "Install it into an existing conda environment with `mamba install x`.", True),

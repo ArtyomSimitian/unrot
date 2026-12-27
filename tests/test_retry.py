@@ -91,6 +91,9 @@ def test_it_runs_again_from_the_first_command_that_lacked_the_tool() -> None:
     both = replace(_missing("uv", 4), output=first.output + _missing("uv", 4).output, earlier_error=2)
     assert _run("cd app\nuv venv && . x\nmkdir y\nuv pip install x", both, OK)[0].ran[1:] == [
         "\n\n\nuv pip install x\n"]
+    both = replace(last, output=first.output + last.output, earlier_error=2)
+    for script in "cd app\nuv venv && . v; mkdir y\nuv sync", "cd app\nuv venv && . v\nmkdir y && uv sync":
+        assert "venv" not in _run(script, both, OK)[0].ran[1], script
 
 
 def test_every_missing_tool_is_found() -> None:

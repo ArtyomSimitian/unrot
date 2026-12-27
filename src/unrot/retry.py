@@ -337,6 +337,12 @@ def _lacks(step: Step, steps: list[Step], result: BlockResult, markdown: str,
     # bash went on after `uv venv && ...`. What it ran since would run twice.
     ran = [a for a, end in statements(step.script or "") if a >= earlier and end < (result.failed_line or 0)
            and _runs(step, a, end)]
+    lines = (step.script or "").split("\n")
+    first, last = (next(("\n".join(lines[a:end]) for a, end in statements(step.script or "")
+                         if a < n <= end), "") for n in (earlier, result.failed_line or 0))
+    # `uv venv && ...; mkdir x`, `mkdir x && uv sync`: a part of it ran, too.
+    if again and (re.search(r"[;\n]", first) or not last.lstrip().startswith(b.missing_tool)):
+        ran = [earlier]
     if ran:  # but the last command, which lacked it too, may do
         return (b.missing_tool, result.failed_line) if again else None
     return b.missing_tool, earlier
