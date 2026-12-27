@@ -139,6 +139,16 @@ exec env -i "${vars[@]}" bash --noprofile --norc
 """
 # Only a 401 makes git say this, not GitHub's rate limit (403, 429) or a bad day (5xx).
 _WANTS_LOGIN = re.compile(r"^fatal: could not read Username for 'https://github\.com'", re.MULTILINE)
+# The newest version on PyPI, then a line for each extra and for each package it needs.
+_ASK_PYPI = """import json, sys, urllib.request
+with urllib.request.urlopen(f"https://pypi.org/pypi/{sys.argv[1]}/json", timeout=20) as answer:
+    info = json.load(answer)["info"]
+print("version", info["version"])
+for extra in info.get("provides_extra") or []:
+    print("extra", extra)
+for need in info.get("requires_dist") or []:
+    print("needs", need.split(";")[0].strip())
+"""
 _PUBLIC = "https://github.com/git/git"
 LABEL = "dev.unrot.session"  # `docker ps --filter label=dev.unrot.session` finds strays
 # The control shell keeps its own copy of the output pipe here, so a block's
@@ -436,6 +446,10 @@ class BlockResult:
     asks_login: bool = False
     """GitHub asked who we are, for a repository that the block gets, and did
     so again while it served a public one (ShellSession.hides)."""
+
+    lacks_extra: bool = False
+    """The newest release of what the block installs doesn't have an extra
+    that the block asks for (ShellSession.lacks_extra)."""
 
     own_commands: tuple[str, ...] = ()
     """For a command that wasn't found: the ones that the README's own
@@ -1218,6 +1232,24 @@ class ShellSession:
         except SessionError:
             return False
         return re.search(r"^[0-9a-f]{40}\s+HEAD$", public, re.MULTILINE) is not None
+
+    def lacks_extra(self, name: str, version: str, extra: str) -> bool:
+        """Whether this is the newest version on PyPI, and has no such extra.
+        An older one may be there for its Python version, or from an earlier
+        step. Not if it always installs what the extra is named after."""
+        if self._dead or self.container_id is None:
+            raise RuntimeError("session is not running")
+        try:
+            told = self._docker("exec", self.container_id, "sh", "-c", 'python3 -I -c "$@" 2>/dev/null; :',
+                                "sh", _ASK_PYPI, name, timeout=60)
+        except SessionError:
+            return False
+        plain = re.sub(r"[-_.]+", "-", extra).lower()
+        lines = [line.split(" ", 1) for line in told.splitlines() if " " in line]
+        return ["version", version] in lines and not any(
+            what == "extra" and re.sub(r"[-_.]+", "-", value).lower() == plain
+            or what == "needs" and f"-{plain}-" in f"-{re.sub(r'[^a-z0-9]+', '-', value.lower())}-"
+            for what, value in lines)
 
     def answer(self, text: str, failed_line: int, timeout: float = ANSWER_TIME) -> BlockResult | None:
         """Run the command on this 1-based script line again, which wanted an

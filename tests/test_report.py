@@ -639,9 +639,17 @@ def test_a_step_that_only_sets_a_key(code: str, verdict: str) -> None:
 
 
 def test_a_key_does_not_hide_that_the_install_went_wrong() -> None:
-    md = "# Demo\n\n```sh\npip install 'demo[foo]'\nexport DEMO_KEY=your-key\n```\n"
-    warns = dataclasses.replace(GOOD, output="WARNING: demo 1.0 does not provide the extra 'foo'\n")
+    md = "# Demo\n\n```sh\npip install 'demo[gui]'\nexport DEMO_KEY=your-key\n```\n"
+    warns = dataclasses.replace(GOOD, output="WARNING: demo 1.0 does not provide the extra 'gui'\n")
     assert (_judged(md, GOOD).verdict, _judged(md, warns).verdict) == ("pass", "couldn't-verify")
+    # An extra that the newest release doesn't have: the README's mistake, probably.
+    md = md.replace("export DEMO_KEY=your-key", "demo --version")
+    r = _judged(md, dataclasses.replace(warns, lacks_extra=True))
+    assert (r.verdict, r.sure, r.blocks[0].line) == ("fail", False, 4)
+    assert _judged(f"# Demo\n\n## Development\n{md[7:]}", dataclasses.replace(warns, lacks_extra=True)
+                   ).verdict != "fail"
+    md = md.replace("pip install", "# For development\npip install")
+    assert _judged(md, dataclasses.replace(warns, lacks_extra=True)).verdict != "fail"
     # Nor that a command which did run wants one.
     asks = BlockResult(1, "KeyError: 'DEMO_API_KEY'\n", 1, 0.1)
     assert _judged(f"{FIRST}```sh\nsource ~/.bashrc\n```\n", GOOD, asks).verdict == "works-so-far"
