@@ -166,7 +166,8 @@ def test_run_goes_on_and_keeps_the_good_lines(tmp_path, base_image, capsys, cut_
     out = capsys.readouterr().out
     assert "README.md:2   console  couldn't-verify  has a blank for the reader to fill in (line 4)" in out
     assert "README.md:9   sh       pass" in out
-    assert "README.md:13  sh       couldn't-verify  may depend on line 4 (exit 2 at line 13)" in out
+    assert ("README.md:13  sh       couldn't-verify  ls: cannot access 'no-such-file': No such file or "
+            "directory (exit 2 at line 13), may depend on line 4") in out
     assert "README.md:17  sh       pass" in out  # it goes on after that, too
 
 

@@ -222,4 +222,4 @@ def test_a_skipped_block_says_what_it_is(tmp_path, capsys, fence, reason) -> Non
     assert main(["plan", str(tmp_path)]) == EXIT_PASS
     out = capsys.readouterr().out
     assert reason in out
-    assert ("unrot runs its commands on Linux" in out) is (fence in ("powershell", "cmd"))
+    assert ("unrot runs commands on Linux" in out) is (fence in ("powershell", "cmd"))

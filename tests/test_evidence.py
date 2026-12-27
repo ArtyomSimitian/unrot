@@ -1,6 +1,7 @@
 """How sure a failure is the README's fault (evidence.py). The errors are the
 ones the study's READMEs ended with."""
 
+import re
 from dataclasses import replace
 
 import pytest
@@ -320,6 +321,18 @@ def test_what_the_projects_own_program_knows_depends_on_its_version_only() -> No
     command = clear_error(["Error: No such command 'gpt'."], "demo gpt hi")
     assert command is not None
     assert may_come_from(command, ["pip install -r plugins.txt"], "demo gpt hi", {"demo"})
+
+
+def test_what_a_server_on_this_machine_has_may_come_from_a_step_before() -> None:
+    for command, output in (
+            ("curl -fO http://localhost:8080/x.zip", "curl: (22) The requested URL returned error: 404"),
+            ("pip install --index-url http://127.0.0.1:3141/simple demo-plug",
+             "ERROR: No matching distribution found for demo-plug")):
+        kind = clear_error([output], command)
+        assert kind is not None and may_come_from(kind, ["demo assets"], command, {"demo"}), command
+        assert not may_come_from(kind, [], command, {"demo"})
+        away = re.sub(r"//[\w.]+(?::\d+)?", "//localhost.example.org", command)
+        assert not may_come_from(kind, ["demo assets"], away, {"demo"}), away
 
 
 @pytest.mark.parametrize(("tool", "text", "told"), [

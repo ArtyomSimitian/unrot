@@ -421,6 +421,7 @@ def test_data_that_only_the_reader_has(command: str, in_repo: bool, found: bool)
     ("chmod +x demo-linux-x64", "Download it from the releases page.", True),
     ("tar -xzf ./demo-1.2-linux-amd64.tar.gz", "Get the latest release:", True),
     ("chmod +x demo-linux-x64", "Then run it:", False),
+    ("chmod +x demo-linux-x64", "Build a release:", False),
     ("chmod +x demo", "Download it from the releases page.", False),
     ("chmod +x install-linux.sh", "Download it from the releases page.", False),
 ])
@@ -431,6 +432,7 @@ def test_a_release_file_to_download_by_hand(command: str, above: str, found: boo
     assert by_hand(command, ["x: permission denied"], above) is None
     # A command got it, so one of the two names may be wrong.
     for gets in ("curl -LO https://x.org/releases/download/v1/demo_linux_x64", "gh release download v1",
+                 "curl -LO https://x.org/dl/demo-linux-amd64",
                  "wget \\\n  https://x.org/releases/latest/download/demo"):
         assert by_hand(command, [f"x: '{name}': No such file or directory"], above, gets) is None
 
@@ -465,6 +467,9 @@ REFUSED = "curl: (7) Failed to connect to localhost port 8000 after 0 ms: Couldn
     ("docker compose up -d", "curl localhost:8000/health", REFUSED, True),
     ("docker run -p 8000:80 x", "curl localhost:8000", REFUSED, True),
     ("docker run -p 9000:80 x", "curl localhost:8000", REFUSED, False),
+    ("docker run -p 9000:8000 x", "curl localhost:8000", REFUSED, False),  # 8000 only inside it
+    ("docker run -d x", "curl localhost:8000", REFUSED, False),
+    ("docker compose up -d db", "curl localhost:8000", REFUSED, False),
     ("demo serve --key <key>", "curl localhost:8000", REFUSED, True),
     ("demo scan <dir>", "curl localhost:8000", REFUSED, False),
     ("npm run start:dev", "curl localhost:8000", REFUSED, True),

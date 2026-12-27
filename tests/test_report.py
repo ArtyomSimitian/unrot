@@ -639,6 +639,25 @@ def test_a_step_that_only_sets_a_key(code: str, verdict: str) -> None:
     assert noted is (verdict == "pass")
 
 
+@pytest.mark.parametrize(("about", "output", "verdict"), [
+    ("Checks your Django project.", "ModuleNotFoundError: No module named 'django'", "couldn't-verify"),
+    ("Checks projects.", "ModuleNotFoundError: No module named 'django'", "fail"),
+    ("Checks projects.", "UnboundLocalError: cannot access local variable 'x'", "couldn't-verify"),
+    ("Checks projects.", "NameError: name 'x' is not defined", "fail"),
+])
+def test_a_program_in_an_empty_folder_of_the_readers(about: str, output: str, verdict: str) -> None:
+    trace = ('Traceback (most recent call last):\n  File "/usr/local/lib/python3.12/site-packages/demo/a.py"'
+             f", line 1, in <module>\n    x\n{output}\n")
+    md = f"{FIRST}{about}\n\n```sh\ncd your-project\ndemo init\n```\n"
+    assert _judged(md, GOOD, BlockResult(1, trace, 2, 0.1)).verdict == verdict
+
+
+def test_a_long_line_of_dots_takes_no_time() -> None:
+    long = "\n".join(c * 1000 for c in ".-/\u2501" * 16)
+    with cpu_limit(1):
+        report.print_table(_judged(FIRST, BlockResult(1, long, 1, 0.1)))
+
+
 def test_a_step_that_says_it_waits_for_one_that_only_the_reader_can_do() -> None:
     md = f"{FIRST}```sh\ndemo init <key>\n```\n\n```sh\ndemo send\n```\n\n```sh\ndemo send --all\n```\n"
     says = BlockResult(1, "demo is not set up. Run `demo init` first.\n", 1, 0.1)
@@ -646,6 +665,8 @@ def test_a_step_that_says_it_waits_for_one_that_only_the_reader_can_do() -> None
     assert r.verdict == "works-so-far"
     assert [b.reason for b in r.blocks[1:]] == ["placeholder"] * 3
     assert r.blocks[2].detail == "placeholder, as line 10 does (exit 1 at line 14)"
+    assert report.in_words(r.blocks[2].detail) == (
+        "needs line 10 to work first, which has a blank for the reader to fill in (exit 1 at line 14)")
     # Any other error may be the README's mistake.
     r = _judged(md, GOOD, says, BAD)
     assert (r.verdict, r.blocks[3].reason) == ("couldn't-verify", "may depend on an earlier step")
@@ -1252,7 +1273,7 @@ LONG = "".join(f"  line {n}\n" for n in range(30))
 @pytest.mark.parametrize(("output", "says"), [
     (f"tee: /usr/x/_demo: No such file or directory\n{LONG}",
      "Its last error is further up: tee: /usr/x/_demo: No such file or directory"),
-    (LONG, "None of these lines says why it failed."),
+    (LONG, "unrot sees no error message in these lines."),
     (f"cat: x: No such file or directory\n{LONG}Error: no key\n", None), (f"{LONG}It failed.\n", None),
     ("one\n", None),
 ])

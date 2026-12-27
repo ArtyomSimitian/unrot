@@ -627,10 +627,15 @@ def _takes_windows_path(command: Simple) -> bool:
         w.windows and not w.text.startswith("-") for w in command.words[1:])
 
 
+_ONLY_WINDOWS = re.compile(r"^(?:[a-z]:|\.\w)|\.(?:exe|bat|cmd|ps1)$", re.IGNORECASE)
+
+
 def _goes_on(command: Simple) -> bool:
     """Whether what comes after a command for Windows can't do without it: it
     goes to a folder, copies a file, or uses the venv by its path."""
     return command.name in _COPIES or _takes_windows_path(command) or bool(
+        # `scripts\setup`, which the README's other steps may need, not `C:\x`, `.\run` or `x.bat`
+        command.words and command.words[0].windows and not _ONLY_WINDOWS.search(command.name) or
         re.search(r"(?:^|[\w./])Scripts[\\/]?\w", command.name)) and not _ACTIVATES.search(command.name)
 
 
@@ -922,6 +927,8 @@ _MY_FOLDER = re.compile(r"(?:~/|\./)?(?:[\w.-]+/)*(?:my|your)[-_][\w.-]+/?")
 _CD = re.compile(r"""(\s*cd\s+)("[^"]*"|'[^']*'|<[^<>]*>[^\s;&|]*|[^\s;&|#]+)""")
 READERS_FOLDER = "~/my-project"
 """Where unrot has the reader's own project: ShellSession.enter_project."""
+_NEW_FOLDER = re.compile(r"(?:^|[\s/@])(?:new|create(?:-[\w-]+)?(?:@\S+)?|startproject|scaffold|cookiecutter"
+                         r"|copier|degit|unzip|tar)(?=\s|$)")
 _STARTS = {"init", "new", "create", "setup", "bootstrap", "scaffold", "quickstart", "onboard", "startproject"}
 
 
@@ -1020,6 +1027,7 @@ class Rules:
         new one: its 0-based script line, what it says, and with READERS_FOLDER instead."""
         self._blocks = blocks
         self._names: dict[str, int] | None = None
+        self._makes_one = False  # a command that made a folder, by whatever name
 
     @staticmethod
     def _asked_for(blocks: list[Block], markdown: str) -> dict[str, int]:
@@ -1357,8 +1365,9 @@ class Rules:
         if self._names is None:
             self._names = {word: b.start_line + i for b in reversed(self._blocks)
                            for i, line in reversed([*enumerate(split_lines(b.text))])
-                           for word in re.findall(r"[\w.-]+", re.sub(r"\bcd \S+", "", line))}
-        return self._names.get(name)
+                           for word in map(
+                               _plain_name, re.findall(r"[\w.-]+", re.sub(r"\bcd \S+", "", line)))}
+        return self._names.get(_plain_name(name))
 
     def _to_readers_folder(self, line: str, at: int, commands: list[Simple],
                            then: list[Simple]) -> re.Match[str] | None:
@@ -1374,7 +1383,7 @@ class Rules:
             return None
         named = self._named(name)
         if self._is_there(word.text) or not (
-                named is None and _MY_FOLDER.fullmatch(word.text)
+                named is None and _MY_FOLDER.fullmatch(word.text) and not self._makes_one
                 or _is_placeholder(word, c, False, "") and (  # nothing makes /path/to/project
                     named is None or named > at or word.text.startswith("/"))):
             return None
@@ -1407,6 +1416,7 @@ class Rules:
                     self.readers_folder = first, m[2], f"{m[1]}{READERS_FOLDER}{lines[first][m.end():]}"
                     needs = first if len(commands) > 1 else then[0]
                     commands[0].words[1] = Word(READERS_FOLDER)
+            self._makes_one |= any(_NEW_FOLDER.search(" ".join(w.text for w in c.words)) for c in commands)
             # Under "# Add your API keys", `cp .env.example .env` is the step
             # itself; it and the installs after it need no key yet.
             copies = needs_key and _copies_env(commands)
@@ -1451,7 +1461,8 @@ def split_by_os(lines: list[str]) -> tuple[list[int], int | None]:
     installed: set[str] = set()  # words of the kept installs
     label = False  # under a "# Windows" comment, up to a blank line or the next comment
     gap: tuple[int, int] | None = None  # how many were kept before a command that the rest needs, its line
-    both = any("/bin/" in line.partition("#")[0] for line in lines)  # has the other system's way too
+    # Whether it has the other system's way too.
+    both = any(re.search(r"env/bin/|/bin/activate", line.partition("#")[0]) for line in lines)
     for first, last in _spans(lines):
         if last == first:  # a blank line or a comment, not a command
             label = _labels_other_os(lines[first].strip())

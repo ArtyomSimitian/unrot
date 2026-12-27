@@ -1087,6 +1087,9 @@ def test_a_folder_that_the_readme_makes_or_has() -> None:
         assert _one(md).script == f"{md}\n"
     assert _one("cd my-app\ndemo init", {"my-app"}).readers_folder is None
     assert _one("cd app\ndemo init").readers_folder is None
+    # It may be the README's own mistake, in the name or in what makes the folder.
+    for md in "mkdir myapp\ncd my-app\nnpm init -y", "npx create-demo-app\ncd my-site\ndemo init":
+        assert _one(md).readers_folder is None
     for md in ("demo new your-app\ncd your-app\ndemo init", "mkdir -p x/your-app\ncd x/your-app\ndemo init"):
         s = _one(md)
         assert (s.unverified, s.stop_line, s.readers_folder) == ("placeholder", 5, None)
@@ -1121,6 +1124,14 @@ def test_many_folders_take_linear_time() -> None:
 def test_a_block_ends_at_a_windows_step_that_the_rest_needs(fence, block, script, line) -> None:
     [s] = _steps(f"# X\n\n```{fence}\n{block}\n```\n", {"x", "app.py", "x.py"})
     assert (s.unverified, s.stop_line, s.script) == ("other OS", line, script)
+
+
+def test_a_windows_script_that_the_rest_may_need() -> None:
+    s = _one("scripts\\setup\npip install x")
+    assert (s.unverified, s.stop_line, s.script) == ("other OS", 4, None)
+    # `/usr/local/bin/` is no other way beside it.
+    s = _one("/usr/local/bin/demo --version\ncd x\\y\ndemo")
+    assert (s.unverified, s.stop_line, s.script) == ("other OS", 5, "/usr/local/bin/demo --version\n")
 
 
 @pytest.mark.parametrize("command", [

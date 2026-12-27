@@ -442,7 +442,11 @@ def test_the_same_npm_script_with_another_tool(block: str, script: str) -> None:
     ("pip install x\n\n# OR for you only\npip install --user x\nx a", [5]),
     ("pip install x\n# or\npip3 install x\n# or\npip install -U x", [4, 6]),
     ("pip install x\n# or with it\npip install 'x[a]'", []), ("pip install x\n# then\npip install -U x", []),
-    ("pip install x\n# or from here\npip install -e .", []), ("pip install x  # or\npip install -U x", [])])
+    ("pip install x\n# or from here\npip install -e .", []), ("pip install x  # or\npip install -U x", []),
+    # Each of these can fail by itself.
+    ("pip install x\n# or a fixed version\npip install x==9.9", []),
+    ("pip install x\n# or\npip install -i https://x.org/simple x", []),
+    ("npm install x\n# or globally\nnpm install -g x", [])])
 def test_the_same_install_again_below_or(block: str, left: list[int]) -> None:
     [s] = _steps(_sh(block))
     assert s.left_out == tuple((line, "alternative to line 2") for line in left)

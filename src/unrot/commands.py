@@ -187,6 +187,7 @@ _PRINTED = re.compile(r"""
     | [A-Za-z][\w-]*:(?:\s|$) | [A-Z][\w() /-]{0,40}:(?:\s\s|$)
     | [a-z]+[ ][a-z]+:$
     | [-=+|*_ ]{4,}$""", re.VERBOSE)
+_BEFORE_COMMAND = re.compile(r"(?!(?i:usage|example)s?:)(?:[A-Z][\w-]*:|[^\w\s$~\"'`/.({!\[\\-]+)\s+")
 _CAPITAL = re.compile(r"[A-Z][a-z]+[ ](?!-|\S*[/=]|\S*\.\w)[^\s|&;<>]+(?:\s|$)")
 _TELLS = re.compile(r"[A-Z][a-z]+(?:ing|ed|ly)\s")  # "Running it", "Verified OK"
 # A line of a table, a number, or `...`, where a shell has a command's name, `./x`, `$x` or `(`.
@@ -208,6 +209,8 @@ def _is_printed(text: str, names: Collection[str], below: bool, after: str) -> b
     word, *rest = text.split()
     if word in KNOWN or word in _WRAPPERS or word.lower() in names:
         return False
+    if not below and (m := _BEFORE_COMMAND.match(text)) and _is_command(text[m.end():], names):
+        return False  # "Then: demo init": the reader is to run that
     if _is_symbol(word[0]) or _PRINTED.match(text) or (
             below and word[0] not in _PROMPT_SIGNS and _NO_NAME.match(text)):
         return True

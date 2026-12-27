@@ -244,7 +244,7 @@ def readers_file(command: str, output: list[str], in_repo: bool = True) -> str |
 _RELEASED = re.compile(
     r"[\w+-][\w.+-]*?(?:[-_](?:linux|manylinux)\w*(?:[-_.](?:x86_64|x64|amd64|aarch64|arm64|musl|gnu))?"
     r"(?:\.(?:tar\.\w+|tgz|zip|deb))?|\.AppImage)", re.IGNORECASE)
-_BY_HAND = re.compile(r"\bdownload(?:ed|ing|s)?\b|\breleases?\b", re.IGNORECASE)
+_BY_HAND = re.compile(r"\bdownload(?:ed|ing|s)?\b|\breleases\b|\b(?:latest|get the) release\b", re.IGNORECASE)
 _GETS = re.compile(r"\b(?:curl|wget|aria2c)\b")
 
 
@@ -253,7 +253,9 @@ def by_hand(command: str, output: list[str], prose: str, commands: str = "") -> 
     `prose` above it has the reader download it. If one of the `commands` so far gets a release,
     one of the two names may be wrong."""
     errors = [line for line in output[-_LAST_LINES:] if _ISNT_THERE.search(line[:_LINE_CHARS])]
-    gets = any("gh release download" in line or "/releases/" in line and _GETS.search(line)
+    gets = any("gh release download" in line or _GETS.search(line) and (
+        "/releases/" in line
+        or any(_RELEASED.fullmatch(w.strip("\"'").rpartition("/")[2]) for w in line.split()))
                for line in commands.replace("\\\n", " ").split("\n"))
     if gets or not _BY_HAND.search(prose):
         return None
@@ -279,7 +281,8 @@ _NAMED_SERVER = re.compile(r"http\.server|[\w.-]+-server")
 # "npm notice To update run: npm install -g npm@11": of the installer, not of what failed.
 _NOTICE = re.compile(r"\s*(?:\[notice\]|npm notice\b)")
 _INSTALLERS = {"pip", "pip3", "npm", "pnpm", "yarn"}
-_GIVES_PORT = re.compile(r"(?<![\w.])(?:\d{1,3}(?:\.\d{1,3}){3}:)?(\d{4,5})(?=:\d|\s|$)|--port[ =](\d+)")
+_GIVES_PORT = re.compile(  # in "6380:6379" the first, which is this machine's
+    r"(?<![\w.])(?<!\d:)(?:\d{1,3}(?:\.\d{1,3}){3}:)?(\d{4,5})(?=:\d|\s|$)|--port[ =](\d+)")
 
 
 def _starts_server(c: Simple) -> bool:
@@ -293,6 +296,17 @@ def _starts_server(c: Simple) -> bool:
         words = words[1:]
     return words[:1] in (("uvicorn",), ("gunicorn",)) or any(map(_SERVES.match, words[1:3])) or (
         re.match(r"(?:up|server)\b", "".join(words[1:2])) is not None)
+
+
+def _is_reached(c: Simple) -> bool:
+    """Whether what a container serves is for this machine: not `docker run -d redis`, which opens
+    no port here, nor `docker compose up -d db`, which may be another one than what is asked."""
+    args = c.args()
+    if c.name not in ("docker", "podman", "docker-compose"):
+        return True
+    if "up" in args:
+        return all(a.startswith("-") for a in args[args.index("up") + 1:])
+    return any(re.match(r"-[a-zA-Z]*[pP]|--publish|--net", a) for a in args)
 
 
 def runs_server(commands: list[Simple]) -> bool:
@@ -314,7 +328,7 @@ def _would_leave(undone: str) -> tuple[list[tuple[str, ...]], set[str], str | No
         adds = next((i for i, word in enumerate(words[1:4], 2) if _ADDS.fullmatch(word)), len(words))
         named = {*words[adds:], *(b.text for a, b in pairwise(c.words) if _CALLED.fullmatch(a.text))}
         made |= written_by(c) | {a for a in named if _NAMES.fullmatch(a) and not _OF_THE_REPO.match(a)}
-    servers = [" ".join(w.text for w in c.words) for c in missed if _starts_server(c)]
+    servers = [" ".join(w.text for w in c.words) for c in missed if _starts_server(c) and _is_reached(c)]
     return names, made, "\n".join(servers) if servers else None
 
 

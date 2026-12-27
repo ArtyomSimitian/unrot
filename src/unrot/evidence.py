@@ -1159,12 +1159,12 @@ def _told_to_install(name: str, plain: str, text: str) -> bool:
     tells = re.compile(
         rf"\b(?:just|simply|first|please|you must|(?:need|have) to) install [*`]*{plain}{name}[*`]*"
         rf"(?=[.,:]?(?:\s+(?:and|then|first)\b|\s*$))"
-        rf"|\bmake sure (?:that )?[*`]*{plain}{name}[*`]* is installed\b"
+        rf"|\bmake sure (?:that )?[*`]*{plain}{name}[*`]* is installed\b(?! (?:by|with|via|using|along)\b)"
         # "Prerequisites: git, uv", "Requires conda or mamba"
         r"|^[ \t>*_-]*(?:requires\b|(?:requirements?|prerequisites?)[*_]*:)"
         r"(?![^\n]*(?:n['\u2019]t\b|\b(?:not?|without|optional\w*)\b|contribut|develop))"
         rf"(?:[^\n.:;()]|\.(?=\d)){{0,60}}?(?<![\w-]){plain}{name}(?![\w-])[*`]*(?: [\d.+>=]+)?"
-        rf"(?=\.?[ \t]*$|,| and\b| or\b)"
+        rf"(?=\.?[ \t]*$|,(?! which\b)| and\b| or\b)"
         rf"|(?:\b(?:to use|need) \[[*`]*|(?<!!)\[install [*`]*){plain}{name}(?![\w-])[^\]\n]{{0,200}}"
         rf"\]\[(?P<label>[^\]\n]{{1,100}})\]", re.IGNORECASE | re.MULTILINE)
     for m in tells.finditer(text):
@@ -1476,6 +1476,9 @@ def may_come_from(kind: Kind, undone: Iterable[str], command: str = "",
     knows no such option, wouldn't after `demo build` or `demo init` either.
     `own`: the names of the project's own programs. `ran`: the commands that worked.
     `for_team`: those of the scripts that only people who work on the project run."""
+    undone = list(undone)
+    if undone and kind in (LINK, NO_REPO, PACKAGE, NOT_ON_PYPI) and _ON_THIS_MACHINE.search(command):
+        return True  # a server that one of them starts, or what it is to serve
     programs: set[str] = set()
     if kind in (INSTALLED_IMPORT, INSTALLED_CLASH, OPTION, NO_OPTION, FLAG, VALUE, NEEDS_OPTION,
                 NEEDS_ARGUMENT, CRASH, COMMAND, NO_COMMAND, NOT_ACTIVATED):
@@ -1526,6 +1529,7 @@ def _gets_code(script: str) -> bool:
                if c.words and c.name != "git")
 
 
+_ON_THIS_MACHINE = re.compile(r"//(?:[^/\s@]*@)?(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?![\w.-])")
 _FROM_FOLDER = re.compile(r"\bpip[\d.]* [^;&|]{0,500}\s(?:--find-links|--no-index|-f)")
 _BUILDS_PACKAGE = re.compile(r"(?:\b(?:uv|poetry|hatch|pdm|flit)|\s-m) build\b"
                              r"|\bpip[\d.]* (?:wheel|download)\b")

@@ -633,7 +633,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                 b = replace(b, status=COULDNT_VERIFY, reason=YOUR_FILE,
                             files=tuple((f.name, f.line) for f in files),
                             detail=f"may come from what unrot wrote: {wrote} ({b.detail})")
-            if b.status == "fail" and in_readers_folder(s, b, kind, result):
+            if b.status == "fail" and in_readers_folder(s, b, kind, result, markdown):
                 assert s.readers_folder is not None
                 # Not PLACEHOLDER: it was tried, and may as well fail in the reader's folder.
                 b = replace(b, status=COULDNT_VERIFY, reason=UNCLEAR_ERROR, evidence=UNCLEAR,
@@ -1074,13 +1074,18 @@ def _not_from_files(step: Step, b: BlockReport, kind: Kind | None, result: Block
         option in command.replace("=", " ").split() for option in _ASKED.findall(text))
 
 
-def in_readers_folder(step: Step, b: BlockReport, kind: Kind | None, result: BlockResult) -> bool:
+def in_readers_folder(step: Step, b: BlockReport, kind: Kind | None, result: BlockResult,
+                      markdown: str = "") -> bool:
     """Whether a command failed after `cd your-project`, which went to an empty folder, in a
     way that the reader's own code could make a difference to."""
     if step.readers_folder is None or b.line is not None and b.line < step.readers_folder[0]:
         return False
+    if kind is CRASH and not re.search(r"^NameError: ", result.output, re.MULTILINE):
+        return True  # a loop over no files, or settings that aren't there
     if kind in (INSTALLED_IMPORT, INSTALLED_CLASH, CRASH) and "import_module" not in result.output:
-        return False  # the installed program's own, wherever it runs
+        lacks = re.search(r"^ModuleNotFoundError: No module named '(\w+)", result.output, re.MULTILINE)
+        # The installed program's own, wherever it runs, but not "Checks your Django project".
+        return lacks is not None and re.search(rf"\b{lacks[1]}\b", markdown, re.IGNORECASE) is not None
     return kind is NEEDS_OPTION or not _not_from_files(step, b, kind, result)
 
 
@@ -1419,7 +1424,7 @@ _IN_WORDS = {
 
 
 _SHELL_ONLY = "unrot runs shell commands: a code block marked sh, bash or console, or not marked at all."
-_LINUX_ONLY = "unrot runs its commands on Linux, and this README's are for another system."
+_LINUX_ONLY = "unrot runs commands on Linux, and took this README's to be for another system."
 
 
 def nothing_checked(report: RunReport) -> str:
@@ -1439,6 +1444,8 @@ def _only_other_languages(skipped: Iterable[str | None]) -> str:
 def in_words(reason: str) -> str:
     """`secret (exit 1 at line 9)` as `needs an API key or password (exit 1 at line 9)`."""
     for word, meaning in _IN_WORDS.items():
+        if m := re.match(rf"{re.escape(word)}, as (line \d+) does", reason):
+            return f"needs {m[1]} to work first, which {meaning}{reason[m.end():]}"
         if reason == word or reason.startswith((f"{word} (", f"{word}: ", f"{word}, ")):
             return meaning + reason.removeprefix(word)
         if reason.startswith(f"{word} at line "):
@@ -1585,9 +1592,10 @@ MOST_OTHERS = 10
 ALSO_WRONG = "Also went wrong, with one line of the output (`unrot run --json` has it all):"
 # "Error: x", "demo: error: x", "[ERROR] x", "ValueError: x", "error[E01]: x", "cat: x: No such file or ..."
 _AN_ERROR = re.compile(
-    r"^\W*(?:[\w./@-]+: ?){0,3}\W*(?:(?i:error|fatal|panic)\b(?:\[\w+\])?(?: \w+)?\W?:|ERROR\b|npm ERR!)"
-    r"|^\W*(?:[\w.]*\w)?(?:Error|Exception): |^E: |^curl: \(\d+\)|^[\w./-]+: \S.*: (?:command not found"
-    r"|No such file or directory|Permission denied|cannot open|Is a directory)\W*$")
+    r"^\W*+(?:[\w./@-]++: ?){0,3}\W*+(?:(?i:error|fatal|panic)\b(?:\[\w+\])?(?: \w+)?\W?:|ERROR\b|npm ERR!)"
+    r"|^\W*+(?:[\w.]*\w)?(?:Error|Exception)(?:: |$)|^E: |^curl: \(\d+\)"
+    r"|^[\w./-]+: \S.*: (?:command not found|No such file or directory|Permission denied|cannot open"
+    r"|Is a directory)\W*$")
 _SAYS_ERROR = re.compile(
     r"Error\b|Exception\b|\b(?i:errors?|fail(?:s|ed|ures?|ing)?|fatal|not found|no such|cannot|can't"
     r"|could not|couldn't|denied|invalid|unknown|unable|missing|refused)\b(?!-)")
@@ -1611,7 +1619,7 @@ def error_above(b: BlockReport) -> str | None:
         return None
     if said := next((line for line in reversed(lines) if _AN_ERROR.search(line[:1000])), None):
         return f"Its last error is further up: {short(said, 300)}"
-    return None if _error_line(lines[-TAIL_LINES:]) else "None of these lines says why it failed."
+    return None if _error_line(lines[-TAIL_LINES:]) else "unrot sees no error message in these lines."
 
 
 def _says_most(b: BlockReport) -> str:

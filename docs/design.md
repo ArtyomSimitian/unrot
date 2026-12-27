@@ -170,8 +170,8 @@ Rules run in order; the first match wins, and the match is the reason:
    sentence about a system ("Windows is not supported.", or "Windows: download
    it from x.org", which is all there is to do there). Text that also
    names Linux doesn't count.
-   A block for another shell (fish, zsh, Nushell, Elvish, Xonsh, tcsh, PowerShell) is
-   `skip: other shell`: the line above it, the `<summary>` it is under or its heading
+   A block for another shell (fish, zsh, Nushell, Elvish, Xonsh, tcsh) is
+   `skip: other shell` (PowerShell counts as another OS): the line above it, the `<summary>` it is under or its heading
    names that shell, and not bash too, or the line above names its settings file. A heading
    covers the first block under it, and later ones only if they have no text of their own or
    name a shell or its completions; the README's title covers none. Of what is for zsh, only

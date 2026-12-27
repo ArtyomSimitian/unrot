@@ -592,6 +592,7 @@ class _Tools:
 
 # "Or with uv:", "Alternatively, ...", "Or:"; not "Or-tools" or "Otherwise you may see".
 _OR = re.compile(r"\W*(?:or\b(?!-)|alternatively\b)(?!.{0,200}\b(?:also|additionally)\b)", re.IGNORECASE)
+_ANOTHER_ONE = re.compile(r"-g$|--global$|--pre$|-i$|--(?:extra-)?index-url|.*(?:[=<>~]=|://)")
 _STEP = re.compile(r"\W*(?:step\b|\d+[.):])", re.IGNORECASE)  # "2. Install", which comes after 1
 _RUNS = {(tool, "run") for tool in ("uv", "poetry", "pdm", "pipenv")}  # use a tool, don't install it
 
@@ -699,6 +700,9 @@ def _said_or(scripts: list[Candidate | None], parsed: list[list[_Command]], opti
             elif (last_available is not None and last_available.step == o.step
                     and last_available.install.way == o.install.way
                     and last_available.install.packages == o.install.packages
+                    # Another version, index or place is a step of its own.
+                    and not any(_ANOTHER_ONE.match(w)
+                                for part in parsed[o.step][o.command].parts for w in part)
                     and _OR.match(_label(script, parsed[o.step], o.command))):
                 yield o, last_available
                 continue  # a third is one more way than the first
