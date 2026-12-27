@@ -84,6 +84,12 @@ _INSTALLER = re.compile(
     r"(?:install|i|add|sync|ci|update|upgrade|get|-S|bootstrap|env\s+create|(?<=conda\s|mamba\s)create)\b"
 )
 _SEGMENTS = re.compile(r"&&|\|\||;|\|")
+CONDAS = {"conda", "mamba", "micromamba"}
+
+
+def package_name(name: str) -> str:
+    """A package's name as pip compares it."""
+    return re.sub(r"[-_.]+", "-", name).lower()
 
 
 def is_installer(command: str) -> bool:

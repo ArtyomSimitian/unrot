@@ -139,3 +139,13 @@ def test_a_folder_whose_readme_clones_the_repo_says_so(tmp_path) -> None:
     checkout = Checkout(path=tmp_path, name="pkg", slug=None, sha=None, inside="me/demo")
     assert "not your copy" in (_clones_the_original(checkout, steps) or "")
     assert _clones_the_original(Checkout(path=tmp_path, name="pkg", slug=None, sha=None), steps) is None
+
+
+def test_what_the_page_says_beyond_the_lines_that_it_shows() -> None:
+    long = "tee: /x/_demo: No such file or directory\n" + "  line\n" * 30
+    text = summary.markdown("README.md", _built("```sh\nls\n```\n", BlockResult(1, long, 1, 0.1)))
+    assert "Its last error is further up&#58; tee&#58; /x/&#95;demo&#58; No such file or directory" in text
+    r = _built("```sh\ndocker ps\n```\n")
+    r.not_on_path = "demo"
+    says = "The README builds demo and never says how to put it on the PATH."
+    assert says in summary.markdown("README.md", r)

@@ -130,7 +130,9 @@ def test_image_has_node_go_and_rust(shell: ShellSession) -> None:
     assert node.startswith("v26.") and npm[0].isdigit()
     assert go.startswith("go version go1.27.")
     assert rustc.startswith("rustc 1.100.") and cargo.startswith("cargo 1.100.")
-    script = r"""mkdir -p /tmp/smoke && cd /tmp/smoke
+    # npm tells of its own newer version on some runs.
+    script = r"""export npm_config_update_notifier=false
+mkdir -p /tmp/smoke && cd /tmp/smoke
 mkdir js && (cd js && npm init -y >/dev/null && test -f package.json && echo npm-ok)
 # `npm install -g` works without sudo, as with nvm
 test -w "$(npm root -g)" && echo npm-global-ok
@@ -1256,6 +1258,19 @@ def test_a_project_of_the_readers_own(base_image: str, tmp_path) -> None:
         assert shell.run("pwd\n").output == "/tmp/x\n"
 
 
+def test_an_empty_folder_for_the_readers_project(base_image: str, tmp_path) -> None:
+    with ShellSession(base_image, checkout=_repo(tmp_path)) as shell:
+        shell.make_project(False)
+        assert shell.run("pwd; cd ~/my-project; ls -A\n").output == "/home/ubuntu/demo\n.git\n"
+        shell.leave_project_for(["gone"], False)
+        assert shell.run("echo x >a; pwd\n").output == "/home/ubuntu/my-project\n"
+        shell.make_project(True)
+        assert shell.run("ls -A; grep name pyproject.toml\n").output == (
+            '.git\na\npyproject.toml\nname = "my-project"\n')
+        shell.leave_project_for([], True)
+        assert shell.run("pwd\n").output == "/home/ubuntu/demo\n"
+
+
 def test_a_project_of_the_readers_own_for_other_tools(base_image: str, tmp_path) -> None:
     repo = _repo(tmp_path)
     for tool, file in ("go", "go.mod"), ("cargo", "Cargo.toml"), ("npm", "package.json"):
@@ -1278,6 +1293,13 @@ def test_a_project_of_the_readers_own_for_other_tools(base_image: str, tmp_path)
             assert shell.run("pwd\n").output == "/tmp/x\n"
 
 
+def test_the_readmes_main_file_takes_the_place_of_a_new_projects(base_image: str, tmp_path) -> None:
+    with ShellSession(base_image, checkout=_repo(tmp_path)) as shell:
+        shell.enter_project_of("cargo")
+        shell.write_files([ShownFile("src/main.rs", "fn main() {}\n", 1)])
+        assert shell.run("pwd; cat src/main.rs\n").output == "/home/ubuntu/my-project\nfn main() {}\n"
+
+
 def test_a_program_that_the_readme_built(base_image: str, tmp_path) -> None:
     with ShellSession(base_image, checkout=_repo(tmp_path)) as shell:
         shell.run("git init -q .; mkdir bin; for f in bin/made ours; do printf '#!/bin/sh\\necho hi\\n' >$f; "
@@ -1287,6 +1309,16 @@ def test_a_program_that_the_readme_built(base_image: str, tmp_path) -> None:
         assert not shell.reach("ours") and not shell.reach("gone") and not shell.reach("x;y")
         shell.run("cp bin/made bin/ls; cp bin/made bin/gone2; sudo ln -s /nope /usr/local/bin/gone2\n")
         assert not shell.reach("ls") and not shell.reach("gone2")  # something has that name
+        # The README's own install step finds nothing in its way, and the program after it.
+        r = shell.run("cd bin\nsudo ln -s $PWD/made /usr/local/bin/made\nsudo rm /usr/local/bin/made\n"
+                      "sudo cp made /usr/local/bin/\nmade\nmv made was\nmade\n")
+        assert r.output == "hi\nhi\n", r.output
+        shell.run("mkdir -p ~/demo/data ~/new/sub; cp was ~/demo/tool; cp was ~/new/other; cd ~/demo/data\n")
+        assert shell.reach("tool") and shell.run("tool\n").output == "hi\n"  # of the folder above
+        assert not shell.reach("ours")
+        shell.run("cd ~/new/sub\n")
+        assert shell.reach("other") and shell.run("PATH=/usr/bin:/bin\ncd /\n").ok
+        assert shell.reach("tool") and shell.run("tool; type -t other\n").output == "hi\nfile\n"
     (tmp_path / "own").mkdir()
     repo = _repo(tmp_path / "own")
     (repo.path / "ours").write_text("#!/bin/sh\n")

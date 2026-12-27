@@ -116,7 +116,7 @@ def test_lines_inside_one_block() -> None:
     assert step.script == "pip install foo\n# or\nfoo --help\n"
     assert step.line_map == (2, 3, 6)
     assert step.left_out == ((4, "alternative to line 2"), (5, "alternative to line 2"))
-    assert "line 4 left out (alternative to line 2)" in step.reason
+    assert "lines 4-5 left out (alternative to line 2)" in step.reason
 
 
 def test_later_option_runs_where_the_block_needs_it() -> None:
@@ -154,6 +154,14 @@ def test_the_package_from_source_is_an_alternative(source: str) -> None:
     assert _steps(_sh("pip install foo", source))[1].skip_reason == "alternative to line 2"
     steps = _steps(_sh(source, "pip install foo"))
     assert [s.action for s in steps] == ["run", "skip"]
+
+
+def test_smithery_is_an_alternative() -> None:
+    smithery = "npx -y @smithery/cli@latest install me/demo-mcp --client claude"
+    pip = "pip install demo_mcp\n"
+    assert _scripts("## Install\n\n" + _sh(f"{pip}\n# Or\n{smithery}")) == [f"{pip}\n# Or\n"]
+    assert _scripts("## Install\n\n" + _sh(smithery, pip.strip())) == [None, pip]
+    assert _scripts("## Install\n\n" + _sh(smithery)) == [f"{smithery}\n"]
 
 
 def test_only_the_same_extras_are_an_alternative() -> None:
@@ -428,6 +436,20 @@ def test_a_system_package_that_cannot_run_is_an_alternative() -> None:
 def test_the_same_npm_script_with_another_tool(block: str, script: str) -> None:
     [s] = _steps(_sh(block))
     assert s.script == script and s.background is ("dev" in block)
+
+
+@pytest.mark.parametrize(("block", "left"), [
+    ("pip install x\n\n# OR for you only\npip install --user x\nx a", [5]),
+    ("pip install x\n# or\npip3 install x\n# or\npip install -U x", [4, 6]),
+    ("pip install x\n# or with it\npip install 'x[a]'", []), ("pip install x\n# then\npip install -U x", []),
+    ("pip install x\n# or from here\npip install -e .", []), ("pip install x  # or\npip install -U x", []),
+    # Each of these can fail by itself.
+    ("pip install x\n# or a fixed version\npip install x==9.9", []),
+    ("pip install x\n# or\npip install -i https://x.org/simple x", []),
+    ("npm install x\n# or globally\nnpm install -g x", [])])
+def test_the_same_install_again_below_or(block: str, left: list[int]) -> None:
+    [s] = _steps(_sh(block))
+    assert s.left_out == tuple((line, "alternative to line 2") for line in left)
 
 
 def test_the_same_npm_script_in_sections_of_their_own() -> None:
@@ -832,6 +854,21 @@ def test_the_tool_may_come_first(tool: str) -> None:
     name = tool.split()[0]
     assert _scripts(_LIST + _sh(f"{tool}\n{name} run foo", f"{name} shell") + "Or:\n\n" + _sh(pip)) == (
         [None, None, pip + "\n"])
+
+
+@pytest.mark.parametrize("tool", ["uv sync", "pdm install", "pipenv install", "pixi install", "rye sync"])
+def test_only_one_of_two_ways_changes_the_shell(tool: str) -> None:
+    name = tool.split()[0]
+    venv = "python3 -m venv .venv\nsource .venv/bin/activate\n"
+    for start in ("", venv, _CLONE + "\n"):
+        pip = start + "pip install -e '.[dev]'"
+        ours, theirs = f"### With {name}", f"### With pip\n\n{_sh(pip)}"
+        assert _scripts(f"{_LIST}{ours} (recommended)\n\n{_sh(tool)}{theirs}") == [None, pip + "\n"]
+        # A later `uv sync` would take pytest out of the .venv again.
+        assert _scripts(f"{_LIST}{theirs}{ours}\n\n{_sh(tool)}") == [pip + "\n", None]
+    pip = "cd api\npip install -r requirements.txt"
+    md = f"{_LIST}With {name}:\n\n" + _sh("cd api\n" + tool) + "With pip:\n\n" + _sh(pip)
+    assert [s.script for s in prepare_all(parse(md), md, {"api"}.__contains__)] == [None, pip + "\n"]
 
 
 def test_a_tool_that_is_installed_runs() -> None:
@@ -1303,6 +1340,17 @@ def test_sections_for_contributors(headings: tuple[str, ...], expected: bool) ->
     ("## Benchmarks", "python bench/speed.py", True), ("## Benchmarks", "demo bench", False),
     ("## Benchmarks", "git checkout main && pnpm run bench\npnpm run bench:compare", True),
     ("## Running the benchmarks", "python scripts/benchmark.py --quick", True),
+    ("## Benchmarks", 'pnpm run bench -- --grep "a|b"', True),
+    ("## Benchmarks", "demo 'a|bench/b.py'", False),
+    ("## Install\n\n(optional) To run unit tests:", "cd $GOPATH/src/demo\ngo test", True),
+    ("## Install\n\n(optional) To run benchmarks (it takes minutes):", 'go test -bench=".*"', True),
+    ("## Install\n\n(optional) To run the tests (to check your setup):", "npm test", False),
+    ("## Install\n\n(optional) To run the tests to make sure it works:", "npm test", False),
+    ("## Usage\n\nRun the tests:", "npm test", False), ("## Usage\n\nRun your tests:", "npm test", False),
+    ("## Usage\n\nRun the tests to make sure it works:", "make test", False),
+    ("## Usage\n\nRun a smoke test:", "make smoke-test", False), ("## Install", "npm test", False),
+    ("## Usage\n\nTo run tests on your app:", "npm test", False),
+    ("## Usage\n\nTo run the tests of your app:", "npm test", False),
     ("## Benchmarks", "python benches/bench_x.py", True), ("## Benchmarks", "python speed.py", False),
     ("## Benchmarks", "python bench/a/b.py", True), ("## Benchmarks", "python workbench/a.py", False),
     ("## Usage", "python benchmark.py", False), ("## Tests", "python benchmark.py", False),
@@ -1315,6 +1363,8 @@ def test_sections_for_contributors(headings: tuple[str, ...], expected: bool) ->
     ("## Publishing", "export TWINE_USERNAME=__token__", True), ("## Release", "make release", True),
     ("## Release", "pip install acme", False), ("## Publishing", "curl https://x.org/install.sh | sh", False),
     ("## Usage", "python -m build\ntwine upload dist/*", True),
+    ("## Benchmarks", "python benchmark.py", True),
+    ("## Benchmarks\n\nIf you want to try it yourself, install it and run:", "python benchmark.py", False),
     ("## Usage\n\nTo run tests:", "make check", True), ("## Usage\n\nTo run tests:", "demo check", False),
     ("## Usage\n\nTo build the docs:", "make -C docs html", True),
     ("## Usage\n\nTo build the docs of your app:", "demo docs", False),

@@ -639,6 +639,54 @@ def test_a_step_that_only_sets_a_key(code: str, verdict: str) -> None:
     assert noted is (verdict == "pass")
 
 
+@pytest.mark.parametrize(("about", "output", "verdict"), [
+    ("Checks your Django project.", "ModuleNotFoundError: No module named 'django'", "couldn't-verify"),
+    ("Checks projects.", "ModuleNotFoundError: No module named 'django'", "fail"),
+    ("Checks projects.", "UnboundLocalError: cannot access local variable 'x'", "couldn't-verify"),
+    ("Checks projects.", "NameError: name 'x' is not defined", "fail"),
+])
+def test_a_program_in_an_empty_folder_of_the_readers(about: str, output: str, verdict: str) -> None:
+    trace = ('Traceback (most recent call last):\n  File "/usr/local/lib/python3.12/site-packages/demo/a.py"'
+             f", line 1, in <module>\n    x\n{output}\n")
+    md = f"{FIRST}{about}\n\n```sh\ncd your-project\ndemo init\n```\n"
+    assert _judged(md, GOOD, BlockResult(1, trace, 2, 0.1)).verdict == verdict
+
+
+def test_a_long_line_of_dots_takes_no_time() -> None:
+    long = "\n".join(c * 1000 for c in ".-/\u2501" * 16)
+    with cpu_limit(1):
+        report.print_table(_judged(FIRST, BlockResult(1, long, 1, 0.1)))
+
+
+def test_a_step_that_says_it_waits_for_one_that_only_the_reader_can_do() -> None:
+    md = f"{FIRST}```sh\ndemo init <key>\n```\n\n```sh\ndemo send\n```\n\n```sh\ndemo send --all\n```\n"
+    says = BlockResult(1, "demo is not set up. Run `demo init` first.\n", 1, 0.1)
+    r = _judged(md, GOOD, says, says)
+    assert r.verdict == "works-so-far"
+    assert [b.reason for b in r.blocks[1:]] == ["placeholder"] * 3
+    assert r.blocks[2].detail == "placeholder, as line 10 does (exit 1 at line 14)"
+    assert report.in_words(r.blocks[2].detail) == (
+        "needs line 10 to work first, which has a blank for the reader to fill in (exit 1 at line 14)")
+    # Any other error may be the README's mistake.
+    r = _judged(md, GOOD, says, BAD)
+    assert (r.verdict, r.blocks[3].reason) == ("couldn't-verify", "may depend on an earlier step")
+    # What failed for a reason of its own that isn't clear excuses nothing.
+    unclear = md.replace("demo init <key>", "demo init")
+    assert _judged(unclear, GOOD, BAD, says, says).verdict == "couldn't-verify"
+
+
+def test_a_release_file_that_the_reader_downloads() -> None:
+    md = (f"{FIRST}Or download `demo-linux-x64` from the [releases](https://x.org/releases):\n\n"
+          "```sh\nchmod +x demo-linux-x64\n```\n")
+    gone = BlockResult(1, "chmod: cannot access 'demo-linux-x64': No such file or directory\n", 1, 0.1)
+    r = _judged(md, GOOD, gone)
+    assert (r.verdict, r.blocks[1].reason) == ("works-so-far", "needs your file")
+    fetched = md.replace("chmod", "curl -LO https://x.org/releases/download/v1/demo_linux_x64\nchmod")
+    assert _judged(fetched, GOOD, BlockResult(1, gone.output, 2, 0.1)).verdict == "couldn't-verify"
+    built = md.replace("chmod", "demo build demo-linux-x64\nchmod")
+    assert _judged(built, GOOD, BlockResult(1, gone.output, 2, 0.1)).verdict == "couldn't-verify"
+
+
 @pytest.mark.parametrize(("above", "code", "result", "verdict"), [
     ("### From source", "maturin develop", BAD, "works-so-far"),
     ("Or from a local checkout:", "maturin develop", BAD, "works-so-far"),
@@ -774,7 +822,7 @@ def test_a_command_that_the_package_calls_something_else() -> None:
 def test_a_program_that_does_not_start_does_not_depend_on_its_own_earlier_steps() -> None:
     crash = ('Traceback (most recent call last):\n  File "/opt/lib/python3.12/site-packages/demo/a.py", '
              "line 3, in <module>\n    import gone\nModuleNotFoundError: No module named 'gone'\n")
-    md = f"{FIRST}```sh\ncd <folder> && demo build\n```\n\nThen:\n\n```sh\ndemo serve-it\n```\n"
+    md = f"{FIRST}```sh\nls <folder> && demo build\n```\n\nThen:\n\n```sh\ndemo serve-it\n```\n"
     assert _judged(md, GOOD, BlockResult(1, crash, 1, 0.1)).blocks[2].status == "fail"
     for code in ("pip install demo-extras", "demo install extras", "python3.11 -m pip install demo-extras"):
         b = _judged(md.replace("demo build", code), GOOD, BlockResult(1, crash, 1, 0.1)).blocks[2]
@@ -834,12 +882,53 @@ def test_strict_blames_a_missing_tool_whatever_came_before() -> None:
     assert _judged(md, GOOD, lacks).verdict == "couldn't-verify"
 
 
-def test_what_fails_after_a_lost_shell_is_never_clear() -> None:
-    md = f"{FIRST}```sh\ndemo spin\n```\n\nThen:\n\n```sh\npip install demo-extras\n```\n"
+@pytest.mark.parametrize(("stuck", "code", "status"), [
+    ("demo spin", "pip install demo-extras", "fail"),
+    ("export V=2\ndemo spin", "pip install demo-extras==$V", "fail"),  # the new shell has it, too
+    ("V=2\ndemo spin", "pip install demo-extras==$V", "couldn't-verify"),
+    ("V=2\ndemo spin", "pip install demo-extras", "fail"),
+    ("alias pip=uv\ndemo spin", "pip install demo-extras", "couldn't-verify"),
+    (". ./settings.sh\ndemo spin", "pip install demo-extras", "couldn't-verify"),  # sets who knows what
+    ("bash setup-index.sh", "pip install demo-extras", "couldn't-verify"),  # it wasn't done
+])
+def test_what_fails_after_a_lost_shell(stuck: str, code: str, status: str) -> None:
+    md = f"{FIRST}```sh\n{stuck}\n```\n\nThen:\n\n```sh\n{code}\n```\n"
     dead = BlockResult(1, "ERROR: No matching distribution found for demo-extras\n", 1, 0.1)
     forever = BlockResult(None, "", None, 600.0, timed_out=True, went_on=True)
-    assert _judged(md, GOOD, GOOD, dead).blocks[2].status == "fail"
-    assert _judged(md, GOOD, forever, dead).blocks[2].reason == "may depend on an earlier step"
+    b = _judged(md, GOOD, forever, dead).blocks[2]
+    assert b.status == status and (b.status == "fail" or b.reason == "may depend on an earlier step")
+
+
+def test_the_folder_after_a_lost_shell() -> None:
+    clone = "git clone https://github.com/demo/demo\ncd demo\npip install -r requirements.txt"
+    md = f"{FIRST}```sh\ndemo spin\n```\n\nThen:\n\n```sh\n{clone}\n```\n"
+    gone = BlockResult(1, "ERROR: Could not open requirements file: [Errno 2] No such file or directory: "
+                          "'requirements.txt'\n", 3, 0.1)
+    forever = BlockResult(None, "", None, 600.0, timed_out=True, went_on=True)
+    assert _judged(md, GOOD, GOOD, gone).blocks[2].status == "fail"
+    assert _judged(md, GOOD, forever, gone).blocks[2].reason == "may depend on an earlier step"
+
+
+@pytest.mark.parametrize(("to", "status"), [
+    ("cd web\n", "couldn't-verify"), ("", "fail"), ("cd demo\n", "fail"), ("(cd web && ls)\n", "fail")])
+def test_a_second_terminal_in_the_folder_of_the_first(to: str, status: str) -> None:
+    md = f"{FIRST}```sh\n{to}demo spin\n```\n\nIn a new terminal, from the root:\n\n```sh\n%s\n```\n"
+    at = 1 + bool(to)
+    forever = BlockResult(None, "", None, 600.0, timed_out=True, went_on=True, at_line=at)
+    serves = BlockResult(None, "ready", None, 9.0, port=3000, kept_terminal=True, at_line=at)
+    for code, says in (("npm run client", 'npm error Missing script: "client"\n'),
+                       ("uv sync --extra x", "error: Extra `x` is not defined in the project's "
+                                             "`optional-dependencies` table\n")):
+        for first in (forever, serves):
+            assert _judged(md % code, GOOD, first, BlockResult(1, says, 1, 0.1)).blocks[2].status == status
+
+
+def test_a_server_of_its_own_that_does_not_answer() -> None:
+    md = f"{FIRST}```sh\ndocker compose up -d\n```\n\n```sh\n%scurl localhost:80\n```\n"
+    refused = "curl: (7) Failed to connect to localhost port 80 after 0 ms: Couldn't connect to server\n"
+    for above, reason in (("", "needs Docker"), ("demo serve &\n", "may depend on an earlier step")):
+        r = _judged(md % above, GOOD, BlockResult(7, refused, 1 + bool(above), 0.1))
+        assert r.blocks[2].reason == reason
 
 
 def test_what_runs_until_it_is_stopped_is_left_to_the_reader() -> None:
@@ -851,8 +940,8 @@ def test_what_runs_until_it_is_stopped_is_left_to_the_reader() -> None:
     b = r.blocks[1]
     assert (b.reason, b.line, r.verdict) == ("runs until stopped", b.start_line + 1, "works-so-far")
     assert b.detail == f"runs until stopped at line {b.line} (unrot stopped it after 600s)"
-    # The next shell isn't the one that ran `VERSION=2`.
-    assert _judged(md, GOOD, watches, dead).blocks[2].reason == "may depend on an earlier step"
+    # The next shell isn't the one that ran `VERSION=2`, but this needs nothing from that.
+    assert _judged(md, GOOD, watches, dead).blocks[2].status == "fail"
     # With --strict it takes too long, like anything else.
     strict = _judged(md, GOOD, watches, GOOD, strict=True)
     assert (strict.verdict, strict.blocks[1].reason) == ("fail", "timed out")
@@ -1166,12 +1255,83 @@ def test_one_reason_is_said_once() -> None:
 @pytest.mark.parametrize(("output", "line"), [
     ("x\nERROR: No match\n[notice] A new release of pip\n\n", "ERROR: No match"),
     ("one\ntwo\n", "two"), ("", "(no output)"),
+    ('demo: error: malformed key "a"\ndemo: report unexpected errors at https://x.org/report\n',
+     'demo: error: malformed key "a"'),
+    ("   Compiling thiserror-impl v2.0.21\n   Compiling demo v1.0.0\n", "Compiling demo v1.0.0"),
+    ("Error: no such key\nThe demo can't go on\n", "Error: no such key"),
 ])
 def test_the_line_that_says_most(output: str, line: str) -> None:
     md = "```sh\nls\n```\n"
     [step] = prepare_all(parse(md), md)
     r = report.build("README.md", [step], {0: BlockResult(1, output, 1, 0.1)}, markdown=md)
     assert report._says_most(r.blocks[0]) == line
+
+
+LONG = "".join(f"  line {n}\n" for n in range(30))
+
+
+@pytest.mark.parametrize(("output", "says"), [
+    (f"tee: /usr/x/_demo: No such file or directory\n{LONG}",
+     "Its last error is further up: tee: /usr/x/_demo: No such file or directory"),
+    (LONG, "unrot sees no error message in these lines."),
+    (f"cat: x: No such file or directory\n{LONG}Error: no key\n", None), (f"{LONG}It failed.\n", None),
+    ("one\n", None),
+])
+def test_an_error_above_the_lines_that_are_shown(output: str, says: str | None, capsys) -> None:
+    md = "```sh\nls\n```\n"
+    r = _judged(md, BlockResult(1, output, 1, 0.1))
+    assert report.error_above(r.blocks[0]) == says
+    report.print_table(r)
+    assert says is None or says in capsys.readouterr().out
+    assert report.error_above(_judged(md, BlockResult(0, output, None, 0.1)).blocks[0]) is None
+
+
+@pytest.mark.parametrize(("command", "output", "detail"), [
+    ("demo get http://site.com/a", "Failed to resolve 'site.com' ([Errno -2] Name or service not known)",
+     "unclear error: site.com can't be resolved (exit 1 at line 6)"),
+    ("curl http://site.com", "curl: (6) Could not resolve host: site.com",
+     "unclear error: site.com can't be resolved (exit 1 at line 6)"),
+    # From a setting, a service that an earlier step starts, or an address that one sets up.
+    ("demo get a", "curl: (6) Could not resolve host: site.com", "may depend on line 2 (exit 1 at line 6)"),
+    ("curl http://web", "curl: (6) Could not resolve host: web", "may depend on line 2 (exit 1 at line 6)"),
+    ("curl http://up.dev", "curl: (6) Could not resolve host: up.dev",
+     "may depend on line 2 (exit 1 at line 6)"),
+    ("demo flask run", "No such file as flask",
+     "No such file as flask (exit 1 at line 6), may depend on line 2"),
+    ("cat up.dev", "cat: up.dev: No such file or directory", "may depend on line 2 (exit 1 at line 6)"),
+    ("demo run", "No such file: x.toml", "may depend on line 2 (exit 1 at line 6)"),
+])
+def test_what_a_step_says_itself_comes_before_an_earlier_one(command: str, output: str, detail: str) -> None:
+    md = f"```sh\ndemo up up.dev\n```\n\n```sh\n{command}\n```\n\n```sh\n{command}\n```\n"
+    fails = BlockResult(1, f"{output}\n", 1, 0.1)
+    _, b, again = _judged(md, BAD, fails, fails).blocks
+    assert (b.status, b.detail) == ("couldn't-verify", detail)
+    assert again.detail == detail.replace("6)", "10)")
+
+
+def test_an_error_that_the_readme_shows_differently() -> None:
+    md = "```console\n$ demo a\nError: cannot do a\n$ demo b\nok\n```\n"
+    [b] = _judged(md, BlockResult(1, "Error: a is a list\n", 1, 0.1)).blocks
+    assert b.status == "couldn't-verify" and b.detail.endswith(
+        "(exit 1 at line 2), and the README shows another error in line 3")
+    # Also where an earlier step may be why.
+    fails = BlockResult(1, "Error: a is a list\n", 1, 0.1)
+    b = _judged(f"```sh\ndemo init\n```\n\n{md}", BAD, fails).blocks[1]
+    assert b.detail == "may depend on line 2 (exit 1 at line 6), and the README shows another error in line 7"
+    # The same one, another command's, or no error at all.
+    for output, line in (("Error: cannot do a\n", 1), ("Error: b\n", 2), ("Killed\n", 1)):
+        [b] = _judged(md, BlockResult(1, output, line, 0.1)).blocks
+        assert "another error" not in b.detail
+
+
+@pytest.mark.parametrize(("prose", "says"), [("Start it:", True), ("With it on your PATH:", False)])
+def test_a_program_that_was_built_but_is_not_on_the_path(prose: str, says: bool, capsys) -> None:
+    md = f"# demo\n\n```sh\ngo build\n```\n\n{prose}\n\n```sh\ndemo\n```\n"
+    alone = BlockResult(127, "bash: line 1: demo: command not found\n", 1, 0.1)
+    r = _judged(md, GOOD, GOOD, lacking={1: [alone]})
+    report.print_table(r)
+    told = "the README builds demo and never says how to put it on the PATH, and not every step"
+    assert r.verdict == "couldn't-verify" and (told in capsys.readouterr().out) is says
 
 
 def test_many_others_are_cut() -> None:
@@ -1287,7 +1447,8 @@ def test_the_line_that_only_tells_is_not_the_one_to_look_at() -> None:
     first = BlockResult(127, "/tmp/unrot/block_1.sh: line 1: demo: command not found\n", 1, 0.1)
     gone = BlockResult(1, "cd: out: No such file or directory\n", 1, 0.1)
     md = f"```sh\ndemo x\n```\n\n```sh\n{tells}\n```\n\n```sh\ncd out\n```\n\n```sh\npip install demo\n```\n"
-    assert "may depend on line 2 " in _judged(md, first, gone).blocks[2].detail
+    assert _judged(md, first, gone).blocks[2].detail == (
+        "cd: out: No such file or directory (exit 1 at line 10), may depend on line 2")
 
 
 def test_the_package_has_no_command_at_all() -> None:
@@ -1367,3 +1528,12 @@ def test_a_program_that_was_built_but_is_not_on_the_path_is_no_pass() -> None:
     assert r.verdict == "couldn't-verify"
     shown = report.table_detail(r.blocks[1])
     assert "with demo put on the PATH by unrot, the rest of the block passes" in shown
+
+
+def test_a_block_that_got_as_far_as_planned_says_so() -> None:
+    steps = prepare_all(parse("```sh\ntrue\necho <your name>\n```\n"), "```sh\ntrue\necho <your name>\n```\n")
+    ok = report.build("README.md", steps, {0: BlockResult(0, "", None, 0.1)}).blocks[0]
+    assert report.table_detail(ok) == (
+        "has a blank for the reader to fill in (line 3), the lines above it pass")
+    bad = report.build("README.md", steps, {0: BlockResult(1, "", 1, 0.1)}).blocks[0]
+    assert "pass" not in report.table_detail(bad)

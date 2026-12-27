@@ -535,7 +535,7 @@ def test_other_line_ends(end: str) -> None:
     assert shown.reason == f"output shown for line {step.block.start_line}"
 
 
-@pytest.mark.parametrize("lead_in", ["Usage:\n\n", "General usage:\n\n", ""])
+@pytest.mark.parametrize("lead_in", ["Usage:\n\n", "General usage:\n\n"])
 def test_a_usage_line_is_not_output(lead_in: str) -> None:
     step, usage = _plan(f"```sh\nls /tmp\n```\n\n{lead_in}```\ndemo [options] FILE\n```\n")
     assert step.expected == () and usage.script is None
@@ -664,3 +664,53 @@ def test_a_block_left_out_by_hand_gives_way_to_the_other_way_to_install() -> Non
 def test_an_uninstall_above_the_steps_that_use_it(remove: str, later: str, skipped: bool) -> None:
     step, use = _plan(f"```sh\n{remove}\n```\n\n```sh\n{later}\n```\n")
     assert (step.skip_reason == "uninstalls what later steps use") is skipped and use.script is not None
+
+
+def test_what_a_command_prints_below_it_does_not_run() -> None:
+    def left(script: str) -> tuple[str | None, list[int]]:
+        [s] = _plan(f"```sh\n{script}\n```\n")
+        assert all(why == "not a command" for _, why in s.left_out)
+        return s.script, [line for line, _ in s.left_out]
+    table = "┏━━━┓\n┃ a ┃\n┗━━━┛"
+    assert left(f"demo find x\nQuery: x\n{table}\n\n# Then\ndemo list") == (
+        "demo find x\n\n# Then\ndemo list\n", [3, 4, 5, 6])
+    assert left("demo init\nRunning init!\nCreating bucket x\n3 files left\ndemo test") == (
+        "demo init\ndemo test\n", [3, 4, 5])
+    assert left("demo --help\n\nOptions:\n  --port  The port") == ("demo --help\n\n", [4, 5])
+    assert left("demo --help\n\npositional arguments:\n  file  The file\n  path here") == (
+        "demo --help\n\n", [4, 5, 6])
+    assert left("demo test\n-----+-----\n a.yml | ok\n\n✅ 2 of 2") == ("demo test\n\n", [3, 4, 6])
+    assert left("demo build\n[INFO] done in 3s")[1] == [3]
+    # After a blank line that ends it, an unknown word may be a command.
+    assert left("demo run\nUploading x\n\nother go")[0] == "demo run\n\nother go\n"
+
+
+@pytest.mark.parametrize(("above", "below"), [
+    ("Then set it up", "tool init"), ("Then set it up", "Pip install ."), ("Running init!", "config done"),
+    ("Then build it:", "  xmake all"), ("Now:", "\n  xmake all"), ("Created the file", "A=1 tool init"),
+    ("Then run it", "tool | other")])
+def test_what_may_be_a_command_runs_below_what_is_none(above: str, below: str) -> None:
+    [s] = _plan(f"```sh\npip install .\n{above}\n{below}\ntool go\n```\n")
+    assert s.script == f"pip install .\n{below}\ntool go\n"
+    assert s.left_out == ((3, "not a command"),) and "line 3 left out" in s.reason
+
+
+def test_a_program_of_the_repo_is_no_output() -> None:
+    md = "```sh\nmake\nTask: list\nTool said it\nTool: x\n```\n"
+    script = {tuple(own): prepare_all(parse(md), md, programs=own)[0].script for own in ([], ["tool"])}
+    assert script == {(): "make\n", ("tool",): "make\nTool said it\n"}
+
+
+@pytest.mark.parametrize("script", [
+    "pip install demo\nRscript run.R", "pip install demo\nDemo --all", "cat <<E\nRunning x now!\nE",
+    "demo a \\\n  Running b", "pip install demo\nDemo start", "ls\nPip install .", "make\nTask default",
+    "pip install demo\nFlask run", "echo 'a\nOptions:\n'", "make\n➜ make b",
+    "demo a\nother b", "demo a\n./x.sh: b"])
+def test_what_may_be_a_command_runs(script: str) -> None:
+    [s] = _plan(f"```sh\n{script}\n```\n")
+    assert s.script == f"{script}\n" and not s.left_out
+
+
+def test_a_prompt_below_a_comment() -> None:
+    [a, b] = _plan("```sh\n# Build it\n> make build\n```\n\n```sh\n[demo]$ make run\nRunning it now\n```\n")
+    assert a.script == "make build\n" and b.script == "make run\n"

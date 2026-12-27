@@ -4,7 +4,7 @@ import pytest
 
 from tests.timing import cpu_limit
 from unrot.parser import parse
-from unrot.planner import Step, prepare_all
+from unrot.planner import Step, notes, prepare_all
 from unrot.rules import EDITOR, paths_here, simple_commands
 
 
@@ -27,7 +27,7 @@ def _why(commands: str, files: set[str] | None = None) -> str | None:
     "brew install x", "winget install x", "choco install x", "sudo pacman -S x", "sudo dnf install x",
     "nix run nixpkgs#x", "irm https://x.dev/i.ps1 | iex", r".\venv\Scripts\activate",
     r"venv\Scripts\activate.bat", "$env:X='1'", "brew update && brew install x", "sudo port install x",
-    "sudo eopkg install x",
+    "sudo eopkg install x", "py -m pip install x", "py -3.12 -m venv .venv", "mkdir -p x && pbpaste > x/a",
     "HOMEBREW_X=1 \\\n  brew install x", "pip install x  # Windows", "open x.html  # on macOS",
 ])
 def test_commands_for_another_os_are_skipped(command: str) -> None:
@@ -36,7 +36,7 @@ def test_commands_for_another_os_are_skipped(command: str) -> None:
 
 
 @pytest.mark.parametrize("command", [
-    "apt-get install brew-tools", "pip install x  # Linux / macOS",
+    "apt-get install brew-tools", "pip install x  # Linux / macOS", "py --help",
     "pip install x  # macOS needs 3.12 or later",
     "echo brew", "pip install x  # works on macOS too", "brew install x || sudo apt-get install x",
     "if command -v brew; then brew install x; else sudo apt install x; fi", "port x", "uvx windows-mcp list",
@@ -65,6 +65,8 @@ def test_block_is_skipped_when_the_rest_uses_what_brew_installs() -> None:
 @pytest.mark.parametrize(("before", "skipped"), [
     ("## macOS\n\n", True), ("## Install on Windows\n\n", True), ("## Install (Mac OS X)\n\n", True),
     ("## Dependencies OSX\n\n", True), ("## Fedora/CentOS 8 package\n\n", True), ("## Arch Linux\n\n", True),
+    ("### On ALT Linux\n\n", True), ("### On Void Linux\n\n", True), ("### On openSUSE Linux\n\n", True),
+    ("### Alt Linux and Ubuntu\n\n", False), ("### Avoid Linux containers\n\n", False),
     ("On macOS:\n\n", True), ("**macOS (Homebrew)**\n\n", True), ("Install it first. On Windows, run:\n\n",
     True),
     ("<details><summary>macOS</summary>\n\n", True), ("## Windows\n\n### PowerShell\n\n", True),
@@ -74,6 +76,10 @@ def test_block_is_skipped_when_the_rest_uses_what_brew_installs() -> None:
     ("On macOS, MPS was tested with PyTorch 2.3.0, and it should also support any version >= 2.6.\n\n",
     False),
     ("Works on macOS.\n\n", False),
+    ("**On macOS**: Download `x-mac` from [the releases page](https://x.org/releases) and run\n\n", True),
+    ("**On Linux**: Download `x-linux` from [the releases page](https://x.org/releases) and run\n\n", False),
+    ("**macOS**: There is no package yet, so clone the repo with all of its submodules and run\n\n", False),
+    ("**macOS**: Get it from the App Store. For all others, download the archive and run\n\n", False),
 ])
 def test_text_around_the_block(before: str, skipped: bool) -> None:
     [s] = _steps(f"# X\n\n{before}```bash\npip install x\n```\n")
@@ -95,6 +101,8 @@ def test_text_around_the_block(before: str, skipped: bool) -> None:
     "python SCRIPT.py", "ssh user@host", "x xxxx", "x --set url=$SERVICE_URL", "x -o [--cache]",
     "cd <本目录>", "esptool.py --port </dev/ttyUSB0> erase_flash",
     "x peers add --token-file <peer's token>", "mkdir -p /path/to/x", "x init /path/to/x",
+    "x /path/of/your/repo", "x a /some/file",
+    "x -r age1pq167[...]", "x -r age1pq167[…]", "x -k sk-ab12…9f", "echo a > /path/to/dir/a.txt",
     "x --store /abs/path/x", "x --config CONFIG", "x --sheet-id=ID", "x show [RUN_ID]",
     'x "https://x.dev/USERNAME/"', "x https://x.dev/@CHANNEL/videos", "x https://x.dev/v/VIDEO_ID?a=1",
     "x show [PATH] [--all]", 'IP="the IP address of the other machine"', "export N='your name of the demo'",
@@ -107,6 +115,7 @@ def test_placeholders(command: str) -> None:
 
 @pytest.mark.parametrize("command", [
     'echo "<b>bold</b>"', "sort <in.txt >out.txt", "sort <in.txt -u >out.txt", "x 2>&1 >log",
+    "x path/office", "x /some/files", "echo a >/tmp/path/to/a",
     "x </dev/null 2>/dev/null", "nohup x </dev/null 2>&1",
     "diff <(a) <(b)",
     "cat <<EOF >c.html\n<name> your-key YOUR_KEY\nEOF", "make  # see <url> or your-docs", "go test ./...",
@@ -119,6 +128,8 @@ def test_placeholders(command: str) -> None:
     'MSG="the best of all"', 'TITLE="the state of affairs"',
     "x https://github.com/NVIDIA/x", "x https://x.dev/LICENSE", "x https://x.dev/USERNAME.md",
     "x run --model SMALL", "x --lang EN", "x show [ab]", "[ALL]", "mkdir -p out/path",
+    "mkdir /some\ntouch /some/file\ncat /some/file", "mkdir -p /some/dir/\ncd /some/dir",
+    "ls a[.]*", "git log main...dev",
 ])
 def test_not_placeholders(command: str) -> None:
     assert _why(command, files={"f", "in.txt"}) is None
@@ -750,6 +761,8 @@ def test_a_function_that_handles_both_systems_stays(head: str) -> None:
 @pytest.mark.parametrize(("command", "why"), [
     ("python \\\n  gone.py", "needs your file"), ("mkdir \\\n  your-app", None),
     ("go build ...", None), ("go list ...", None), ("x ...", "placeholder"),
+    ("demo new --factor a ... --factor z", "placeholder"), ("demo -- uvx some-mcp-server", "placeholder"),
+    ("demo some-other-name", None),
     ('demo "FILE"', None), ("demo FILE", "placeholder"),
     ("cargo publish --dry-run", None), ("cargo publish", "secret"),
     ("demo API_KEY=xxx", "placeholder"), ("demo API_KEY=abc", None), ('demo "API_KEY=xxx"', "secret"),
@@ -1039,3 +1052,131 @@ def test_a_projects_own_editor_is_run() -> None:
     md = "# Micro\n\n```sh\nmicro a.txt\n```\n"
     [s] = prepare_all(parse(md), md, own={"micro"})
     assert s.unverified != EDITOR
+
+
+# -- a folder of the reader's ------------------------------------------------------
+
+@pytest.mark.parametrize(("commands", "script"), [
+    ("cd your-project\ndemo init", "cd ~/my-project\ndemo init\n"),
+    ("cd /path/to/your/project && demo init .", "cd ~/my-project && demo init .\n"),
+    ("cd <your project>  # yours\n\n# Set it up\nuvx demo setup --yes",
+     "cd ~/my-project  # yours\n\n# Set it up\nuvx demo setup --yes\n"),
+    ("cd 'your-app'\npython3 -m venv .venv\ndemo run", "cd ~/my-project\npython3 -m venv .venv\ndemo run\n"),
+    ("cd ~/code/my-app\nnpm install -D @me/demo", "cd ~/my-project\nnpm install -D @me/demo\n"),
+    ("pip install demo\ncd my-app/\ngit init", "pip install demo\ncd ~/my-project\ngit init\n"),
+])
+def test_a_new_folder_for_the_readers_project(commands: str, script: str) -> None:
+    s = _one(commands)
+    assert (s.script, s.unverified) == (script, None) and s.readers_folder is not None
+    name = s.readers_folder[1]
+    assert f"cd {name}" in commands and f"in a new folder instead of {name} at line" in s.reason
+    assert any(f"for `cd {name}` on line" in n for n in notes([s]))
+
+
+@pytest.mark.parametrize("commands", [
+    "cd your-project\ndemo check", "cd your-project", "cd your-project\npip install -r requirements.txt",
+    "cd your-project\npip install -e .", "cd your-project\npip install ./demo",
+    "cd your-project\nnpm install",
+    "cd your-project\npython init", "cd your-project && demo init --key YOUR_KEY",
+    "cd your-project\ndemo init <name>", "(cd your-project && demo init)"])
+def test_the_readers_project_needs_code(commands: str) -> None:
+    s = _one(commands)
+    assert (s.script, s.unverified, s.stop_line) == (None, "placeholder", 4) and s.readers_folder is None
+
+
+def test_a_folder_that_the_readme_makes_or_has() -> None:
+    for md in "demo new my-app\ncd my-app\ndemo init", "mkdir -p x/my-app\ncd x/my-app\ndemo init":
+        assert _one(md).script == f"{md}\n"
+    assert _one("cd my-app\ndemo init", {"my-app"}).readers_folder is None
+    assert _one("cd app\ndemo init").readers_folder is None
+    # It may be the README's own mistake, in the name or in what makes the folder.
+    for md in "mkdir myapp\ncd my-app\nnpm init -y", "npx create-demo-app\ncd my-site\ndemo init":
+        assert _one(md).readers_folder is None
+    for md in ("demo new your-app\ncd your-app\ndemo init", "mkdir -p x/your-app\ncd x/your-app\ndemo init"):
+        s = _one(md)
+        assert (s.unverified, s.stop_line, s.readers_folder) == ("placeholder", 5, None)
+    assert _one("cd x/your-app\ndemo init", {"x/your-app"}).unverified == "placeholder"
+    # What only comes later doesn't make it, and nothing makes /path/to/project.
+    for md in "cd your-app\ndemo init\ndemo new your-app", "demo --project x\ncd /path/to/project\ndemo init":
+        assert _one(md).readers_folder is not None
+    # Its own clone is no new project.
+    md = "```sh\ncd /path/to/demo\ndemo init\n```\n"
+    assert prepare_all(parse(md), md, own={"demo"})[0].unverified == "placeholder"
+
+
+def test_many_folders_take_linear_time() -> None:
+    with cpu_limit(5):
+        _one("cd your-project\ndemo check\n" * 3000)
+        _one("cd your-project\n" + "# x\n" * 20_000)
+        _steps("```sh\ncd my-app\ndemo init\n```\n\n" * 2000)
+
+
+# -- commands typed as on Windows ------------------------------------------------------
+
+@pytest.mark.parametrize("fence", ["", "sh"])
+@pytest.mark.parametrize(("block", "script", "line"), [
+    (r"""python -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt
+.venv\Scripts\python app.py""", "python -m venv .venv\n", 5),
+    ("python -m venv .venv\n.venv/Scripts/pip install -e .\npytest", "python -m venv .venv\n", 5),
+    ("mkdir a\\b\ncd a\\b\npython x.py", None, 4), ("python tests\\test_x.py", None, 4),
+    ("git clone https://github.com/me/x\ncd x\\y\nmake", "git clone https://github.com/me/x\n", 5),
+    ("cd x\npip install -r .\\requirements.txt", "cd x\n", 5),
+])
+def test_a_block_ends_at_a_windows_step_that_the_rest_needs(fence, block, script, line) -> None:
+    [s] = _steps(f"# X\n\n```{fence}\n{block}\n```\n", {"x", "app.py", "x.py"})
+    assert (s.unverified, s.stop_line, s.script) == ("other OS", line, script)
+
+
+def test_a_windows_script_that_the_rest_may_need() -> None:
+    s = _one("scripts\\setup\npip install x")
+    assert (s.unverified, s.stop_line, s.script) == ("other OS", 4, None)
+    # `/usr/local/bin/` is no other way beside it.
+    s = _one("/usr/local/bin/demo --version\ncd x\\y\ndemo")
+    assert (s.unverified, s.stop_line, s.script) == ("other OS", 5, "/usr/local/bin/demo --version\n")
+
+
+@pytest.mark.parametrize("command", [
+    r"C:\x\run.exe", r".\run", r"dist\x.exe --help", r"x-env\Scripts\activate", "x-env/Scripts/activate",
+    "# Windows\n.venv\\Scripts\\python x.py",
+    ".venv\\Scripts\\python x.py  # Windows",
+])
+def test_a_program_by_its_windows_path_is_for_windows(command) -> None:
+    assert _one(command).reason == "other OS"
+
+
+@pytest.mark.parametrize("command", [
+    r"x \d+ a\.b", r"python -m x small\_y", "python my\\ file.py", r"tools/Scripts/build.sh",
+    "source scripts/activate.sh", r'x build "C:\a\b.exe"',
+])
+def test_other_backslashes_are_no_windows_paths(command) -> None:
+    assert _one(command, {"my file.py", "tools/Scripts/build.sh"}).reason == "shell block (bash)"
+
+
+def test_both_ways_side_by_side_leave_the_one_for_linux() -> None:
+    s = _one(".venv\\Scripts\\python x.py\n.venv/bin/python x.py", {"x.py"})
+    assert (s.script, s.left_out) == (".venv/bin/python x.py\n", ((4, "other OS"),))
+
+
+@pytest.mark.parametrize(("block", "script"), [
+    (r""".venv\Scripts\python -m pip install x   # macOS: .venv/bin/python
+.venv\Scripts\x.exe --help""", """.venv/bin/python -m pip install x   # macOS: .venv/bin/python
+.venv/bin/x --help
+"""),
+    ("python -m venv e && .\\e\\Scripts\\activate  # Linux/macOS: source e/bin/activate\npip list",
+     "python -m venv e && source e/bin/activate  # Linux/macOS: source e/bin/activate\npip list\n"),
+])
+def test_a_comment_that_gives_the_path_on_macos_is_followed(block, script) -> None:
+    for fence in ("", "bash"):
+        [s] = steps = _steps(f"```{fence}\n{block}\n```\n\npip install x")
+        assert s.script == script
+        assert any("as the comment on line 2 says" in note for note in notes(steps))
+
+
+@pytest.mark.parametrize("comment", [
+    "# macOS: other/bin/python", "# macOS: .venv/bin/python3.12", "# not .venv/bin/python",
+    "# macOS: your python",
+])
+def test_only_the_same_program_of_the_same_venv_counts(comment) -> None:
+    s = _one(f"python -m venv .venv\n.venv\\Scripts\\python x.py  {comment}")
+    assert (s.unverified, s.unix_venv) == ("other OS", ())
