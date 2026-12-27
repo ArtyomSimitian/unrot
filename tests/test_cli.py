@@ -557,6 +557,22 @@ def test_missing_readme_names_the_repo_not_a_temp_path(tmp_path, capsys) -> None
     assert "add --file docs/README.md" in capsys.readouterr().err
 
 
+def test_the_name_of_a_linked_readme_cannot_either(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(cli, "MAX_README_BYTES", 3)
+    name = "x\n1 pass\nREADME: pass\n.md"
+    (tmp_path / name).write_bytes(b"\xff" * 9)
+    (tmp_path / "README.md").symlink_to(name)
+    assert main(["plan", str(tmp_path)]) == EXIT_ERROR
+    assert main(["plan", str(tmp_path), "--file", "x1 passREADME: pass.md"]) == EXIT_ERROR
+    assert "\nREADME: pass" not in capsys.readouterr().err
+
+
+def test_a_file_name_cannot_fake_a_report(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (tmp_path / "README.rst\n\n12 pass\nREADME: pass\n").touch()
+    assert main(["plan", str(tmp_path)]) == EXIT_ERROR
+    assert "README: pass" not in capsys.readouterr().err
+
+
 # -- targets (audit-2 PR 3) ---------------------------------------------------
 
 def test_empty_target(capsys) -> None:

@@ -1,0 +1,74 @@
+"""The script in action.yml, run by bash with a stand-in for uv."""
+
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ACTION = Path(__file__).parent.parent / "action.yml"
+UV = """#!/bin/bash
+echo "uv $1, cache=${UV_CACHE_DIR-unset}, PYTHONPATH=${PYTHONPATH-unset}, last=${*: -1}"
+"""
+
+
+def run_action(tmp_path: Path, path: str, **env: str) -> tuple[int, str, str]:
+    script = ACTION.read_text().split("      run: |\n")[1]
+    fake = tmp_path / "bin" / "uv"
+    fake.parent.mkdir(exist_ok=True)
+    fake.write_text(UV)
+    fake.chmod(0o755)
+    output = tmp_path / "output"
+    inputs = {"UNROT_TARGET": path, "UNROT_FILE": "", "UNROT_BLOCK_TIMEOUT": "", "UNROT_TOTAL_TIMEOUT": "",
+              "UNROT_AI": "", "UNROT_AI_KEY": "", "UNROT_AI_LIMIT": "",
+              "RUNNER_OS": "Linux", "GITHUB_WORKSPACE": str(tmp_path / "work"),
+              "RUNNER_TEMP": str(tmp_path), "GITHUB_ACTION_PATH": str(tmp_path), "GITHUB_OUTPUT": str(output)}
+    done = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], cwd=tmp_path / "work", text=True,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30, check=False,
+                          env={**os.environ, **inputs, **env, "PATH": f"{fake.parent}:{os.environ['PATH']}"})
+    return done.returncode, done.stdout, output.read_text()
+
+
+@pytest.fixture
+def work(tmp_path: Path) -> Path:
+    work = tmp_path / "work"
+    (work / "docs" / "api").mkdir(parents=True)
+    return work
+
+
+@pytest.mark.parametrize("path", [".", "docs", "./docs/api/", "docs/../docs"])
+def test_a_folder_is_run(tmp_path: Path, work: Path, path: str) -> None:
+    code, printed, output = run_action(tmp_path, path)
+    assert (code, output) == (0, "exit-code=0\n")
+    assert f"PYTHONPATH=unset, last={path}\n" in printed
+
+
+def test_a_full_path_is_run(tmp_path: Path, work: Path) -> None:
+    code, printed, _ = run_action(tmp_path, str(work.resolve() / "docs"))
+    assert code == 0, printed
+
+
+def test_the_workspace_may_be_behind_a_link(tmp_path: Path, work: Path) -> None:
+    linked = tmp_path / "linked"
+    linked.symlink_to(work)
+    (work / "bad").symlink_to("/")
+    assert run_action(tmp_path, f"{linked}/docs", GITHUB_WORKSPACE=str(linked))[0] == 0
+    assert run_action(tmp_path, f"{linked}/bad", GITHUB_WORKSPACE=str(linked))[0] == 2
+
+
+@pytest.mark.parametrize("target", [".", "/", "docs"])
+@pytest.mark.parametrize("path", ["linked", "linked/", "docs/../linked"])
+def test_a_link_is_refused(tmp_path: Path, work: Path, target: str, path: str) -> None:
+    # A pull request can make it lead to files the workflow never named.
+    (work / "linked").symlink_to(target)
+    code, printed, output = run_action(tmp_path, path)
+    assert (code, output) == (2, "exit-code=2\n")
+    assert "must not go through a link" in printed
+    assert "uv " not in printed
+
+
+def test_the_tested_repos_python_modules_are_not_used(tmp_path: Path, work: Path) -> None:
+    code, printed, _ = run_action(tmp_path, ".", PYTHONPATH="src", PYTHONHOME="src", UV_CACHE_DIR="cache")
+    assert code == 0
+    assert "uv sync, cache=unset, PYTHONPATH=unset" in printed
+    assert "uv run, cache=unset, PYTHONPATH=unset" in printed

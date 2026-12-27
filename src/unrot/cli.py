@@ -425,12 +425,12 @@ def _load(args: argparse.Namespace, tmp: str) -> _Loaded:
     where = checkout.slug or str(checkout.path)
     rel = _find_readme(checkout.path, args.file, where)
     markdown = _read_markdown(checkout.path, rel)
-    with _time_limit(PLAN_TIMEOUT, f"planning {rel} took longer than {PLAN_TIMEOUT}s"):
+    with _time_limit(PLAN_TIMEOUT, f"planning {_clean(str(rel))} took longer than {PLAN_TIMEOUT}s"):
         try:
             steps = prepare_all(parse(markdown), markdown, _repo_files(checkout.path, checkout.ignored),
                                 args.skip_line, args.stop_line, _package_names(checkout))
         except ValueError as e:
-            raise UnrotError(f"{rel}: {e}") from None
+            raise UnrotError(f"{_clean(str(rel))}: {e}") from None
     cloned = checkout.path.is_relative_to(tmp)  # else a local folder, which may have a slug too
     # A folder is run as it is, so the commit it is on would say too little.
     what = (f"{where} @ {checkout.sha[:12]}" if cloned and checkout.sha
@@ -766,16 +766,17 @@ def _read_markdown(root: Path, rel: Path) -> str:
         with open(root / rel, "rb") as f:
             data = f.read(MAX_README_BYTES + 1)
     except OSError as e:
-        raise UnrotError(f"can't read {rel}: {e.strerror or e}") from None
+        raise UnrotError(f"can't read {_clean(str(rel))}: {e.strerror or e}") from None
     if len(data) > MAX_README_BYTES:
-        raise UnrotError(f"{rel} is larger than {MAX_README_BYTES // (1024 * 1024)} MiB")
+        raise UnrotError(f"{_clean(str(rel))} is larger than {MAX_README_BYTES // (1024 * 1024)} MiB")
     # utf-8-sig drops a leading BOM, which would otherwise hide a line-1
     # heading or fence from the parser.
     try:
         return data.decode("utf-8-sig")
     except UnicodeDecodeError as e:
         if b"\0" in data:  # UTF-16, or no text at all
-            raise UnrotError(f"{rel} is not valid UTF-8 ({e.reason} at byte {e.start})") from None
+            raise UnrotError(f"{_clean(str(rel))} is not valid UTF-8 "
+                             f"({e.reason} at byte {e.start})") from None
         print(f"unrot: note: {_clean(str(rel))} is not valid UTF-8 ({e.reason} at byte {e.start}); "
               "the bad bytes are replaced", file=sys.stderr)
         return data.decode("utf-8-sig", errors="replace")
@@ -937,7 +938,8 @@ def _find_readme(root: Path, name: str | None, where: str) -> Path:
                 p = _inside(root, entry, entry.name)
                 if p.is_file():
                     return p.relative_to(root)
-    files = [e.name for e in entries if e.is_file()]
+    # Names go into the messages below: one with line breaks could fake a report.
+    files = [n for e in entries if (n := e.name).isprintable() and e.is_file()]
     if other := next((n for n in files if re.fullmatch(r"readme\..*\.(?:md|markdown)", n.lower())), None):
         raise UnrotError(f"no README.md in {where}; for {other}, add --file {shlex.quote(other)}")
     if other := next((n for n in files if n.lower().split(".")[0] == "readme" and "." in n), None):
@@ -960,7 +962,7 @@ def _nearest_file(root: Path, name: str) -> str | None:
     """The Markdown file that a wrong --file probably means: another case or
     spelling, or the folder is missing."""
     found = {p.relative_to(root).as_posix(): p.name for folder in (root, root / "docs", root / ".github")
-             for p in _entries(folder) if p.suffix.lower() in (".md", ".markdown")}
+             for p in _entries(folder) if p.suffix.lower() in (".md", ".markdown") and p.name.isprintable()}
     same = [path for path, file in found.items() if file.lower() == Path(name).name.lower()]
     return next(iter(same), None) or _nearest(name, list(found))
 

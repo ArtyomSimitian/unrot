@@ -107,6 +107,10 @@ The copy has your uncommitted changes, but not the files that git ignores, such 
 `.env` or `node_modules`: a new user doesn't have them either. In a folder that isn't
 a git repository, everything is copied.
 
+unrot doesn't limit how much disk space the commands use. If you set a proxy with a
+password in `~/.docker/config.json`, Docker passes it to the container. And unrot finds
+mistakes, not tricks: a README written to fool it can pass.
+
 ## A second look by AI (optional)
 
 When unrot's answer is `couldn't-verify`, `--ai` asks Claude to read the README, the output and
