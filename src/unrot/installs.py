@@ -1086,7 +1086,8 @@ def for_contributors(headings: tuple[str, ...]) -> bool:
 # "For development from source:", "To contribute, clone the repo": how the
 # sentence right above a block starts. Not "For the development version".
 _FOR_CONTRIBUTORS = re.compile(
-    r"\W*(?:for|to) (?:an? )?(?:local |secondary )?(?:develop(?:ment|ers?)?|contribut(?:e|ors?|ing))\b"
+    r"\W*(?:for|to) (?:an? )?(?:local |secondary )?(?:repository |repo )?"
+    r"(?:develop(?:ment|ers?)?|contribut(?:e|ors?|ing))\b"
     r"(?! (?:versions?|releases?|servers?|mode|builds?|on|with|an?|your|apps?|applications?)\b)"
     r"|\W*to (?:work|hack) on (?:the [\w`*.-]+ (?:itself|code|codebase)|(?:the )?[\w`*.-]+ itself)\b",
     re.IGNORECASE)
@@ -1184,6 +1185,26 @@ def _lints_the_project(block: Block) -> bool:
             and all(map(_LINTS.match, commands)) and _LINTER_TITLE.search(title) is None)
 
 
+_IN_HOUSE = re.compile(r"^\W*(?:\d+\W+)?(?:(?:unit )?test(?:s|ing)?|benchmarks?|validation"
+                       r"|working on (?:it|this|the \w+))\W*$",
+                       re.IGNORECASE)
+_OWN_TASKS = re.compile(
+    r"(?:make|just|task) (?:(?:ci|dev|pre)-?)?"
+    r"(?:tests?|check|lint|bench\w*|fix|fmt|format|typecheck|sync|commit)(?![\w])"
+    r"|cargo (?:test|bench|clippy|fmt)(?![\w-])")
+_TASK_TITLE = re.compile(r"\b(?:tests?|testing|cargo|make|just|task|ci|bench\w*)\b", re.IGNORECASE)
+
+
+def _works_on_the_project(block: Block) -> bool:
+    """A block that only runs the tasks of the project's own Makefile or
+    crate for its tests, under "Testing" or "Working on it"."""
+    commands, _ = _pieces(block)
+    title = "".join(block.headings[:1])
+    return (bool(commands) and all(map(_OWN_TASKS.match, commands)) and _TASK_TITLE.search(title) is None
+            and (all(c.startswith("cargo ") for c in commands)
+                 or bool(block.headings[1:]) and _IN_HOUSE.match(block.headings[-1]) is not None))
+
+
 _LINTER_TITLE = re.compile(r"mypy|ruff|black|flake8|pylint|isort|pyright|bandit|lint|format", re.IGNORECASE)
 
 
@@ -1237,7 +1258,7 @@ def block_for_contributors(block: Block) -> bool:
     last, sentence = re.split(r"[.!?]\s+|\n", prose)[-1], re.split(r"[.!?]\s+", prose)[-1].replace("\n", " ")
     return (said_for_contributors(block) or _tests_the_project(block, last) or _releases_the_project(block)
             or _IN_CHECKOUT.match(sentence) is not None or _makes_its_docs(block)
-            or _lints_the_project(block))
+            or _lints_the_project(block) or _works_on_the_project(block))
 
 
 _ENVIRONMENTS = (("venv",), ("virtualenv",), ("uv", "venv"), ("conda", "create"))

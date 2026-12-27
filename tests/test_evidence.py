@@ -801,10 +801,34 @@ def test_a_module_that_only_windows_has() -> None:
     assert clear_error(error, "demo", readme="It needs Windows.") is None
 
 
+def test_an_option_that_the_command_needs() -> None:
+    for error in ("demo lock: error: the following arguments are required: --password",
+                  "Error: Missing option '--timeout' / '-t'."):
+        assert (found := clear_error([error], "demo lock")) and "option" in found.what
+        assert clear_error([error], "demo lock [--force]") is None
+    assert clear_error(["demo: error: the following arguments are required: file"], "demo") is None
+
+
+def test_a_package_that_was_published_without_its_code() -> None:
+    error = ["Traceback (most recent call last):",
+             '  File "/opt/python/current/bin/demo", line 3, in <module>',
+             "    from demo.cli import main", "ModuleNotFoundError: No module named 'demo'"]
+    assert clear_error(error, "demo", readme="pip install demo", own={"demo"}) is not None
+    assert clear_error(error, "demo", readme="pip install demo, or pip install -e .", own={"demo"}) is None
+    assert clear_error(error, "demo", readme="Runs demos.", own={"demo"}) is None
+
+
 def test_a_value_in_quotes_that_is_no_choice() -> None:
     error = ["demo: error: argument command: invalid choice: 'select 1' (choose from query, create)"]
     assert clear_error(error, 'demo "select 1"') is not None
     assert clear_error(error, "demo $x") is None
+
+
+def test_a_header_of_a_library_that_the_readme_names() -> None:
+    error = ["a.c:9:10: fatal error: portaudio.h: No such file or directory",
+             "ERROR: Failed building wheel for pyaudio", "error: failed-wheel-build-for-install"]
+    assert clear_error(error, "pip install demo", readme="Plays sounds.") is not None
+    assert clear_error(error, "pip install demo", readme="It also needs the PortAudio library:") is None
 
 
 def test_a_build_that_a_package_from_apt_saves() -> None:
@@ -819,6 +843,7 @@ def test_a_build_that_a_package_from_apt_saves() -> None:
     ("Install with pipx (or `pip install` inside a venv)", True),
     ("or pip install it in a virtual environment", True),
     ("Not on PyPI yet: clone it, or pip install in a venv", False),
+    ("```sh\npython -m pip install .\n```", True), ("pip install -e .", False), ("pip install .[dev]", False),
     ("Don't `pip install` in a venv", False), ("Don't use sudo or pip install in a venv.", False),
     ("pip install other", False),
 ])

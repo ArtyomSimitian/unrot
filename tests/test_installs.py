@@ -1232,6 +1232,11 @@ def test_sections_for_contributors(headings: tuple[str, ...], expected: bool) ->
     ("## Usage\n\nTo run the tests in a fresh checkout of your project:", "demo test", False),
     ("## Speed\n\nTo run the benchmark in a checkout after `make sync` (with\n3.14t):", "uv run a.py", True),
     ("### Code Formatting", "black demo tests", True), ("### Type checking", "uv run mypy demo", True),
+    ("## Testing", "make test   # 269 unit tests\nmake ci-check", True),
+    ("## Working on it", "just sync\njust check", True), ("## Usage", "make test", False),
+    ("## Speed", "cargo bench   # yourself", True), ("## Testing", "demo test", False),
+    ("## Usage\n\nFor local repository development, install it from the root:",
+     "pip install -e a/demo", True),
     ("### Code style", "demo check .", False), ("## Usage", "ruff check .", False),
     ("## Installation", "poetry install --with kg   # tools, for contributors", True),
 ])

@@ -75,6 +75,7 @@ OPTION = _kind("no such option or command", _PYTHON, _VENV, _PACKAGES, _NODE, _S
 SCRIPT = _kind("the project has no such script", _FOLDER, _SETUP)
 TOOL = _kind("the README doesn't install it", _SETUP, _LISTED)
 COMMAND = _kind("the installed package has no command of that name", _VENV, _PACKAGES, _NODE, _SETUP)
+NEEDS_OPTION = _kind("the command needs an option that isn't there", _PYTHON, _VENV, _PACKAGES, _NODE, _SETUP)
 CUT = _kind("a line break cuts the command in two")
 
 # Not what a site answered with, or an error: those differ from one machine to the next.
@@ -137,6 +138,10 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".j
         r"^\u2502 (?:No such (?:option|command)\b|Got unexpected extra argument)",  # typer's, in a box
         r"^error: too many arguments\. Expected \d+ arguments? but got \d+",
         r"^ERROR: unknown command \"",  # pip's
+    )),
+    (NEEDS_OPTION, (
+        r"^[\w. -]+: error: the following arguments are required: --?[A-Za-z]",
+        r"^(?:Error: |\u2502 )Missing option '-",
     )),
     (SCRIPT, (r"^npm (?:ERR!|error) Missing script: ",)),
     (CRASH, (
@@ -252,9 +257,10 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
                 return None
             if m[1].split(".")[0] == "torch" and _PYTORCH.search(readme):
                 return None
-            if _provided(m[1], readme, own, command):
+            if _provided(m[1], readme, own, command) and not _is_empty(
+                    m[1], _FRAME.findall(near), readme, own):
                 return None
-    if kind in (OPTION, CUT) and re.search(r"\s\[-", _QUOTED.sub("", command)):
+    if kind in (OPTION, NEEDS_OPTION, CUT) and re.search(r"\s\[-", _QUOTED.sub("", command)):
         return None  # `demo tidy [--all]` only says what there is
     if kind in (IMPORT, CLASH, CRASH):
         frames = _FRAME.findall(near)
@@ -349,6 +355,9 @@ def _line(text: str, at: int) -> str:
     return text[text.rfind("\n", 0, at) + 1:].split("\n", 1)[0]
 
 
+_NO_HEADER = re.compile(r"\bfatal error: ([\w./-]{1,80}\.h(?:pp)?): No such file or directory")
+
+
 def _named_as_needed(output: str, readme: str) -> bool:
     """Whether a build stops for want of a program that the README's own text,
     not its code, says is needed: "Requires: Python 3.9+, R 4.0+"."""
@@ -356,6 +365,13 @@ def _named_as_needed(output: str, readme: str) -> bool:
     starts = "_execute_child" in output
     lacks = {m["run"] or m["sh"] for m in _BUILD_LACKS.finditer(output)
              if m["sh"] or starts or not _line(output, m.start()).lstrip().startswith("FileNotFoundError")}
+    # "It also needs the PortAudio library", and portaudio.h isn't there.
+    text = _FENCED.sub("", readme)
+    for header in _NO_HEADER.findall(output):
+        for name in {part for part in re.split(r"[/.]", header)[:-1] if len(part) > 3}:
+            said = rf"(?<![\w-])(?:lib)?{re.escape(name)}(?:-dev|-devel)?(?![\w-])"
+            if re.search(said, text, re.IGNORECASE):
+                return True
     if not lacks:
         return False
     # R is a program, "r" is not; GDAL is gdal.
@@ -363,7 +379,7 @@ def _named_as_needed(output: str, readme: str) -> bool:
     names = [re.compile(rf"(?<![\w.+-]){re.escape(form)}(?![\w+-])")
              for form in (forms | {"CMake"} if "cmake" in lacks else forms)]
     listed = False  # below "Requirements", or "It uses:"
-    for line in _FENCED.sub("", readme).split("\n"):
+    for line in text.split("\n"):
         needs = _NEEDS_WORD.search(line) is not None
         if line.startswith("#"):
             listed = needs
@@ -397,6 +413,15 @@ def _asks_for_unnamed(text: str, readme: str) -> bool:
         return False
     name = re.sub(r"[-_.]+", "[-_.]", m["extra"] or m["name"])
     return re.search(rf"(?<![\w-]){name}(?![\w-])", readme, re.IGNORECASE) is None
+
+
+def _is_empty(module: str, frames: list[str], readme: str, own: Collection[str]) -> bool:
+    """Whether the command that a package from PyPI installed doesn't find
+    the package's own code: it was published without it."""
+    return (len(frames) == 1 and re.search(r"/bin/[\w.-]+$", frames[0]) is not None and "." not in module
+            and module.replace("_", "-").lower() in own
+            and any(pip_installs(name, readme) for name in own)
+            and re.search(r"\binstall (?:-e |--editable |\.)", readme) is None)
 
 
 def _provided(module: str, readme: str, own: Collection[str], command: str = "") -> bool:
@@ -473,11 +498,16 @@ _PIP_IN_VENV = re.compile(
     r"(?:venv|virtual ?env(?:ironment)?)\b", re.MULTILINE)
 
 
+# The copy of a new user. "-e ." and "[dev]" are how people work on it.
+_PIP_FROM_HERE = re.compile(r"(?<!uv )\bpip3? install[ ]+\./?(?=[ \t]*(?:`|#|$))", re.MULTILINE)
+
+
 def pip_works(readme: str, own: Collection[str]) -> bool:
     """Whether the README shows how to install its own package with plain pip,
     and doesn't say in the line or right above the block that it isn't there yet."""
     return any(_UNPUBLISHED.search("\n".join([_line(readme, m.start()), *_above(readme, m.start())])) is None
-               for says in (_PIP_IN_VENV, *map(_pip_install_of, own)) for m in says.finditer(readme))
+               for says in (_PIP_IN_VENV, _PIP_FROM_HERE, *map(_pip_install_of, own))
+               for m in says.finditer(readme))
 
 
 def _above(text: str, at: int) -> list[str]:
@@ -616,7 +646,7 @@ def may_come_from(kind: Kind, undone: Iterable[str], command: str = "") -> bool:
     of what went wrong with this one. A program that doesn't even start, or
     knows no such option, wouldn't after `demo build` or `demo init` either."""
     programs: set[str] = set()
-    if kind in (INSTALLED_IMPORT, INSTALLED_CLASH, OPTION, CRASH, COMMAND):
+    if kind in (INSTALLED_IMPORT, INSTALLED_CLASH, OPTION, NEEDS_OPTION, CRASH, COMMAND):
         programs = {c.name for _, line in commands_by_line([command]) for c in line if c.words}
         programs = {name for name in programs if not _RUNS_OTHERS.fullmatch(name.rsplit("/", 1)[-1])}
     return any(kind.causes & effects(script, programs) for script in undone)
