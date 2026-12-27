@@ -460,7 +460,7 @@ def _run(args: argparse.Namespace) -> int:
                     if step.files:
                         shell.write_files(step.files, outside=not in_repo, needs=_needs(step))
                     ran = run_step(shell, step, steps, budget, markdown, own)
-                    if ran.result.shell_exited:
+                    if ran.result.shell_exited or ran.result.timed_out and not ran.result.went_on:
                         break
                     late = {**results, step.block.index: ran.result}
                     before, after = judged(results), judged(late)

@@ -848,10 +848,22 @@ def test_a_header_of_a_library_that_the_readme_names() -> None:
 def test_a_module_that_the_prose_has_the_reader_install() -> None:
     error = ['  File "/home/ubuntu/demo/serve.py", line 2, in <module>', "    import uvicorn",
              "ModuleNotFoundError: No module named 'uvicorn'"]
-    for said in ("Install FastAPI, Uvicorn, or any other\nframework separately.", "Install v1.2 of uvicorn."):
+    for said in ("Install FastAPI, Uvicorn, or any other\nframework separately.",
+                 "You have to install v1.2 of uvicorn yourself."):
         assert clear_error(error, "python serve.py", readme=said) is None, said
-    for other in ("It runs on Uvicorn.", "Install it first. Uvicorn serves it.", "```\nInstall uvicorn\n```"):
+    for other in ("It runs on Uvicorn.", "Install it yourself. Uvicorn serves it.",
+                  "To install it:\n\n- uvicorn", "```\nInstall uvicorn yourself\n```",
+                  "Install all of it:\n\nUvicorn, or build it yourself."):
         assert clear_error(error, "python serve.py", readme=other) is not None, other
+
+
+def test_setuptools_is_a_tool_like_any_other() -> None:
+    error = ['  File "/home/ubuntu/demo/setup.py", line 1, in <module>',
+             "ModuleNotFoundError: No module named 'setuptools'"]
+    install = "```sh\npython setup.py install\n```\n"
+    assert clear_error(error, "python setup.py install", readme=install, own={"demo"}) is not None
+    assert clear_error(error, "python setup.py install", readme=f"`pip install demo`\n\n{install}",
+                       own={"demo"}) is None
 
 
 def test_a_host_that_cannot_be_reached() -> None:

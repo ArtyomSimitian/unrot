@@ -250,8 +250,7 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
         return None  # it needs what the README has the reader install first
     if kind is BUILD and _NOT_THE_PACKAGE.search(near):
         return None
-    if kind is PACKAGE and (m := _ALL_IGNORED.search("\n".join(output))) and (
-            m["pin"] is None or f" {m['pin']} Requires-Python" in m["ignored"]):
+    if kind is PACKAGE and _all_ignored(output):
         return OLD_PYTHON
     if kind is PACKAGE and len(_ONLY_PYTHON.findall(text)) == len(_APT.findall(text)) > 0:
         return None
@@ -262,6 +261,8 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
             if _WINDOWS_ONLY.match(m[1].split(".")[0]) and re.search(
                     r"\bWindows\b", readme, re.IGNORECASE):
                 return None
+            if m[1] == "setuptools" and pip_works(readme, own):
+                return None  # `python setup.py install`, beside pip: a tool like any other
             if m[1].split(".")[0] == "torch" and _PYTORCH.search(readme):
                 return None
             if _provided(m[1], readme, own, command) and not _is_empty(
@@ -379,13 +380,15 @@ _NO_LIBRARY = re.compile(
     r"\bCould (?:not|NOT) find ([A-Za-z]\w{2,40}?)_(?:INCLUDE_DIRS?|LIBRAR(?:Y|IES)|LIB_DIR)\b")
 
 
-# pip's, when no version at all is for this Python.
-_ALL_IGNORED = re.compile(
-    r"^ERROR: Ignored the following versions that require a different python version:(?P<ignored>[^\n]*)\n"
-    r"ERROR: Could not find a version [^\n]* \(from versions: none\)\r*\n"
-    r"ERROR: No matching distribution found for [^\n=]*(?:==(?P<pin>[\w.]+))?[^\n]*"
-    r"(?:\n(?!ERROR: )[^\n]*)*\Z",
-    re.MULTILINE)
+def _all_ignored(lines: list[str]) -> bool:
+    """Whether pip found no version at all for this Python, but for another one."""
+    errors = [line.rstrip() for line in lines if line.startswith("ERROR: ")][-3:]
+    if (len(errors) < 3 or "versions that require a different python version:" not in errors[0]
+            or not errors[1].endswith("(from versions: none)")):
+        return False
+    wants = errors[2].rpartition(" for ")[2]
+    pin = re.search(r"==([\w.]+)$", wants)
+    return not re.search(r"[<>=~!]", wants) or pin is not None and f" {pin[1]} Requires-Python" in errors[0]
 
 
 def _named_as_needed(output: str, readme: str) -> bool:
@@ -486,9 +489,14 @@ def _provided(module: str, readme: str, own: Collection[str], command: str = "")
         own_name = ".".join([top, below.split(".")[0]])
         names = {own_name, own_name.replace(".", "-").replace("_", "-")}
     # "Install FastAPI, Uvicorn or any other framework separately."
-    said = rf"\bInstall (?:[^.`]|\.(?=\S)){{0,150}}?(?<![\w-])(?:{'|'.join(map(re.escape, names))})(?![\w-])"
+    named = re.compile(rf"(?<![\w-])(?:{'|'.join(map(re.escape, names))})(?![\w-])", re.IGNORECASE)
     return (any(installs(name, readme) for name in names)
-            or re.search(said, _FENCED.sub("", readme), re.IGNORECASE) is not None)
+            or any(map(named.search, _SEPARATELY.findall(_FENCED.sub("", readme)))))
+
+
+_SEPARATELY = re.compile(
+    r"\binstall (?:[^.\n]|\.(?=\S)|\n(?=[ \t]*\S)){0,200}?\b(?:separately|yourself|manually)\b",
+    re.IGNORECASE)
 
 
 # What a README calls a tool that it links to.

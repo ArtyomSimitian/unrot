@@ -1129,7 +1129,7 @@ _RELEASES = re.compile(
     r"|git (?:tag|push|add|commit|checkout|switch|pull|fetch|merge)\b|gh release (?:create|upload)\b"
     r"|python[\d.]* -m build\b|rm -rf? |tail |\w+=\$\(git (?:tag|describe)\b")
 # Anyone may check out a release, or push their own work.
-_RELEASE_TASK = re.compile(r"(?:make|just|task) (?:release|publish|upload)(?:-[\w-]+)?$")
+_RELEASE_TASK = re.compile(r"(?:make|just|task) (?:release-|publish|upload)[\w-]*$")
 _PUBLISHES = re.compile(
     r"\S.*\b(?:publish|upload)\b|git tag\b|git push\b.*(?:\s--(?:follow-)?tags\b|\sv?\d+\.|\sv[A-Z$<{])"
     r"|gh release create\b|(?:(?:uv|poetry|hatch|flit|pdm) build|python[\d.]* -m build)\b|rm -rf? .*\bdist\b")

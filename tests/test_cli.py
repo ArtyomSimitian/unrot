@@ -1385,6 +1385,16 @@ def test_a_late_run_blames_nothing_else(fake_run, monkeypatch) -> None:
     assert [b["status"] for b in blocks] == ["couldn't-verify", "couldn't-verify", "pass"]
 
 
+def test_no_late_run_after_one_that_took_the_shell_with_it(fake_run, monkeypatch) -> None:
+    md = "```sh\ndemo a\n```\n\n```sh\ndemo b\n```\n\n```sh\npip install demo\n```\n"
+    missing = BlockResult(127, "bash: line 1: demo: command not found", 1, 0.1)
+    monkeypatch.setattr(FakeShell, "commands", ("demo",))
+    gone = BlockResult(None, "", None, 600, timed_out=True)
+    _, blocks, calls = fake_run(md, missing, missing, OK, gone, OK)
+    assert len([c for c in calls if c[0] == "run"]) == 4
+    assert [b["status"] for b in blocks] == ["couldn't-verify", "couldn't-verify", "pass"]
+
+
 def test_the_repos_own_examples_run_in_the_repo(tmp_path, fake_run) -> None:
     (_make_repo(tmp_path) / "examples").mkdir()
     (tmp_path / "demo" / "examples" / "a.py").touch()
