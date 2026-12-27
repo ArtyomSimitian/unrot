@@ -131,3 +131,40 @@ def test_tokens_in_a_url_query_are_removed(tmp_path: Path, path: str) -> None:
 def test_a_quoted_url_in_a_config_still_parses(tmp_path: Path, path: str) -> None:
     text = f'[alias]\n\tx = "!curl \\"https://h/api?token={TOKEN}\\""\n\ty = "!curl https://h/?author=bob"\n'
     assert _config(tmp_path, text, path) == text.replace(TOKEN, "")
+
+
+def test_a_submodule_with_an_unlucky_name(tmp_path: Path, path: str) -> None:
+    log = tmp_path / "repo" / ".git" / "modules" / "objects" / "lib" / "logs" / "HEAD"
+    log.parent.mkdir(parents=True)
+    log.write_text(f"0 1 A <a@b.c> 1 +0\tpull https://me:{TOKEN}@github.com/x main: Fast-forward\n")
+    _sanitize(tmp_path / "repo", path)
+    assert log.read_text() == "0 1 A <a@b.c> 1 +0\tpull https://github.com/x main: Fast-forward\n"
+
+
+def test_the_objects_of_a_submodule_called_logs_are_not_touched(tmp_path: Path, path: str) -> None:
+    module = tmp_path / "repo" / ".git" / "modules" / "logs"
+    (module / "objects" / "pack").mkdir(parents=True)
+    pack = module / "objects" / "pack" / "p.pack"
+    pack.write_text(f"https://me:{TOKEN}@github.com/x")
+    _sanitize(tmp_path / "repo", path)
+    assert pack.read_text() == f"https://me:{TOKEN}@github.com/x"
+
+
+@pytest.mark.parametrize("name", ["x.git", ".bare", "."])
+def test_a_bare_clone(tmp_path: Path, path: str, name: str) -> None:
+    bare = tmp_path / "repo" / name
+    (bare / "objects").mkdir(parents=True)
+    (bare / "logs").mkdir()
+    (bare / "worktrees" / "w").mkdir(parents=True)
+    (bare / "HEAD").write_text("ref: refs/heads/main\n")
+    secret = f'[remote "o"]\n\turl = https://me:{TOKEN}@github.com/x\n'
+    for file in ("config", "config.worktree", "config.lock", "worktrees/w/config.worktree", "FETCH_HEAD",
+                 "logs/HEAD"):
+        (bare / file).write_text(secret)
+    (bare / "notes").write_text(TOKEN)  # not git's
+    _sanitize(tmp_path / "repo", path)
+    left = {str(f.relative_to(bare)): f.read_text() for f in bare.rglob("*") if f.is_file()}
+    clean = secret.replace(f"me:{TOKEN}@", "")
+    assert left == {"HEAD": "ref: refs/heads/main\n", "notes": TOKEN, "config": clean, "logs/HEAD": clean,
+                    "FETCH_HEAD": clean,  # may be tracked, in a test's own repo
+                    "config.worktree": clean, "worktrees/w/config.worktree": clean}

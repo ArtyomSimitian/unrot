@@ -36,7 +36,7 @@ import time
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import IO, NamedTuple, Self
+from typing import IO, NamedTuple, Self, TypeVar
 
 from unrot import causes
 from unrot.answer import called_off, press_enter
@@ -51,6 +51,9 @@ from unrot.usage import (IMPORT_TIMEOUT, Import, commands_command, import_comman
 BLOCK_DIR = "/tmp/unrot"
 TEMPLATE_DIR = "/opt/unrot/repo"  # clean copy of the repo under test; never modified
 MAX_OUTPUT = 64 * 1024  # bytes kept per block, from the end
+# What unrot's own commands in the container may print: far more than they do,
+# but a README can replace `cat` with something that never ends.
+MAX_ANSWER = 32 * 1024 * 1024
 # Containers delete themselves after this long even if unrot is killed with
 # SIGKILL and never gets to `docker rm` them. Longer than any total timeout.
 DEFAULT_LIFETIME = 4 * 3600
@@ -363,12 +366,29 @@ userinfo='s#([a-zA-Z][a-zA-Z0-9+.-]*://)[^/[:space:]]*@#\1#g'
 # A URL's ?private_token=..., &access_key=... and the like.
 query='s,([?&][a-z0-9_.-]*(token|key|secret|passw|signature)[a-z0-9_.-]*=)[^&#"\[:space:]]*,\1,gI'
 # The reflog keeps the arguments of `git pull https://user:token@...`.
-find "$1" -type f \( -path '*/.git/logs/*' -o -path '*/.git/*/logs/*' \) ! -path '*/objects/*' \
+find "$1" -type f \( -path '*/.git/logs/*' -o -path '*/.git/*/logs/HEAD' -o -path '*/.git/*/logs/refs/*' \) \
   -exec sed -i -E -e "$userinfo" -e "$query" {} +
+# A bare clone (x.git, .bare) has the same files, but not in a .git.
+bare() {
+  find "$1" -name HEAD ! -path '*/.git/*' | while IFS= read -r head; do
+    d=${head%/HEAD}
+    [ ! -d "$d/objects" ] || [ ! -f "$d/config" ] || printf '%s\n' "$d"
+  done
+}
+bare "$1" | while IFS= read -r d; do
+  find "$d/config.lock" -type f -delete 2>/dev/null
+  find "$d/FETCH_HEAD" "$d"/worktrees/*/FETCH_HEAD "$d/logs" "$d"/worktrees/*/logs -type f \
+    -exec sed -i -E -e "$userinfo" -e "$query" {} + 2>/dev/null
+done
 # Every config git reads (the repo's, a worktree's, each submodule's), and
 # copies like config.bak next to the repo's.
-find "$1" -type f \( -path '*/.git/config' -o -path '*/.git/config.*' \
-  -o -path '*/.git/modules/*/config' -o -path '*/.git/*/config.worktree' \) |
+{
+  find "$1" -type f \( -path '*/.git/config' -o -path '*/.git/config.*' \
+    -o -path '*/.git/modules/*/config' -o -path '*/.git/*/config.worktree' \)
+  bare "$1" | while IFS= read -r d; do
+    find "$d/config" "$d/config.worktree" "$d"/worktrees/*/config.worktree -type f 2>/dev/null
+  done
+} |
 while IFS= read -r cfg; do
   g() { git config --file "$cfg" "$@"; }
   if command -v git >/dev/null 2>&1 && g --list >/dev/null 2>&1; then
@@ -518,6 +538,57 @@ class Limits:
 
 class _ShellGone(Exception):
     """The control shell's stdin is closed: bash is gone."""
+
+
+class _TooMuch(Exception):
+    """A command printed more than MAX_ANSWER."""
+
+
+def _run_capped(command: list[str], input: bytes | None, timeout: float) -> tuple[int, bytes, bytes]:
+    """subprocess.run() with a limit on the output, which it keeps in memory:
+    the exit code, stdout and stderr."""
+    until = time.monotonic() + timeout
+    said = bytearray(), bytearray()
+    too_much = threading.Event()
+    p = subprocess.Popen(command, stdin=None if input is None else subprocess.PIPE,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert p.stdout is not None and p.stderr is not None
+
+    def read(pipe: IO[bytes], into: bytearray) -> None:
+        with pipe:
+            while chunk := pipe.read1(65536):  # type: ignore[attr-defined]
+                into += chunk
+                if len(into) > MAX_ANSWER:
+                    too_much.set()
+                    p.kill()
+                    return
+
+    def write(pipe: IO[bytes]) -> None:
+        try:
+            with pipe:
+                pipe.write(input or b"")
+        except OSError:
+            pass  # it doesn't want all of it
+
+    readers = [threading.Thread(target=read, args=pair, daemon=True)
+               for pair in zip((p.stdout, p.stderr), said, strict=True)]
+    try:
+        if p.stdin is not None:
+            threading.Thread(target=write, args=(p.stdin,), daemon=True).start()
+        for reader in readers:
+            reader.start()
+        for reader in readers:
+            reader.join(max(0.0, until - time.monotonic()))
+        if any(reader.is_alive() for reader in readers) and not too_much.is_set():
+            raise subprocess.TimeoutExpired(command, timeout)
+        p.wait(max(0.0, until - time.monotonic()))
+    finally:
+        if p.poll() is None:
+            p.kill()
+            p.wait()
+    if too_much.is_set():
+        raise _TooMuch
+    return p.returncode, bytes(said[0]), bytes(said[1])
 
 
 def _check_seconds(name: str, value: float) -> float:
@@ -847,7 +918,7 @@ class ShellSession:
                         pass
         if self.container_id:
             try:
-                subprocess.run([self.docker, "rm", "-f", self.container_id],
+                subprocess.run([self.docker, "rm", "-f", "-v", self.container_id],
                                capture_output=True, check=False, timeout=30)
             except subprocess.TimeoutExpired:
                 pass  # the container still removes itself when `sleep` ends
@@ -1150,25 +1221,16 @@ class ShellSession:
         except SessionError:
             return set(new)
 
-        def earlier(pid: int) -> bool:
-            was_there = False
-            for _ in range(len(parents)):
-                if pid == int(self._shell_pid):
-                    return was_there
-                if pid in self._kept_pids:
-                    return True
-                if pid not in parents:
-                    break
-                was_there = was_there or pid in before.pids
-                pid = parents[pid]
-            return False
+        # By process, whether an earlier block started it; None if it isn't below a shell of ours.
+        known: dict[int, bool | None] = {**dict.fromkeys(self._kept_pids, True), int(self._shell_pid): False}
 
-        own = set()
-        for port, inodes in new.items():
-            pids = [pid for inode in inodes for pid in holders.get(inode, ())]
-            if not pids or not all(map(earlier, pids)):
-                own.add(port)
-        return own
+        def earlier(pid: int) -> bool | None:
+            return _from_parents(pid, parents, known, lambda pid, above: (
+                None if above is None else above or pid in before.pids))
+
+        ours = {inode for inode, pids in holders.items() if not all(map(earlier, pids))}
+        return {port for port, inodes in new.items()
+                if inodes & ours or not inodes & holders.keys()}
 
     def _web_server(self, before: _Before) -> bool:
         """Whether the running block has a new port that answers HTTP. Only a
@@ -1516,15 +1578,18 @@ class ShellSession:
         except SessionError:
             return {}, found
         shells = set(self._terminals.values())
+        # By process, the shell that it is below and that one's child.
+        known: dict[int, tuple[int, int] | None] = {}
+        servers = {}
+        for inode, pids in holders.items():
+            for pid in pids:
+                child = _from_parents(pid, parents, known, lambda pid, above: (
+                    (parents[pid], pid) if parents[pid] in shells else above))
+                if child is not None:
+                    servers[inode] = child
         for port, inodes in listening.items():
-            for pid in {pid for inode in inodes for pid in holders.get(inode, ())}:
-                for _ in range(len(parents)):
-                    parent = parents.get(pid)
-                    if parent in shells:
-                        found[port] = parent, pid
-                    if parent is None or parent in shells:
-                        break
-                    pid = parent
+            for inode in inodes & servers.keys():
+                found[port] = servers[inode]
         return parents, found
 
     def _processes(self) -> tuple[dict[int, int], dict[str, set[int]]]:
@@ -1662,13 +1727,15 @@ class ShellSession:
 
     def _docker(self, *args: str, input: bytes | None = None, timeout: float = 120) -> str:
         try:
-            r = subprocess.run([self.docker, *args], input=input, capture_output=True,
-                               check=False, timeout=timeout)
+            code, out, err = _run_capped([self.docker, *args], input, timeout)
         except subprocess.TimeoutExpired:
             raise SessionError(f"docker {args[0]} did not finish within {timeout:.0f}s") from None
-        if r.returncode != 0:
-            raise SessionError(_docker_failed(args[0], r.returncode, r.stderr))
-        return _decode(r.stdout)
+        except _TooMuch:
+            raise SessionError(f"docker {args[0]} printed more than {MAX_ANSWER >> 20} MB, "
+                               "so the README may have replaced a program that unrot uses") from None
+        if code != 0:
+            raise SessionError(_docker_failed(args[0], code, err))
+        return _decode(out)
 
     def _docker_run(self, *args: str) -> str:
         """`docker run -d`, giving the container's id. Once asked, the daemon
@@ -2004,6 +2071,8 @@ def _listeners(proc_net_tcp: bytes) -> dict[int, set[str]]:
                 port = int(fields[1].rsplit(":", 1)[1], 16)
             except ValueError:
                 continue
+            if port > 65535:  # a fake
+                continue
             ports.setdefault(port, set()).update(fields[9:10])
     return ports
 
@@ -2012,9 +2081,11 @@ def _listen_ports(proc_net_tcp: bytes) -> set[int]:
     return set(_listeners(proc_net_tcp))
 
 
-# Each process's stat and command line, the latter after a tab.
+# Each process's stat and command line, the latter after a tab. Only its start: it can be
+# 2 MB long, for each of thousands of processes.
 _COMMANDS = r"""for p in /proc/[0-9]*; do
-  { read -r s <"$p/stat" && printf '%s\t' "$s" && tr '\0\n' '  ' <"$p/cmdline"; echo; } 2>/dev/null
+  { read -r s <"$p/stat" && printf '%s\t' "$s" && head -c 4096 "$p/cmdline" | tr '\0\n' '  '
+    echo; } 2>/dev/null
 done; :"""
 _INTERPRETER = re.compile(r"(?:python[\d.]*|node|ruby|perl|(?:ba|da)?sh)$")
 # These install first, in their own process, and then start another.
@@ -2023,7 +2094,7 @@ _INSTALLS_FIRST = re.compile(r"(?:uv (?:run|tool (?:run|uvx))|uvx|npx|npm exec)\
 
 def _installs_now(told: str, before: Collection[int]) -> bool:
     """From _COMMANDS: whether a process that wasn't there before installs something."""
-    found = re.findall(r"(?m)^(\d+) \(.*?\) \S (\d+) [^\t\n]*\t(.*)$", told)
+    found = re.findall(r"(?m)^(\d+) \(.{0,99}?\) \S (\d+) [^\t\n]*\t(.*)$", told)
     parents = {parent for _, parent, _ in found}
     for pid, _, command in found:
         words = command.split()
@@ -2087,12 +2158,38 @@ def _holders(told: str) -> tuple[dict[int, int], dict[str, set[int]]]:
     return parents, holders
 
 
+_T = TypeVar("_T")
+
+
+def _from_parents(pid: int, parents: dict[int, int], known: dict[int, _T | None],
+                  step: Callable[[int, _T | None], _T | None]) -> _T | None:
+    """What `known` says of a process, or else what `step` makes of the process
+    and what is known of its parent; None above the topmost one. It notes all
+    that on the way, so that it looks at each process once: a README can fake
+    a chain of any length."""
+    way = []
+    while pid not in known:
+        known[pid] = None  # also for one that is its own ancestor
+        if pid not in parents:
+            break
+        way.append(pid)
+        pid = parents[pid]
+    said = known[pid]
+    for pid in reversed(way):
+        said = known[pid] = step(pid, said)
+    return said
+
+
 def _below(top: int, parents: dict[int, int], keep: Collection[int]) -> list[int]:
     """A process and all that it started, but for those in `keep`."""
-    found = [top]
+    children: dict[int, list[int]] = {}
+    for child, parent in parents.items():
+        children.setdefault(parent, []).append(child)
+    found, seen = [top], {top, *keep}
     for pid in found:
-        found += [child for child, parent in parents.items()
-                  if parent == pid and child not in keep and child not in found]
+        new = [child for child in children.get(pid, ()) if child not in seen]
+        found += new
+        seen.update(new)
     return found
 
 

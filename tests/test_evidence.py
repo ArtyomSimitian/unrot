@@ -6,7 +6,7 @@ from dataclasses import replace
 import pytest
 
 from tests.timing import cpu_limit
-from unrot import report
+from unrot import evidence, report
 from unrot.check import Mismatch
 from unrot.evidence import (BUILD, NO_REPO, TOOL, Kind, bad_line, clear_error, effects, left_to_reader,
                             may_come_from, misnames, missing_extra, needs_python, only_formats,
@@ -1139,3 +1139,30 @@ def test_misnamed_commands(command: str, has: tuple[str, ...], wrong: bool) -> N
 ])
 def test_the_python_that_a_reader_gets_first(readme: str, requires: str, minor: int | None) -> None:
     assert python_for(readme, requires, 12) == minor
+
+
+@pytest.mark.parametrize(("readme", "output", "command"), [
+    ("\n" * 200_000, "error: No virtual environment found", "uv pip install demo"),
+    ("pytorch " * 25_000, "ModuleNotFoundError: No module named 'torch'", "python -c 'import torch'"),
+    ("install " * 25_000, "ModuleNotFoundError: No module named 'torch'", "python -c 'import torch'"),
+    ("", "0" * 65_000, "demo x"),
+    ("", ":" * 65_000, "demo x"),
+    ("", "\n" * 65_000 + "x", "demo x"),
+])
+def test_a_text_built_to_be_slow(readme: str, output: str, command: str) -> None:
+    md = f"# demo\n\n```sh\n{command}\n```\n{readme}\nend\n"
+    steps = prepare_all(parse(md), md)
+    with cpu_limit(2):
+        report.build("README.md", steps, {0: BlockResult(1, output + "\n", 1, 0.1)}, markdown=md,
+                     own={"demo"}, python=12, strict=True)
+
+
+def test_the_words_about_pytorch_and_a_venv() -> None:
+    for text, found in (("Get PyTorch 2", True), ("pytorch, then install", True),
+                        ("install the\tpytorch", True),
+                        ("2 install", False), ("pytorch\n2", False), ("install\npytorch", False),
+                        ("install pytorchx pytorch", True), ("xpytorch 2", False)):
+        assert (evidence._PYTORCH.search(text) is not None) is found, text
+    for text, found in (("\n \nCreate a venv", True), ("\n \n # Create a venv", False),
+                        ("#\nmake a venv", True)):
+        assert (evidence._MAKES_A_VENV.search(text) is not None) is found, text
