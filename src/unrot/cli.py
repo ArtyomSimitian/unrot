@@ -158,7 +158,7 @@ _EXAMPLES = """\
 examples:
   unrot plan .                 what would run from this folder's README, and why
   unrot run --strict .         run it: for your own README
-  unrot run pallets/flask      run the README of a project on GitHub
+  unrot run expressjs/express  run the README of a project on GitHub
 
 What a step can come to, and the exit codes: https://github.com/ArtyomSimitian/unrot#reading-the-report
 """
@@ -565,6 +565,9 @@ def _run(args: argparse.Namespace) -> int:
             # or pulling the image and copying the repo aren't its fault.
             budget = Budget(args.total_timeout, args.block_timeout)
 
+            def still_running(step: Step) -> contextlib.AbstractContextManager[None]:
+                return still(f"running {rel}:{step.block.start_line}", STILL_RUNNING, budget.step()[0])
+
             def judged(results: dict[int, BlockResult]) -> dict[int, report.BlockReport]:
                 r = report.build(rel, steps, results, mismatches=mismatches, markdown=markdown, own=own,
                                  python=python, strict=args.strict, partial=partial, lacking=lacking)
@@ -603,7 +606,7 @@ def _run(args: argparse.Namespace) -> int:
                     shell.write_files(step.files, outside=not in_repo, needs=_needs(step))
                 elif in_files:
                     shell.leave_files(_needs(step), said_for_contributors(step.block))
-                with still(f"running {rel}:{step.block.start_line}", every=STILL_RUNNING):
+                with still_running(step):
                     ran = run_step(shell, step, steps, budget, markdown, own)
                 result = ran.result
                 if ran.lacked:
@@ -636,7 +639,7 @@ def _run(args: argparse.Namespace) -> int:
                           file=sys.stderr)
                     if step.files:
                         shell.write_files(step.files, outside=not in_repo, needs=_needs(step))
-                    with still(f"running {rel}:{step.block.start_line}", every=STILL_RUNNING):
+                    with still_running(step):
                         ran = run_step(shell, step, steps, budget, markdown, own)
                     if ran.result.shell_exited or ran.result.timed_out and not ran.result.went_on:
                         break
@@ -803,6 +806,8 @@ def _not_a_target(args: argparse.Namespace) -> str:
     if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*/[\w.-]+/(?:tree|blob)/.+", target):
         return f"there is no '{target}' here. For the page on GitHub: {use} github.com/{target}"
     path = Path(target)
+    if path.suffix.lower() in (".md", ".markdown"):
+        return f"there is no file '{target}' here. Give the project's folder (. is this one)"
     near = _nearest(path.name, [p.name for p in _entries(path.parent) if p.is_dir()])
     return (f"there is no folder '{target}' here" + (f"; did you mean {path.parent / near}?" if near else ".")
             + " Give a folder (. is this one), owner/repo, or a GitHub URL.")
@@ -850,6 +855,10 @@ def _resolve(args: argparse.Namespace, tmp: Path) -> Checkout:
             if args.ref is not None:
                 raise UnrotError("--ref only works with owner/repo or a GitHub URL. In a local folder, "
                                  "check out the branch first.")
+            everything = (Path(os.path.expanduser("~")).resolve(), Path("/"))
+            if args.command == "run" and local.resolve() in everything:
+                raise UnrotError("that is your home folder or the whole disk. unrot would copy all of it, "
+                                 "keys too, for the README's commands to use. Give the project's folder.")
             return from_local(local)
     except OSError as e:
         # A folder we may not read (or a parent we may not search): the

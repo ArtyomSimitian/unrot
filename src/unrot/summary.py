@@ -65,8 +65,8 @@ def markdown(file: str, r: RunReport) -> str:
             out += ["An error like this can be the README's mistake or unrot's.", ""]
         if can_skip(r, b):
             out += [f"If the README is right, put `{SKIP_COMMENT}` above this code block.", ""]
-        if more := also_wrong(r):
-            out += [f"{more}.", ""]
+        if others := also_wrong(r):
+            out += ["Also went wrong, with one line of the output:", "", _fenced(others), ""]
     if r.blocks:
         out += ["| | Block | Result |", "|-|-|-|", *(_row(file, b, r) for b in r.blocks), ""]
     out += [f"- {_text(note)}" for note in all_notes(r)]

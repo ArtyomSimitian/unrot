@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+from itertools import groupby
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from importlib.metadata import PackageNotFoundError, version
@@ -981,7 +982,25 @@ def shown_output(output: str) -> list[str]:
     return [_BLOCK_FILE.sub("bash: ", line) for line in screen_lines(output)]
 
 
+_ONLY_BLOCKS = "unrot doesn't run commands that are inside a sentence."
+MANY = 5  # rows that say the same
+
+
+def _grouped(rows: list[tuple[str, str, str, str]]) -> list[tuple[str, str, str, str]]:
+    """One row for many blocks in a row that don't run for the same reason: a
+    README about another language can have hundreds."""
+    grouped = []
+    for (_, status, _), same in groupby(rows, key=lambda row: row[1:]):
+        alike = list(same)
+        if status in (SKIP, "skipped", "not reached") and len(alike) >= MANY:
+            block, lang, status, detail = alike[0]
+            alike = [(block, lang, status, f"{detail}; the same for the next {len(alike) - 1} blocks")]
+        grouped += alike
+    return grouped
+
+
 def _print_rows(header: tuple[str, str, str, str], rows: list[tuple[str, str, str, str]]) -> None:
+    rows = _grouped(rows)
     widths = [max(len(r[i]) for r in [header, *rows]) for i in range(3)]
     for row in [header, *rows]:
         print(f"{row[0]:<{widths[0]}}  {row[1]:<{widths[1]}}  {row[2]:<{widths[2]}}  {row[3]}")
@@ -991,7 +1010,7 @@ def print_plan(readme: Path | str, steps: list[Step], start_in_repo: bool, more:
     """`unrot plan`: every block, what would happen to it, and why. `more`: notes to add."""
     rel = clean(str(readme))
     if not steps:
-        print(_quote(f"{rel} has no code blocks, so there is nothing to check."))
+        print(_quote(f"{rel} has no code blocks, so there is nothing to check. {_ONLY_BLOCKS}"))
         return
     _print_rows(("BLOCK", "LANG", "ACTION", "REASON"), [
         (_quote(f"{rel}:{s.block.start_line}"), clean(language(s.block.info) or "-"), s.action,
@@ -1071,14 +1090,27 @@ def _went_wrong(report: RunReport) -> list[BlockReport]:
             and (b.exit_code != 0 or b.server_error is not None or b.diff is not None or b.status == "fail")]
 
 
-def also_wrong(report: RunReport) -> str | None:
-    """What to know about the blocks whose output isn't shown."""
+def also_wrong(report: RunReport) -> list[str]:
+    """The line that says most about each other block that went wrong."""
     shown = to_show(report)
     others = [b for b in _went_wrong(report) if b is not shown]
-    if not others:
-        return None
-    return (f"{len(others)} other block{'s' * (len(others) > 1)} went wrong too ({_lines(others)}): "
-            "`unrot run --json` shows their output")
+    lines = [f"line {b.line or b.start_line}: {short(_says_most(b), 150)}" for b in others]
+    return lines if len(lines) <= MOST_OTHERS else [
+        *lines[:MOST_OTHERS], f"and {len(lines) - MOST_OTHERS} more"]
+
+
+MOST_OTHERS = 10
+ALSO_WRONG = "Also went wrong, with one line of the output (`unrot run --json` has it all):"
+_SAYS_ERROR = re.compile(r"error|fail|fatal|not found|no such|cannot|can't|could not|couldn't|denied|invalid"
+                         r"|unknown|unable|missing|refused", re.IGNORECASE)
+
+
+def _says_most(b: BlockReport) -> str:
+    if b.diff:
+        return f"output differs: {b.diff[0].strip()}"
+    lines = [line.strip() for line in shown_output(b.output or "") if line.strip()]
+    return next((line for line in reversed(lines) if _SAYS_ERROR.search(line[:1000])),
+                lines[-1] if lines else "(no output)")
 
 
 def to_show(report: RunReport) -> BlockReport | None:
@@ -1104,7 +1136,7 @@ def can_skip(report: RunReport, b: BlockReport) -> bool:
 def print_table(report: RunReport) -> None:
     rel = clean(report.readme)
     if not report.blocks:
-        print(_quote(f"{rel} has no code blocks, so there is nothing to check."))
+        print(_quote(f"{rel} has no code blocks, so there is nothing to check. {_ONLY_BLOCKS}"))
         return
     # The one line here that starts with repo-controlled text (a file may be
     # named "::error::x.md"); every other one starts with unrot's own.
@@ -1144,9 +1176,11 @@ def print_table(report: RunReport) -> None:
                 print(f"  {clean(line)}")
         if can_skip(report, failure):
             print(f"\nIf the README is right, put {SKIP_COMMENT} on a line of its own above line "
-                  f"{failure.opens}, where the code block starts.")
-        if more := also_wrong(report):
-            print(f"\n{more}.")
+                  f"{failure.opens}, where the code block starts. The steps after it then run without it.")
+        if others := also_wrong(report):
+            print(f"\n{ALSO_WRONG}")
+            for line in others:
+                print(f"  {line}")
     if report.ai is not None:
         print()
         for line in ai_lines(report.ai, rel):
