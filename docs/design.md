@@ -124,7 +124,8 @@ Rules run in order; the first match wins, and the match is the reason:
    prompts`). An output fence (3.4) right after a runnable block stays one
    unless its lead-in says otherwise (`Then run:`), the block above is an
    installer, or it uses a well-known command. Everything else is skipped as
-   `not shell`. A shell-tagged fence runs unless its first line can't be a
+   `not shell`, unless it is nothing but `pip install x` and the like, which no
+   other language has. A shell-tagged fence runs unless its first line can't be a
    command and no other line is a well-known one: a label or YAML key
    (`Passed checks: 1`), a list of options, a file tree, a line with no
    letters, a citation, or an image name with its registry or owner on its own
@@ -1124,8 +1125,8 @@ Skipped blocks (`not shell`, `other OS`, `illustrative`) are listed in `plan`
 but don't get a verdict. A README's verdict is `fail` if any block fails,
 otherwise `couldn't-verify` if any block couldn't be verified, otherwise
 `pass`. Steps for contributors (under "Development" or "Running tests", below a line
-like "For development:", a block that only runs the project's tests, or one that
-publishes a release)
+like "For development:" or "To run tests:", a block that only runs the project's tests or
+checks, or one that publishes a release)
 that couldn't be verified don't count if a step for users passed that installs or
 uses something, and all of those steps ran: the README can still pass, with a note
 that names those lines. One that fails still counts, and so does one that runs the
@@ -1139,7 +1140,9 @@ for users that installs or uses something passed (or, in a block that stops at w
 above that did), all of those steps were tried, and
 the only ones that couldn't be verified lack what nobody but the reader has (a key or an account,
 a value to fill in, a file of their own, Docker, a GPU, a display, another product, an answer
-to a question, an SSH key, systemd) or only end when the reader ends them, more tries wouldn't tell more. That is its own verdict, between `pass` and
+to a question, an SSH key, systemd) or only end when the reader ends them, more tries wouldn't tell more. The same goes for a block that builds the
+project from source ("Build from source", "From a checkout:") where the published package was installed, unless it
+fails: a reader who has the package doesn't need it. That is its own verdict, between `pass` and
 `couldn't-verify`, with a note that lists those lines and what each of them needs. Any other
 reason (an unclear error, a step that may depend on another) keeps the README at
 `couldn't-verify`, and so does a key that the README never mentions: something there went wrong, and it may be the README's mistake. The detail names that key.

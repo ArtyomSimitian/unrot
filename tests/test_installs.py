@@ -929,7 +929,7 @@ def test_a_name_with_its_url() -> None:
     ("```python\nx = 'install'  # pip install foo\n```\n", True),
     ("### macOS\n\n```sh\nbrew install foo\n```\n", True),
     ("```python\n!pip install foo\n```\n", False),
-    ("```python\npip install foo\n```\n", False),
+    ("```python\npip install foo\n```\n", True),  # runs itself
     ("```\n$ make install\n```\n", False),
     ("```sh\npython setup.py install\n```\n", False),
 ])
@@ -1192,6 +1192,8 @@ def test_headings_that_are_not_two_ways(first: str, second: str, conda: list[str
     (("Running AI agents: a development framework",), False),
     (("🛠️ Development",), True),
     (("Foo", "For developers"), True),
+    (("Foo Contributions Analysis", "Usage"), False),
+    (("Foo", "Entwicklung"), True), (("Foo", "3. 開發"), True), (("Foo", "Entwicklung von Apps"), False),
     (("Foo", "Testing"), False),
     (("Foo", "Write your first test case"), False),
 ])
@@ -1263,6 +1265,19 @@ def test_sections_for_contributors(headings: tuple[str, ...], expected: bool) ->
      "pip install -e a/demo", True),
     ("### Code style", "demo check .", False), ("## Usage", "ruff check .", False),
     ("## Installation", "poetry install --with kg   # tools, for contributors", True),
+    ("## Entwicklung", "uv sync", True), ("### 1. Desarrollo", "uv sync", True), ("## 開發", "uv sync", True),
+    ("## Entwicklung von Apps", "demo init", False),
+    ("## Tests", "cd demo\npython tests/run.py --all", True), ("## 测试", "pytest tests/", True),
+    ("## Usage", "python tests/run.py", False),
+    ("## Benchmarks", "python bench/speed.py", True), ("## Benchmarks", "demo bench", False),
+    ("## Release", "bump2version patch", True), ("## Release", "demo publish", False),
+    ("## Release", "pip install acme", False), ("## Publishing", "curl https://x.org/install.sh | sh", False),
+    ("## Usage", "python -m build\ntwine upload dist/*", True),
+    ("## Usage\n\nTo run tests:", "make check", True), ("## Usage\n\nTo run tests:", "demo check", False),
+    ("## Usage\n\nTo build the docs:", "make -C docs html", True),
+    ("## Usage\n\nTo build the docs of your app:", "demo docs", False),
+    ("## Install\n\nTo install Demo for contributing, follow these steps:", "uv sync", True),
+    ("## Install\n\nTo install Demo for your app:", "pip install acme", False),
 ])
 def test_blocks_for_contributors(above: str, code: str, expected: bool) -> None:
     [block] = parse(f"# Demo\n\n{above}\n\n{_sh(code)}")
@@ -1377,3 +1392,31 @@ def test_an_install_in_prose_beside_one_for_contributors() -> None:
     assert [s.block.start_line for s in prepare_all(parse(md), md) if s.action == "run"][0] == 3
     users = md.replace("## Development", "## From source")
     assert [s.block.start_line for s in prepare_all(parse(users), users) if s.action == "run"][0] == 8
+
+
+@pytest.mark.parametrize(("heading", "code", "left_out"), [
+    ("Setuptools", "python setup.py install --user", True), ("Setuptools", "pip install .", True),
+    ("Setuptools", "demo setup", False),
+    ("pip", "easy_install demo", True), ("pip", "easy_install dmeo", False),
+])
+def test_old_ways_to_install(heading: str, code: str, left_out: bool) -> None:
+    pip = _sh("pip install demo")
+    md = f"# Demo\n\n## Installation\n\n### pip\n\n{pip}\n### {heading}\n\nOr\n\n{_sh(code)}"
+    assert _steps(md)[1].skip_reason == ("alternative to line 8" if left_out else None)
+
+
+@pytest.mark.parametrize(("info", "code", "runs"), [
+    ("python", "pip install demo", True), ("text", "pipx install demo\n# or\npip install demo", True),
+    ("commandline", "python -m pip install 'demo[x]'", True),
+    ("bash=", "demo", True), ("bash=1", "demo", True),
+    ("python", "pip install demo\nimport demo", False), ("python", "import demo", False),
+    ("text", "uv sync", False), ("yaml", "pip install demo", False), ("text", "", False),
+])
+def test_an_install_is_shell_whatever_its_fence_says(info: str, code: str, runs: bool) -> None:
+    [step] = _steps(f"```{info}\n{code}\n```\n")
+    assert (step.script is not None) is runs
+
+
+def test_or_between_two_commands_is_no_command() -> None:
+    [step] = _steps(_sh("demo a\nOR\ndemo b\n或者\ndemo c\nor x"))
+    assert step.script == "demo a\n# OR\ndemo b\n# 或者\ndemo c\nor x\n"

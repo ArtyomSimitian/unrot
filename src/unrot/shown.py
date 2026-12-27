@@ -181,6 +181,18 @@ class ShownFiles:
             self._told[last.index] = name
         return self._shown(name, last, guessed=not says, said=says)
 
+    def made_before(self, line: int) -> Iterator[ShownFile]:
+        """The files that the README had its reader make in the same section, for a
+        command at README line `line` that may read them without naming them:
+        `demo up` after "Create a `demofile.py`:"."""
+        here = next((b for b in self._blocks if b.start_line <= line <= b.end_line), None)
+        newest = {name: b for b in self._before(line) if (name := self._told[b.index]) is not None}
+        for name, b in newest.items():
+            if here is not None and (b.headings == here.headings or here.headings[2:] and (
+                    b.headings[:-1] == here.headings[:-1])) and (
+                    shown := self._shown(name, b, guessed=True)) is not None and shown.made:
+                yield shown
+
     def _shown(self, name: str, b: Block, guessed: bool, said: bool = False) -> ShownFile | None:
         text = b.text.replace("\r\n", "\n")
         made = said or _MAKE.search(b.prose_before or "") is not None

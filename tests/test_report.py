@@ -639,6 +639,27 @@ def test_a_step_that_only_sets_a_key(code: str, verdict: str) -> None:
     assert noted is (verdict == "pass")
 
 
+@pytest.mark.parametrize(("above", "code", "result", "verdict"), [
+    ("### From source", "maturin develop", BAD, "works-so-far"),
+    ("Or from a local checkout:", "maturin develop", BAD, "works-so-far"),
+    ("Then:", "maturin develop", BAD, "couldn't-verify"),
+    ("Copy the files from source to target:", "maturin develop", BAD, "couldn't-verify"),
+    ("Install it from source, or not: `uv tool install ./demo`.", "maturin develop", BAD, "couldn't-verify"),
+    ("### From source", "demo run", BAD, "couldn't-verify"),
+    ("### From source", "git clone https://x.org/a/other", BAD, "couldn't-verify"),
+])
+def test_building_it_from_source_is_left_to_the_reader(
+        above: str, code: str, result: BlockResult, verdict: str) -> None:
+    r = _judged(f"{FIRST}{above}\n\n```sh\n{code}\n```\n", GOOD, result)
+    assert (r.blocks[1].status, r.verdict) == ("couldn't-verify", verdict)
+    noted = any(n.startswith("left for the reader to check: line 12") for n in report.to_json(r)["notes"])
+    assert noted is (verdict == "works-so-far")
+    # Only where the published package was installed.
+    r = _judged(f"{FIRST}{above}\n\n```sh\n{code}\n```\n".replace("install demo", "install acme"),
+                GOOD, result)
+    assert r.verdict == "couldn't-verify"
+
+
 def test_a_key_does_not_hide_that_the_install_went_wrong() -> None:
     md = "# Demo\n\n```sh\npip install 'demo[gui]'\nexport DEMO_KEY=your-key\n```\n"
     warns = dataclasses.replace(GOOD, output="WARNING: demo 1.0 does not provide the extra 'gui'\n")

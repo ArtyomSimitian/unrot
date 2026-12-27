@@ -912,6 +912,17 @@ class Rules:
                 self._wrote.add(f.name)
         return True
 
+    def _give(self, commands: list[Simple], line: int) -> None:
+        """What the README had its reader make for a tool that finds it by
+        itself: `demo.yml`, then `demo generate`."""
+        if self._went or self._cloned or not any(
+                _installed_tool([w.text for w in c.words if w.text != "generate"]) for c in commands):
+            return
+        for f in self._shown.made_before(line):
+            if f.name not in self.files and f.name not in self._wrote and not self._is_there(f.name):
+                self.files[f.name] = f
+                self._wrote.add(f.name)
+
     def _unset(self, name: str, line: int) -> bool:
         return not (self._sourced or name in _STANDARD or name.startswith(("XDG_", "BASH_", "LC_"))
                     or self._set_at.get(name, line + 1) <= line)
@@ -1107,6 +1118,7 @@ class Rules:
                 # The last line, as the command may set a variable on the way.
                 reason = self.missing(commands, line_map[last - 1])
                 if reason is None:
+                    self._give(commands, line_map[last - 1])
                     continue
                 stop = first, reason
             self.ran(commands, stopped=not forced)

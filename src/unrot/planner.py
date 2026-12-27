@@ -16,7 +16,7 @@ from unrot.check import is_installer
 from unrot.commands import (cannot_be_commands, is_folder_tree, is_shown_output, looks_like_commands,
                             readme_commands, usage_syntax)
 from unrot.installs import (Candidate, LeftOut, alternatives, install_in_blocks, install_in_prose,
-                            prose_block, slug, without)
+                            only_pip_installs, prose_block, slug, without)
 from unrot.parser import Block, first_heading, inline_code
 from unrot.rules import (OTHER_OS, Exists, Rules, Simple, commands_by_line, for_other_os, for_this_os,
                          project_for_other_os, split_by_os)
@@ -613,6 +613,10 @@ def without_optional(script: str) -> str:
     return "\n".join(lines)
 
 
+# "OR" on a line of its own between two commands.
+_ONLY_OR = re.compile(r"[\s*_-]*(?:or|或者?|または)[\s*_:：-]*$", re.IGNORECASE)
+
+
 def prepare(block: Block, names: frozenset[str] = frozenset()) -> Step:
     """One block on its own. `names`: commands this README is known to use,
     for blocks with no language to go by (commands.readme_commands)."""
@@ -629,7 +633,8 @@ def prepare(block: Block, names: frozenset[str] = frozenset()) -> Step:
             return Step(block, None, (), f"{UNKNOWN_COMMENT}: {' '.join(block.directive.split())}")
     lang, no_run = fence_language(block.info)
     # A directive can't turn Python into shell.
-    if lang not in SHELL_LANGS and not (forced and lang in _OUTPUT_LANGS) and block.info.strip():
+    if lang not in SHELL_LANGS and not (forced and lang in _OUTPUT_LANGS) and block.info.strip() \
+            and not only_pip_installs(block):
         return Step(block, None, (), f"not shell ({lang or block.info.split()[0]})")
     if no_run and not forced:
         return Step(block, None, (), f"marked not to run ({block.info})")
@@ -640,6 +645,8 @@ def prepare(block: Block, names: frozenset[str] = frozenset()) -> Step:
     lines = split_lines(text)
     if lang in SHELL_LANGS:
         lines = with_dollars(lines)
+        if "<<" not in text:
+            lines = [f"# {ln.strip()}" if _ONLY_OR.match(ln) else ln for ln in lines]
         text = "\n".join(lines) + "\n" * text.endswith("\n")
     # No shell language, or console without prompts: may be output or prose.
     prompts = lang in PROMPT_LANGS and any(map(prompt, lines))

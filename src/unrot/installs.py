@@ -147,6 +147,7 @@ _VERBS: dict[str, tuple[tuple[str, ...], ...]] = {
     "pip": (("install",),),
     "uv": (("pip", "install"), ("tool", "install"), ("tool", "run"), ("add",)),
     "pipx": (("install",), ("run",)),
+    "easy_install": ((),),
     "conda": (("install",),),
     "npm": (("install",), ("i",), ("add",)),
     "yarn": (("global", "add"), ("add",)),
@@ -667,7 +668,9 @@ def _said_or(scripts: list[Candidate | None], parsed: list[list[_Command]], opti
     two of them, the one whose tool isn't there, and the other."""
     before: _Option | None = None
     last_available: _Option | None = None
-    for o in sorted((o for o in options if o.ours and o.command >= 0), key=lambda o: (o.step, o.command)):
+    # A name that easy_install spells another way is the README's mistake.
+    ours = (o for o in options if o.ours and o.command >= 0 and o.install.tool != "easy_install")
+    for o in sorted(ours, key=lambda o: (o.step, o.command)):
         script = scripts[o.step]
         assert script is not None
         if before is not None and before.step != o.step and not (
@@ -684,6 +687,22 @@ def _said_or(scripts: list[Candidate | None], parsed: list[list[_Command]], opti
                 yield o, last_available
         before = o
         last_available = o if o.available else last_available
+
+
+def _by_setuptools(scripts: list[Candidate | None], options: list[_Option],
+                   kept: set[_Option]) -> Iterator[tuple[_Option, _Option]]:
+    """`python setup.py install` under the heading "Setuptools", as client
+    generators write it below the section on pip, and the pip install."""
+    for o in options:
+        heads = scripts[o.step].headings  # type: ignore[union-attr]
+        if o.install.origin == "source" and heads[-1:] and heads[-1].strip().lower() == "setuptools":
+            for way in options:
+                theirs = scripts[way.step].headings  # type: ignore[union-attr]
+                if way.step < o.step and way in kept and way.ours and way.available and (
+                        way.install.tool == "pip" and way.install.origin != "source"
+                        and theirs[:len(heads) - 1] == heads[:-1]):
+                    yield o, way
+                    break
 
 
 _CHECKOUT = re.compile(
@@ -920,7 +939,7 @@ def alternatives(scripts: list[Candidate | None], all_headings: list[tuple[str, 
             else:
                 instead.setdefault(o, set()).add(chosen)
 
-    for o, chosen in _said_or(scripts, parsed, options, in_list):
+    for o, chosen in [*_said_or(scripts, parsed, options, in_list), *_by_setuptools(scripts, options, kept)]:
         if o not in instead and not scripts[o.step].forced:  # type: ignore[union-attr]
             kept.discard(o)
             instead[o] = {chosen}
@@ -1058,7 +1077,7 @@ def adds_to_project(script: str, names: Collection[str]) -> bool:
 # "Development" or "Foo development setup" for the first heading, which may be
 # the README's title: not "Robot Development Kit".
 _ABOUT_CONTRIBUTING = re.compile(
-    r"contribut|贡献|\bhacking on\b|"
+    r"contribut(?!ions? (?!welcome|guide|to\b)\w)|贡献|\bhacking on\b|"
     r"^\W*(?:\d+\W+)?(?:how to|(?:set(?:ting)?[ -]?up|running|installing)\b[^\n]{0,80})"
     r" develop(?:ment|ing)?\b(?:\W*$| (?:environment|set|server|mode|install))|"
     r"^\W*(?:\d+\W+)?(?:[\w.-]+ )?(?:for (?:local )?)?(?:hacking|develop(?:ment|ers?|ing))\W*(?:$|"
@@ -1069,6 +1088,12 @@ _TESTS = re.compile(
     r"^\W*(?:\d+\W+)?(?:how to )?run(?:ning)?(?: the| all| our)?(?: unit| integration)? tests?\b"
     r"|^\W*(?:\d+\W+)?(?:unit )?tests\W*$"
     r"|^\W*(?:\d+\W+)?build(?:ing)? (?:and|&) test(?:ing|s)?\b", re.IGNORECASE)
+# "Development" and "Contributing" in other languages, as a whole heading.
+_ABOUT_CONTRIBUTING_ELSEWHERE = re.compile(
+    r"^\W*(?:\d+\W+)?(?:(?:lokale )?entwicklung|mitwirken|desarrollo(?: local)?"
+    r"|contribuir|desenvolvimento(?: local)?"
+    r"|développement(?: local)?|contribuer|sviluppo(?: locale)?|contribuire"
+    r"|(?:локальная )?разработка|участие в разработке|(?:本地)?開[發発]|貢獻|개발)\W*$", re.IGNORECASE)
 # What a distribution does, with what the project publishes.
 _PACKAGING = re.compile(r"^\W*(?:\d+\W+)?build(?:ing)? (?:the )?(?:debian|deb|rpm) packages?\W*$",
                         re.IGNORECASE)
@@ -1079,6 +1104,7 @@ def for_contributors(headings: tuple[str, ...]) -> bool:
     """Whether a step is for people who work on the project. "Linux / Windows
     Developers" are users."""
     return bool(headings) and (_ABOUT_CONTRIBUTING.search(headings[0][:200]) is not None or any(
+        map(_ABOUT_CONTRIBUTING_ELSEWHERE.match, headings)) or any(
         map(_PACKAGING.match, headings)) or any(
         _CONTRIBUTING.search(_DEVELOPERS.sub("", h)) for h in headings[1:]))
 
@@ -1243,6 +1269,82 @@ def _releases_the_project(block: Block) -> bool:
         _RELEASES.match(c) or _installs_only(c, _FOR_RELEASES) for c in commands)
 
 
+# "To run tests:", "To build the docs, run:", "To install demo for contributing, follow these steps:".
+_TO_RUN_TESTS = re.compile(
+    r"\W*(?:if you want )?to run (?:the |all |our )*(?:package'?s |unit |integration "
+    r"|full )*(?:tests?|test suite)"
+    r"(?: locally)?(?:, (?:run|use|install)\b[^\n]{0,60})?\W*$", re.IGNORECASE)
+_IT_IS_FOR = re.compile(
+    r"\W*(?:to )?build(?:ing)? (?:the |html )*(?:docs"
+    r"|documentation)(?: locally)?(?:, (?:run|use)\b[^\n]{0,60})?\W*$"
+    r"|\W*(?:to )?(?:install|set up)\b[^\n.]{0,60} for \W{0,2}(?:local )?"
+    r"(?:contributing|contributors|development)\W{0,3}(?:$|, (?:follow|run|use|clone)\b)", re.IGNORECASE)
+# Not `demo test`, with the README's own tool, on tests of the reader's.
+_COMMON = re.compile(
+    r"(?:\w+=\S+ )*(?:\$ )?(?:pip3?|uv|poetry|hatch|pdm|\S*python[\d.]*|pytest|py\.test|tox|nox|coverage"
+    r"|cargo|npm|make|just|git|cd|mkdocs|sphinx-build|source|\.|(?:ba)?sh|\./\S+)(?=\s|$)")
+# What the sections of a README about its own tests, checks and releases are called.
+_ITS_CHECKS = re.compile(
+    r"^\W*(?:\d+\W+)?(?:(?:running|run|local|unit|integration|the|our|python|development|code|style) )*"
+    r"(?:tests?|testing|lint(?:ing|ers?)?|checks?|quality|benchmarks?|benchmarking)"
+    r"(?: (?:and|&) [\w -]{1,30}| locally)?\W*$|^\W*(?:测试|測試|運行測試|运行测试|執行測試|测试与调试"
+    r"|тестирование|проверки качества|pruebas|테스트)\W*$", re.IGNORECASE)
+_ITS_RELEASES = re.compile(
+    r"^\W*(?:step )?(?:\d+\W+)?"
+    r"(?:how to |manual |package |pypi |build(?:ing)? (?:and|&) |packaging (?:and|&) |create a new )*"
+    r"(?:releas(?:e|es|ing)|publish(?:ing)?|upload(?:ing)?)"
+    r"(?: (?:process|procedure|workflow|pipeline|(?:a )?new versions?|and (?:pypi )?publish(?:ing)?))?"
+    r"(?: (?:to|on) (?:test)?pypi)?\W*(?:\([^()]*\)\W*)?$"
+    r"|^\W*(?:一键)?发布到 ?pypi\W*$", re.IGNORECASE)
+# A script in one of the repo's folders for that.
+_ITS_SCRIPT = re.compile(
+    r"(?:\w+=\S+ )*(?:(?:uv|poetry|hatch|pdm) run (?:--(?:extra|group) (?!-)\S+ |--\S+ )*)?"
+    r"(?:(?:\S*python[\d.]*|bash|sh|node"
+    r"|torchrun(?: --?\w[\w-]* [\w.]+)*) )?(?:\./)?(?:tests?|bench(?:marks?)?)/[\w./-]+")
+_READIES = re.compile(
+    r"git clone |cd |(?:\S*python[\d.]* -m |uv )?venv\b|(?:source|\.) \S+/activate$"
+    r"|uv sync\b|poetry install\b"
+    r"|maturin develop\b|(?:\S*python[\d.]* -m )?(?:build|compileall)\b|uv build\b|npm (?:ci|install)$")
+
+
+def _runs_its_checks(block: Block) -> bool:
+    """A block under "Testing", "Code quality" or "Benchmarks" that does
+    nothing but run test tools and linters, or scripts in the repo's folder
+    for tests, unless the README is about such a tool."""
+    levels = zip(block.headings, block.heading_levels, strict=True)
+    if (_TASK_TITLE.search(title := "".join(block.headings[:1])) or _LINTER_TITLE.search(title)) and (
+            block.heading_levels[:1] == (1,)):
+        return False
+    if not any(_ITS_CHECKS.match(h) for i, (h, level) in enumerate(levels) if i or level > 1):
+        return False
+    commands, _ = _pieces(block)
+    runs = [c for c in commands if not (_READIES.match(c) or _PIP_INSTALL.match(c))]
+    return bool(runs) and all(
+        _TESTS_IT.match(c) or _ITS_SCRIPT.match(c) or _OWN_TASKS.match(c) or _LINTS.match(c) for c in runs)
+
+
+_INSTALLS_IT = re.compile(
+    r"(?!.*(?:\s-e\s|\s\.(?:\s|$)|build|twine|hatch|keyring|test\.pypi))"
+    r"(?:\S*python[\d.]* -m |uv )?(?:pip3? install|uv add|pipx install)\s|curl .*/install\.|powershell ")
+
+
+def _is_a_release(block: Block) -> bool:
+    """A block under "Release" or "Publishing to PyPI", in a README that shows
+    no command of its own there; or one that uploads what was built."""
+    commands, _ = _pieces(block)
+    own = slug("".join(block.headings[:1]))
+    if any(own and c.split()[0].lower().startswith(own.split("-")[0]) for c in commands):
+        return False
+    if any(_INSTALLS_IT.match(c) and not _installs_only(c, _FOR_RELEASES) for c in commands):
+        return False  # "Install from PyPI:", once it is there
+    levels = zip(block.headings, block.heading_levels, strict=True)
+    if any(_ITS_RELEASES.match(h) for i, (h, level) in enumerate(levels) if i or level > 1):
+        return bool(commands)
+    return len(commands) > 1 and any(
+        re.match(r"(?:python[\d.]* -m )?twine upload\b", c) for c in commands) and all(
+        _RELEASES.match(c) or _READIES.match(c) or _installs_only(c, _FOR_RELEASES) for c in commands)
+
+
 def said_for_contributors(block: Block) -> bool:
     """Whether a block is for people who work on the project by its section,
     by the sentence right above it, or as "Testing" that runs a test suite."""
@@ -1262,7 +1364,9 @@ def block_for_contributors(block: Block) -> bool:
     last, sentence = re.split(r"[.!?]\s+|\n", prose)[-1], re.split(r"[.!?]\s+", prose)[-1].replace("\n", " ")
     return (said_for_contributors(block) or _tests_the_project(block, last) or _releases_the_project(block)
             or _IN_CHECKOUT.match(sentence) is not None or _makes_its_docs(block)
-            or _lints_the_project(block) or _works_on_the_project(block))
+            or _lints_the_project(block) or _works_on_the_project(block) or _runs_its_checks(block)
+            or _is_a_release(block) or _IT_IS_FOR.match(sentence) is not None
+            or _TO_RUN_TESTS.match(sentence) is not None and all(map(_COMMON.match, _pieces(block)[0])))
 
 
 _ENVIRONMENTS = (("venv",), ("virtualenv",), ("uv", "venv"), ("conda", "create"))
@@ -1918,6 +2022,17 @@ _FILES = {"yaml", "yml", "toml", "json", "jsonc", "ini", "cfg", "dockerfile", "m
 _TO_WORK_ON_IT = re.compile(r"\binstall\b.* (?:-e|--editable) ?[\"']?\.\[[^\]]*\b(?:dev|tests?|docs|lint)\b")
 _NOTEBOOK = re.compile(r"\s*(?:[!%$]|pip3? |python3? -m pip )")  # also a mistagged `pip install x`
 _PYTHONS = {"python", "py", "python3", "ipython", "pycon"}
+
+
+def only_pip_installs(block: Block) -> bool:
+    """Whether a block is nothing but `pip install x` and the like: commands,
+    even if its fence says "python" or "text"."""
+    if language(block.info) in _FILES:
+        return False
+    parts = [words for c in commands(block.text) for words in c.parts or [("?",)]]
+    found = [parse_install(words) for words in parts]
+    return bool(found) and all(i is not None and i.tool in ("pip", "pipx", "uv") and not i.project
+                               and _unwrap(w)[0] != "uvx" for w, i in zip(parts, found, strict=True))
 
 
 def install_in_blocks(blocks: list[Block], own: Collection[str] = (), stays: bool = False) -> bool:

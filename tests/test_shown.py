@@ -137,3 +137,14 @@ def test_a_huge_file_takes_no_time() -> None:
     blank = "x = 1\n" + "\n" * 60_000
     assert _files(_md("Create `main.py`:", code=blank))
     assert _files(_md("An app:", code="#" + " " * 60_000 + "x\n" + APP)) == [("main.py", 6, True)]
+
+
+@pytest.mark.parametrize(("lead_in", "command", "written"), [
+    ("Create a `demo.yml`:", "demo up", True), ("Create a `demo.yml`:", "ls", False),
+    ("Create a `demo.yml`:", "cd app\ndemo up", False), ("A `demo.yml` looks like this:", "demo up", False),
+    ("Create a `demo.yml`:", "demo up\n```\n\n## Later\n\n```sh\ndemo down", False),
+])
+def test_a_file_that_the_tool_finds_by_itself(lead_in: str, command: str, written: bool) -> None:
+    md = "```sh\npip install demo\n```\n\n" + _md(lead_in, "yaml", "a: 1\n", command=command)
+    assert _files(md) == ([("demo.yml", 10, True)] if written else [])
+    assert _files(md, lambda name: name == "demo.yml") == []

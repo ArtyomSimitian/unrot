@@ -103,8 +103,8 @@ _SYMBOLS = {".", ":", "!", "{", "(", "((", "[", "[["}
 _NO_WORD = re.compile(r"[^\w$~\"'`/<\\]+$")
 
 
-# "├── src/"; a table's "├─────┼" and "└─────┘" have no name after it.
-_BRANCH = re.compile(r"[\s│|]*[├└][─-]{1,3} ?[^\s─-]")
+# "├── src/", "|-- src/"; a table's "├─────┼" and "└─────┘" have no name after it, nor has "|---|".
+_BRANCH = re.compile(r"[\s│|]*(?:[├└][─-]{1,3}|[|`]-{1,3}) ?[^\s─|+:-]")
 
 
 def is_folder_tree(lines: Iterable[str]) -> bool:

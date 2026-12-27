@@ -136,6 +136,9 @@ class BlockReport:
     partly: bool = False
     """It stopped at a command that needs what only the reader has, and one above
     that installs or uses something worked."""
+    from_source: bool = False
+    """It builds the project from source, and the published package that the
+    README has for its readers was installed without trouble."""
 
 
 @dataclass(frozen=True)
@@ -192,7 +195,7 @@ class RunReport:
         aside = {b.index for b in self.set_aside}
         left = [b for b in self.blocks if b.status == COULDNT_VERIFY and b.index not in aside]
         # A file that the README shows, and unrot wrote, may be what is wrong.
-        known = all(b.reason in ONLY_THE_READER | {SSH_KEY} and not b.unnamed_key
+        known = all(b.from_source or b.reason in ONLY_THE_READER | {SSH_KEY} and not b.unnamed_key
                     and not (b.reason == YOUR_FILE and b.files and b.exit_code) for b in left)
         return left if self._works and known else []
 
@@ -638,6 +641,9 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                               does_something=does_something(s.script or ""), partly=partly))
         ran.append((s.script or "") if b.status == "pass" or sets
                    else did if partly and not b.for_contributors else "")
+    if any(b.status == "pass" and _installs_published(s, own) for s, b in zip(steps, blocks, strict=True)):
+        blocks = [replace(b, from_source=True) if b.status == COULDNT_VERIFY and not b.runs_own
+                  and _is_from_source(s, own) else b for s, b in zip(steps, blocks, strict=True)]
     r = RunReport(readme=str(readme), blocks=blocks, notes=notes(steps))
     r.only_installs = r.verdict in ("pass", WORKS_SO_FAR) and only_installs(ran)
     r.notes += [f"the README doesn't say how to get {tool}, which line{'s' * (len(lines) > 1)} "
@@ -718,6 +724,30 @@ def without_tools(report: RunReport, tools: Mapping[int, str], absent: Collectio
         elif b.status not in ("pass", "skipped"):
             break  # it could have come from there
     report.only_installs = report.only_installs and report.verdict in ("pass", WORKS_SO_FAR)
+
+
+# "Building from source", "Source checkout" as a heading or a line above the block.
+_FROM_SOURCE = re.compile(
+    r"\bfrom (?:the )?(?:local )?source(?: code)?\b(?! (?:of|to|files?|dir\w*|repo\w*)\b)"
+    r"|\bfrom an? (?:local |git |source )?(?:checkout|clone)\b"
+    r"|\bsource (?:install(?:ation)?|checkout)\b|^\W*source build\b|源码(?:安装|构建)|从源码", re.IGNORECASE)
+_GIT_CLONE = re.compile(r"\bgit clone\b[^\n;&|]*?[/:]([\w.-]+?)(?:\.git)?/?(?=[\s;&|\"']|$)")
+
+
+def _installs_published(step: Step, own: Collection[str]) -> bool:
+    script = "\n".join(ln for ln in (step.script or "").split("\n") if "git+" not in ln)
+    heads = " ".join(step.block.headings[1:])
+    return not _FROM_SOURCE.search(heads) and any(installs(n, script) for n in own)
+
+
+def _is_from_source(step: Step, own: Collection[str]) -> bool:
+    """Whether the heading or the line above says that a block is for those
+    who build the project themselves, and it doesn't get another project."""
+    last = re.split(r"[.!?]\s+", (step.block.prose_before or "").strip())[-1]
+    said = _FROM_SOURCE.search(last)
+    says = said and "`" not in last[said.end():] or any(map(_FROM_SOURCE.search, step.block.headings[1:]))
+    others = {package_name(name) for name in _GIT_CLONE.findall(step.block.text)}
+    return bool(says) and not others - {package_name(n) for n in own}
 
 
 _KEY_NAME = re.compile(
