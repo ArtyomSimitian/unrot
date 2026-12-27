@@ -93,6 +93,25 @@ def test_a_tool_that_is_still_missing_is_not_tried_twice() -> None:
     assert shell.supplied == ["uv"] and len(shell.ran) == 2 and not ran.result.ok
 
 
+def test_a_tool_that_cannot_be_installed(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Nothing ran with it installed, so nothing may say so.
+    monkeypatch.setattr(FakeShell, "supply", lambda self, tool: self.supplied.append(tool))
+    shell, ran = _run("uv sync", _missing("uv", 1), OK)
+    assert shell.supplied == ["uv"] and len(shell.ran) == 1 and ran.lacked == [] and not ran.result.ok
+
+
+@pytest.mark.parametrize(("code", "said", "asked"), [
+    (127, "bash: line 1: demo: command not found\n", True),
+    (2, "demo: error: unrecognized arguments: --all\n", True),
+    (1, "Something went wrong\n", False),
+])
+def test_the_commands_that_the_package_has(code: int, said: str, asked: bool,
+                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(FakeShell, "commands_of", lambda self, names: ("demo-cli",))
+    _, ran = _run("demo --all", BlockResult(code, said, 1, 0.1))
+    assert ran.result.own_commands == (("demo-cli",) if asked else ())
+
+
 def test_conda_installs_into_an_environment() -> None:
     shell, ran = _run("conda install x", _missing("conda", 1), OK)
     assert shell.ran == ["an environment", "conda install x\n"] * 2 and ran.result.ok

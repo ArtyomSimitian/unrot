@@ -71,6 +71,12 @@ def test_what_is_not_written(md: str) -> None:
     assert prepare_all(parse(md), md, lambda _: False)[-1].unverified == "needs your file"
 
 
+def test_commands_that_make_a_file_are_not_what_it_holds() -> None:
+    for info, code, want in (("sh", "echo 'a: 1' > other.yaml\n", []),
+                             ("yaml", "a: 1\n", [("demo.yaml", 6, True)])):
+        assert _files(_md("Create `demo.yaml`:", info, code, command="cat demo.yaml\npwd")) == want
+
+
 def test_a_json_file_for_a_tool() -> None:
     md = _md("Metadata looks like this:", "json", '{\n "a": 1\n}\n', "Save this in `metadata.json`:",
              "demo serve -m metadata.json")

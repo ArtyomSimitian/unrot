@@ -212,6 +212,8 @@ def test_self_clone_forms(base_image: str, tmp_path) -> None:
             "test -f a/demo/hello.txt\n"
             "sh -c 'git clone -- https://github.com/example/demo from-sh'\n"  # not just the shell
             "test -f from-sh/hello.txt\n"
+            "git clone http://github.com/example/demo from-http\n"  # GitHub leads it to https
+            "test -f from-http/hello.txt\n"
             "echo done\n"
         )
         r = s.run(script)
@@ -1314,6 +1316,19 @@ def test_a_web_server_nobody_saw_coming_keeps_its_terminal(shell: ShellSession, 
     assert shell.run("echo $FOO\n").output == "1\n"
 
 
+def test_a_server_that_prints_a_lot_is_still_read(shell: ShellSession, quick: None) -> None:
+    # More than a pipe holds, after it got the terminal to itself: it would hang.
+    script = ("cat > loud.py <<'E'\nimport http.server as h\nclass Loud(h.BaseHTTPRequestHandler):\n"
+              "    def do_GET(self):\n        print('x' * 30000, flush=True)\n"
+              "        self.send_response(200)\n        self.end_headers()\n"
+              "h.ThreadingHTTPServer(('', 8147), Loud).serve_forever()\nE\n")
+    assert shell.run(script).ok
+    assert shell.run("python3 loud.py\n", timeout=60).kept_terminal
+    r = shell.run("for i in {1..100}; do curl -sf -m 5 localhost:8147 || exit 1; done; echo all\n",
+                  timeout=60)
+    assert r.ok and r.output == "all\n", r
+
+
 def test_an_open_port_alone_is_no_web_server(shell: ShellSession, quick: None) -> None:
     r = shell.run("python3 -c 'import socket, time; s = socket.create_server((\"\", 8146)); time.sleep(4)'\n",
                   timeout=60)
@@ -1581,6 +1596,7 @@ def test_lines_for_a_dotenv_file(base_image: str, tmp_path) -> None:
         assert shell.run("grep . .env\n").output == "B=2\nA=3\nC=4\n"
 
 
+@pytest.mark.network
 def test_a_go_program_gets_a_module(base_image: str, tmp_path) -> None:
     program = 'package main\n\nimport "rsc.io/quote/v3"\n\nfunc main() { println(quote.HelloV3()) }\n'
     with ShellSession(base_image, checkout=_repo(tmp_path)) as shell:
@@ -1662,6 +1678,16 @@ def test_a_loop_that_never_ends_leaves_a_shell_for_the_next(shell: ShellSession)
         r = shell.run(f"export A=1\nwhile true; do {loop}; done\n", timeout=2.6)
         assert (r.timed_out, r.went_on) == (True, True), (loop, r)
         assert shell.run("echo here\n").output == "here\n"
+
+
+def test_a_loop_whose_command_has_just_ended_leaves_a_shell(shell: ShellSession) -> None:
+    for i in range(8):
+        r = shell.run(f"export A={i}\nwhile true; do date; done\n", timeout=1.5)
+        assert (r.timed_out, r.went_on) == (True, True), (i, r)
+        assert shell.run("echo $A\n").output == f"{i}\n"
+    # What the loop itself has exported counts, if its command can tell.
+    assert shell.run("while true; do export A=new; sleep 984; done\n", timeout=2).went_on
+    assert shell.run("echo $A\n").output == "new\n"
 
 
 def test_where_a_block_is_that_does_not_end(shell: ShellSession, quick: None) -> None:

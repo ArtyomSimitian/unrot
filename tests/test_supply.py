@@ -88,6 +88,7 @@ def test_an_earlier_step_that_did_not_happen_may_bring_the_tool() -> None:
 
 
 @pytest.mark.docker
+@pytest.mark.network
 def test_the_rest_of_the_readme_runs(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     (tmp_path / "README.md").write_text(
         "# T\n\n```sh\necho once >> log\nuv --version\n```\n\n```sh\nuv --version && cat log\n```\n")
@@ -196,6 +197,7 @@ def test_a_module_from_before_the_conda_environment() -> None:
 
 
 @pytest.mark.docker
+@pytest.mark.network
 def test_pipx_accepts_the_folders_that_unrot_made(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     # It refuses to install anything below a folder that a group can write to.
     (tmp_path / "README.md").write_text("# T\n\n```sh\npipx install pycowsay\n```\n")
@@ -216,6 +218,7 @@ def test_a_tool_that_only_the_text_mentions_is_installed_too(
 
 
 @pytest.mark.docker
+@pytest.mark.network
 def test_the_python_that_the_readme_asks_for(base_image: str, tmp_path: Path,
                                              capsys: pytest.CaptureFixture[str]) -> None:
     (tmp_path / "pyproject.toml").write_text('[project]\nname = "demo"\nrequires-python = ">=3.13"\n')

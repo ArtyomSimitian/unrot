@@ -687,6 +687,8 @@ To know which command it is, unrot puts a note of its line in front of each one
 the server, the block fails (step 5). The next blocks run either way.
 A command that never ends and serves nothing, such as an animation, is stopped when its time is up,
 and the run goes on in a new shell in the same place. What earlier blocks left running stays.
+In a loop there may be no command at that moment whose environment can be read: the new shell then gets
+the exported variables as they were before the loop.
 Some are meant to go on, and only their user ends them: a full-screen program, which is one that switches
 the terminal to its second screen (unrot stops it after 30 s without any output), and a watcher
 (`demo watch`, `demo daemon`, `--watch`, `tail -f`, or a program that says "Press Ctrl+C to stop", if
@@ -852,7 +854,8 @@ tests (how many pass changes all the time). After `pip install demo`, `demo run`
   `uv sync --no-dev --locked`, then `uv run --no-sync unrot run --annotations
   --strict`, both with `--project "$GITHUB_ACTION_PATH"`, so the action's ref pins unrot and, through `uv.lock`, its
   dependencies (the build tools too, by `build-constraint-dependencies`); the environment goes to `$RUNNER_TEMP`, not into the
-  checkout. Inputs (`path`, `file`, `block-timeout`, `total-timeout`) reach
+  checkout. unrot runs in the background of the script, which passes a cancelled job's signal on to it, so that
+  the README's container doesn't stay behind on a self-hosted runner. Inputs (`path`, `file`, `block-timeout`, `total-timeout`) reach
   the script only through env vars. The `exit-code` output tells a broken
   README (1) from unrot failing (2). `--annotations` is an explicit flag,
   not switched on by `GITHUB_ACTIONS=true`, so unrot's output in someone

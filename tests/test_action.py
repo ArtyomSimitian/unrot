@@ -1,7 +1,9 @@
 """The script in action.yml, run by bash with a stand-in for uv."""
 
 import os
+import signal
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -12,21 +14,26 @@ echo "uv $1, cache=${UV_CACHE_DIR-unset}, PYTHONPATH=${PYTHONPATH-unset}, last=$
 """
 
 
-def run_action(tmp_path: Path, path: str, **env: str) -> tuple[int, str, str]:
+def start_action(tmp_path: Path, path: str, uv: str = UV, **env: str) -> subprocess.Popen[str]:
     script = ACTION.read_text().split("      run: |\n")[1]
     fake = tmp_path / "bin" / "uv"
     fake.parent.mkdir(exist_ok=True)
-    fake.write_text(UV)
+    fake.write_text(uv)
     fake.chmod(0o755)
-    output = tmp_path / "output"
     inputs = {"UNROT_TARGET": path, "UNROT_FILE": "", "UNROT_BLOCK_TIMEOUT": "", "UNROT_TOTAL_TIMEOUT": "",
               "UNROT_AI": "", "UNROT_AI_KEY": "", "UNROT_AI_LIMIT": "",
               "RUNNER_OS": "Linux", "GITHUB_WORKSPACE": str(tmp_path / "work"),
-              "RUNNER_TEMP": str(tmp_path), "GITHUB_ACTION_PATH": str(tmp_path), "GITHUB_OUTPUT": str(output)}
-    done = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], cwd=tmp_path / "work", text=True,
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30, check=False,
-                          env={**os.environ, **inputs, **env, "PATH": f"{fake.parent}:{os.environ['PATH']}"})
-    return done.returncode, done.stdout, output.read_text()
+              "RUNNER_TEMP": str(tmp_path), "GITHUB_ACTION_PATH": str(tmp_path),
+              "GITHUB_OUTPUT": str(tmp_path / "output")}
+    return subprocess.Popen(["bash", "-e", "-o", "pipefail", "-c", script], cwd=tmp_path / "work", text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env={
+                                **os.environ, **inputs, **env, "PATH": f"{fake.parent}:{os.environ['PATH']}"})
+
+
+def run_action(tmp_path: Path, path: str, uv: str = UV, **env: str) -> tuple[int, str, str]:
+    with start_action(tmp_path, path, uv, **env) as step:
+        printed, _ = step.communicate(timeout=30)
+    return step.returncode, printed, (tmp_path / "output").read_text()
 
 
 @pytest.fixture
@@ -72,3 +79,33 @@ def test_the_tested_repos_python_modules_are_not_used(tmp_path: Path, work: Path
     assert code == 0
     assert "uv sync, cache=unset, PYTHONPATH=unset" in printed
     assert "uv run, cache=unset, PYTHONPATH=unset" in printed
+
+
+@pytest.mark.parametrize("code", [1, 2, 137])
+def test_the_exit_code_is_unrots(tmp_path: Path, work: Path, code: int) -> None:
+    done, _, output = run_action(tmp_path, ".", f"#!/bin/bash\n[[ $1 != run ]] || exit {code}\n")
+    assert (done, output) == (code, f"exit-code={code}\n")
+
+
+@pytest.mark.parametrize("stop", [signal.SIGINT, signal.SIGTERM])
+def test_a_cancelled_job_lets_unrot_clean_up(tmp_path: Path, work: Path, stop: signal.Signals) -> None:
+    # GitHub's runner sends the signal to the step's bash only.
+    uv = ("#!/bin/bash\n[[ $1 == run ]] || exit 0\ntrap 'sleep 0.5; echo cleaned up; exit 2' TERM\n"
+          "touch started; for i in {1..300}; do sleep 0.1; done\n")  # not for ever, if the test fails
+    before = signal.signal(signal.SIGINT, signal.SIG_DFL)  # ignored if pytest itself is in the background
+    try:
+        step = start_action(tmp_path, ".", uv)
+    finally:
+        signal.signal(signal.SIGINT, before)
+    with step:
+        for _ in range(100):
+            if (work / "started").exists():
+                break
+            time.sleep(0.1)
+        step.send_signal(stop)
+        try:
+            printed, _ = step.communicate(timeout=20)
+        finally:
+            step.kill()
+    assert printed.endswith("cleaned up\n") and step.returncode == 2
+    assert (tmp_path / "output").read_text() == "exit-code=2\n"

@@ -258,7 +258,12 @@ def test_cost(ask: Ask) -> None:
     assert ask(FakeClaude(reply)).cost == pytest.approx(0.002 + 0.005 + 0.001 + 0.005)
 
 
-def test_the_spending_limit_holds(ask: Ask) -> None:
+@pytest.mark.parametrize(("limit", "readme", "last"), [
+    (0.3, README, "answer now"),
+    # What is sent costs the most, and there is only money for one question.
+    (0.5, README + "\n## More\n\n" + "Some words about it. \n" * 9000, "fails for a new user"),
+])
+def test_the_spending_limit_holds(ask: Ask, limit: float, readme: str, last: str) -> None:
     """Even if every reply is as long as it may be, and nothing is cached."""
     claude = FakeClaude(use("list_files", folder=""))
     asked = claude._answer
@@ -277,10 +282,10 @@ def test_the_spending_limit_holds(ask: Ask) -> None:
 
     transport = httpx2.MockTransport(dear)
     claude.client = Anthropic(api_key="sk-test", http_client=httpx2.Client(transport=transport))
-    found = ask(claude, limit=0.3)
-    assert found.status == NO_ANSWER and "spending limit of $0.30" in found.note
-    assert 0.2 < found.cost <= 0.3 and counted
-    assert "answer now" in json.dumps(claude.requests[-1]["messages"][-1])
+    found = ask(claude, limit=limit, readme=readme)
+    assert found.status == NO_ANSWER and f"spending limit of ${limit:.2f}" in found.note
+    assert 0.2 < found.cost <= limit and counted
+    assert last in json.dumps(claude.requests[-1]["messages"][-1])
 
 
 def test_a_lost_reply_counts_toward_the_limit(ask: Ask) -> None:
@@ -407,14 +412,15 @@ def test_it_does_not_read_forever(ask: Ask) -> None:
     (message([{"type": "text", "text": "{"}], "max_tokens"), "cut off"),
     (message([{"type": "text", "text": "It works."}], "end_turn"), "couldn't be read"),
     (message([], "schema_enforcement_failed"), "schema_enforcement_failed"),
-    (message([{"type": "text", "text": "[" * 20_000}], "end_turn"), "a login page"),
+    (message([{"type": "text", "text": "[" * 20_000}], "end_turn"),
+     "a login page|couldn't be read"),  # the second since Python 3.14
     (httpx2.Response(200, html="<h1>Log in</h1>"), "a login page"),
     (httpx2.Response(200, json={}), "a login page"),
     (KeyboardInterrupt(), "interrupted"),
 ])
 def test_no_answer_never_raises(ask: Ask, reply: Any, note: str) -> None:
     found = ask(FakeClaude(reply))
-    assert found.status == NO_ANSWER and note in found.note
+    assert found.status == NO_ANSWER and re.search(note, found.note)
 
 
 def test_an_answer_that_broke_the_form_is_asked_for_again(ask: Ask) -> None:
