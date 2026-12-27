@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from collections import deque
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import NamedTuple
 
 from unrot.check import is_installer
@@ -73,6 +74,7 @@ def split_lines(text: str) -> list[str]:
     return text.split("\n")[:-1] if text.endswith("\n") else text.split("\n")
 
 
+@lru_cache(maxsize=1000)  # asked of every block again for each file that a README names
 def fence_language(info: str) -> tuple[str, bool]:
     """(lowercase language, has a no-run modifier) for a fence info string."""
     no_run = bool(_NO_RUN.search(_QUOTED.sub("", info)))
