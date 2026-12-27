@@ -990,6 +990,15 @@ def test_a_build_that_lacks_what_the_readme_asks_for(readme: str, clear: bool) -
     assert clear_error(error, "pip install demo", readme=readme) is (BUILD if clear else None)
 
 
+def test_a_build_whose_headers_the_readme_installs_further_down() -> None:
+    error = ["x.c:9:10: fatal error: portaudio.h: No such file or directory",
+             "ERROR: Failed building wheel for PyAudio"]
+    get = "sudo apt-get install python3-dev portaudio19-dev"
+    assert clear_error(error, "pip install demo", readme="# Demo") is BUILD
+    assert clear_error(error, "pip install demo", readme=f"On Linux, first:\n\n{get}\n") is None
+    assert clear_error(error, "pip install demo", readme=f"On Linux, first:\n\n{get}\n", ran=get) is BUILD
+
+
 @pytest.mark.parametrize(("frame", "name", "clear"), [
     ('  File "setup.py", line 3, in <module>', "VERSION", True),
     ('  File "setup.py", line 3, in <module>', "requirements.txt", True),

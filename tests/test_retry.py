@@ -82,6 +82,17 @@ def test_only_what_did_not_run_runs_again(script: str, line: int, again: str) ->
     assert ran.result.ok and len(ran.lacked) == 1 and ran.since == 3 + line
 
 
+def test_it_runs_again_from_the_first_command_that_lacked_the_tool() -> None:
+    first, last = _missing("uv", 2), _missing("uv", 3)
+    both = replace(last, output=first.output + last.output, earlier_error=2)
+    env = "uv venv && . .venv/bin/activate\nuv pip install x"
+    assert _run(f"cd app\n{env}", both, OK)[0].ran[1:] == [f"\n{env}\n"]
+    # What bash ran in between doesn't run twice.
+    both = replace(_missing("uv", 4), output=first.output + _missing("uv", 4).output, earlier_error=2)
+    assert _run("cd app\nuv venv && . x\nmkdir y\nuv pip install x", both, OK)[0].ran[1:] == [
+        "\n\n\nuv pip install x\n"]
+
+
 def test_every_missing_tool_is_found() -> None:
     shell, ran = _run("uv sync\njust build\necho ok", _missing("uv", 1), _missing("just", 2), OK)
     assert shell.supplied == ["uv", "just"] and shell.ran[-1] == "\njust build\necho ok\n"

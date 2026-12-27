@@ -761,6 +761,8 @@ def test_a_function_that_handles_both_systems_stays(head: str) -> None:
 @pytest.mark.parametrize(("command", "why"), [
     ("python \\\n  gone.py", "needs your file"), ("mkdir \\\n  your-app", None),
     ("go build ...", None), ("go list ...", None), ("x ...", "placeholder"),
+    ("demo new --factor a ... --factor z", "placeholder"), ("demo -- uvx some-mcp-server", "placeholder"),
+    ("demo some-other-name", None),
     ('demo "FILE"', None), ("demo FILE", "placeholder"),
     ("cargo publish --dry-run", None), ("cargo publish", "secret"),
     ("demo API_KEY=xxx", "placeholder"), ("demo API_KEY=abc", None), ('demo "API_KEY=xxx"', "secret"),

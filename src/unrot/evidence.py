@@ -364,6 +364,8 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
     if kind in (PACKAGE, BUILD, LIBRARY, IMPORT, CONFLICT) and _wants_other_system(readme) and not (
             kind is PACKAGE and _OTHER_VERSIONS.search(near)):
         return None  # "Requirements: macOS 26 or newer"
+    if kind is BUILD and any(m[0] not in ran for m in _GETS_HEADERS.finditer(readme)):
+        return None  # "On Linux, install PortAudio headers before installing the package", further down
     if kind is PACKAGE and (_APT.search(text) and _newer_release(lead_in)
                             or _UNPUBLISHED.search(f"{lead_in}\n{above}")):
         return None
@@ -1050,6 +1052,8 @@ def comes_otherwise(tool: str, readme: str, ran: str = "") -> bool:
         f"{_ANOTHER_WAY}|{by_other}|{defined}", rest, re.IGNORECASE) is not None
 
 
+_GETS_HEADERS = re.compile(
+    r"\b(?:apt(?:-get)?|dnf|yum|apk) (?:-\S+ ){0,3}(?:install|add) [^\n;&|`]{0,300}-(?:dev|devel)\b")
 _UNPUBLISHED = re.compile(
     r"\bnot (?:yet )?(?:published|(?:available )?on PyPI)\b|\bnot yet released\b|\bcoming soon\b"
     r"|\bonce (?:it's |it is |the package is )?(?:published|released)\b", re.IGNORECASE)
