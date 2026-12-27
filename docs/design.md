@@ -124,7 +124,7 @@ Rules run in order; the first match wins, and the match is the reason:
    prompts`). An output fence (3.4) right after a runnable block stays one
    unless its lead-in says otherwise (`Then run:`), the block above is an
    installer, or it uses a well-known command. Everything else is skipped as
-   `not shell`, unless it is nothing but `pip install x` and the like, which no
+   `not shell` (`other OS` for PowerShell and batch files, `other shell` for fish and the like), unless it is nothing but `pip install x` and the like, which no
    other language has. A shell-tagged fence runs unless its first line can't be a
    command and no other line is a well-known one: a label or YAML key
    (`Passed checks: 1`), a list of options, a file tree, a line with no
@@ -155,7 +155,14 @@ Rules run in order; the first match wins, and the match is the reason:
    what only a dropped one installs (`cmake ..` after `brew install cmake`)
    ends the block there, `couldn't-verify: other OS`, unless the image has it
    (`git`, `python`, `node`, ...): what follows may need what it makes.
-   Nothing left but comments and such commands -> `skip: other OS`. These drop nothing: a comment that gives the
+   Nothing left but comments and such commands -> `skip: other OS`. A program or folder by its
+   Windows path is for Windows too (`.venv\Scripts\python`, `.venv/Scripts/pip`, `.\run`, `C:\x\y.exe`,
+   `cd a\b`, `python a\b.py`; an unquoted backslash before a letter, which bash would drop), and so
+   is `copy`. One that later steps can't do without (a venv's program other than `activate`, `cd`, `mkdir`,
+   `copy`, `python` or `pip` with a path) isn't dropped: it ends the block, `couldn't-verify: other OS`, unless
+   a comment says it is for Windows or the block also has the `/bin/` way. If a comment beside such a program
+   gives the path of the same program in the same venv for macOS or Linux (`.venv\Scripts\python x.py  #
+   macOS: .venv/bin/python`), unrot uses that, for the whole venv and README, and a note says so. These drop nothing: a comment that gives the
    other system's own command (`# On Windows: .venv\Scripts\activate`), a
    comment after a command with text after a colon (`x  # Windows: y`), and a
    sentence about a system ("Windows is not supported.", or "Windows: download
@@ -227,7 +234,9 @@ Rules run in order; the first match wins, and the match is the reason:
      one that a command made, but never over the repo's. `go run .` gets the
      `package main` that the README shows right above it as `main.go`, unless the
      README has its reader work in the repo, or that has a Go program in that folder; in the reader's own folder unrot adds
-     the `go.mod`. "Create a `.env` file:", or a block right below `cp .env.example
+     the `go.mod`. After `cargo add x`, `go get x` or `npm install x` of the repo's own package (3.3), a bare `cargo
+     run`, `go run .` or `node .` gets the `src/main.rs`, `main.go` or `index.js` that the README shows, up to the first
+     step that works on the repo. "Create a `.env` file:", or a block right below `cp .env.example
      .env`, adds its `NAME=value` lines to the `.env` where the next program runs,
      unless one is for the reader to fill in, not every reader needs them ("if",
      "optionally", "can", "override", "for production", "for example"), or another such block
@@ -591,7 +600,8 @@ that the shell is in, and cargo can't tell which crate gets it. The project is m
 (`npm init -y`, `go mod init`, `cargo init`). A block stays in the repo if another line of it needs that ("or from
 source": `npm run build`, `pip install -e .`, `maturin develop`), or if it adds to projects in two languages. A later step
 goes back to the repo unless it uses what is in `~/my-project`: a file that the README wrote there, a package
-(`npx x`, `node -e`), or the project itself, by adding to it (`npm install y`). `published.py` reads
+(`npx x`, `node -e`), or the project itself, by adding to it (`npm install y`). After `uv add x` too, `npm install`
+and `npm run build` are for the repo again, once an `npm install y` was for the reader's project. `published.py` reads
 200 of these files at most, 256 KB each and 1 MB in all: no limit of the README's covers that time. `npx x`
 moves only as the README's first step, as npx takes the repo's own, unbuilt x: later
 it may be meant to run what the reader built, or in the folder that an earlier step
@@ -1171,11 +1181,11 @@ folder, installed something, set a variable). Only a step like that makes
 "may depend" of a clear failure. What `apt`, `brew` or `cargo` would have installed is nothing that Python
 imports, and `uvx` runs a program apart from the rest. An option that the project's own program doesn't have is not
 excused by anything but another version of it. A package that isn't found is excused only by what changes where
-packages come from (an index, an apt repo, a script that may add one), not by `python setup.py install`
+packages come from (an index, an apt repo, a script that may add one, logging in to a service), not by `python setup.py install`
 (unless pip looks in a folder: `--find-links dist`). Once the project's own package is installed, another way to
-install it that didn't run (`git clone`, `pip install -e .`, an update, a list for its developers, a virtual
+install it that didn't run (`git clone`, `pip install -e .`, an update, a virtual
 environment for it) doesn't excuse an error of its program either, unless that way asks for another version,
-branch, Python or extra (one for developers counts only if the failing command names it, as in `demo docs`), gets it
+branch, Python or extra (one such as `dev`, in a section for contributors, counts only if the failing command names it, as in `demo docs`), gets it
 from GitHub or under another name, or repeats an install from the source after other steps. The kinds were tuned on
 the study's READMEs, with labels made by Claude that no person checked.
 
@@ -1272,8 +1282,9 @@ the like), it does so outside the README's shell, runs the block again from the
 command that failed (`retry.py`; `cd app &&` in front of it has worked), and goes on.
 Not if commands after that one ran already, as they would run twice.
 A program that the README built (`go build`, `cargo build`, `make`) and then calls by its bare name is not on the PATH either:
-if it is where they leave it (`.`, `bin/`, `target/release/`, ...) and isn't a file of the repo,
-unrot links it and runs the block again, for the steps after it. A reader gets "command not found", so that
+if it is where they leave it (`.`, `bin/`, `target/release/`, ...), seen from the shell's folder, one above it or
+the repo's, and isn't a file of the repo, unrot links it and runs the block again, for the steps after it. The link
+is in `~/.unrot/bin`, last on the PATH, out of the way of the README's own `sudo cp demo /usr/local/bin/`. A reader gets "command not found", so that
 block itself is no pass: it couldn't be verified, unless it fails with the program too. For a tool that unrot
 installed, what the block came to then decides about later
 blocks, not about its own status, unless the README isn't to blame for the tool:

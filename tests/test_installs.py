@@ -1230,6 +1230,8 @@ def test_sections_for_contributors(headings: tuple[str, ...], expected: bool) ->
     ("## Publishing", "export TWINE_USERNAME=__token__", True), ("## Release", "make release", True),
     ("## Release", "pip install acme", False), ("## Publishing", "curl https://x.org/install.sh | sh", False),
     ("## Usage", "python -m build\ntwine upload dist/*", True),
+    ("## Benchmarks", "python benchmark.py", True),
+    ("## Benchmarks\n\nIf you want to try it yourself, install it and run:", "python benchmark.py", False),
     ("## Usage\n\nTo run tests:", "make check", True), ("## Usage\n\nTo run tests:", "demo check", False),
     ("## Usage\n\nTo build the docs:", "make -C docs html", True),
     ("## Usage\n\nTo build the docs of your app:", "demo docs", False),

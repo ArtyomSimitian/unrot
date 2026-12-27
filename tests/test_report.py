@@ -1411,3 +1411,12 @@ def test_a_program_that_was_built_but_is_not_on_the_path_is_no_pass() -> None:
     assert r.verdict == "couldn't-verify"
     shown = report.table_detail(r.blocks[1])
     assert "with demo put on the PATH by unrot, the rest of the block passes" in shown
+
+
+def test_a_block_that_got_as_far_as_planned_says_so() -> None:
+    steps = prepare_all(parse("```sh\ntrue\necho <your name>\n```\n"), "```sh\ntrue\necho <your name>\n```\n")
+    ok = report.build("README.md", steps, {0: BlockResult(0, "", None, 0.1)}).blocks[0]
+    assert report.table_detail(ok) == (
+        "has a blank for the reader to fill in (line 3), the lines above it pass")
+    bad = report.build("README.md", steps, {0: BlockResult(1, "", 1, 0.1)}).blocks[0]
+    assert "pass" not in report.table_detail(bad)

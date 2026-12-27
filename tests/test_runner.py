@@ -1289,6 +1289,13 @@ def test_a_project_of_the_readers_own_for_other_tools(base_image: str, tmp_path)
             assert shell.run("pwd\n").output == "/tmp/x\n"
 
 
+def test_the_readmes_main_file_takes_the_place_of_a_new_projects(base_image: str, tmp_path) -> None:
+    with ShellSession(base_image, checkout=_repo(tmp_path)) as shell:
+        shell.enter_project_of("cargo")
+        shell.write_files([ShownFile("src/main.rs", "fn main() {}\n", 1)])
+        assert shell.run("pwd; cat src/main.rs\n").output == "/home/ubuntu/my-project\nfn main() {}\n"
+
+
 def test_a_program_that_the_readme_built(base_image: str, tmp_path) -> None:
     with ShellSession(base_image, checkout=_repo(tmp_path)) as shell:
         shell.run("git init -q .; mkdir bin; for f in bin/made ours; do printf '#!/bin/sh\\necho hi\\n' >$f; "
@@ -1298,6 +1305,16 @@ def test_a_program_that_the_readme_built(base_image: str, tmp_path) -> None:
         assert not shell.reach("ours") and not shell.reach("gone") and not shell.reach("x;y")
         shell.run("cp bin/made bin/ls; cp bin/made bin/gone2; sudo ln -s /nope /usr/local/bin/gone2\n")
         assert not shell.reach("ls") and not shell.reach("gone2")  # something has that name
+        # The README's own install step finds nothing in its way, and the program after it.
+        r = shell.run("cd bin\nsudo ln -s $PWD/made /usr/local/bin/made\nsudo rm /usr/local/bin/made\n"
+                      "sudo cp made /usr/local/bin/\nmade\nmv made was\nmade\n")
+        assert r.output == "hi\nhi\n", r.output
+        shell.run("mkdir -p ~/demo/data ~/new/sub; cp was ~/demo/tool; cp was ~/new/other; cd ~/demo/data\n")
+        assert shell.reach("tool") and shell.run("tool\n").output == "hi\n"  # of the folder above
+        assert not shell.reach("ours")
+        shell.run("cd ~/new/sub\n")
+        assert shell.reach("other") and shell.run("PATH=/usr/bin:/bin\ncd /\n").ok
+        assert shell.reach("tool") and shell.run("tool; type -t other\n").output == "hi\nfile\n"
     (tmp_path / "own").mkdir()
     repo = _repo(tmp_path / "own")
     (repo.path / "ours").write_text("#!/bin/sh\n")

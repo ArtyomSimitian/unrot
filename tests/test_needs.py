@@ -7,8 +7,8 @@ from tests.test_checkout import _make_repo
 from tests.timing import cpu_limit
 from unrot import report
 from unrot.cli import EXIT_FAIL, EXIT_PASS, main
-from unrot.needs import (by_hand, lacks_program, made_above, missing_need, needs_first_shell, readers_file,
-                         refuses_key, stays, waits_for)
+from unrot.needs import (by_hand, file_not_found, lacks_program, made_above, missing_need,
+                         needs_first_shell, readers_file, refuses_key, stays, waits_for)
 from unrot.parser import parse
 from unrot.planner import prepare_all
 from unrot.runner import BlockResult
@@ -523,7 +523,18 @@ def test_it_is_the_readers_if_the_readme_speaks_of_it(reason: str, says: str, pr
     ("unclear error", "It needs a module of yours.", "module"),
     ("another product", "You need `module`.", "module"),
     # A link's text has to be its name alone, and an image is only a picture.
-    ("another product", "Built with [`other`](https://x.org).", "other"),
+    ("another product", "Runs in [`other`](https://x.org).", "other"),
+    *(("unclear error", f"{says} [other](https://x.org).", "other") for says in (
+        "Built on", "Built on top of", "Built with", "Powered by", "Inspired by", "Based on", "Unlike",
+        "Demo doesn't need", "Demo comes with")),
+    ("unclear error", "Built on [uv](https://x.org).", "uv"),
+    ("another product", "Built on [other](https://x.org).\n\nYou need [other](https://x.org).", "other"),
+    ("another product", "No `uv`? Use pip.", "uv"),
+    # Not a word that only looks like the command.
+    ("unclear error", "You will need a server.", "Server"), ("unclear error", "You need a server.", "server"),
+    ("unclear error", "You need Other 2 or later.", "other"),
+    ("another product", "You need the other CLI.", "other"),
+    ("another product", "You need `Other`.", "other"), ("another product", "You need UV.", "uv"),
     ("unclear error", "Built with the [Other SDK](https://x.org).", "other"),
     ("unclear error", "See the [other docs][o].\n\n[o]: https://x.org", "other"),
     ("unclear error", "![other](https://x.org/other.svg)", "other"),
@@ -552,6 +563,16 @@ def test_a_command_that_the_repos_own_files_name(program: str, reason: str) -> N
     assert (b.status, b.reason) == ("couldn't-verify", reason)
     if program == "nb":
         assert "doesn't install: nb" in b.detail
+
+
+@pytest.mark.parametrize(("path", "error"), [
+    ("talk", "File talk not found."), (None, "Not found: talk"), ("a/talk", "Not found: a/talk"),
+    (None, "File app.py not found."), (None, "File data/talk.csv not found."),
+    (None, "Folder docs not found."),
+])
+def test_a_file_that_a_program_was_given(path: str | None, error: str) -> None:
+    command = "demo talk a/talk app.py data/talk.csv docs"
+    assert file_not_found(command, f"Error: {error}") == path
 
 
 @pytest.mark.parametrize(("above", "path", "made"), [

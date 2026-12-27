@@ -310,15 +310,60 @@ def waits_for(undone: str, command: str, output: list[str], serving: bool) -> bo
 
 def file_not_found(command: str, error: str) -> str | None:
     """The file that a program was given and says isn't there, by whatever name it has:
-    "File talk not found.", "No talk.dat detected"."""
+    "File talk not found.", "No talk.dat detected", but not "No plugins found". Not one that
+    the project should have itself, nor its "template folder basic"."""
     for _, commands in commands_by_line(split_lines(command)):
         for word in (a for c in commands for a in c.args() if len(a) > 2 and not a.startswith("-")):
+            path = word.removeprefix("./").rstrip("/")
+            base = path.rpartition("/")[2]
+            if ("/" in path or "." not in path) and _OF_THE_REPO.match(path) or "." in base and not (
+                    _DATA.match(base) or _THEIRS.match(base)):
+                continue
             name = rf"['\"]?{re.escape(word)}(?![\w/-])['\"]?"
-            if re.search(rf"(?i:\b(?:file|folder|directory) ){name}(?i: (?:was |is )?(?:not found|missing)"
-                         rf"| (?:does not|doesn't) exist)|\b[Nn]o {name}(?i: (?:was )?(?:found|detected))"
-                         rf"|(?i:\bnot found: ){name}", error[:_LINE_CHARS]):
+            says = (rf"(?i:(?<![a-z] )\b(?:(?:the|input) )?(?:file|folder|directory) ){name}"
+                    rf"(?i: (?:was |is )?(?:not found|missing)| (?:does not|doesn't) exist)")
+            if "." in word or "/" in word:
+                says += rf"|\b[Nn]o {name}(?i: (?:was )?(?:found|detected))|(?i:\bnot found: ){name}"
+            if re.search(says, error[:_LINE_CHARS]):
                 return word
     return None
+
+
+_SHOW_FILES = {"awk", "bat", "cat", "egrep", "fgrep", "grep", "head", "journalctl", "less", "more", "sed",
+               "tac", "tail", "zcat", "zgrep"}
+
+
+def shows_files(command: str) -> bool:
+    """Whether a command ends with one that only shows what a file has, errors and all:
+    `cat x.log | grep -i error`, but not `demo | tail`."""
+    found = commands_in(command)
+    return bool(found) and all(c.name in _SHOW_FILES for c in (
+        found[-1], *takewhile(lambda c: c.piped, reversed(found[:-1]))))
+
+
+# "Error: ./tests/cases/bad.md: not valid"
+_OF_ITS_TESTS = re.compile(r"(?<![\w./-])(?:\./)?tests?/[\w./-]*\w\.\w+")
+
+
+def without_test_files(command: str, output: list[str]) -> list[str]:
+    """The output of a command that was given all of the project's folder (`find . -exec demo {} \\;`),
+    without what it says of files in the tests' folder: they may be wrong on purpose."""
+    if not any(a in (".", "./") for c in commands_in(command) for a in c.args()):
+        return output
+    return [ln for ln in output if not _OF_ITS_TESTS.search(ln[:_LINE_CHARS]) or _ISNT_THERE.search(ln)]
+
+
+_NO_MAIL = re.compile(
+    r"(?=.*\b(?:(?:could not|cannot|can't|failed to|unable to) connect|connection refused)\b)"
+    r".*?\b(SMTP|IMAP)\b",
+    re.IGNORECASE)
+
+
+def lacks_mail_server(error: str, readme: str) -> bool:
+    """Whether a program couldn't reach the mail server that the README has as a setting: `smtp_host`."""
+    m = _NO_MAIL.match(error[:_LINE_CHARS])
+    return m is not None and re.search(
+        rf"(?<![A-Za-z])(?:{m[1]}|e?mail)_(?:host|server)(?![A-Za-z])", readme, re.IGNORECASE) is not None
 
 
 # What makes a whole folder, whatever its parts are called: `demo init`, `npx create-demo`.

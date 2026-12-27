@@ -19,8 +19,9 @@ from unrot.commands import (cannot_be_commands, is_folder_tree, is_shown_output,
 from unrot.installs import (Candidate, LeftOut, alternatives, install_in_blocks, install_in_prose,
                             only_pip_installs, prose_block, slug, without)
 from unrot.parser import Block, first_heading, inline_code
-from unrot.rules import (OTHER_OS, OTHER_SHELL, Exists, Rules, Simple, commands_by_line, for_other_os,
-                         for_other_shell, for_this_os, project_for_other_os, split_by_os)
+from unrot.rules import (OTHER_OS, OTHER_SHELL, OTHER_SHELL_LANGS, WINDOWS_LANGS, Exists, Rules, Simple,
+                         as_on_unix, commands_by_line, for_other_os, for_other_shell, for_this_os,
+                         project_for_other_os, split_by_os, unix_venvs)
 from unrot.script import (PROMPT_LANGS, SHELL_LANGS, Scanner, fence_language, from_prompts, language, prompt,
                           split_lines, statements, with_dollars)
 from unrot.shown import ShownFile
@@ -87,6 +88,10 @@ class Step:
     """The README line of a `cd your-project`, and that name, where `script` has a folder
     of unrot's: what comes next starts something there (rules.READERS_FOLDER)."""
 
+    unix_venv: tuple[tuple[int, int], ...] = ()
+    """README lines whose `.venv\\Scripts\\python` is `.venv/bin/python` in
+    `script`, each with the line whose comment says so."""
+
     in_prose: bool = False
     """Not a code block, but an install command in the README's prose:
     `block` is made up around it (installs.prose_block)."""
@@ -140,7 +145,7 @@ class Step:
         elif lang in PROMPT_LANGS and not any(map(prompt, split_lines(self.block.text))):
             why = "looks like commands (console, no prompts)"
         else:
-            why = f"shell block ({lang})"
+            why = f"shell block ({lang})" if lang in SHELL_LANGS else f"an install command (tagged {lang})"
         if self.files:
             why += ", writes " + ", ".join(f"{f.name} from line {f.line}" for f in self.files)
         if self.readers_folder:
@@ -219,6 +224,8 @@ def prepare_all(blocks: list[Block], markdown: str, exists: Exists | None = None
     tagged = [s.script for b in blocks if language(b.info) and (s := prepare(b)).script is not None]
     names = readme_commands(tagged, markdown)
     steps = [prepare(b, names) for b in blocks]
+    if venvs := unix_venvs(blocks):
+        steps = [_as_on_unix(s, venvs) for s in steps]
     not_for_us = project_for_other_os(markdown)
     steps = [Step(s.block, None, (), OTHER_OS) if s.script is not None and not s.forced
              and (not_for_us or for_other_os(s.block)) else s for s in steps]
@@ -438,6 +445,12 @@ def notes(steps: list[Step]) -> list[str]:
     found += [f"`cd {name}` on line {line} went to a new, empty git repository: what the commands after "
               "it do in a project with code wasn't tried"
               for line, name in (s.readers_folder for s in steps if s.readers_folder and s.script)]
+    windows = [pair for s in steps for pair in s.unix_venv if s.script and pair[0] in s.line_map]
+    for said in dict.fromkeys(said for _, said in windows):
+        at = [line for line, by in windows if by == said]
+        found.append(f"line{'s' * (len(at) > 1)} {', '.join(map(str, at))} "
+                     f"{'have' if len(at) > 1 else 'has'} the path of a program in a virtual environment on "
+                     f"Windows: unrot takes the one for macOS and Linux, as the comment on line {said} says")
     if (line := apt_without_update(steps)) is not None:
         if (update := _update_not_run(steps, line)) is not None:
             found.append(f"the `apt update` on line {update} isn't run here: unrot runs one before "
@@ -505,6 +518,19 @@ def apt_without_update(steps: list[Step]) -> int | None:
                 elif name == "add-apt-repository" or any("deb.nodesource.com/setup_" in a for a in args):
                     return None
     return None
+
+
+def _as_on_unix(step: Step, venvs: dict[str, int]) -> Step:
+    """With the programs of a venv called as the README says for macOS or Linux
+    (rules.unix_venvs)."""
+    if step.script is None:
+        return step
+    lines = [as_on_unix(line, venvs) for line in split_lines(step.script)]
+    changed = tuple((at, said) for at, (_, said) in zip(step.line_map, lines, strict=True)
+                    if said is not None)
+    if not changed:
+        return step
+    return _with_server(replace(step, script="".join(f"{line}\n" for line, _ in lines), unix_venv=changed))
 
 
 def _for_this_os(step: Step) -> Step:
@@ -674,7 +700,9 @@ def prepare(block: Block, names: frozenset[str] = frozenset()) -> Step:
     # A directive can't turn Python into shell.
     if lang not in SHELL_LANGS and not (forced and lang in _OUTPUT_LANGS) and block.info.strip() \
             and not only_pip_installs(block):
-        return Step(block, None, (), f"not shell ({lang or block.info.split()[0]})")
+        what = (OTHER_OS if lang in WINDOWS_LANGS else
+                OTHER_SHELL if lang in OTHER_SHELL_LANGS else "not shell")
+        return Step(block, None, (), f"{what} ({lang or block.info.split()[0]})")
     if no_run and not forced:
         return Step(block, None, (), f"marked not to run ({block.info})")
     if not block.text.strip():
@@ -701,7 +729,7 @@ def prepare(block: Block, names: frozenset[str] = frozenset()) -> Step:
         return Step(block, None, (), FOLDER_TREE)
     if not forced and not prompts and (
             cannot_be_commands(lines) or is_shown_output(lines, block.prose_before or "")):
-        return Step(block, None, (), f"tagged {lang}, not commands")
+        return Step(block, None, (), f"{f'tagged {lang}' if lang else 'no language tag'}, not commands")
     # Prompt style only for console blocks, or when the block's first command
     # line (comments aside) is a prompt with a command. A `$ ` line further
     # down a plain bash block is more likely a heredoc or output.

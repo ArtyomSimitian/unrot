@@ -1928,6 +1928,51 @@ def test_what_works_on_the_repo_stays_with_it(tmp_path, fake_run) -> None:
     assert [c[1] for c in calls if c[0] == "pick_project"] == [(), (), ()]  # what they built
 
 
+def test_npm_works_on_the_repo_again_after_a_project_for_uv_and_npm(tmp_path, fake_run) -> None:
+    (_make_repo(tmp_path) / "package.json").write_text('{"name": "demo-sdk"}')
+    for command, back in (("npm install\nnpm run build", True), ("npm ls demo-sdk", False),
+                          ("uv run a.py", False), ("make", False)):
+        commands = "uv add demo", "npm install demo-sdk", command
+        _, _, calls = fake_run("\n".join(f"```sh\n{c}\n```\n" for c in commands), OK, OK, OK)
+        assert [c[0] for c in calls if c[0].startswith("enter")] == ["enter_project", "enter_project_of"]
+        assert [c[1] for c in calls if c[0] == "pick_project"] == [()] * back, command
+
+
+_RUST = "```rust\nfn main() {\n    demo::x();\n}\n```\n"
+_GO = "```go\npackage main\n\nfunc main() {}\n```\n"
+_JS = "```js\nconst demo = require('demo')\nconsole.log(demo(3))\n```\n"
+_PUT = f"Put this in `src/main.rs`:\n\n{_RUST}"
+
+
+@pytest.mark.parametrize(("adds", "shown", "command", "wrote"), [
+    ("cargo add demo", _PUT, "cargo run", "src/main.rs"),
+    ("cargo add demo", _RUST.replace("fn", "// src/main.rs\nfn"), "cargo run --release", "src/main.rs"),
+    ("cargo add demo", _PUT, "cargo run --example x", None),
+    ("cargo add demo", _PUT, "cargo build", None),
+    ("cargo add demo", f"See `examples/main.rs`:\n\n{_RUST}", "cargo run", None),
+    ("cargo add demo", f"Add to `src/main.rs`:\n\n{_RUST}", "cargo run", None),
+    ("cargo add demo", _PUT.replace("fn main", "fn run"), "cargo run", None),
+    ("cargo add other", _PUT, "cargo run", None),
+    ("cargo add demo\n```\n\n```sh\ncargo test", _PUT, "cargo run", None),
+    ("go get example.com/demo", f"Save as `main.go`:\n\n{_GO}", "go run .", "main.go"),
+    ("go get example.com/demo", _GO, "go run .", "main.go"),
+    ("go get example.com/demo", _GO.replace("main", "x"), "go run .", None),
+    ("npm install demo", f"Create `index.js`:\n\n{_JS}", "node .", "index.js"),
+    ("npm install demo", f"Create `index.js`:\n\n{_JS}", "node . | cat", None),
+])
+def test_the_program_that_a_command_runs_without_naming_it(
+        tmp_path, fake_run, adds: str, shown: str, command: str, wrote: str | None) -> None:
+    repo = _make_repo(tmp_path)
+    (repo / "package.json").write_text('{"name": "demo"}')
+    (repo / "go.mod").write_text("module example.com/demo\n")
+    (repo / "a.go").write_text("package demo\n")
+    (repo / "Cargo.toml").write_text('[package]\nname = "demo"\n')
+    clone = "```sh\ngit clone https://github.com/me/demo\n```\n"  # it is about working in the repo, too
+    _, _, calls = fake_run(f"```sh\n{adds}\n```\n\n{shown}\n```sh\n{command}\n```\n\n{clone}",
+                           OK, OK, OK, OK)
+    assert [list(c[1]) for c in calls if c[0] == "write_files"] == ([[wrote]] if wrote else [])
+
+
 def test_a_command_above_its_install_runs_once_it_is_there(fake_run, monkeypatch) -> None:
     md = "```sh\ndemo run\n```\n\n```sh\npip install demo\n```\n\n```sh\ndemo stop\n```\n"
     missing = BlockResult(127, "bash: line 1: demo: command not found", 1, 0.1)

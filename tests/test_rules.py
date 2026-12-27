@@ -1090,3 +1090,66 @@ def test_many_folders_take_linear_time() -> None:
         _one("cd your-project\ndemo check\n" * 3000)
         _one("cd your-project\n" + "# x\n" * 20_000)
         _steps("```sh\ncd my-app\ndemo init\n```\n\n" * 2000)
+
+
+# -- commands typed as on Windows ------------------------------------------------------
+
+@pytest.mark.parametrize("fence", ["", "sh"])
+@pytest.mark.parametrize(("block", "script", "line"), [
+    (r"""python -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt
+.venv\Scripts\python app.py""", "python -m venv .venv\n", 5),
+    ("python -m venv .venv\n.venv/Scripts/pip install -e .\npytest", "python -m venv .venv\n", 5),
+    ("mkdir a\\b\ncd a\\b\npython x.py", None, 4), ("python tests\\test_x.py", None, 4),
+    ("git clone https://github.com/me/x\ncd x\\y\nmake", "git clone https://github.com/me/x\n", 5),
+    ("cd x\npip install -r .\\requirements.txt", "cd x\n", 5),
+])
+def test_a_block_ends_at_a_windows_step_that_the_rest_needs(fence, block, script, line) -> None:
+    [s] = _steps(f"# X\n\n```{fence}\n{block}\n```\n", {"x", "app.py", "x.py"})
+    assert (s.unverified, s.stop_line, s.script) == ("other OS", line, script)
+
+
+@pytest.mark.parametrize("command", [
+    r"C:\x\run.exe", r".\run", r"dist\x.exe --help", r"x-env\Scripts\activate", "x-env/Scripts/activate",
+    "# Windows\n.venv\\Scripts\\python x.py",
+    ".venv\\Scripts\\python x.py  # Windows",
+])
+def test_a_program_by_its_windows_path_is_for_windows(command) -> None:
+    assert _one(command).reason == "other OS"
+
+
+@pytest.mark.parametrize("command", [
+    r"x \d+ a\.b", r"python -m x small\_y", "python my\\ file.py", r"tools/Scripts/build.sh",
+    "source scripts/activate.sh", r'x build "C:\a\b.exe"',
+])
+def test_other_backslashes_are_no_windows_paths(command) -> None:
+    assert _one(command, {"my file.py", "tools/Scripts/build.sh"}).reason == "shell block (bash)"
+
+
+def test_both_ways_side_by_side_leave_the_one_for_linux() -> None:
+    s = _one(".venv\\Scripts\\python x.py\n.venv/bin/python x.py", {"x.py"})
+    assert (s.script, s.left_out) == (".venv/bin/python x.py\n", ((4, "other OS"),))
+
+
+@pytest.mark.parametrize(("block", "script"), [
+    (r""".venv\Scripts\python -m pip install x   # macOS: .venv/bin/python
+.venv\Scripts\x.exe --help""", """.venv/bin/python -m pip install x   # macOS: .venv/bin/python
+.venv/bin/x --help
+"""),
+    ("python -m venv e && .\\e\\Scripts\\activate  # Linux/macOS: source e/bin/activate\npip list",
+     "python -m venv e && source e/bin/activate  # Linux/macOS: source e/bin/activate\npip list\n"),
+])
+def test_a_comment_that_gives_the_path_on_macos_is_followed(block, script) -> None:
+    for fence in ("", "bash"):
+        [s] = steps = _steps(f"```{fence}\n{block}\n```\n\npip install x")
+        assert s.script == script
+        assert any("as the comment on line 2 says" in note for note in notes(steps))
+
+
+@pytest.mark.parametrize("comment", [
+    "# macOS: other/bin/python", "# macOS: .venv/bin/python3.12", "# not .venv/bin/python",
+    "# macOS: your python",
+])
+def test_only_the_same_program_of_the_same_venv_counts(comment) -> None:
+    s = _one(f"python -m venv .venv\n.venv\\Scripts\\python x.py  {comment}")
+    assert (s.unverified, s.unix_venv) == ("other OS", ())

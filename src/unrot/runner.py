@@ -68,6 +68,7 @@ DEFAULT_MEMORY = "8g"
 DEFAULT_PIDS = 4096
 SERVER_WAIT = 300.0  # seconds a server gets to start listening; `npm run dev` may install first (3.3)
 _BUILT_IN = ("", "bin/", "build/", "dist/", "out/", "target/release/", "target/debug/")  # by go, make, cargo
+_LINKS = ".unrot/bin"  # in the home folder: links to what is in one of those, see reach()
 _GO_WAIT = 120  # seconds to download what a Go program of the README imports
 SETTLE = 10.0  # seconds a guessed one must stay up: `./start.sh` may start a second one that fails
 # A command that keeps the terminal, says nothing for HOLDS seconds and has the
@@ -914,26 +915,39 @@ class ShellSession:
 
     def reach(self, tool: str) -> bool:
         """Put a program on the PATH that the README built (`go build`, `make`)
-        in the folder where the shell is; whether it is there. Not one that the repo
-        brings: a reader sees that in its folder, and types `./demo`. Never in
-        place of another program."""
+        in the folder where the shell is, in one above it or in the repo; whether it is
+        there. Not one that the repo brings: a reader sees that in its folder, and types
+        `./demo`. Never in place of another program. The link is in a folder of unrot's
+        that comes last, so it isn't in the way when the README installs the program."""
         if self._dead or not re.fullmatch(r"[\w.-]+", tool):
             return False
-        places, link = " ".join(f"{p}{tool}" for p in _BUILT_IN), f"/usr/local/bin/{tool}"
-        repo = self._repo_folder()
-        original = f"{TEMPLATE_DIR}/${{PWD:{len(repo)}}}/$__unrot_f"  # git doesn't know every copy
+        home, repo = shlex.quote(self.home.rstrip("/")), self._repo_folder()
+        links = shlex.quote(f"{self.home.rstrip('/')}/{_LINKS}")
+        original = f"{TEMPLATE_DIR}/${{d:{len(repo)}}}/$f"  # git doesn't know every copy
+        there = f"/usr/local/bin/{tool}"
+        # The shell remembers where it found a program: not past a `mv` of what the link is to.
+        hook = (rf'case ":$PATH:" in *:{links}:*) ;; *) \builtin export PATH="$PATH":{links} ;; esac; '
+                r"\builtin shopt -s checkhash")
         try:
             _, out = self._ask(
-                rf"for __unrot_f in {places}; do if [[ -f $__unrot_f && -x $__unrot_f ]] && "
-                r'! \builtin command git ls-files --error-unmatch "$__unrot_f" >/dev/null 2>&1 && '
-                rf"! [[ $PWD/ == {shlex.quote(repo)}/* && -e {original} ]]; then "
-                rf"! \builtin type -- {tool} >/dev/null && [[ ! -e {link} && ! -L {link} ]] && "
-                rf'\builtin command sudo ln -s "$PWD/$__unrot_f" {link} && '
-                rf"\builtin type -- {tool} >/dev/null && \builtin printf 'found\n'; \builtin break; fi; done "
-                r"2>/dev/null; \builtin unset __unrot_f")
+                rf"( ! \builtin type -- {tool} && [[ ! -e {there} && ! -L {there} ]] "
+                r'|| \builtin exit; d=$PWD; dirs=("$d"); '
+                rf'while d=${{d%/*}}; [[ -n $d && $d != {home} ]]; do dirs+=("$d"); done; '
+                rf'for d in "${{dirs[@]}}" {shlex.quote(repo)}; do '
+                rf"for f in {' '.join(f'{p}{tool}' for p in _BUILT_IN)}; do "
+                r"if [[ -f $d/$f && -x $d/$f ]] && "
+                r'! \builtin command git -C "$d" ls-files --error-unmatch "$f" && '
+                rf"! [[ $d/ == {shlex.quote(repo)}/* && -e {original} ]]; then "
+                rf'\builtin command mkdir -p {links} && \builtin command ln -sfn "$d/$f" {links}/{tool} && '
+                r"\builtin printf 'found\n' >&3; \builtin exit; fi; done; done ) 3>&1 >/dev/null 2>&1")
         except _ShellGone:
             return False
-        return _decode(out).strip() == "found"
+        if _decode(out).strip() != "found":
+            return False
+        if hook not in self._hooks:
+            self._hooks.append(hook)
+        self._go(hook)
+        return True
 
     def use_python(self, minor: int) -> bool:
         """Before the first block: give the container the Python that the

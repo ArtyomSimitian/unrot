@@ -86,6 +86,7 @@ _COMMENT = re.compile(
 _WITH = re.compile(
     r"(?i)\b(?:creat|sav|writ|past|put|updat|chang|edit|add|make|new file|named|called|contents?)")
 _MAKE = re.compile(r"(?i)\b(?:creat(?:e|ing)|sav(?:e|ing)|writ(?:e|ing)|past(?:e|ing)|put|new file)\b")
+_RUST_MAIN = re.compile(r"(?<![\w./-])(?:src/)?main\.rs(?![\w/-])")
 _APPENDS = re.compile(r"(?i)\b(?:add|append|insert|edit)\b(?!\s+(?:an?\s+)?(?:new\s+)?(?:\S+\s+)?file\b)")
 # "This creates a `config.yaml`:" shows what a command makes, not what to write.
 _MADE = re.compile(r"(?i)\b(?:creates|generate[sd]|writes|produce[sd]|(?:will|to) (?:generate|produce))\b")
@@ -166,6 +167,11 @@ def _is_whole_go(text: str) -> bool:
         package[1] != "main" or re.search(r"^func main\(\)", text, re.MULTILINE) is not None)
 
 
+def _is_whole_rust(text: str) -> bool:
+    return text.count("{") == text.count("}") and (
+        re.search(r"^(?:async )?fn main\(", text, re.MULTILINE) is not None)
+
+
 def _undefined(tree: ast.AST) -> bool:
     """Whether Python code uses a name that it never sets: a part of a file."""
     used: set[str] = set()
@@ -195,6 +201,8 @@ def is_whole(name: str, text: str) -> bool:
         return False
     if _extension(name) == "go":
         return _is_whole_go(text)
+    if _extension(name) == "rs":
+        return _is_whole_rust(text)
     try:
         if _extension(name) == "py":
             with warnings.catch_warnings():
@@ -314,6 +322,22 @@ class ShownFiles:
         if says:
             self._told[last.index] = name
         return self._shown(name, last, guessed=not says, said=says)
+
+    def main_file(self, name: str, line: int) -> ShownFile | None:
+        """The program that `cargo run`, `go run .` or `node .` at README line `line` runs
+        without naming it: `src/main.rs`, which the README has to name, `main.go` or `index.js`."""
+        if name != "src/main.rs":
+            shown = self.file(name, line)
+            is_go = _extension(name) == "go"
+            return shown if shown is None or not is_go or re.search(
+                r"^package main\b", shown.text, re.MULTILINE) else None
+        for b in reversed(self._before(line)):
+            prose = b.prose_before or ""
+            if language(b.info) in ("rust", "rs") and (
+                    _RUST_MAIN.search(f"{b.info}\n{_first_line(b)[:300]}") or _RUST_MAIN.search(prose)
+                    and len(prose) <= 300 and not _APPENDS.search(prose) and not _MADE.search(prose)):
+                return self._shown(name, b, guessed=False)
+        return None
 
     def made_before(self, line: int) -> Iterator[ShownFile]:
         """The files that the README had its reader make in the same section, for a

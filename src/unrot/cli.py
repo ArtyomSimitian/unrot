@@ -46,6 +46,7 @@ from unrot.retry import BLOCK_TIMEOUT, Budget, Ran, from_failure, run_step
 from unrot.script import split_lines
 from unrot.second_look import (DEFAULT_LIMIT, KEY, MODEL_NAME, NO_ANSWER, NOT_ASKED, PROBLEM, AiError, Look,
                                connect, look, take_key)
+from unrot.shown import ShownFiles
 from unrot.usage import LACKING_TIMEOUT, Wanted, lacking_note, wanted_imports
 from unrot.verdict import SHOWN_FIRST, WORKS_SO_FAR, uses_repo
 
@@ -478,6 +479,7 @@ def _load(args: argparse.Namespace, tmp: str) -> _Loaded:
             steps = prepare_all(parse(markdown), markdown, _repo_files(checkout.path, checkout.ignored),
                                 args.skip_line, args.stop_line, _package_names(checkout),
                                 _go_programs(checkout.path))
+            steps = _with_main_files(steps, checkout, markdown)
         except ValueError as e:
             raise UnrotError(f"{_clean(str(rel))}: {e}") from None
     cloned = checkout.path.is_relative_to(tmp)  # else a local folder, which may have a slug too
@@ -485,7 +487,9 @@ def _load(args: argparse.Namespace, tmp: str) -> _Loaded:
     what = (f"{where} @ {checkout.sha[:12]}" if cloned and checkout.sha
             else f"{checkout.path} (your copy of {checkout.slug})" if checkout.slug else where)
     to_run = sum(s.script is not None for s in steps)
-    print(f"unrot: {_clean(what)}, {_clean(str(rel))}: {to_run} of {len(steps)} blocks to run",
+    part = sum(s.script is not None and s.unverified is not None for s in steps)
+    print(f"unrot: {_clean(what)}, {_clean(str(rel))}: {to_run} of {len(steps)} blocks to run"
+          f"{f' ({part} not to the end)' if part else ''}",
           file=sys.stderr)
     target = report.Target(kind="github" if cloned else "local", slug=checkout.slug,
                            path=None if cloned else str(checkout.path), ref=args.ref,
@@ -680,6 +684,7 @@ def _run(args: argparse.Namespace) -> int:
                 return {b.index: b for b in r.blocks}
 
             in_project: str | None = None  # the tool whose project of the reader's the shell went to
+            beside_uv: str | None = None  # npm, go or cargo, if one has a project in the same folder
             in_folder = False  # a `cd your-project` went to the reader's project
             in_files = False
             has = _repo_files(checkout.path)
@@ -709,6 +714,9 @@ def _run(args: argparse.Namespace) -> int:
                     shell.leave_for(checkout.name, [] if at_root else _needs(step, to))
                 else:
                     at_root = at_root or _uses_root(checkout, step)
+                if in_project == "uv" and beside_uv and _CALLS_TOOL[beside_uv].search(
+                        _before_cd(step)) and _for_repo(step, has):
+                    in_project = beside_uv  # `npm install` and `npm run build`, say
                 if adds_to_project(step.script or "", own):
                     # `uv add x` is for the reader's project, and uv refuses it in x's own repo.
                     shell.enter_project()
@@ -716,7 +724,7 @@ def _run(args: argparse.Namespace) -> int:
                 elif (tool := _readers_tool(step, ours, own, has_go, has, first=not results)) is not None:
                     # npm and Go take the repo for the project that gets it, too.
                     shell.enter_project_of(tool)
-                    in_project, back_for_repo = in_project or tool, False
+                    in_project, beside_uv, back_for_repo = in_project or tool, tool, False
                 elif in_project and said_for_contributors(step.block) or (
                         in_project == "uv" and _in_a_folder_of(checkout, step, steps)):
                     shell.leave_project()
@@ -735,8 +743,9 @@ def _run(args: argparse.Namespace) -> int:
                     # As if the `cd your-project` hadn't run, for what only the repo has.
                     shell.leave_project_for(_needs(step), said_for_contributors(step.block)
                                             or _in_a_folder_of(checkout, step, steps))
-                if in_project not in (None, "uv"):
-                    made |= _shown(step) | _writes(step)
+                if in_project:
+                    # `cargo build` after the README's own `cargo run` is as likely about the repo.
+                    made |= _shown(step) - {"src/main.rs"} | _writes(step)
                 if step.files:
                     in_files = not in_repo
                     shell.write_files(step.files, outside=not in_repo, needs=_needs(step))
@@ -878,6 +887,17 @@ _BUILDS_ALL = re.compile(
     re.MULTILINE)
 
 
+_CALLS_TOOL = {"npm": re.compile(_CALLS + r"(?:npm|yarn|pnpm|bun)\b", re.MULTILINE),
+               "go": re.compile(_CALLS + r"go\b", re.MULTILINE),
+               "cargo": re.compile(_CALLS + r"cargo\b", re.MULTILINE)}
+# What runs the program of the project in the folder, and the file that has it.
+_RUNS_MAIN = {
+    "npm": ("index.js", re.compile(_CALLS + r"node \.[ \t]*(?:$|&&|;|#)", re.MULTILINE)),
+    "go": ("main.go", re.compile(_CALLS + r"go run \.[ \t]*(?:$|&&|;|#)", re.MULTILINE)),
+    "cargo": ("src/main.rs", re.compile(
+        _CALLS + r"cargo run(?: (?:-r|--release|-q|--quiet))*[ \t]*(?:$|&&|;|#)", re.MULTILINE))}
+
+
 def _before_cd(step: Step) -> str:
     """The commands of a step for the folder it starts in."""
     return re.split(r"(?:^|&&|;)\s*(?:cd|pushd)\s", step.script or "", maxsplit=1, flags=re.MULTILINE)[0]
@@ -930,6 +950,33 @@ def _readers_tool(step: Step, ours: Published, own: set[str], has_go: Callable[[
     if found is None or said_for_contributors(step.block) or found[1] and not first or _for_repo(step, has):
         return None
     return found[0]
+
+
+def _with_main_files(steps: list[Step], checkout: Checkout, markdown: str) -> list[Step]:
+    """With the program that the README shows for the steps that run it without naming it, in
+    the project of the reader's that an earlier one added the repo's package to: `cargo add
+    demo`, `src/main.rs`, `cargo run`. Up to the first step that works on the repo."""
+    if not any(runs.search(s.script or "") for s in steps for _, runs in _RUNS_MAIN.values()):
+        return steps
+    ours, own = published(checkout.path), _package_names(checkout)
+    has_go, has = _go_programs(checkout.path), _repo_files(checkout.path)
+    shown = ShownFiles([s.block for s in steps if not s.in_prose], markdown.replace("\r\n", "\n"))
+    out: list[Step] = []
+    tool: str | None = None
+    for s in steps:
+        if s.script is not None:
+            adds = for_a_project_of(s.script, ours, own, has_go)
+            now = adds[0] if adds is not None and not adds[1] else tool
+            if now is not None and not said_for_contributors(s.block) and not _shown(s):
+                name, runs = _RUNS_MAIN[now]
+                file = shown.main_file(name, s.block.start_line) if runs.search(_before_cd(s)) else None
+                s = replace(s, files=(*s.files, file)) if file is not None else s
+            if adds is not None and not adds[1]:
+                tool = _readers_tool(s, ours, own, has_go, has, first=False)
+            elif said_for_contributors(s.block) or _for_repo(s, has):
+                tool = None
+        out.append(s)
+    return out
 
 
 def _uses_root(checkout: Checkout, step: Step) -> bool:

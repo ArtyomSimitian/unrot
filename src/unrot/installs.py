@@ -1270,10 +1270,16 @@ _READIES = re.compile(
     r"|maturin develop\b|(?:\S*python[\d.]* -m )?(?:build|compileall)\b|uv build\b|npm (?:ci|install)$")
 
 
+# "If you want to try it yourself, run": for anyone who reads it.
+_TRY_IT = re.compile(r"\btry (?:it|them|this)(?: out)?(?: for)? yourself\b", re.IGNORECASE)
+
+
 def _runs_its_checks(block: Block) -> bool:
     """A block under "Testing", "Code style", "Benchmarks" or "Working on it"
     that does nothing but run test tools and linters, or scripts in the repo's
     folder for tests, unless the README is about such a tool."""
+    if _TRY_IT.search(re.split(r"[.!?]\s+", (block.prose_before or "").strip())[-1]):
+        return False
     levels = zip(block.headings, block.heading_levels, strict=True)
     if (_TASK_TITLE.search(title := "".join(block.headings[:1])) or _LINTER_TITLE.search(title)) and (
             block.heading_levels[:1] == (1,)):

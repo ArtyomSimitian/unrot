@@ -35,6 +35,10 @@ _PYTHON = re.compile(r"python\d\.\d+$")
 # A program by its path: "./run.sh", "~/x/bin/tool", ".venv/bin/pip", but not
 # "src/app/" or "src/main.py", which are how file trees list things.
 _PATH = re.compile(r"\.{1,2}/[^\s:]*[^\s:/]$|(?:[^\s:/]*/)*bin/[^\s:/]+$")
+# The same on Windows: ".venv\\Scripts\\python", ".\\run", "C:\\x\\y.exe"; not "C:\\Users\\x".
+_WINDOWS_PATH = re.compile(
+    r"(?i)(?:[a-z]:|[\w.~%-]+)(?:\\[\w.%-]+)*\\(?:scripts\\[\w.-]+|[\w.-]+\.(?:exe|bat|cmd|ps1))$"
+    r"|(?:[\w.~-]*/)*[\w.-]*env/(?-i:Scripts)/[\w.-]+$|\.{1,2}\\[\w.-]+$|\$env:\w+(?:=.*)?$")
 _NAME = re.compile(r"[a-z][a-z0-9_.-]*[a-z0-9]$")
 _VERSION = re.compile(r"[<>=~^]+v?\d|v?\d+(?:\.\d+)+\+?,?$")
 _OPERATOR = re.compile(r"[<>=~^]+$")
@@ -324,6 +328,7 @@ def _is_command(command: str, names: Collection[str]) -> bool:
     comment = next((i for i, a in enumerate(args) if a.startswith("#")), len(args))
     args = args[:comment]
     if not (word in KNOWN or word in names or _PYTHON.match(word) or _PATH.match(word)
+            or _WINDOWS_PATH.match(word)
             # my-tool-server, of the package my-tool; a longer word is no name.
             or any(word[:m.start()] in names for m in re.finditer("[-_]", word[:200]) if m.start() > 3)):
         return False

@@ -32,11 +32,13 @@ from unrot.evidence import (BUILD, CLEAR, COMMAND, CONFLICT, CUT, EXTRA, FLAG, I
 from unrot.installs import block_for_contributors, gets_only_others
 from unrot.needs import (DISPLAY, GIT_REPO, NETWORK, ONLY_THE_READER, PRODUCT, PROMPT, PYTHON_VERSION,
                          RATE_LIMIT, ROOT, STAYS, SYSTEMD, YOUR_ENV, YOUR_PROJECT, assumed_product, by_hand,
-                         chooses_python, file_not_found, gets_input, in_new_folder, lacks_program,
-                         last_to_print, made_above, makes_environment, missing_need, needs_first_shell,
-                         only_reads, open_question, readers_file, refuses_key, stays, waits_for)
+                         chooses_python, file_not_found, gets_input, in_new_folder, lacks_mail_server,
+                         lacks_program, last_to_print, made_above, makes_environment, missing_need,
+                         needs_first_shell, only_reads, open_question, readers_file, refuses_key, shows_files,
+                         stays, waits_for, without_test_files)
 from unrot.runner import BLOCK_DIR, BlockResult, unhandled
-from unrot.planner import BACKGROUND, BY_HAND, IN_PROSE, RUN, SKIP, UNKNOWN_COMMENT, Step, notes
+from unrot.planner import (BACKGROUND, BY_HAND, IN_PROSE, RUN, SKIP, UNKNOWN_COMMENT, USAGE, Step,
+                           notes)
 from unrot.rules import (DOCKER, GPU, OTHER_OS, OTHER_SHELL, PLACEHOLDER, SECRET, YOUR_FILE,
                          commands_by_line, is_tool)
 from unrot.script import language, prompt, split_lines, statements
@@ -310,10 +312,12 @@ def _unless_unanswered(b: BlockReport, step: Step, result: BlockResult, steps: l
                        detail=f"{PROMPT} (line {at} ends with a question)")
     expected, whole = unhandled(script)
     if not whole or step.expected or bad_line(output, expected, whole) is not None or (
-            said := last_error(output)) is None or _shown_near(step, steps, markdown, said):
+            shows_files(command) or (said := last_error(without_test_files(command, output))) is None
+            or _shown_near(step, steps, markdown, said)):
         return b
     path = readers_file(command, [said]) or file_not_found(command, said)
-    need = PROMPT if result.answered else missing_need([said])
+    need = PROMPT if result.answered else missing_need([said]) or (
+        PRODUCT if lacks_mail_server(said, markdown) else None)
     if need is None and path and (path in yours or not made_above(
             path, _scripts_before(step, replace(b, line=at), steps), text_before(step, steps, markdown))):
         yours.add(path)
@@ -676,7 +680,8 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                     lost or blamed is None and cause is not None
                     or blamed is not None and may_come_from(blamed, near, _failed_command(s, b),
                                      {*own, *(result.own_commands if result is not None else ())},
-                                     "\n".join([*worked, _script_before(s, b, result)]))):
+                                     "\n".join([*worked, _script_before(s, b, result)]),
+                                     [n for n, (_, team, _) in zip(near, undone, strict=False) if team])):
                 why = None
                 if result is not None and result.exit_code is not None and blamed is None:
                     command, output = _failed_command(s, b), screen_lines(result.output)
@@ -1337,6 +1342,7 @@ _IN_WORDS = {
     SECRET: "needs an API key or password",
     GPU: "needs a GPU",
     DOCKER: "needs Docker, which unrot's container doesn't have",
+    YOUR_FILE: "needs a file of the reader's own",
     OTHER_OS: "for another system",
     OTHER_SHELL: "for another shell than bash",
     SSH_KEY: "needs an SSH key",
@@ -1353,10 +1359,15 @@ _IN_WORDS = {
     "directive: run": "run by an unrot comment",
     "directive: background": "server, by an unrot comment",
     UNKNOWN_COMMENT: "unknown unrot comment",
+    USAGE: "shows how to call a command, not one to type",
+    "no language tag, not commands": "has no language label and doesn't look like commands",
+    "no prompts, not commands": "has no $ prompts and doesn't look like commands",
+    "indented block, not commands": "indented text that doesn't look like commands",
 }
 
 
 _SHELL_ONLY = "unrot runs shell commands: a code block marked sh, bash or console, or not marked at all."
+_LINUX_ONLY = "unrot runs its commands on Linux, and this README's are for another system."
 
 
 def nothing_checked(report: RunReport) -> str:
@@ -1366,8 +1377,11 @@ def nothing_checked(report: RunReport) -> str:
 
 
 def _only_other_languages(skipped: Iterable[str | None]) -> str:
-    others = all((r or "").startswith("not shell") or (r or "").endswith("not commands") for r in skipped)
-    return f" {_SHELL_ONLY}" if others else ""
+    reasons = [r or "" for r in skipped]
+    other_os = [r for r in reasons if r.partition(" (")[0] == OTHER_OS]
+    if not all(r.startswith("not shell") or r.endswith("not commands") for r in reasons if r not in other_os):
+        return ""
+    return f" {_LINUX_ONLY if other_os else _SHELL_ONLY}"
 
 
 def in_words(reason: str) -> str:
@@ -1377,7 +1391,7 @@ def in_words(reason: str) -> str:
             return meaning + reason.removeprefix(word)
         if reason.startswith(f"{word} at line "):
             return f"{meaning} ({reason.removeprefix(f'{word} at ')})"
-    return reason
+    return reason.replace(f"left out ({OTHER_OS})", f"left out ({_IN_WORDS[OTHER_OS]})")
 
 
 # bash names the file that unrot put the block in, and the line in that file.
@@ -1423,11 +1437,12 @@ def print_plan(readme: Path | str, steps: list[Step], start_in_repo: bool, more:
         return
     _print_rows(("BLOCK", "LANG", "ACTION", "REASON"), [
         (_quote(f"{rel}:{s.block.start_line}"), clean(language(s.block.info) or "-"), s.action,
-         clean(in_words(s.reason))) for s in steps])
+         clean(in_words(s.reason)) + (", runs up to there" if s.unverified and s.script else ""))
+        for s in steps])
     counts = {a: sum(s.action == a for s in steps) for a in (RUN, BACKGROUND, COULDNT_VERIFY, SKIP)}
     print()
     print(", ".join(f"{n} {a}" for a, n in counts.items() if n))
-    if counts[RUN] or counts[BACKGROUND]:
+    if any(s.script is not None for s in steps):
         print("The commands start in the project's folder." if start_in_repo
               else "The commands start in the home folder, because the README clones the project itself.")
     else:
@@ -1471,7 +1486,7 @@ def why(b: BlockReport) -> str:
 
 
 def table_detail(b: BlockReport) -> str:
-    left_out = "".join(f", line {line} left out ({why})" for line, why in b.left_out)
+    left_out = "".join(f", line {line} left out ({in_words(why)})" for line, why in b.left_out)
     rest = b.supplied
     did = "" if rest is None else ("the rest of the block passes" if rest.status == "pass"
                                    else f"{rest.status}: {in_words(rest.detail)}")
@@ -1479,6 +1494,9 @@ def table_detail(b: BlockReport) -> str:
     tools = f"{', '.join(first)} and {last}" if first else last
     by = "installed" if install_command(first[0] if first else last) else "put on the PATH"
     then = f"; with {tools} {by} by unrot, {did}" if did else ""
+    # It ends where the plan said so, and got there.
+    if b.status == COULDNT_VERIFY and b.exit_code == 0 and b.detail == f"{b.reason} at line {b.line}":
+        then = f", the lines above it pass{then}"
     return f"{why(b)}{f' ({IN_PROSE})' if b.in_prose else ''}{then}{left_out}"
 
 

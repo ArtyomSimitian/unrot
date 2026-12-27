@@ -29,6 +29,10 @@ PLACEHOLDER, SECRET, GPU, DOCKER, YOUR_FILE = (
 OTHER_OS = "other OS"
 OTHER_SHELL = "other shell"
 EDITOR = "opens an editor"
+# A fence with one of these languages is shell code, but not for bash on Linux.
+WINDOWS_LANGS = {"powershell", "pwsh", "ps1", "posh", "bat", "batch", "batchfile", "cmd", "dos", "dosbatch",
+                 "winbatch"}
+OTHER_SHELL_LANGS = {"fish", "nu", "nushell", "elvish", "xonsh", "csh", "tcsh"}
 
 Exists = Callable[[str], bool]
 """Whether the repo has this path, relative to its root."""
@@ -46,6 +50,8 @@ class Word:
     angle: bool = False
     """It has an unquoted <placeholder>, which bash would read as redirections."""
     variables: list[str] = field(default_factory=list)
+    windows: bool = False
+    """It has folders that are separated as on Windows, `a\\b`: bash drops the backslash."""
 
 
 @dataclass
@@ -80,6 +86,8 @@ _ANGLE = re.compile(
     r"<(?!/dev/null\s)(?![\s<(&=-])(?:[^<>\n|;&()`\"']|(?<=\w)'(?=\w)){0,59}[^<>\n|;&()`\"'\s](?!(?<=\s\d)>[&/])>(?!\w)"
     r"|<(?![\w./-]*\.\w+[ |])[A-Za-z](?:[^<>\n;&|`$\s]{0,60}\|[^<>\n;&`$\s]{1,60}|[^<>\n;&|`$]{0,80}[)\"'])"
     r">(?=\s|$)")
+# The backslash of `.\run`, `a\b` or `C:\a`, not `a\ b` or `small\_x`.
+_WINDOWS_FOLDER = re.compile(r"[\w.:%-]\\[.]?[A-Za-z0-9]")
 _HEREDOC = re.compile(r"<<(-?)[ \t]*(?:'([^']*)'|\"([^\"]*)\"|\\?([^\s;&|<>()'\"]+))")
 _REDIRECT = re.compile(r"&?(?:<<<|>>|>\||>&|<&|<>|<|>)&?")
 _VARIABLE = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
@@ -269,7 +277,8 @@ def simple_commands(text: str) -> tuple[list[Simple], str]:
             if _ANGLE.match(text, i + 1):
                 i += 1  # C:\Users\<user>
                 continue
-            at.add(text[i + 1 : i + 2])
+            word = at.add(text[i + 1 : i + 2])
+            word.windows |= at.pieces[0] != "" and bool(_WINDOWS_FOLDER.match(text, max(i - 1, 0)))
             i += 2
             continue
         if c in "'\"$":
@@ -417,7 +426,12 @@ _OTHER_OS_COMMANDS = {
 # "On Windows: .venv\\Scripts\\activate": a note that gives the other system's command itself.
 _OWN_COMMAND = re.compile(
     r"(?i)scripts[\\/]|\.(?:ps1|bat|exe|cmd)\b|\b(?:brew|choco|winget|scoop) install\b")
-_WINDOWS = re.compile(r"(?i)\$env:|\.(?:exe|bat|cmd|ps1)$|scripts\\?activate|^[a-z]:\\")
+_WINDOWS = re.compile(r"(?i)\$env:|\.(?:exe|bat|cmd|ps1)$|scripts\\?activate|^[a-z]:\\"
+                      r"|/(?-i:Scripts)/(?:activate|python|pip)$|env/(?-i:Scripts)/[\w.-]+$")
+_ACTIVATES = re.compile(r"(?i)scripts[\\/]?activate(?:\.\w+)?$")
+# What is given a file or a folder that the block can't go on without.
+_TAKES_A_PATH = re.compile(r"cd|pushd|mkdir|(?:python|pip)[\d.]*")
+_COPIES = {"copy", "xcopy", "robocopy"}
 
 
 def names_ours(text: str) -> bool:
@@ -591,8 +605,67 @@ def _needs_other_os(command: Simple) -> bool:
     # Python's launcher, `py -m pip` and `py -3.12`, and what reads the clipboard of a Mac.
     if name == "pbpaste" or name == "py" and re.match(r"-(?:m$|\d)", "".join(command.args()[:1])):
         return True
-    return bool(_WINDOWS.search(command.name)) or bool(
-        name in ("source", ".") and command.args() and _WINDOWS.search(command.args()[0]))
+    if bool(command.words) and command.words[0].windows or _WINDOWS.search(command.name):
+        return True
+    return name in _COPIES or _takes_windows_path(command) or bool(
+        name in ("source", ".") and command.args() and (
+            command.words[1].windows or _WINDOWS.search(command.args()[0])))
+
+
+def _takes_windows_path(command: Simple) -> bool:
+    """`cd a\\b`, `python tests\\x.py`, `pip install -r .\\requirements.txt`."""
+    return bool(_TAKES_A_PATH.fullmatch(command.name)) and any(
+        w.windows and not w.text.startswith("-") for w in command.words[1:])
+
+
+def _goes_on(command: Simple) -> bool:
+    """Whether what comes after a command for Windows can't do without it: it
+    goes to a folder, copies a file, or uses the venv by its path."""
+    return command.name in _COPIES or _takes_windows_path(command) or bool(
+        re.search(r"(?:^|[\w./])Scripts[\\/]?\w", command.name)) and not _ACTIVATES.search(command.name)
+
+
+# `.venv\Scripts\python x.py`, also after `&&`.
+_IN_VENV = re.compile(
+    r"(?P<before>^\s*|&&\s*)(?:\.[\\/])?(?P<venv>(?:~[\\/])?[\w.-]+(?:[\\/][\w.-]+){0,9})"
+    r"[\\/]Scripts[\\/](?P<program>\w[\w.-]*?)(?:\.(?:exe|bat|ps1))?(?=\s|$)", re.IGNORECASE)
+_NAMES_UNIX = re.compile(r"(?i)\b(?:mac(?: ?os)?|os ?x|linux|unix|posix)\b")
+
+
+def unix_venvs(blocks: list[Block]) -> dict[str, int]:
+    """The venvs that commands use as on Windows, and beside one of them a
+    comment says how it is called elsewhere: `.venv\\Scripts\\python x.py  #
+    macOS: .venv/bin/python`. With the README line that says so."""
+    found: dict[str, int] = {}
+    for b in blocks:
+        if b.info.strip() and language(b.info) not in SHELL_LANGS:
+            continue
+        for i, line in enumerate(split_lines(b.text)):
+            command, hash_, comment = line[:1000].partition(" #")
+            if hash_ and (m := _IN_VENV.search(command)) and _NAMES_UNIX.search(comment):
+                venv = m["venv"].replace("\\", "/")
+                there = re.escape(f"{venv}/bin/{m['program'].lower()}")
+                if re.search(rf"(?<![\w./~-]){there}(?![\w./-])", comment):
+                    found.setdefault(venv, b.start_line + i)
+    return found
+
+
+def as_on_unix(line: str, venvs: dict[str, int]) -> tuple[str, int | None]:
+    """The line with the programs of those venvs called as on Linux, and the
+    README line that says how; None if there is nothing to change."""
+    said: int | None = None
+
+    def path(m: re.Match[str]) -> str:
+        nonlocal said
+        venv, program = m["venv"].replace("\\", "/"), m["program"]
+        if venv not in venvs:
+            return m[0]
+        said = venvs[venv]
+        activate = program.lower() == "activate"
+        return f"{m['before']}{'source ' * activate}{venv}/bin/{'activate' if activate else program}"
+
+    command, hash_, comment = line.partition(" #")
+    return _IN_VENV.sub(path, command) + hash_ + comment, said
 
 
 # -- what this machine doesn't have -----------------------------------------------
@@ -1353,12 +1426,15 @@ def for_this_os(lines: list[str]) -> list[int]:
 def split_by_os(lines: list[str]) -> tuple[list[int], int | None]:
     """for_this_os, which ends before the first command that uses what only
     a dropped one installs, and that command's line: `cmake ..` after `brew
-    install cmake`. What follows it may need what it makes. None if there is
-    no such command, or if nothing but those is left."""
+    install cmake`. What follows it may need what it makes. Or it ends at the
+    first command that is only for Windows and that the rest needs (`_goes_on`).
+    None if there is no such command, or if nothing but the dropped ones is left."""
     kept: list[tuple[int, int, set[str]]] = []  # first and end line, and the commands it can't do without
     dropped: set[str] = set()  # what the dropped commands install
     installed: set[str] = set()  # words of the kept installs
     label = False  # under a "# Windows" comment, up to a blank line or the next comment
+    gap: tuple[int, int] | None = None  # how many were kept before a command that the rest needs, its line
+    both = any("/bin/" in line.partition("#")[0] for line in lines)  # has the other system's way too
     for first, last in _spans(lines):
         if last == first:  # a blank line or a comment, not a command
             label = _labels_other_os(lines[first].strip())
@@ -1370,8 +1446,11 @@ def split_by_os(lines: list[str]) -> tuple[list[int], int | None]:
         # not in `dnf install x || yum install x`.
         either = bool(_COMPOUND.match(lines[first])) or (
             "||" in "".join(lines[first:last]) and not all(_needs_other_os(c) for c in commands))
-        if label or _is_only_for_other_os(comment) or (
+        said = label or _is_only_for_other_os(comment)
+        if said or (
                 not either and any(_needs_other_os(c) for c in commands)):
+            if gap is None and not said and not both and any(map(_goes_on, commands)):
+                gap = len(kept), first
             for c in commands:
                 args = c.args()
                 if "install" in args:
@@ -1396,6 +1475,9 @@ def split_by_os(lines: list[str]) -> tuple[list[int], int | None]:
                    for first, end, _ in spans for i in range(first, end))
 
     stop = None
+    if gap is not None and not any(uses[:gap[0]]):
+        kept = kept[:gap[0]]
+        return [i for first, end, _ in kept for i in range(first, end)] if commands_in(kept) else [], gap[1]
     if any(uses):
         if commands_in([k for k, user in zip(kept, uses, strict=True) if not user]):
             stop = kept[uses.index(True)][0]
