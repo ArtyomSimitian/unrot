@@ -1317,3 +1317,26 @@ def test_a_pytest_plugin_has_its_readers_run_pytest() -> None:
     for title, expected in (("pytest plugin for Demo", False), ("Demo", True)):
         [block] = parse(f"# {title}\n\n## Usage\n\n```sh\npytest tests/integration --keep\n```\n")
         assert block_for_contributors(block) is expected
+
+
+@pytest.mark.parametrize(("above", "code", "runs"), [
+    ("| JavaScript | `npm install demo` |\n| Python | `pip install demo` |", "demo run", "pip install demo"),
+    ("| Install with uv: `uv tool install demo` | cell |", "demo install x", "uv tool install demo"),
+    ("| Conda | `conda install demo` |", "demo run", None),
+    ("| Extra | `pip install other` |", "demo run", None),
+    ("| Python | `pip install demo` |", "npm install demo", None),
+    ("| Python 2.7 | `pip install 'demo==0.7'` |\n| Python 3.10+ | `pip install demo` |", "demo",
+     "pip install demo"),
+    ("| Windows | `pip install demo` |", "demo", None), ("| GPU | `pip install dem` |", "demo", None),
+    ("| Pip | coming soon: `pip install demo` |", "demo", None),
+])
+def test_an_install_that_only_a_table_has(above: str, code: str, runs: str | None) -> None:
+    md = f"# Demo\n\n| a | b |\n|---|---|\n{above}\n\n{_sh(code)}"
+    found = [(s.script or "").strip() for s in _steps(md) if s.in_prose]
+    assert found == ([runs] if runs else [])
+
+
+def test_an_install_in_a_sentence_beside_a_container() -> None:
+    blocks = _sh("demo run") + "\n" + _sh("docker run --rm me/demo")
+    md = f"# Demo\n\nInstall it via pip: `pip install demo`\n\n{blocks}"
+    assert [s.block.start_line for s in _steps(md) if s.in_prose] == [3]

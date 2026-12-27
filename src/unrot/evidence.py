@@ -727,6 +727,17 @@ def wants_other_python(readme: str, minor: int) -> bool:
     return bool(said) and not any(low <= minor <= high for low, high in said)
 
 
+def python_for(readme: str, requires: str, minor: int) -> int | None:
+    """The minor version of the Python that a reader gets first, if not
+    3.`minor`: the README says that it isn't for that one, and so does the
+    `requires-python` of its package. The nearest that both allow."""
+    asks = _versions(requires)
+    if asks is None or asks[0] <= minor <= asks[1] or not wants_other_python(readme, minor):
+        return None
+    good = [n for n in range(8, 30) if asks[0] <= n <= asks[1] and not wants_other_python(readme, n)]
+    return min(good, key=lambda n: abs(n - minor), default=None)
+
+
 def _versions(clause: str) -> tuple[int, int] | None:
     """The first and last minor version that will do, going by a clause."""
     low, high = 0, 99

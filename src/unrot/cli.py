@@ -31,6 +31,7 @@ from unrot.runner import (DEFAULT_LIFETIME, DEFAULT_MEMORY, DEFAULT_PIDS, BlockR
                           ShellSession)
 from unrot import report
 from unrot.check import Mismatch, compare
+from unrot.evidence import python_for
 from unrot.needs import missing_need
 from unrot.planner import COULDNT_VERIFY, Step, apt_without_update, prepare_all
 from unrot.rules import paths_here
@@ -229,16 +230,19 @@ def _start_in_repo(steps: list[Step], slug: str | None) -> bool:
 def _package_names(checkout: Checkout) -> set[str]:
     """What the repo's package is called: the repo's name, and the one in
     its pyproject.toml."""
-    names = {checkout.name}
+    return {report.package_name(name) for name in (checkout.name, _project(checkout, "name")) if name}
+
+
+def _project(checkout: Checkout, key: str) -> str:
+    """A text in the [project] table of the repo's pyproject.toml, or ""."""
     file = checkout.path / "pyproject.toml"
     try:
         # A link in a stranger's repo could go anywhere, /dev/zero say.
         text = "" if file.is_symlink() or file.stat().st_size > MAX_README_BYTES else file.read_text("utf-8")
-        name = tomllib.loads(text).get("project", {}).get("name")
-        names |= {name} if isinstance(name, str) else set()
+        value = tomllib.loads(text).get("project", {}).get(key)
+        return value if isinstance(value, str) else ""
     except (OSError, ValueError, AttributeError):
-        pass  # no such file, or not one to go by
-    return {report.package_name(name) for name in names}
+        return ""  # no such file, or not one to go by
 
 
 class _Loaded(NamedTuple):
@@ -337,6 +341,8 @@ def _run(args: argparse.Namespace) -> int:
                 # Without a GPU or a screen it can't work here.
                 if tried and (tried.error is None or missing_need([tried.error]) is None):
                     r.imported = tried
+            if python is not None and python != IMAGE_PYTHON:
+                r.notes.append(f"ran with Python 3.{python}, which the README asks for")
             r.target, r.duration = target, time.monotonic() - started
             if args.json:
                 report.print_json(report.to_json(r))
@@ -358,6 +364,10 @@ def _run(args: argparse.Namespace) -> int:
         limits = Limits(args.memory, args.pids_limit, args.cpus, args.runtime)
         with ShellSession(image, checkout=checkout, start_in_repo=start_in_repo, lifetime=lifetime,
                           limits=limits) as shell:
+            if python is not None and (
+                    asks := python_for(markdown, _project(checkout, "requires-python"), python)) is not None:
+                print(f"unrot: installing Python 3.{asks}, which the README asks for ...", file=sys.stderr)
+                python = asks if shell.use_python(asks) else python
             if apt_without_update(steps) is not None:
                 print("unrot: running apt update first ...", file=sys.stderr)
                 shell.update_apt()

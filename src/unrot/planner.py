@@ -16,8 +16,8 @@ from unrot.check import is_installer
 from unrot.commands import (cannot_be_commands, is_folder_tree, is_shown_output, looks_like_commands,
                             readme_commands, usage_syntax)
 from unrot.installs import (Candidate, LeftOut, alternatives, install_in_blocks, install_in_prose,
-                            prose_block, without)
-from unrot.parser import Block, inline_code
+                            prose_block, slug, without)
+from unrot.parser import Block, first_heading, inline_code
 from unrot.rules import (OTHER_OS, Exists, Rules, Simple, commands_by_line, for_other_os, for_this_os,
                          project_for_other_os, split_by_os)
 from unrot.script import (PROMPT_LANGS, SHELL_LANGS, Scanner, fence_language, from_prompts, language, prompt,
@@ -358,9 +358,14 @@ def _with_prose_install(steps: list[Step], markdown: str) -> list[Step]:
     """If no code block installs anything but a sentence does ("install it
     with `pip install x`"), a reader runs that: add it as a step of its own,
     where it stands in the README."""
-    if install_in_blocks([s.block for s in steps]):
-        return steps
-    code = install_in_prose(inline_code(markdown), markdown)
+    blocks = [s.block for s in steps]
+    code = None
+    if not install_in_blocks(blocks):
+        code = install_in_prose(inline_code(markdown), markdown)
+    if code is None and not install_in_blocks(blocks, slug(first_heading(markdown))):
+        # Its own, though it is in a table, or beside a `docker run` of its image.
+        code = (install_in_prose(inline_code(markdown), markdown, only_own=True)
+                or install_in_prose(inline_code(markdown, tables=True), markdown, only_own=True))
     if code is None:
         return steps
     block = prose_block(code, index=len(steps))
