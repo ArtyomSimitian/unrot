@@ -85,6 +85,13 @@ def test_files_are_looked_up_in_the_repo_only(repo, tmp_path) -> None:
                                 "a\0b", "x" * 5000]))
 
 
+def test_an_ignored_file_is_not_there(repo) -> None:
+    (repo / "dist" / "sub").mkdir(parents=True)
+    (repo / "dist" / "sub" / "x.sh").write_text("")
+    exists = cli._repo_files(repo, {"dist"})
+    assert exists("README.md") and not exists("dist") and not exists("./dist/sub/x.sh")
+
+
 def test_errors_exit_2_and_stay_json(repo, capsys) -> None:
     assert main(["plan", str(repo), "--file", "missing.md", "--json"]) == EXIT_ERROR
     error = json.loads(capsys.readouterr().out)

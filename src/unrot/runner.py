@@ -657,7 +657,7 @@ class ShellSession:
         workdir = self.home
         co = self.checkout
         if co is not None:
-            self._copy_in(co.path, TEMPLATE_DIR)
+            self._copy_in(co.path, TEMPLATE_DIR, without=co.ignored)
             self._docker("exec", "-u", "root", cid, "sh", "-c", _SANITIZE_GIT_CONFIG, "sh", TEMPLATE_DIR)
             # It is root's so far; the user must own the copy so
             # that `cp -a` and later `pip install -e .` work without sudo.
@@ -760,11 +760,16 @@ class ShellSession:
         self._python = minor
         return True
 
-    def _copy_in(self, src: Path, dest: str, timeout: float = 600) -> None:
-        """Copy a folder's contents to `dest` in the container, as root's.
+    def _copy_in(self, src: Path, dest: str, timeout: float = 600, without: Collection[str] = ()) -> None:
+        """Copy a folder's contents to `dest` in the container, as root's,
+        but for the files and folders in `without`, relative to it.
         Not with `docker cp`: it writes to the container's files from the
         outside, and gVisor keeps those inside the sandbox."""
         assert self.container_id is not None
+
+        def wanted(entry: tarfile.TarInfo) -> tarfile.TarInfo | None:
+            return None if entry.name.removeprefix("./") in without else _as_root(entry)
+
         with tempfile.TemporaryFile() as stderr:  # not a pipe, which could fill up while we write
             p = subprocess.Popen(
                 [self.docker, "exec", "-i", "-u", "root", self.container_id, "sh", "-c",
@@ -785,7 +790,7 @@ class ShellSession:
                 # and every tar reads it. "/.": src itself may be a symlink.
                 with p.stdin, tarfile.open(fileobj=p.stdin, mode="w|", format=tarfile.GNU_FORMAT,
                                            encoding="utf-8", errors="surrogateescape") as tar:
-                    tar.add(f"{src}/.", ".", filter=_as_root)
+                    tar.add(f"{src}/.", ".", filter=wanted)
             except BrokenPipeError:
                 pass  # the other end gave up, and says why
             except OSError as e:

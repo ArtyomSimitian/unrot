@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from unrot.cli import EXIT_FAIL, main
 from unrot.checkout import clone, clone_folder, clones_into, clones_itself, enters, from_local, github_slug
 
 
@@ -370,3 +371,35 @@ def test_a_commit_is_checked_out_on_the_default_branch(tmp_path: Path) -> None:
 ])
 def test_clone_folder(block: str, folder: str | None) -> None:
     assert clone_folder(block, "o/demo") == folder
+
+
+def test_what_git_ignores_is_known(tmp_path: Path) -> None:
+    repo = _make_repo(tmp_path)
+    (repo / ".gitignore").write_text("node_modules/\n.env\n*.log\nbuild/\n")
+    for name in ("node_modules/x/a.js", ".env", "src/a.log", "src/a.py", "build/README.md", "tracked.log",
+                 "new.py"):
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text("x\n")
+    subprocess.run(["git", "-C", str(repo), "add", "-f", "tracked.log"], check=True)
+    assert from_local(repo).ignored == {"node_modules", ".env", "src/a.log", "build"}
+    assert from_local(repo / "src").ignored == {"a.log"}
+    assert from_local(repo / "build").ignored == set()  # asked for by name
+    assert from_local(tmp_path).ignored == set()  # not a repo
+
+
+@pytest.mark.docker
+def test_a_new_user_does_not_get_what_git_ignores(tmp_path: Path, base_image: str, capsys) -> None:
+    repo = _make_repo(tmp_path)
+    (repo / ".gitignore").write_text(".env\nnode_modules/\n__pycache__/\n")
+    for folder in ("node_modules", "__pycache__"):
+        (repo / folder).mkdir()
+        (repo / folder / "x.js").write_text("x\n")
+    (repo / ".env").write_text("KEY=1\n")
+    (repo / "new.txt").write_text("wip\n")
+    steps = "ls -A | xargs echo has:\n"
+    for before in ("", "git clone https://github.com/example/demo\ncd demo\n"):
+        (repo / "README.md").write_text(f"# Demo\n\n```sh\n{before}{steps}false\n```\n")
+        assert main(["run", "--strict", str(repo), "--image", base_image]) == EXIT_FAIL
+        out = capsys.readouterr().out
+        assert "has: .git .gitignore README.md hello.txt new.txt\n" in out
+        assert "a new user doesn't have it: .env, node_modules\n" in out

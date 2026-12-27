@@ -101,8 +101,9 @@ files or your environment variables. They can reach the internet, your local
 network and servers on your machine. For a README you don't trust, use a
 throwaway machine.
 
-The folder is copied as it is, with files that git ignores, such as `.env`. To see
-what a new user gets, run unrot on a clean clone or on `owner/repo`.
+The copy has your uncommitted changes, but not the files that git ignores, such as
+`.env` or `node_modules`: a new user doesn't have them either. In a folder that isn't
+a git repository, everything is copied.
 
 ## A second look by AI (optional)
 
