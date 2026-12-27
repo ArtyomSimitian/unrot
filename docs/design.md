@@ -162,16 +162,22 @@ Rules run in order; the first match wins, and the match is the reason:
    - `needs Docker`: `docker`, `docker-compose`, `podman`.
    - `secret`: a key or token set to a stand-in (`OPENAI_API_KEY=sk-...`) or
      never set (`$HF_TOKEN`), and `x login`, `aws configure`, `git push`,
-     `twine upload`, `x deploy`, also behind a runner (`uvx x login`). A
-     real value (`PGPASSWORD=postgres`) is fine. So does a comment between
+     `twine upload`, `x deploy`, also behind a runner (`uvx x login`), or a
+     header with a stand-in (`curl -H "Authorization: Bearer YOUR_TOKEN"`). A
+     real value (`PGPASSWORD=postgres`) is fine, and so are a made-up
+     `--token mysecret` (unless the line goes to another host), `x deploy --dry-run`,
+     `x deploy init` and a deploy to `localhost`. So does a comment between
      two commands that tells the reader to fill in an API key; if the next
      one is `cp .env.example .env`, that and the installs after it still run.
    - `placeholder`: `<your-...>`, `YOUR_ID`, `your-project-name`,
      `path/to/x`, `vX.Y.Z`, `DATA_PATH`, `[options]`, `...`, or a `$VAR` the README
-     never sets above. Also `BVxxxxx`, and a file in a top folder Linux
-     doesn't have (`/user/tf/example.tf`). Not in echoed text, quoted
+     never sets above. Also `--model MODEL`, `[RUN_ID]`, `BVxxxxx`, and a file in a
+     top folder Linux doesn't have (`/user/tf/example.tf`). Not in echoed text, quoted
      prose, heredocs or comments, nor as the name of something being made
-     (`mkdir your-app`).
+     (`mkdir your-app`), unless that is `/path/to/x`, which only root could
+     make. Options in brackets (`x check [--json]`) are left out and the
+     command runs, unless other usage syntax is left (`[-x [NAME]]`). An error
+     that it needs an option isn't the README's: brackets only say what there is.
    - `GPU`: `nvidia-smi`, `--gpus`, `--multi_gpu`, `--gpu-ids`,
      `--device cuda`, `CUDA_VISIBLE_DEVICES=0`, a build with
      `-DGGML_CUDA=on`. Installing CUDA builds of a package works without a
@@ -185,7 +191,8 @@ Rules run in order; the first match wins, and the match is the reason:
      goes for a bare file name given to an installed tool (`ludwig train
      --dataset reviews.csv`, `x < notes.txt`), but not to `cat`, `cp`, `pip`
      and the like, not after a flag like `-o`, and only the first of several
-     plain arguments, as the next may be what the tool writes. A file that
+     plain arguments, as the next may be what the tool writes (as any may
+     after `export`, `dump`, `backup` or `screenshot`). A file that
      only a command that didn't run would have written is missing too.
      If the README shows the whole file, unrot makes it, as the reader would, and
      runs the command (`shown.py`): "create `main.py` with:", a fence titled
@@ -832,7 +839,7 @@ Decided: three verdicts, always with a reason.
 |---|---|
 | `pass` | exit 0, shown output matched |
 | `fail` | exit 1 at README line 42; output differs; timed out; shell exited; assumes a tool the README doesn't install |
-| `couldn't-verify` | placeholder, secret, GPU, needs Docker, needs your file, other OS, SSH key, display, prompt, rate limit, root, systemd, folder already there, another product, another Python version, out of memory, out of disk space, install by download, installed further down, port taken, noted by hand, unclear error, printed an error, may depend on an earlier step |
+| `couldn't-verify` | placeholder, secret, GPU, needs Docker, needs your file, other OS, SSH key, display, prompt, needs your device, needs your Git repository, needs your project, rate limit, root, systemd, folder already there, another product, another Python version, out of memory, out of disk space, install by download, installed further down, port taken, noted by hand, unclear error, printed an error, may depend on an earlier step |
 
 `SSH key`: a `git clone git@github.com:...` is never intercepted, so real git
 runs and fails, as it would for a new user. The block is `couldn't-verify:
@@ -854,14 +861,17 @@ names something only this machine lacks:
 
 | Reason | Errors such as |
 |---|---|
-| `secret` | `KeyError: 'OPENAI_API_KEY'`; `Unable to locate credentials`; `Not logged in` |
+| `secret` | `KeyError: 'OPENAI_API_KEY'`; `Unable to locate credentials`; `Not logged in`; ``run `demo login` `` |
 | `GPU` | `Found no NVIDIA driver`; `Torch not compiled with CUDA enabled` |
 | `needs Docker` | `Docker daemon is not running`; `docker is required but was not found` |
 | `another product` | `'claude' not found in PATH`; `No such file or directory: 'claude'` |
 | `display` | `no display name and no $DISPLAY environment variable` |
 | `prompt` | `EOF when reading a line`; click's `Name: Aborted!`; `/dev/tty: No such device or address` |
+| `needs your device` | `could not open port /dev/ttyUSB0`; a line that starts with `no device found`; no connection to `192.168.1.20` |
+| `needs your Git repository` | a tool's `Error: Not a git repository`; pre-commit's `are you in a Git repository directory?`. Not git's own `fatal: not a git repository`, which may be the README's mistake |
 | `root` | apt's `are you root?`; `must be run as root` |
-| `systemd` | `System has not been booted with systemd` |
+| `systemd` | `System has not been booted with systemd`; `Failed to connect to bus` |
+| `needs your project` | `'go get' is no longer supported outside a module`; ``cannot add `demo` as a dependency to itself`` |
 | `folder already there` | git's `destination path 'x' already exists`: the README shows two ways to clone, or unrot started in the repo |
 | `rate limit` | `API rate limit exceeded`; `429 Too Many Requests`; `RateLimitError: ...` |
 | `out of disk space` | `write error: No space left on device`; `[Errno 28] No space left on device`; apt's `You don't have enough free space`. Only as the end of an error, not in a sentence about it |
@@ -926,9 +936,23 @@ More kinds of missing things are `couldn't-verify` (Dec 24):
 
 - `another product`, or `needs Docker`: what the README adds to, which its reader
   has already (`claude`, `codex`, `ollama`, `kubectl`, `vim`, `docker` inside a
-  Makefile, ...; the list is in `needs.py`).
+  Makefile, ...; the list is in `needs.py`). So is any program that a command says it can't find
+  (`tmux is required but not installed`, `No such file or directory: 'sbatch'` from Python's
+  `subprocess`, no answer from PostgreSQL's server), if the README's text speaks of it, and not only
+  to compare (`faster than rg`). Of `x is not installed` alone that holds only for the products above:
+  it may be a Python package that the project's own install left out. If the README
+  never does, or it is one of the tools that a README should say how to install, or only macOS has it
+  (`say`), it stays unclear.
+- `needs your device`, `needs your Git repository` and `needs your project`, which only the error shows.
+  The last two not in a folder that the README has the reader make (`mkdir x` or `demo init x`,
+  `cd x`): then it leaves out a step.
 - `needs your file`, also when only the error shows it: a data file by its name
-  (`scan.vcf`), or a path in the reader's home folder, that no command above makes. A script or a
+  (`scan.vcf`), a path in the reader's home folder, a project of theirs (`cd my-app`), or a file or
+  folder that an installed tool is given (`demo build talk.md`, `demo check chapters/one.md`), that no
+  command above makes. Not one more than a folder down, or in a folder that projects have themselves
+  (`examples/`, `src/`, `prompts/`, ...), and no path or project after a `demo init`, which should have
+  made it, nor `cd my-app` right after a `git clone`. Nor
+  if a line below is cut off from the command, where a backslash is missing. A script or a
   settings file may be a part of the project that is missing, so it stays unclear.
 - `another Python version`: `python3.10 -m venv x` says itself what it needs.
 - `installed further down`: the project's own command, in a README that shows what

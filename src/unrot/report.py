@@ -20,13 +20,13 @@ from unrot.annotate import shorten
 from unrot.check import Mismatch, is_installer
 from unrot.checkout import wants_branch
 from unrot.evidence import (BUILD, CLEAR, COMMAND, CONFLICT, CUT, EXTRA, IMPORT, INSTALLED_IMPORT,
-                            NOT_ON_PYPI, NO_REPO, OLD_PYTHON, PACKAGE, TOOL, UNCLEAR, WRONG_FOLDER, Kind,
-                            asks_extra, bad_line, clear_error, left_to_reader, may_come_from, misnames,
-                            missing_extra, needs_python, not_pythons, only_formats, pip_does_it_too,
-                            pip_works, wants_other_python)
+                            NEEDS_OPTION, NOT_ON_PYPI, NO_REPO, OLD_PYTHON, PACKAGE, TOOL, UNCLEAR,
+                            WRONG_FOLDER, Kind, asks_extra, bad_line, clear_error, left_to_reader,
+                            may_come_from, misnames, missing_extra, names_program, needs_python,
+                            not_pythons, only_formats, pip_does_it_too, pip_works, wants_other_python)
 from unrot.installs import block_for_contributors
-from unrot.needs import (ONLY_THE_READER, PRODUCT, PYTHON_VERSION, assumed_product, made_above, missing_need,
-                         readers_file)
+from unrot.needs import (GIT_REPO, ONLY_THE_READER, PRODUCT, PYTHON_VERSION, YOUR_PROJECT, assumed_product,
+                         in_new_folder, lacks_program, made_above, missing_need, readers_file)
 from unrot.runner import BlockResult, unhandled
 from unrot.planner import BACKGROUND, IN_PROSE, RUN, SKIP, Step, notes
 from unrot.rules import PLACEHOLDER, SECRET, YOUR_FILE, commands_by_line
@@ -241,7 +241,7 @@ def block_report(step: Step, result: BlockResult | None, out_of_time: bool = Fal
         tool = missing_tool(output, server, result.exit_code)
         if tool is not None and not _installed(tool, "\n".join([before, *lines[:server - 1]]), own):
             return _assumes_tool(r, tool, before, shown_first)
-        return replace(r, missing_tool=tool) if tool is not None else _unless_needs(r, result)
+        return replace(r, missing_tool=tool) if tool is not None else _unless_needs(r, result, before, lines)
     earlier = result.earlier_error
     if earlier is None and ssh_key_missing(command_at(lines, result.failed_line)[1], output):
         return replace(r, status=COULDNT_VERIFY, detail=f"{SSH_KEY} ({r.detail})", reason=SSH_KEY)
@@ -256,7 +256,7 @@ def block_report(step: Step, result: BlockResult | None, out_of_time: bool = Fal
         if tool is not None and _assumed(tool, lines, earlier, before, own):
             return _assumes_tool(r, tool, before, shown_first)
         return replace(r, missing_tool=tool)
-    return replace(r, missing_tool=tool) if tool is not None else _unless_needs(r, result)
+    return replace(r, missing_tool=tool) if tool is not None else _unless_needs(r, result, before, lines)
 
 
 # Python's and most others', Node's, and what start scripts say.
@@ -295,11 +295,13 @@ def _assumes_tool(r: BlockReport, tool: str, before: str, shown_first: Collectio
                    missing_tool=tool)
 
 
-def _unless_needs(r: BlockReport, result: BlockResult) -> BlockReport:
+def _unless_needs(r: BlockReport, result: BlockResult, before: str, lines: list[str]) -> BlockReport:
     """The failure, or couldn't-verify if its error asks for something only
     this machine lacks."""
     need = missing_need(screen_lines(result.output))
     if need is None:
+        return r
+    if need in (GIT_REPO, YOUR_PROJECT) and in_new_folder("\n".join([before, *lines])):
         return r
     return replace(r, status=COULDNT_VERIFY, detail=f"{need} ({r.detail})", reason=need)
 
@@ -460,12 +462,19 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                     and not _installs(s, b) and _repo_installed_later(b, markdown, own)):
                 b = replace(b, status=COULDNT_VERIFY, reason=SHOWN_FIRST,
                             detail=f"{SHOWN_FIRST} ({b.detail})")
-            if b.status == "fail" and kind is None and (
+            if b.status == "fail" and kind is None and not _cut_below(s, b) and (
                     path := readers_file(_failed_command(s, b), screen_lines(result.output))) and (
                     path in yours or not made_above(path, _scripts_before(s, b, steps), before)):
                 yours.add(path)
                 b = replace(b, status=COULDNT_VERIFY, reason=YOUR_FILE,
                             detail=f"{YOUR_FILE}: {path} ({b.detail})")
+            if b.status == "fail" and kind is None and b.missing_tool is None and (
+                    program := lacks_program(screen_lines(result.output))) and (
+                    not any(f"{package_name(program)}-".startswith(f"{o}-") for o in own)) and (
+                    names_program(program, markdown)) and (
+                    program.lower() not in COMMON_TOOLS or left_to_reader(program.lower(), markdown)):
+                need = assumed_product(program.lower()) or PRODUCT
+                b = replace(b, status=COULDNT_VERIFY, reason=need, detail=f"{need}: {program} ({b.detail})")
             if b.status == "fail" and any(not f.certain for f in s.files):
                 b = replace(b, status=COULDNT_VERIFY, reason=YOUR_FILE, detail=f"{YOUR_FILE} ({b.detail})")
             if partial and wants_branch(_failed_command(s, b), result.output):
@@ -678,6 +687,8 @@ def _clear_kind(step: Step, b: BlockReport, result: BlockResult, markdown: str,
         return None  # said too late, but said
     if kind is NO_REPO and not result.asks_login:
         return None  # only seen once
+    if kind is NEEDS_OPTION and _USAGE_OPTION.search(_readme_line(step, b)):
+        return None  # `demo tidy [--all]` only says what there is, not all that it needs
     if kind is CUT and not _starts_with_option(step, b):
         return None
     if kind is IMPORT and (m := _TOOL_AS_MODULE.search(result.output)) and m[1] in COMMON_TOOLS and (
@@ -694,6 +705,12 @@ _BUILD_NEEDS = re.compile(
     re.MULTILINE)
 
 
+def _readme_line(step: Step, b: BlockReport) -> str:
+    lines = split_lines(step.block.text)
+    at = (b.line or b.start_line) - step.block.start_line
+    return lines[at] if 0 <= at < len(lines) else ""
+
+
 def _starts_with_option(step: Step, b: BlockReport) -> bool:
     """Whether the README line that failed is the rest of the one above,
     where a backslash is missing, and not another shell's way to go on."""
@@ -701,6 +718,19 @@ def _starts_with_option(step: Step, b: BlockReport) -> bool:
     at = (b.line or b.start_line) - step.block.start_line
     return 0 < at < len(lines) and re.match(r"\s*--?[A-Za-z]", lines[at]) is not None and not (
         lines[at - 1].rstrip().endswith(("`", "^")))
+
+
+def _cut_below(step: Step, b: BlockReport) -> bool:
+    """Whether the README line right after the command that failed starts with
+    an option, so that a backslash is missing: what it lacks isn't all that
+    is wrong."""
+    lines = split_lines(step.block.text)
+    at = (b.line or b.start_line) - step.block.start_line
+    if not 0 <= at < len(lines):
+        return False
+    after = next((i for i in range(at, len(lines)) if not lines[i].rstrip().endswith("\\")), len(lines)) + 1
+    return after < len(lines) and re.match(r"\s*--?[A-Za-z]", lines[after]) is not None and not (
+        lines[after - 1].rstrip().endswith(("`", "^")))
 
 
 _BROKEN_OFF = re.compile(r"[^#\n]*[^\s#\\]\s+\\[ \t]+(?:#.*)?$")

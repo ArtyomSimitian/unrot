@@ -681,6 +681,13 @@ def test_a_file_that_only_the_reader_has() -> None:
     assert ends("demo run --input=./scan.vcf", gone) == "needs your file"
     assert ends("cd ~/work/app", "bash: line 1: cd: /home/ubuntu/work/app: No such file or directory\n"
                 ) == "needs your file"
+    for name in ("input.maf", "demo.tech"):  # any other file that the project's program is given
+        assert ends(f"demo open {name}", f"Error: File not found: {name}\n") == "needs your file"
+    # A backslash is missing below, too.
+    cut = "demo open input.maf \\\n  --fast\n  --all"
+    r = _judged(f"{FIRST}```sh\n{cut}\n```\n", GOOD,
+                BlockResult(1, "Error: File not found: input.maf\n", 1, 0.1))
+    assert r.blocks[-1].reason == "unclear error"
     # The README's own commands should have made it, the project should have it, or it's something else.
     for code, output in (("demo make scan.vcf\ndemo run scan.vcf", gone),
                          ("demo make scan.vcf\ndemo run ./scan.vcf", gone),
@@ -689,7 +696,10 @@ def test_a_file_that_only_the_reader_has() -> None:
                          ("mkdir -p ~/demo\ncd ~/demo/server",
                           "bash: line 1: cd: /home/ubuntu/demo/server: No such file or directory\n"),
                          ("demo run examples/scan.vcf", gone.replace("scan", "examples/scan")),
-                         ("demo run scan.vcf", "ValueError: scan.vcf has no header\n")):
+                         ("demo run scan.vcf", "ValueError: scan.vcf has no header\n"),
+                         ("demo init input.maf\ndemo open input.maf", "Error: File not found: input.maf\n"),
+                         ("cat input.maf", "cat: input.maf: No such file or directory\n"),
+                         ("demo run app.main", "Error: app.main not found\n")):
         assert ends(code, output) == "unclear error", code
     assert ends("demo run scan.vcf", gone, "Writes `scan.vcf`:\n\n```sh\ndemo x\n```\n\nThen:\n\n"
                 ) == "unclear error"
@@ -713,8 +723,13 @@ def test_usage_and_cut_lines() -> None:
     assert ends("demo serve `\n  --port 80", 2, gone) == "couldn't-verify"
     assert ends("PY=python\n$PX --port", 2, gone) == "couldn't-verify"
     boxed = "\u2502 Got unexpected extra argument ([--all]) \u2502\n"
-    assert ends("demo tidy [--all]", 1, boxed) == "couldn't-verify"
+    assert ends("demo tidy -p 1 -x [--all]", 1, boxed) == "couldn't-verify"
     assert ends("demo tidy 80", 1, boxed.replace("[--all]", "80")) == "fail"
+    # What is in brackets may be left out, but it doesn't say what else there must be.
+    assert ends("demo tidy [--all]", 1, "Error: No such command 'tidy'.\n") == "fail"
+    needs = "Error: Missing option '--size'.\n"
+    assert ends("demo tidy [--all]", 1, needs) == "couldn't-verify"
+    assert ends("demo tidy --all", 1, needs) == "fail"
 
 
 def test_a_command_that_the_package_calls_something_else() -> None:

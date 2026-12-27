@@ -93,6 +93,9 @@ def test_text_around_the_block(before: str, skipped: bool) -> None:
     "x process 'https://youtube.com/watch?v=...'", "x --data DATA_PATH", "x --proxy=IP_ADDRESS:PORT",
     "python SCRIPT.py", "ssh user@host", "x xxxx", "x --set url=$SERVICE_URL", "x -o [--cache]",
     "cd <本目录>", "esptool.py --port </dev/ttyUSB0> erase_flash",
+    "x peers add --token-file <peer's token>", "mkdir -p /path/to/x", "x init /path/to/x",
+    "x --store /abs/path/x", "x --config CONFIG", "x --sheet-id=ID", "x show [RUN_ID]",
+    "x show [PATH] [--all]",
 ])
 def test_placeholders(command: str) -> None:
     s = _one(f"make\n{command}")
@@ -110,9 +113,24 @@ def test_placeholders(command: str) -> None:
     "x --style='{based_on: pep8}'", 'curl -d \'{"a": {"b": 1}}\' http://localhost', "awk '{print $1}' f",
     "echo $HOME $PATH $USER", "for f in a b; do echo $f; done", "X=1\necho $X", "export PATH=$PATH:~/bin",
     "read NAME\necho $NAME", "[ -f x ] && make", "export DEBUG=TRUE", "PID=$!\nkill $PID", "x <<< word",
+    "x run --model SMALL", "x --lang EN", "x show [ab]", "[ALL]", "mkdir -p out/path",
 ])
 def test_not_placeholders(command: str) -> None:
     assert _why(command, files={"f", "in.txt"}) is None
+
+
+@pytest.mark.parametrize(("command", "script"), [
+    ("x check [--json] [--root DIR]  # all", "x check  # all\n"),
+    ("pip install x [--user]", "pip install x\n"),
+    ("x a b [--level 1|2] c", "x a b c\n"),
+    ("echo 'a [--b] c'", "echo 'a [--b] c'\n"), ("x a  # or x a [--b]", "x a  # or x a [--b]\n"),
+    ("true && [-f y ] || true", "true && [-f y ] || true\n"),  # a test without its space
+    # Not all of it can go.
+    ("x [-r] [-e [NAMES ...]]", None), ("x say \"a b\" | --press c [--again]", None),
+    ("x a [-b]\n  [--c] d", None),
+])
+def test_options_in_brackets_may_be_left_out(command: str, script: str | None) -> None:
+    assert _one(command).script == script
 
 
 def test_variables_may_be_set_in_an_earlier_block() -> None:
@@ -133,6 +151,9 @@ def test_variables_may_be_set_in_an_earlier_block() -> None:
     "x account login", "aws configure", "git push origin main", "uv publish",
     'echo "API_KEY=your-key" > .env',
     "curl -H \"Authorization: Bearer $OPENAI_API_KEY\" https://x.dev", "DB_PASSWORD=<password> x",
+    "curl -H 'Authorization: Bearer YOUR_TOKEN' https://x.dev", 'curl -H "X-API-Key: ab_xxx" https://x.dev',
+    "x --token my-api-key", "x connect wss://example.com:443 --token mysecret",
+    "x connect ws://vps:8080 --token=mysecret", "x deploy", "x deploy app.py --name demo", "uvx x deploy",
 ])
 def test_secrets(command: str) -> None:
     assert _why(command) == "secret"
@@ -142,6 +163,10 @@ def test_secrets(command: str) -> None:
     "export MAX_TOKENS=512", "export SECRET_KEY=$(openssl rand -hex 32)", "PGPASSWORD=postgres psql",
     "MYSQL_PASSWORD=mypassword x", "export TOKENIZERS_PARALLELISM=false", "x login --help", "git pull",
     "npm install", "echo login", "export KEY=dev\nx --key $KEY",
+    "curl -H 'Authorization: Bearer demo' localhost", 'curl -H "Accept: x" localhost',
+    "x serve --token mysecret", "X_TOKEN=mysecret x serve", "x connect ws://localhost:80 --token mysecret",
+    "x deploy --dry-run", "x deploy --mock", "x deploy init",
+    "x deploy one --server http://localhost:9900",
 ])
 def test_not_secrets(command: str) -> None:
     assert _why(command) is None
@@ -190,6 +215,7 @@ def test_not_docker(command: str) -> None:
     "python optimize_toy.py", "uv run main.py", "uvicorn main:app", "streamlit run app.py",
     "x --config c.yaml",
     "x < data.json", "x video.mp4", "bash run.sh", "source .env", "memray run my_script.py",
+    "x export --config my.yaml",
 ])
 def test_files_the_repo_does_not_have(command: str) -> None:
     assert _why(command, files=set()) == "needs your file"
@@ -201,6 +227,7 @@ def test_files_the_repo_does_not_have(command: str) -> None:
     "curl https://x.dev/a.py -o a.py\npython a.py", "x init\npython main.py", "tar xf a.tgz\npython main.py",
     "git clone https://github.com/a/b\ncd b\npython main.py", "x --output video.mp4", "x -o out.json",
     "python here.py", "cd sub\npython there.py", "uvicorn here:app", "cp a.env .env\nsource .env",
+    "x export a.json", "x data dump out.csv", "x screenshot a.png",
 ])
 def test_files_that_should_be_there(command: str) -> None:
     assert _why(command, files={"here.py", "sub", "sub/there.py"}) is None
