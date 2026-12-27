@@ -163,6 +163,15 @@ def test_a_file_of_a_repo_starts_in_its_top_folder(tmp_path, capsys) -> None:
     out, err = capsys.readouterr()
     assert "my docs/README.md:2" in out
     assert "starting in the project's top folder" in err and f"unrot plan '{tmp_path / 'my docs'}'\n" in err
+    (tmp_path / "my docs" / "x.md").write_text("x\n")
+    assert main(["plan", str(tmp_path / "my docs" / "x.md")]) == EXIT_PASS
+    assert f"unrot plan '{tmp_path / 'my docs'}' --file x.md\n" in capsys.readouterr().err
+
+
+def test_a_readme_in_another_language_only(tmp_path, capsys) -> None:
+    (tmp_path / "README.zh.md").write_text("x\n")
+    assert main(["plan", str(tmp_path)]) == EXIT_ERROR
+    assert "for README.zh.md, add --file README.zh.md" in capsys.readouterr().err
 
 
 def test_a_linked_readme_as_target_is_not_followed(tmp_path, capsys) -> None:
@@ -211,9 +220,14 @@ def test_a_reader_that_stops_reading_is_no_internal_error(tmp_path) -> None:
     (["run", "--json", "--nope"], EXIT_ERROR),
     (["run", ".", "--annotations"], EXIT_ERROR),  # a pass, but nobody can read the report
 ])
-@pytest.mark.parametrize("stdout", ["closed", "full"])
+@pytest.mark.parametrize("stdout", ["closed", "full", "shut"])
 def test_exit_1_is_never_about_stdout(args, code, stdout, tmp_path) -> None:
     (tmp_path / "README.md").write_text("```python\nx\n```\n")
+    if stdout == "shut":
+        r = subprocess.run(["sh", "-c", '"$@" >&-', "sh", sys.executable, "-m", "unrot.cli", *args],
+                           cwd=tmp_path, stderr=subprocess.PIPE, check=False)
+        assert r.returncode == (EXIT_PASS if args[1] == "." else code), r.stderr
+        return
     if stdout == "full":
         out = os.open("/dev/full", os.O_WRONLY)
     else:
@@ -225,6 +239,15 @@ def test_exit_1_is_never_about_stdout(args, code, stdout, tmp_path) -> None:
     finally:
         os.close(out)
     assert r.returncode == code, r.stderr
+
+
+@pytest.mark.parametrize("target", [".", "nothing-here"])
+def test_exit_1_is_never_about_stderr(target, tmp_path) -> None:
+    (tmp_path / "README.md").write_text("```python\nx\n```\n")
+    with open("/dev/full", "w") as full:
+        r = subprocess.run([sys.executable, "-m", "unrot.cli", "run", target], cwd=tmp_path, stderr=full,
+                           stdout=subprocess.DEVNULL, check=False)
+    assert r.returncode == EXIT_ERROR
 
 
 def test_a_usage_error_in_a_locale_without_the_character(tmp_path) -> None:
@@ -579,7 +602,6 @@ def test_owner_repo_targets(target, slug, tmp_path, capsys, monkeypatch) -> None
     (["https://github.com/Psf/Requests/tree/main", "--ref", "dev"], "dev", None),
     (["https://github.com/Psf/Requests/blob/a/b/docs/x.md", "--ref", "a/b"], "a/b", "docs/x.md"),
     (["www.github.com/Psf/Requests"], None, None),
-    (["Psf/Requests/blob/main/x.md"], "main", "x.md"),
 ])
 def test_links_from_the_browser(args, ref, file, tmp_path, monkeypatch) -> None:
     seen = []
@@ -609,6 +631,10 @@ def test_links_from_the_browser(args, ref, file, tmp_path, monkeypatch) -> None:
     ("C:\\proj", "no folder 'C:\\proj' here"),
     ("docs/README.md", "no file or folder 'docs/README.md' here"),
     ("a/b/c", "no folder 'a/b/c' here"),
+    ("a/b/tree", "no folder 'a/b/tree' here"),
+    ("a/b/blob/main/x.md", "For the page on GitHub: unrot plan github.com/a/b/blob/main/x.md\n"),
+    ("https://github.com/a/b/tree", "For the repo itself: unrot plan a/b\n"),
+    ("~nobody-here/x", "no folder '~nobody-here/x' here"),
     ("demo", "did you mean Demo?"),
 ])
 def test_what_to_type_instead(target, said, tmp_path, capsys, monkeypatch) -> None:
@@ -1425,6 +1451,7 @@ def test_bad_limits_are_refused(flag: str, capsys) -> None:
     (["run", "--js", "."], "no option --js"),
     (["plan", "--strict", "."], "--strict is for `unrot run`, not `unrot plan`\n"),
     (["plan", "--jsn", "."], "no option --jsn; did you mean --json?"),
+    (["--strict", "run", "a b"], "options go after the command: unrot run --strict 'a b'\n"),
     (["run", "--timeout", "5", "."], "no option --timeout"),
     (["plan", "a", "b"], "what is 'b' for?"),
 ])

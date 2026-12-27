@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import NamedTuple, NoReturn
 
 from unrot import causes
-from unrot.annotate import command, shorten
+from unrot.annotate import command
 from unrot.checkout import (Checkout, CheckoutError, clone, clone_folder, clones_another, clones_into,
                             clones_itself, enters, from_local, github_page, github_path, top_folder)
 from unrot.image import IMAGE_PYTHON, ImageError, ensure_image, find_docker
@@ -34,7 +34,7 @@ from unrot.runner import (DEFAULT_LIFETIME, DEFAULT_MEMORY, DEFAULT_PIDS, BlockR
                           ShellSession)
 from unrot import report, summary
 from unrot.check import Mismatch, compare
-from unrot.evidence import pip_installs, python_for
+from unrot.evidence import NO_REPO, pip_installs, python_for
 from unrot.needs import ONLY_THE_READER, missing_need
 from unrot.planner import COULDNT_VERIFY, Step, apt_without_update, prepare_all
 from unrot.rules import paths_here
@@ -57,6 +57,9 @@ def main(argv: list[str] | None = None) -> int:
     """Exit 1 must only ever mean "the README failed", because CI and the
     study key on it. Every other problem, expected or not, exits 2."""
     argv = sys.argv[1:] if argv is None else argv
+    # None if it was closed (`>&-`), and printing to it is an error.
+    sys.stdout = sys.stdout or open(os.devnull, "w")
+    sys.stderr = sys.stderr or open(os.devnull, "w")
     if isinstance(sys.stdout, io.TextIOWrapper):
         sys.stdout.reconfigure(errors="backslashreplace")  # a locale without é, say
     error: str | None = None
@@ -80,7 +83,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.flush()
         return code
     except BrokenPipeError:  # `unrot plan . | head`: nobody reads the rest
-        _close_stdout()
+        _close_output()
         return EXIT_ERROR
     except (UnrotError, CheckoutError, SessionError, ImageError, AiError) as e:
         error = str(e)
@@ -98,8 +101,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _say_error(error: str, as_json: bool, annotations: bool) -> int:
-    print(f"unrot: {_clean(error, one_line=False)}", file=sys.stderr)
     try:
+        print(f"unrot: {_clean(error, one_line=False)}", file=sys.stderr)
         if as_json:
             report.print_json(report.error_json(error, EXIT_ERROR))
         if annotations:
@@ -109,15 +112,19 @@ def _say_error(error: str, as_json: bool, annotations: bool) -> int:
                   file=sys.stderr if as_json else sys.stdout)
         sys.stdout.flush()
     except (OSError, ValueError):  # a full disk, say, which may be the error itself
-        _close_stdout()
+        _close_output()
     return EXIT_ERROR
 
 
-def _close_stdout() -> None:
+def _close_output() -> None:
     """Drop what can't be printed, or Python tries again as it exits, and
     makes up an exit code of its own."""
-    with contextlib.suppress(OSError, ValueError):
-        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except (OSError, ValueError):
+            with contextlib.suppress(OSError, ValueError):
+                os.dup2(os.open(os.devnull, os.O_WRONLY), stream.fileno())
 
 
 class UnrotError(Exception):
@@ -163,6 +170,11 @@ def _arguments(argv: list[str]) -> argparse.Namespace:
     if not argv:
         parser.print_help(sys.stderr)
         raise SystemExit(EXIT_ERROR)
+    if argv[0].startswith("-") and (command := next((a for a in argv if a in _COMMANDS), None)) and (
+            argv[0] not in ("-h", "--help", "--version")):
+        at = argv.index(command)
+        raise _UsageError("options go after the command: "
+                          + shlex.join(["unrot", command, *argv[:at], *argv[at + 1:]]))
     if argv[0] not in _COMMANDS and not argv[0].startswith("-"):
         near = difflib.get_close_matches(argv[0], _COMMANDS, n=1)
         raise _UsageError(
@@ -482,7 +494,7 @@ def _run(args: argparse.Namespace) -> int:
             r = report.build(rel, steps, results, out_of_time, args.total_timeout, mismatches, markdown,
                              own, python, args.strict, partial, lacking)
             if shell is not None and r.only_installs:
-                print("unrot: importing what the README installs ...", file=sys.stderr)
+                print("unrot: checking that what the README installs can be imported ...", file=sys.stderr)
                 tried = shell.try_import(own)
                 # Without a GPU or a screen it can't work here.
                 if tried and (tried.error is None or missing_need([tried.error]) is None):
@@ -494,6 +506,11 @@ def _run(args: argparse.Namespace) -> int:
                 r.notes.append(inside)
             if r.failed and target.kind == "local" and (released := _released(own, runnable)):
                 r.notes.append(released)
+            if target.kind == "local" and not (checkout.slug or checkout.inside) and any(
+                    b.status == "fail" and b.evidence_reason == NO_REPO.what for b in r.blocks):
+                r.notes.append("if that repository is this project and isn't public yet, set it as the "
+                               "folder's `origin` (git remote add origin <its address>): the README then "
+                               "gets your copy")
             if claude is not None and r.verdict == COULDNT_VERIFY:
                 print(f"unrot: asking {MODEL_NAME} for a second look; this sends the README, all that the "
                       "commands printed, file names and the project files it opens to Anthropic ...",
@@ -697,7 +714,7 @@ def _github_annotations(file: str, r: report.RunReport) -> list[str]:
             evidence = [_clean(line) for line in b.diff]
         else:
             evidence = report.shown_output(b.output or "")[-ANNOTATION_TAIL_LINES:]
-        what = f"`{shorten(_clean(b.command), 200)}`" if b.command else "This step"
+        what = f"`{report.short(b.command, 200)}`" if b.command else "This step"
         why = _clean(report.why(b))
         message = [f"{what} {'fails' if b.sure else 'probably fails'} for a new user: {why}", *evidence]
         if report.can_skip(r, b):
@@ -753,7 +770,7 @@ def _from_browser(args: argparse.Namespace) -> bool:
         args.file = args.file or path or None
         return guessed
     # A branch may have a slash in its name, so tree/a/b could also be the folder b on branch a.
-    name = f" --ref {ref}" if shows == "tree" else ""
+    name = f" --ref {ref}" if shows == "tree" and ref else ""
     raise UnrotError(f"that link goes to a page inside a repo. For the repo itself: "
                      f"unrot {args.command} {repo}{name}")
 
@@ -768,6 +785,8 @@ def _not_a_target(args: argparse.Namespace) -> str:
     if re.match(r"https?://|\w+@[\w.-]+:", target):
         return ("unrot can only download from GitHub. Clone it yourself, then run unrot on the folder: "
                 f"{use} path/to/folder")
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*/[\w.-]+/(?:tree|blob)/.+", target):
+        return f"there is no '{target}' here. For the page on GitHub: {use} github.com/{target}"
     path = Path(target)
     near = _nearest(path.name, [p.name for p in _entries(path.parent) if p.is_dir()])
     return (f"there is no folder '{target}' here" + (f"; did you mean {path.parent / near}?" if near else ".")
@@ -797,16 +816,16 @@ def _file_as_target(args: argparse.Namespace, file: Path) -> Path:
     top = top_folder(folder) or folder
     args.file = str((folder / file.name).relative_to(top))
     if top != folder:
+        own = [str(file.parent), *([] if file.name.lower() in _README_NAMES else ["--file", file.name])]
         print(f"unrot: starting in the project's top folder, {_clean(str(top))}. If {_clean(args.file)} is "
-              f"about its own folder, run: unrot {args.command} {_clean(shlex.quote(str(file.parent)))}",
-              file=sys.stderr)
+              f"about its own folder, run: unrot {args.command} {_clean(shlex.join(own))}", file=sys.stderr)
     return top
 
 
 def _resolve(args: argparse.Namespace, tmp: Path) -> Checkout:
     if not args.target.strip():
         raise UnrotError("no target given: pass a folder, owner/repo, or GitHub URL")
-    local = Path(args.target).expanduser()
+    local = Path(os.path.expanduser(args.target))  # Path's own raises for a ~user who isn't there
     try:
         if local.is_symlink() and not local.exists():
             raise UnrotError(f"'{args.target}' is a broken link")
@@ -884,6 +903,8 @@ def _find_readme(root: Path, name: str | None, where: str) -> Path:
                 if p.is_file():
                     return p.relative_to(root)
     files = [e.name for e in entries if e.is_file()]
+    if other := next((n for n in files if re.fullmatch(r"readme\..*\.(?:md|markdown)", n.lower())), None):
+        raise UnrotError(f"no README.md in {where}; for {other}, add --file {shlex.quote(other)}")
     if other := next((n for n in files if n.lower().split(".")[0] == "readme" and "." in n), None):
         raise UnrotError(f"no README.md in {where} (only {other}, which isn't Markdown, and unrot reads "
                          "nothing else). If another file has the commands in Markdown, name it with --file.")

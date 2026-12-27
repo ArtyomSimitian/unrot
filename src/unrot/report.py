@@ -29,7 +29,7 @@ from unrot.needs import (DISPLAY, ONLY_THE_READER, PRODUCT, PROMPT, PYTHON_VERSI
                          assumed_product, made_above, missing_need,
                          readers_file)
 from unrot.runner import BLOCK_DIR, BlockResult, unhandled
-from unrot.planner import BACKGROUND, IN_PROSE, RUN, SKIP, UNKNOWN_COMMENT, Step, notes
+from unrot.planner import BACKGROUND, BY_HAND, IN_PROSE, RUN, SKIP, UNKNOWN_COMMENT, Step, notes
 from unrot.rules import DOCKER, GPU, OTHER_OS, PLACEHOLDER, SECRET, YOUR_FILE, commands_by_line
 from unrot.script import language, split_lines, statements
 from unrot.second_look import MODEL, MODEL_NAME, NO_ANSWER, NOT_ASKED, OUTPUT, PROBLEM, README, Look
@@ -127,6 +127,8 @@ class BlockReport:
     `export API_KEY=your-key`."""
     unnamed_key: bool = False
     """It stopped for want of a key that the README doesn't mention."""
+    opens: int = 0
+    """README line where the block starts, with its fence."""
     does_something: bool = True
     """Whether it installs or uses anything, not only `git clone` and `cd`."""
 
@@ -425,6 +427,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
     yours: set[str] = set()  # files of the reader's own that a step asked for
     unnamed: dict[str, list[str]] = {}  # tools that the README should name, though it isn't to blame
     lacking = lacking or {}
+    readme_lines = re.split(r"\r\n?|\n", markdown)
     supplied: set[str] = set()  # tools that unrot installed, where the README wasn't to blame
     for s in steps:
         without: BlockReport | None = None
@@ -559,7 +562,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
             b = replace(b, unnamed_key=_unnamed_key(screen_lines(result.output)[-TAIL_LINES:], markdown))
         blocks.append(replace(b, runs_own=any(package_name(name) in own for name, _ in _tools(s)),
                               only_sets=sets, command=_command_shown(s, b),
-                              does_something=does_something(s.script or "")))
+                              opens=_opens(s, readme_lines), does_something=does_something(s.script or "")))
     r = RunReport(readme=str(readme), blocks=blocks, notes=notes(steps))
     ran = [s.script or "" for s, b in zip(steps, blocks, strict=True) if b.status == "pass" or b.only_sets]
     r.only_installs = r.verdict in ("pass", WORKS_SO_FAR) and only_installs(ran)
@@ -633,6 +636,13 @@ def _command_shown(step: Step, b: BlockReport) -> str | None:
     start, end = next(((a, z) for a, z in statements(script) if a <= at < z), (at, at + 1))
     lines = re.sub(r"\\\n", " ", "\n".join(script.split("\n")[start:end])).strip().split("\n")
     return " ".join([*lines[0].split(), *(["..."] if len(lines) > 1 else [])]) or None
+
+
+def _opens(step: Step, readme: list[str]) -> int:
+    """The README line that a block starts at: its ``` or <pre>, if that is above its text."""
+    at = step.block.start_line
+    above = "" if at == 1 else readme[at - 2] if at <= len(readme) else "```"
+    return at - (not step.block.indented and re.search(r"```|~~~|<pre", above, re.IGNORECASE) is not None)
 
 
 def _installs(step: Step, b: BlockReport) -> bool:
@@ -890,7 +900,7 @@ _IN_WORDS = {
     SECRET: "needs an API key or password",
     GPU: "needs a GPU",
     DOCKER: "needs Docker, which unrot's container doesn't have",
-    OTHER_OS: "is for another system",
+    OTHER_OS: "for another system",
     SSH_KEY: "needs an SSH key",
     DISPLAY: "needs a screen",
     PROMPT: "asks a question",
@@ -900,6 +910,7 @@ _IN_WORDS = {
     PRODUCT: "needs another program",
     PYTHON_VERSION: "needs another Python version",
     UNCLEAR_ERROR: "failed, but the cause isn't clear",
+    f"directive: skip ({BY_HAND})": "left out by --skip-line or --stop-line",
     "directive: skip": "skipped by an unrot comment",
     "directive: run": "run by an unrot comment",
     "directive: background": "server, by an unrot comment",
@@ -985,9 +996,13 @@ def _lines(blocks: list[BlockReport]) -> str:
 
 def _with_reasons(blocks: list[BlockReport]) -> str:
     """What wasn't checked: the rest of the block, too, as the shell stopped there."""
-    lines = [(b.line or b.start_line, b.end_line, in_words(b.reason or "")) for b in blocks]
-    return ", ".join((f"lines {at}-{end}" if end > at else f"line {at}") + f" ({why})"
-                     for at, end, why in lines)
+    lines: dict[str, list[str]] = {}
+    for b in blocks:
+        at = b.line or b.start_line
+        lines.setdefault(in_words(b.reason or ""), []).append(
+            f"{at}-{b.end_line}" if b.end_line > at else f"{at}")
+    return ", ".join(f"line{'s' * (len(at) > 1 or '-' in at[0])} {', '.join(at)} ({why})"
+                     for why, at in lines.items())
 
 
 def why(b: BlockReport) -> str:
@@ -1098,8 +1113,8 @@ def print_table(report: RunReport) -> None:
             for line in failure.diff:
                 print(f"  {clean(line)}")
         if can_skip(report, failure):
-            print(f"\nIf the README is right, put {SKIP_COMMENT} above the code block at line "
-                  f"{failure.start_line}.")
+            print(f"\nIf the README is right, put {SKIP_COMMENT} on a line of its own above line "
+                  f"{failure.opens}, where the code block starts.")
         if more := also_wrong(report):
             print(f"\n{more}.")
     if report.ai is not None:
@@ -1115,7 +1130,7 @@ def ai_lines(ai: Look, rel: str) -> list[str]:
     cost = "under $0.01" if 0 < ai.cost < 0.01 else f"${ai.cost:.2f}"
     by = f"AI check ({MODEL_NAME}, {cost}): "
     if ai.status == NO_ANSWER:
-        return [f"{by}no answer: {shorten(clean(ai.note), 500)}"]
+        return [f"{by}no answer: {short(ai.note, 500)}"]
     unseen = [] if ai.saw_files else [
         "Claude saw only the README and the output, not your files: this folder isn't a git repository."]
     if ai.status != PROBLEM:
@@ -1123,8 +1138,8 @@ def ai_lines(ai: Look, rel: str) -> list[str]:
                 f"{COULDNT_VERIFY}.", *unseen]
     where = {README: "the README", OUTPUT: "the output"}.get(ai.source, clean(ai.source))
     return [f"{by}line {ai.line} is probably broken, please check",
-            f"  Why: {shorten(clean(ai.reason), 1000)}",
-            f"  Proof, from {where}: {shorten(clean(ai.quote), 300)}",
+            f"  Why: {short(ai.reason, 1000)}",
+            f"  Proof, from {where}: {short(ai.quote, 300)}",
             f"Found by AI in {rel}, not by unrot's rules, whose answer stays as it is above.", *unseen]
 
 
@@ -1305,6 +1320,11 @@ def clean(text: str, one_line: bool = True) -> str:
     else:
         plain = "\n".join(map(_quote, _plain_lines(text).split("\n")))
     return _OLD_COMMAND.sub(r"#\1#\2 [", plain)
+
+
+def short(text: str, limit: int) -> str:
+    """clean(), and still on one line if it has to be cut."""
+    return shorten(clean(text), limit).replace("\n", " ")
 
 
 def _plain(text: str) -> str:

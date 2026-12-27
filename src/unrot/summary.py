@@ -12,9 +12,8 @@ import re
 from pathlib import Path
 from urllib.parse import quote
 
-from unrot.annotate import shorten
 from unrot.report import (SKIP_COMMENT, TAIL_LINES, BlockReport, RunReport, ai_lines, all_notes, also_wrong,
-                          can_skip, clean, nothing_checked, shown_output, table_detail, to_show,
+                          can_skip, clean, nothing_checked, short, shown_output, table_detail, to_show,
                           unsure_error)
 from unrot.verdict import COULDNT_VERIFY, WORKS_SO_FAR
 
@@ -89,13 +88,13 @@ def _text(text: str) -> str:
     """Text from the README or the container, to be shown as it is. As
     character references: they can't start a tag, a link or a table cell.
     GitHub looks for `@name` and mail addresses after that, but not across tags."""
-    one_line = shorten(clean(text), 500).replace("\n", " ")
+    one_line = short(text, 500)
     marked = _MARKS.sub(lambda m: f"&#{ord(m[0])};", one_line)
     return marked.replace("&#64;", "<span>&#64;</span>")
 
 
 def _code(text: str) -> str:
-    return f"<code>{_text(shorten(text, 200))}</code>"
+    return f"<code>{_text(short(text, 200))}</code>"
 
 
 def _fenced(lines: list[str]) -> str:

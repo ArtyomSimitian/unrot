@@ -86,8 +86,7 @@ def github_path(url: str, browser: bool = False) -> str | None:
 
 
 _GITHUB_PAGE = re.compile(
-    r"((?:https?://)?(?:www\.)?github\.com/)?([a-z0-9][a-z0-9-]*/[a-z0-9._-]+)/(\w+)(?:/([^?#]+))?"
-    r"(?:[?#].*)?",
+    r"(?:https?://)?(?:www\.)?github\.com/([a-z0-9][a-z0-9-]*/[a-z0-9._-]+)/(\w+)(?:/([^?#]+))?(?:[?#].*)?",
     re.IGNORECASE)
 
 
@@ -95,12 +94,9 @@ def github_page(url: str) -> tuple[str, str, str] | None:
     """A page of a repo, as copied from the browser: "Owner/Repo", what it
     shows ("tree", "blob", "issues") and the rest, such as "main/README.md"."""
     m = _GITHUB_PAGE.fullmatch(url.strip())
-    if m is None or github_path(f"github.com/{m[2]}") is None:
+    if m is None or github_path(f"github.com/{m[1]}") is None:
         return None
-    shows = m[3].lower()
-    if not m[1] and shows not in ("tree", "blob"):
-        return None  # a/b/c is a folder that isn't there
-    return m[2], shows, unquote(m[4] or "").strip("/")
+    return m[1], m[2].lower(), unquote(m[3] or "").strip("/")
 
 
 def top_folder(folder: Path) -> Path | None:

@@ -45,7 +45,7 @@ An error like this can be the README's mistake or unrot's: read the output to te
 Output from README.md:12 (last 20 lines):
   | cp: cannot stat '.env.example': No such file or directory
 
-If the README is right, put <!-- unrot: skip "why" --> above the code block at line 12.
+If the README is right, put <!-- unrot: skip "why" --> on a line of its own above line 11, where the code block starts.
 ```
 
 - **The first run takes a few minutes longer**, as it gets the image that READMEs
@@ -60,7 +60,7 @@ If the README is right, put <!-- unrot: skip "why" --> above the code block at l
 
 | A block's status | What it means |
 |---|---|
-| `pass` | Its commands worked. If the README shows their output, that appeared too (versions, dates, paths and extra lines may differ, and it isn't compared for a block that installs something). |
+| `pass` | Its commands worked. If the README shows their output, that appeared too (versions, dates, paths and extra lines may differ; [some isn't compared](#what-it-cant-check)). |
 | `fail` | It went wrong. unrot stops there, as a new user would, so fix it and run again to see what comes next. |
 | `couldn't-verify` | It needs something the container doesn't have, such as an API key, or its error doesn't show whose mistake it is. The next blocks still run. |
 | `skipped` | Not a shell command, only for another system, a second way to do the same, or left out by [a comment](#when-unrot-guesses-wrong). |
@@ -72,7 +72,7 @@ If the README is right, put <!-- unrot: skip "why" --> above the code block at l
 | `works as far as unrot can check` | The same, but for a list of steps that only you can check, such as one with an API key. | 0 |
 | `couldn't-verify` | Nothing failed for certain, but some steps went wrong or couldn't be checked. | 0 |
 | `probably broken, please check` | A step failed, with an error that could also be unrot's own mistake. | 1 |
-| `broken` | A step failed with an error that unrot rarely gets wrong, such as an option that doesn't exist. | 1 |
+| `broken` | A step failed with an error that unrot rarely gets wrong, such as a package that doesn't exist. | 1 |
 
 Exit code 2 means that unrot couldn't do its job, for example because Docker isn't running.
 
@@ -87,6 +87,9 @@ something), 30 minutes in total and 8 GB of memory.
 
 - **Steps that need Docker, a GPU, a screen or an account.** They come out as
   `couldn't-verify`. unrot never passes your API keys on to a README.
+- **A repo that isn't public yet**, except your own: if the README clones the repo that is the folder's
+  `origin`, it gets your copy, with what you haven't pushed.
+- **Output that the README shows** for a block that installs something, in a comment, or as JSON.
 - **Code that isn't a shell command**, such as a Python example.
 - **READMEs that aren't Markdown.** For another Markdown file, use `--file docs/INSTALL.md`.
 
@@ -134,7 +137,7 @@ page of the run. Save this as `.github/workflows/readme.yml`:
 name: README
 on:
   push:
-    branches: [main]
+    branches: [main]  # your default branch
   pull_request:
   schedule:
     - cron: "17 6 * * 1"  # every Monday: a README also breaks when something it installs changes
@@ -149,10 +152,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false  # keep the token out of the container
-      - uses: ArtyomSimitian/unrot@main  # pin a commit SHA for real use
+      - uses: ArtyomSimitian/unrot@main  # there is no release yet: for real use, put main's newest commit SHA here
+        # continue-on-error: true  # at first, if a failure shouldn't turn the job red
         # with:
         #   path: .             # the folder that a reader starts in
-        #   file: docs/INSTALL.md  # relative to path; default README.md
+        #   file: docs/INSTALL.md  # relative to path; default README.md. For two files, use the step twice
         #   block-timeout: 600  # seconds per block, installs included; default 600, longer while it installs
         #   total-timeout: 1800 # seconds per README
         #   ai: true            # a second look by AI, see above
@@ -164,8 +168,8 @@ The action uses `--strict`. The job fails when a README step fails, or when unro
 `exit-code` output (1 or 2) says which. A step that unrot couldn't verify doesn't fail the job: the report on the
 run's page lists it. Getting the image adds about a minute to each run.
 
-If your README installs your project from PyPI (`pip install your-project`), that is what is tested: your last
-release, not the code in the pull request. A step that needs an unreleased version fails until you release it.
+If your README clones your repo, it gets the code of the pull request. If it installs your project from PyPI
+(`pip install your-project`), that is what is tested: your last release, not the code in the pull request. A step that needs an unreleased version fails until you release it.
 
 For `ai`, add your API key as a repository secret (Settings, then Secrets and variables, then Actions). What
 the AI finds is a warning on the README line and doesn't fail the job. As the action uses `--strict`, unrot

@@ -19,6 +19,7 @@ from unrot.cli import EXIT_ERROR, main
 from unrot.parser import parse
 from unrot.runner import BlockResult
 from unrot.planner import prepare, prepare_all
+from unrot.second_look import NO_ANSWER, PROBLEM, Look
 
 # These are about the other rules: every failure counts here.
 _strict = partial(report.build, strict=True)
@@ -897,7 +898,7 @@ def test_the_first_unclear_error_is_shown_not_what_may_come_from_it(capsys) -> N
     out = capsys.readouterr().out
     assert "Output from README.md:2 " in out and "| fatal: no answer" in out
     assert "command not found" not in out
-    assert 'put <!-- unrot: skip "why" --> above the code block at line 2.' in out
+    assert 'put <!-- unrot: skip "why" --> on a line of its own above line 1, where' in out
     assert report.shown_output(then.output) == ["bash: demo: command not found"]
 
 
@@ -949,3 +950,38 @@ def test_other_blocks_that_went_wrong_are_counted(capsys) -> None:
     out = capsys.readouterr().out
     assert "1 other block went wrong too (line 10): `unrot run --json` shows their output." in out
     assert "An error like this" in out
+
+
+def test_a_cut_text_stays_on_its_line(capsys) -> None:
+    quote = "echo " + "x" * 200 + "::error::pwned " + "y" * 205
+    ai = Look(PROBLEM, line=2, reason="r" * 2000, source="README", quote=quote)
+    assert all("\n" not in line for line in report.ai_lines(ai, "README.md"))
+    assert "\n" not in report.ai_lines(Look(NO_ANSWER, note="z" * 900), "README.md")[0]
+
+
+@pytest.mark.parametrize(("md", "above"), [
+    ("x\n\n```sh\nfalse\n```\n", 3), ("- x\n\n  ~~~sh\n  false\n  ~~~\n", 3), ("x:\n\n    $ false\n", 3),
+    ("<pre lang=sh>\nfalse\n</pre>\n", 1), ("<pre lang=sh>false\n</pre>\n", 1),
+])
+def test_where_the_skip_comment_goes(md: str, above: int, capsys) -> None:
+    steps = prepare_all(parse(md), md)
+    r = report.build("README.md", steps, {0: BlockResult(1, "", 1, 0.1)}, markdown=md, strict=True)
+    report.print_table(r)
+    assert f"on a line of its own above line {above}, " in capsys.readouterr().out
+    lines = md.split("\n")
+    fixed = "\n".join([*lines[:above - 1], report.SKIP_COMMENT, *lines[above - 1:]])
+    assert [s.script for s in prepare_all(parse(fixed), fixed)] == [None]
+
+
+def test_an_unrot_comment_inside_a_block_is_noted(capsys) -> None:
+    md = "```sh\n<!-- unrot: skip -->\nls\n```\n"
+    report.print_plan("README.md", prepare_all(parse(md), md), True)
+    assert "the unrot comment on line 2 is inside the code block" in capsys.readouterr().out
+
+
+def test_one_reason_is_said_once() -> None:
+    md = "```sh\necho\n```\n\n```sh\ndocker ps\n```\n\n```sh\ndocker run x\n```\n"
+    steps = prepare_all(parse(md), md)
+    r = report.build("README.md", steps, {0: BlockResult(0, "", None, 0.1)}, markdown=md)
+    assert report._with_reasons([b for b in r.blocks if b.index]) == (
+        "lines 6, 10 (needs Docker, which unrot's container doesn't have)")
