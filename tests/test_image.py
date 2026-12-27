@@ -225,6 +225,10 @@ def test_a_failed_build_says_why_and_shows_only_the_failing_step(tmp_path: Path)
 
 
 def test_a_long_wait_says_that_it_goes_on(capsys: pytest.CaptureFixture[str]) -> None:
+    with image.still("running", every=0.02, of=0.03):
+        time.sleep(0.2)
+    err = capsys.readouterr().err
+    assert "(0.02s, limit 0s) ...\n" in err and "(0.04s, still installing) ...\n" in err
     with image.still("building", every=0.02):
         time.sleep(0.3)
     err = capsys.readouterr().err

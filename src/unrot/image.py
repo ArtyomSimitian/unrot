@@ -144,14 +144,15 @@ def _pull_published(tag: str, docker: str) -> bool:
 
 @contextmanager
 def still(doing: str, every: float = 30, of: float | None = None) -> Iterator[None]:
-    """Say now and then that the code inside is still busy. `of`: its time limit."""
+    """Say now and then that the code inside is still busy. `of`: its time
+    limit, which a step passes only while it installs something."""
     done = threading.Event()
-    limit = f", limit {of:.0f}s" if of is not None else ""
 
     def tell() -> None:
         seconds = 0.0
         while not done.wait(every):
             seconds += every
+            limit = "" if of is None else f", limit {of:.0f}s" if seconds <= of else ", still installing"
             print(f"unrot: still {doing} ({seconds:g}s{limit}) ...", file=sys.stderr, flush=True)
 
     teller = threading.Thread(target=tell, daemon=True)
