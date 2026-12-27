@@ -82,6 +82,7 @@ MOVED = _kind("its download address has moved, and the command doesn't follow it
 MISNAMED = _kind("what it installs isn't there under that name")
 LOCKFILE = _kind("its lockfile is out of date", _FOLDER, _PACKAGES, _NODE, _SETUP)
 TEMPLATE = _kind("the template's own text was never filled in")
+CRATE = _kind("the crate has no program to install")
 BAD_URL = _kind("curl can't read the address")
 NOT_A_NAME = _kind("pip can't read what it should install")
 OPTION = _sure("no such option or command", _PYTHON, _VENV, _PACKAGES, _NODE, _SETUP)
@@ -143,10 +144,9 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".j
         r"^Error: File not found in (?:model|dataset|space) '",
     )),
     (MOVED, (r"^(?:ba|da)?sh: (?:line )?1: Redirecting\b[^\n]*: (?:command )?not found$",)),
-    (MISNAMED, (
-        r"^package \S+ is not a main package$",
-        r"^error: there is nothing to install in `[^`\n]+`, because it has no binaries$",
-    )),
+    (MISNAMED, (r"^package \S+ is not a main package$",)),
+    # Not `cargo install --path .`, where cargo adds the folder: it may be the wrong one.
+    (CRATE, (r"^error: there is nothing to install in `[^`\n(]+`, because it has no binaries$",)),
     (BAD_URL, (r"^curl: \(3\) URL rejected: Malformed input to a URL function$",)),  # a space in it
     (LOCKFILE, (
         r"^error: The lockfile at `[^`\n]+` needs to be updated, but `--(?:locked|frozen)` was provided",
@@ -166,9 +166,9 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".j
     (VALUE, (
         # Only another case ("Fast" for "fast"): the choices themselves can depend on the machine.
         r"^[\w. -]+: error: argument --?[A-Za-z][^\n:]*: invalid choice: '([^'\n]+)' \(choose from "
-        r"[^\n]*(?<![\w-])(?i:\1)(?![\w-])",
+        r"(?:[^\n]*, )?'?(?i:\1)'?[,)]",
         r"^(?:Error: |\u2502 )Invalid value for '--?[A-Za-z][^\n]*: '([^'\n]+)' is not one of "
-        r"[^\n]*(?<![\w-])(?i:\2)(?![\w-])",
+        r"(?:[^\n]*, )?'(?i:\2)'[,.]",
     )),
     (NEEDS_OPTION, (
         r"^[\w. -]+: error: the following arguments are required: --?[A-Za-z]",
@@ -313,8 +313,8 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
             if _provided(m[1], readme, own, command) and not _is_empty(
                     m[1], _FRAME.findall(near), readme, own):
                 return None
-    if kind is BAD_URL and "$" in command:
-        return None  # may be empty, or the reader's
+    if kind is BAD_URL and not _SPACE_IN_URL.search(command):
+        return None  # a script's own curl, or an address that comes from elsewhere
     if kind in (OPTION, VALUE, NEEDS_OPTION, CUT) and re.search(r"\s\[-", _QUOTED.sub("", command)):
         return None  # `demo tidy [--all]` only says what there is
     if kind is NEEDS_OPTION and any(
@@ -353,6 +353,9 @@ _RAISED_IMPORT = re.compile(
     r"|\brequires \w+ [\d.]+ or newer, found \d"
     r"|['`\"][\w.]+['`\"][^\n]* no longer (?:available|supported|exists?|part of)\b)",
     re.MULTILINE | re.IGNORECASE)
+# curl "http://localhost:8000/?q=a b", and nothing before the space that the shell fills in.
+_SPACE_IN_URL = re.compile(r"""(?:^|[\s;&|(])curl\s[^\n|;]*"""
+                           r"""(?:"https?://[^"\s$`]*[ ][^"\n]*"|'https?://[^'\s]*[ ][^'\n]*')""")
 _NEEDED_OPTION = re.compile(r"(?:arguments are required: |Missing option )([^\n]*)")
 _MAIN_OF = re.compile(r": No module named ([\w.]+)\.__main__;")
 _IN_MODULE = re.compile(r'^\s+File "([^"\n]+)", line \d+, in <module>$', re.MULTILINE)
@@ -774,21 +777,15 @@ def may_come_from(kind: Kind, undone: Iterable[str], command: str = "",
     if kind in (INSTALLED_IMPORT, INSTALLED_CLASH, OPTION, NO_OPTION, VALUE, NEEDS_OPTION, CRASH, COMMAND):
         programs = {c.name for _, line in commands_by_line([command]) for c in line if c.words}
         programs = {name for name in programs if not _RUNS_OTHERS.fullmatch(name.rsplit("/", 1)[-1])}
-    undone = [*undone]
-    if kind in (OPTION, NO_OPTION, VALUE, NEEDS_OPTION) and _runs_only(command, own):
-        # It is installed, and says itself what it knows. Only another version would know more,
-        # or for a command, a plugin, and for a value, the settings.
-        undone = [script for script in undone
-                  if _PYTHON in effects(script, programs) or _ANOTHER_VERSION.search(script)
-                  or (kind is not NO_OPTION and _ADDS_TO_IT.search(script))]
-        if kind is NO_OPTION or any(_PLUGIN.search(script) for script in undone):
-            return bool(undone)
-    return any(kind.causes & effects(script, programs) for script in undone)
+    if kind is NO_OPTION and _runs_only(command, own):
+        # It is installed, and says itself what it knows. Only another version would know more.
+        return any(_PYTHON in effects(script, programs) or _ANOTHER_VERSION.search(script)
+                   for script in undone)
+    return any(kind.causes & effects(script, programs) or kind is OPTION and _PLUGIN.search(script)
+               for script in undone)
 
 
 _PLUGIN = re.compile(r"\b(?:plugin|extension)s?\b", re.IGNORECASE)
-_ADDS_TO_IT = re.compile(r"\b(?:install|add|plugins?|extensions?|init|setup|configure?|enable|export)\b"
-                         r"|\.(?:env|toml|ya?ml|json|ini|cfg)\b|^\s*[A-Z_]+=", re.IGNORECASE | re.MULTILINE)
 _ANOTHER_VERSION = re.compile(r"\s(?:-U|--upgrade|--pre|upgrade)(?=\s|$)|\binstall\b[^\n]*(?:[=<>]=|git\+)",
                               re.MULTILINE)
 
@@ -838,7 +835,9 @@ _WITHOUT_EXTRA = re.compile(
     r"|warning: The package `(?P<name2>[\w.-]+)==(?P<version2>[^`\s]+)` does not have an extra named "
     r"`(?P<extra2>[\w.-]+)`")
 # "pip install demo[extra]" stands for any of them, and "all" may have nothing left to add.
-_ANY_EXTRA = re.compile(r"x+|extras?|extra[-_]?names?|names?|features?|all|full", re.IGNORECASE)
+_ANY_EXTRA = re.compile(r"x+|(?:your|my|some)[-_]\w+|(?:extra|name|option|feature|provider|backend)s?\d*"
+                        r"|plugins?|extra[-_]?names?|foo|bar|all|full", re.IGNORECASE)
+_NAMES_EXTRAS = re.compile(r"(?<![\w.-])([A-Za-z0-9][\w.-]*)\[([\w., -]+)\]")
 _NO_FILE = re.compile(r"(?:cat|find): ['\u2018]?(.+?)['\u2019]?: No such file or directory$")
 _FATAL = re.compile(r"fatal: ")
 # With curl in the block: its own message, a page's title, GitHub's plain "404: Not Found".
@@ -846,12 +845,22 @@ _HTTP_ERROR = re.compile(r"curl: \(22\) |\s*(?:<head>\s*)?<title>[45]\d\d\b|404:
 _CURL = re.compile(r"(?:^|[\s|;&(])curl\s", re.MULTILINE)
 
 
-def missing_extra(line: str) -> tuple[str, str, str] | None:
-    """The package, its version and the extra it lacks, if this bad line says so."""
+def missing_extra(line: str, script: str) -> tuple[str, str, str] | None:
+    """The package, its version and the extra it lacks, if this bad line says
+    so and the script asks for that extra of that package, not of another
+    one that then asks for it (`demo[gui]`, which needs `demo-qt[gui]`)."""
     if (m := _WITHOUT_EXTRA.match(line)) is None:
         return None
     name, version, extra = (m[key] or m[f"{key}2"] for key in ("name", "version", "extra"))
-    return None if _ANY_EXTRA.fullmatch(extra) else (name, version, extra)
+    if _ANY_EXTRA.fullmatch(extra) or not any(asks_extra(text, name, extra) for text in script.split("\n")):
+        return None
+    return name, version, extra
+
+
+def asks_extra(text: str, name: str, extra: str) -> bool:
+    return any(_plain(asked[1]) == _plain(name)
+               and _plain(extra) in map(_plain, re.split(r"\s*,\s*", asked[2].strip()))
+               for asked in _NAMES_EXTRAS.finditer(text))
 
 
 def _ends_in_traceback(output: list[str]) -> bool:

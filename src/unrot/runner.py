@@ -1248,7 +1248,8 @@ class ShellSession:
         lines = [line.split(" ", 1) for line in told.splitlines() if " " in line]
         return ["version", version] in lines and not any(
             what == "extra" and re.sub(r"[-_.]+", "-", value).lower() == plain
-            or what == "needs" and plain in re.split(r"[^a-z0-9]+", value.lower()) for what, value in lines)
+            or what == "needs" and f"-{plain}-" in f"-{re.sub(r'[^a-z0-9]+', '-', value.lower())}-"
+            for what, value in lines)
 
     def answer(self, text: str, failed_line: int, timeout: float = ANSWER_TIME) -> BlockResult | None:
         """Run the command on this 1-based script line again, which wanted an

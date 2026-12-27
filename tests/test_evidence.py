@@ -347,9 +347,14 @@ def test_a_value_an_address_and_a_crate_that_do_not_work() -> None:
              "the option takes no such value"),
             ("curl: (3) URL rejected: Malformed input to a URL function", "curl 'http://x.org/?q=a b'",
              "curl can't read the address"),
+            ("curl: (3) URL rejected: Malformed input to a URL function", "curl x.org/i.sh | sh", None),
             ("curl: (3) URL rejected: Malformed input to a URL function", 'curl "$HOST/x"', None),
             ("error: there is nothing to install in `demo v0.3.0`, because it has no binaries",
-             "cargo install demo", "what it installs isn't there under that name")):
+             "cargo install demo", "the crate has no program to install"),
+            ("error: there is nothing to install in `demo v0.3.0 (/home/x/demo)`, because it has no binaries",
+             "cargo install --path .", None),
+            (value.replace("(choose from fast, slow)", "(choose from 'fast:8b', 'slow')"), "demo --mode Fast",
+             None)):
         kind = clear_error([error], command)
         assert (kind and kind.what) == what, error
         assert kind is None or not kind.sure
@@ -359,16 +364,22 @@ def test_what_could_add_a_command_to_the_own_program() -> None:
     kind = clear_error(["Error: No such command 'remote'."], "demo remote --help")
     assert kind is not None
     for undone, may in (("demo review URL", False), ("demo config list", False), ("demo plugin add x", True),
+                        ("uv sync", True), ("make", True),
                         ("pip install demo-remote", True)):
         assert may_come_from(kind, [undone], "demo remote --help", {"demo"}) is may, undone
 
 
 def test_which_extra_is_missing() -> None:
-    warns = "WARNING: demo 1.0 does not provide the extra '{}'"
-    assert missing_extra(warns.format("gui")) == ("demo", "1.0", "gui")
-    assert missing_extra("warning: The package `demo==1.0` does not have an extra named `gui`"
-                         ) == ("demo", "1.0", "gui")
-    assert missing_extra(warns.format("extra")) is missing_extra(warns.format("all")) is None
+    warns = "WARNING: demo-x 1.0 does not provide the extra '{}'"
+    found = ("demo-x", "1.0", "gui")
+    for script in ("pip install demo-x[gui]", "pip install 'Demo_x[cli, GUI]==1.0'"):
+        assert missing_extra(warns.format("gui"), script) == found, script
+    assert missing_extra("warning: The package `demo-x==1.0` does not have an extra named `gui`",
+                         "uv pip install demo-x[gui]") == found
+    # Another package asks for it.
+    assert missing_extra(warns.format("gui"), "pip install demo[gui]") is None
+    for sample in ("extra", "extra1", "your-extra", "all", "provider"):
+        assert missing_extra(warns.format(sample), f"pip install demo-x[{sample}]") is None, sample
 
 
 def test_a_virtual_environment_that_the_text_asks_for() -> None:

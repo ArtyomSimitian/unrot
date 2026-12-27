@@ -1601,6 +1601,7 @@ def test_a_repository_that_github_hides(monkeypatch, theirs: str, public: str, h
     ("version 1.0\nextra Foo\n", False),
     ("version 2.0\nextra gui\n", False),  # pip took an older one
     ("version 1.0\nneeds demo-foo>=1\n", False),  # comes with it now
+    ("version 1.0\nneeds foobar>=1\n", True),
     ("", False),
 ])
 def test_an_extra_that_the_newest_release_lacks(monkeypatch, told: str, lacks: bool) -> None:

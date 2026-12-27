@@ -113,7 +113,8 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
         with budget.paused():
             result = replace(result, asks_login=shell.hides(url))
     if result.ok and (bad := bad_line(report.screen_lines(result.output),
-                                      *unhandled(step.script or ""))) and (lacks := missing_extra(bad)):
+                                      *unhandled(step.script or ""))) and (lacks := missing_extra(
+                bad, step.script or "")):
         with budget.paused():
             result = replace(result, lacks_extra=shell.lacks_extra(*lacks))
     if not result.ok and not result.shell_exited and not result.timed_out and (
