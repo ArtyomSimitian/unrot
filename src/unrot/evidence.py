@@ -156,7 +156,8 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".j
 # A bad connection looks like a package that doesn't exist.
 _NETWORK = re.compile(
     r"Retrying \(Retry\(|Temporary failure in name resolution|Could not fetch URL|Read timed out"
-    r"|\bConnectionResetError\b|\bETIMEDOUT\b|\bECONNRESET\b|\bEAI_AGAIN\b")
+    r"|\bConnectionResetError\b|\bETIMEDOUT\b|\bECONNRESET\b|\bEAI_AGAIN\b"
+    r"|\bCould not resolve (?:host: |'[\w.-]+'$)", re.MULTILINE)
 # A build that wants NVIDIA's compiler, or a clone inside pip that went wrong.
 _NOT_THE_PACKAGE = re.compile(r"\bCUDA_HOME\b|\bnvcc\b|\bnvidia-smi\b|\bhipcc\b|\bROCM_(?:HOME|PATH)\b"
                               r"|\bgit (?:clone|fetch|submodule)\b[^\n]* did not run")
@@ -484,7 +485,10 @@ def _provided(module: str, readme: str, own: Collection[str], command: str = "")
         # unless that is a package of its own (ruamel.yaml).
         own_name = ".".join([top, below.split(".")[0]])
         names = {own_name, own_name.replace(".", "-").replace("_", "-")}
-    return any(installs(name, readme) for name in names)
+    # "Install FastAPI, Uvicorn or any other framework separately."
+    said = rf"\bInstall (?:[^.`]|\.(?=\S)){{0,150}}?(?<![\w-])(?:{'|'.join(map(re.escape, names))})(?![\w-])"
+    return (any(installs(name, readme) for name in names)
+            or re.search(said, _FENCED.sub("", readme), re.IGNORECASE) is not None)
 
 
 # What a README calls a tool that it links to.

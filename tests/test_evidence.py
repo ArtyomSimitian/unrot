@@ -845,6 +845,22 @@ def test_a_header_of_a_library_that_the_readme_names() -> None:
     assert clear_error(error, "pip install demo", readme="The NCEPLIBS-g2c library is required.") is None
 
 
+def test_a_module_that_the_prose_has_the_reader_install() -> None:
+    error = ['  File "/home/ubuntu/demo/serve.py", line 2, in <module>', "    import uvicorn",
+             "ModuleNotFoundError: No module named 'uvicorn'"]
+    for said in ("Install FastAPI, Uvicorn, or any other\nframework separately.", "Install v1.2 of uvicorn."):
+        assert clear_error(error, "python serve.py", readme=said) is None, said
+    for other in ("It runs on Uvicorn.", "Install it first. Uvicorn serves it.", "```\nInstall uvicorn\n```"):
+        assert clear_error(error, "python serve.py", readme=other) is not None, other
+
+
+def test_a_host_that_cannot_be_reached() -> None:
+    error = ["Err:1 https://example.org/apt ./ InRelease", "  Could not resolve 'example.org'",
+             "E: Unable to locate package demo"]
+    assert clear_error(error, "sudo apt install demo") is None
+    assert clear_error(error[2:], "sudo apt install demo") is not None
+
+
 def test_a_package_that_is_only_for_another_python() -> None:
     error = ["ERROR: Ignored the following versions that require a different python version: "
              "1.0 Requires-Python >=3.14",

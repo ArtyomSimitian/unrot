@@ -228,9 +228,10 @@ def _start_in_repo(steps: list[Step], slug: str | None) -> bool:
 
 
 def _package_names(checkout: Checkout) -> set[str]:
-    """What the repo's package is called: the repo's name, and the one in
-    its pyproject.toml."""
-    return {report.package_name(name) for name in (checkout.name, _project(checkout, "name")) if name}
+    """What the repo's package is called: the repo's name, also on GitHub, and the
+    one in its pyproject.toml."""
+    names = (checkout.name, (checkout.slug or "").partition("/")[2], _project(checkout, "name"))
+    return {report.package_name(name) for name in names if name}
 
 
 def _in_a_folder_of(checkout: Checkout, step: Step, steps: list[Step]) -> bool:
