@@ -852,6 +852,7 @@ SERVERS: tuple[str, ...] = (
     r"hugo\s+serv(?:er|e)\b",
     r"mkdocs\s+serve\b",
     r"streamlit\s+run\b",
+    r"(?:vite|astro)\s+preview\b",
 )
 _SERVER = re.compile(
     r"(?:[A-Za-z_]\w*=\S*\s+)*"  # FLASK_APP=app PORT=8000
@@ -878,6 +879,8 @@ _NAMED = re.compile(
     r"(?:python3?\s+-m\s+)?(?:[\w./-]*[-_./])?(?:server|webui)"
     r"|(?:(?:python3?|sh|bash)\s+)?(?:[\w./-]*[-_./])?"
     r"(?:(?:server|web_?ui|web|app|api|demo|gradio)(?:[-_][\w-]*)?\.(?:py|sh)|(?:start|launch)(?:[-_][\w-]*)?\.sh)"
+    # Vite's, most often, which serves what `npm run build` made.
+    r"|(?:npm|yarn|pnpm|bun)\s+(?:run\s+)?preview"
     r"|[\w./-]+\s+(?:[\w-]+\s+)?(?:serve|server|web-?ui|web|ui|dashboard|studio|gateway)(?:\s+start)?"
     r")(?!\S)")
 _TOLD = re.compile(r"(?i)\b(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d|https?://localhost\b")

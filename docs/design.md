@@ -285,7 +285,7 @@ Rules run in order; the first match wins, and the match is the reason:
    `x-server` with a `--port`; or a command whose own comment ends in a
    `http://localhost:5000` address -> `background`. So is any other last
    command that has a `--port 8000`, that is called a server or an app
-   (`fcc-server`, `python webui.py`, `./start.sh`, `nanobot gateway`; the
+   (`fcc-server`, `python webui.py`, `./start.sh`, `nanobot gateway`, `npm run preview`; the
    names come from the study's READMEs), or that is followed by a paragraph with a `localhost:8000` address, unless it is a client (`curl`, `psql`,
    `x-client`) or only prepares something (`install`, `init`, `build`). A
    server known only from a `--port`, its name, its comment's address or the
@@ -743,7 +743,7 @@ Known gaps: what the first try left behind can change the second one's course be
 *last* command is a dev server (`planner.SERVERS`: uvicorn, gunicorn,
 `flask run`, `python -m http.server`, `manage.py runserver`, `npm start`,
 `npm`/`yarn`/`pnpm` `dev`/`serve`, `docker compose up` without `-d`,
-`jekyll serve`, `hugo server`, `mkdocs serve`, `streamlit run`, after env
+`jekyll serve`, `hugo server`, `mkdocs serve`, `streamlit run`, `vite preview`, `astro preview`, after env
 assignments or a `uv run`/`poetry run`/`npx`-style prefix) runs its
 earlier lines as usual, then starts the server in the background inside
 the same shell (`{ cmd; } >/tmp/unrot-bg/N.log 2>&1 </dev/null &`), so it
