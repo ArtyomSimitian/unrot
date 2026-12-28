@@ -362,6 +362,7 @@ def test_hash_alone_is_a_comment_not_a_root_prompt() -> None:
     "uv run mkdocs serve\n",
     "poetry run uvicorn app:app\n",
     "streamlit run app.py\n",
+    "npx vite preview --port 4000\n",
     "uvicorn app:app \\\n  --host 0.0.0.0 \\\n  --port 8000\n",
     "flask run\n# then open http://localhost:5000\n",
     # week 2 audit: comments and quoted strings aren't operators or options
@@ -515,6 +516,8 @@ def test_a_command_that_prepares_is_no_server(command: str) -> None:
     ("fcc-server", True), ("./bin/my_server --debug", True), ("uvx some-server", True), ("server", True),
     ("mcp-server install", False), ("my-server --help", False), ("ls server", False), ("observer", False),
     ("npm install some-server", False),
+    ("npm run preview", True), ("yarn preview -- --port 4000", True),
+    ("npm run preview:build", False), ("npm run build && npm run preview", False), ("git preview", False),
     # From the study's first READMEs.
     ("mpt webui", True), ("python webui.py", True), ("uv run webui.py --model_dir m", True),
     ("python3 gradio_app.py --model x", True), ("python examples/web/webui.py", True), ("./start.sh", True),
