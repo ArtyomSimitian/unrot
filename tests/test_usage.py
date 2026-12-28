@@ -16,10 +16,10 @@ from unrot.parser import inline_code, parse
 from unrot.planner import prepare_all
 from unrot.runner import BlockResult, SessionError, ShellSession, _ShellGone
 from unrot.usage import (Example, Extras, Import, OldRelease, Release, Start, cant_start,
-                         commands_command, examples_notes, extras_command, import_command, only_installs,
-                         picks_version, programs_not_run, python_examples, read_commands, read_extras,
-                         read_import, read_packages, read_release, read_starts, release_command,
-                         start_command)
+                         commands_command, examples_notes, extras_command, import_command,
+                         invalid_examples, only_installs, picks_version, programs_not_run, python_examples,
+                         read_commands, read_extras, read_import, read_packages, read_release, read_starts,
+                         release_command, start_command, undefined_names)
 
 MD = "```sh\npip install x\n```\n"
 
@@ -352,6 +352,108 @@ def test_the_notes_about_examples() -> None:
     assert notes(lacks[0], about="New in 1.1, for Python 3.12") and notes(kwarg, about="New in 1.3")
     with cpu_limit(3):
         assert len(notes(*lacks * 40, about="v1.1 " * 5000, readme="demo-" * 50_000)) == 3
+
+
+@pytest.mark.parametrize(("code", "slip"), [
+    ("import demo\nprint(len(x)))", "2: unmatched ')'"),
+    ("import demo\ndef f():\n    yield demo.run(1))", "3: unmatched ')'"),
+    ("import demo\nx = demo.run(a([b])\ny = x.z", "2: '(' was never closed"),
+    ("demo.open(a.xml')", "1: unterminated string literal"),
+    ('demo.run(\\"a\\")', "1: unexpected character after line continuation character"),
+    ("x = demo.a()\n\n    x.run(1)", "3: unexpected indent"),
+    ("x = demo\n    .a()\n    .b()", "2: unexpected indent"),
+    ("if x:\n    a()\n  else:\n    b()", "3: unindent does not match any outer indentation level"),
+    ("for x in demo.all()\n    x.run()", "1: expected ':'"),
+    ('demo.run(\n    a="x"  # one\n    b="y",\n)', "2: a comma may be missing"),
+    ("x, y = demo.run(\n    1\n    2)", ""), ("x, y = demo.run(1\n    a=2)", "1: a comma may be missing"),
+    ("from demo import a b", "1: invalid syntax"), ("import my-demo", "1: invalid syntax"),
+    ("%load_ext x\nimport demo\ndemo.run(\u00a01)", "3: invalid non-printable character U+00A0"),
+    ("await demo.run()\nasync with demo.x() as y:\n    pass", ""),
+    ("    import demo\n    demo.run()", ""),
+    # A sketch, blanks, signatures and output.
+    ("import demo\ndemo.run(\n    ...\n    a=1,\n)", ""),
+    ("demo.run(a=1, ...)", ""), ("demo.run(<your key>, a b)", ""), ("demo.run({{ x }} y)", ""),
+    ("class A:\n    # yours\n\nx = 1", ""), ("def run(self):", ""),
+    ("def run(self, x=1,\n        y=2)", ""), ("run(x: int) -> int", ""),
+    ("print(x)\n\n    Client: x (by y)", ""), ("print(x)\n    Client(x=1)", ""),
+    ("import { a } from 'demo';", ""), ("import demo from 'demo'", ""), ("pip install demo", ""),
+    ("demo.run(a=1, b)", ""), ("demo.run(a=1, args*)", ""),
+    ("demo.run(path to file)", ""), ("Demo(api_key=YOUR KEY)", ""), ("print(x)\nUser(id=1 name='x')", ""),
+    ("x = [0.1 0.2]", ""), ("demo.run(\n    a=(\n      1)\n    b=2,\n    ...\n    c=3)", ""),
+    ("    demo.run(1)\nexcept E:\n    pass", ""), ("# in your class\n    demo.run(1)", ""),
+    ("-demo.old()\n+demo.new()\n demo.close()", ""), ("demo.run(x: <enum 'Mode)", ""),
+    ("import your-package", ""), ("from demo import your model", ""), ("from demo import a, b, etc.", ""),
+    ("from demo import a (optional)", ""), ("import com.demo.*", ""), ("import github.com/x/y", ""),
+    # For a prompt, an old or a newer Python, or how not to do it.
+    (">>> demo.run(1))", ""), ('print "x"', ""), ('import demo\ndemo.run(a t"{b}")', ""),
+    ('print(f"{"\\n".join(x)}")', ""), ('print(f"{x.replace(")", "")}")', ""), ('print(f"{x["#a"]}")', ""),
+    ('print(f"{\n    x\n}")', ""), ("# Wrong:\ndemo.run(1))", ""), ("# ✗ No\ndemo.run(1))", ""),
+    ("x = '\0'\ndemo.run(1))", "2: unmatched ')'"),
+])
+def test_examples_that_arent_valid_python(code: str, slip: str) -> None:
+    line, _, why = slip.partition(": ")
+    assert invalid_examples(parse(f"```python\n{code}\n```\n")) == (
+        [f"line {int(line) + 1} isn't valid Python: {why}"] if slip else [])
+
+
+def test_only_blocks_of_python_that_arent_valid_and_once() -> None:
+    def notes(readme: str) -> list[str]:
+        return invalid_examples(parse(readme))
+    block = "```python\nrun(1))\n```\n\n"
+    assert notes(block * 3) == ["line 2 isn't valid Python: unmatched ')' (and 2 more like this)"]
+    assert not notes("```\nrun(1))\n```\n") and not notes("```sh\nrun(1))\n```\n")
+    for above in ("This doesn't work", "This raises a syntax error", "Input with errors", "This is a mistake",
+                  "It finds the missing bracket", "## E999", "Before", "Before formatting", "This fails"):
+        assert not notes(f"{above}:\n\n{block}"), above
+    assert notes(f"## Handling errors\n\nRun this before you start:\n\n{block}")
+    hostile = ("(" * 40_000, "x = " + "[" * 40_000, "-" * 40_000 + "x", "import x " + "a" * 40_000,
+               "a, " * 15_000 + "= (", "<" * 40_000 + "\nx(1))", "x." * 20_000 + "(1))", "'" * 39_999)
+    blocks = parse("".join(f"```python\n{code}\n```\n" for code in hostile * 2) + "x(1))" * 200_000)
+    with cpu_limit(5):
+        assert len(notes_ := invalid_examples(blocks)) <= 1 and len("".join(notes_)) < 200
+
+
+@pytest.mark.parametrize(("code", "want"), [
+    ("import demo\ndemo.run({'a': true, 'b': null})",
+     "3 uses `true`, which Python spells `True` (and 1 more like this)"),
+    ("import demo\ndemo.run(np.zeros(3))", "3 uses `np`, but no example above it imports it"),
+    ("import demo\n[os.a(y) for y in os.b()]", "3 uses `os`, but no example above it imports it"),
+    ("import demo\nos.a\n---\nimport os\nos.a", "3 uses `os`, but no example above it imports it"),
+    ("import os\n---\nimport demo\nos.a", ""),
+    ("import demo\ndef f():\n    import os\nos.a", ""),
+    ("from demo import *\nos.a", ""), ("%pylab\nimport demo\nnp.a", ""),
+    ("x = = 1\nfrom demo import (\n    json,\n    time)\n---\nimport demo\njson.a, time.a", ""),
+    ("from __future__ import annotations\nimport demo\ndef f(x: np.ndarray): pass", ""),
+    ("import demo\ntime = demo.x()\n---\nimport demo\ntime.a", ""),
+    ("import demo\nfor os in x: os.a", ""),
+    # A piece of something, or a variable of the reader's.
+    ("import demo\n---\nos.a", ""), ("import demo\nrun(os.a)", ""), ("import demo\nos.a(...)", ""),
+    ("import demo\ndemo.run(json)", ""),
+    ("import demo\n# The old way\nos.a", ""), ("# This fails\nimport demo\nos.a", ""),
+    ("import demo\n# with the usual imports\nos.a", ""),
+    ("import demo\nprint(__file__, true)", "3 uses `true`, which Python spells `True`"),
+])
+def test_names_that_nothing_gives(code: str, want: str) -> None:
+    readme = "\n".join(f"```python\n{part.strip()}\n```" for part in code.split("---"))
+    assert undefined_names(python_examples(parse(readme)), readme) == ([f"line {want}"] if want else [])
+
+
+def test_names_in_a_block_that_no_example_shows() -> None:
+    use = "```python\nimport demo\nos.a\n```\n"
+    for above in ("Run `import os` first.\n\n", "```\nimport os\n$ x y\n```\n",
+                  "```\nfrom demo import (\n    os,\n    io)\n$ x\n```\n",
+                  "Start with `from demo import *`.\n\n",
+                  "```sh\npython -c 'from demo import *'\n```\n", "Add this to `settings.py`:\n\n",
+                  "Add to the top of your script:\n\n", "You get a NameError:\n\n"):
+        assert not undefined_names(python_examples(parse(above + use)), above + use), above
+    readme = ("```python\nimport demo\n" + "os.a\n" * 9000 + "```\n") * 11 + "import " * 100_000
+    examples = python_examples(parse(readme))
+    with cpu_limit(5):
+        [note] = undefined_names(examples, readme)
+        assert not undefined_names([Example(1, "x = 1" + " + 1" * 9000, False, "")], "")
+    assert note.endswith("(and 10 more like this)")
+    readme = "`import * as x`\n\n" + use
+    assert undefined_names(python_examples(parse(readme)), readme)
 
 
 JSON_ARGS = '```json\n{"mcpServers": {"x": {"command": "uvx", "args": ["demo-srv"]}}}\n```\n'

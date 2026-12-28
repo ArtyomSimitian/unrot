@@ -2064,6 +2064,18 @@ def test_a_note_if_the_installed_package_lacks_what_an_example_uses(tmp_path, mo
     assert FakeShell.misfit_limits[0] == 60 and 0 < FakeShell.misfit_limits[1] <= 20
 
 
+def test_a_note_if_the_text_of_an_example_shows_that_it_cant_work(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    repo = _make_repo(tmp_path)
+    example = "```python\nimport demo\ndemo.run(true)\ndemo.run(1))\n```\n"
+    _write(repo, f"```sh\npip install demo\ndemo run\n```\n\n{example}\n## Contributing\n\n{example}")
+    FakeShell.results = [OK]
+    assert main(["run", str(repo), "--json"]) == EXIT_PASS
+    assert json.loads(capsys.readouterr().out)["notes"] == [
+        "line 9 isn't valid Python: unmatched ')'", "line 8 uses `true`, which Python spells `True`"]
+
+
 def test_a_program_that_no_step_ran_is_loaded(tmp_path, monkeypatch, capsys) -> None:
     monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
     monkeypatch.setattr(cli, "ShellSession", FakeShell)

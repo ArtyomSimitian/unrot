@@ -51,7 +51,8 @@ from unrot.second_look import (DEFAULT_LIMIT, KEY, MODEL_NAME, NO_ANSWER, NOT_AS
 from unrot.shown import ShownFiles
 from unrot.verdict import PRINTED_ERROR, SHOWN_FIRST, UNCLEAR_ERROR, WORKS_SO_FAR, uses_repo
 from unrot.usage import (READ_TIMEOUT, START_TIMEOUT, Example, cant_start, examples_notes,
-                         old_release_note, picks_version, programs_not_run, python_examples)
+                         invalid_examples, old_release_note, picks_version, programs_not_run, python_examples,
+                         undefined_names)
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
 _README_NAMES = ("readme.md", "readme.markdown")  # in order of preference
@@ -686,8 +687,10 @@ def _run(args: argparse.Namespace) -> int:
                 examples: list[Example] = []
                 if not old_release:
                     with contextlib.suppress(UnrotError), _judging():  # only a note
-                        examples = python_examples(s.block for s in steps if s.script is None
-                                                   and not block_for_contributors(s.block))
+                        shown = [s.block for s in steps if s.script is None
+                                 and not block_for_contributors(s.block)]
+                        examples = python_examples(shown)
+                        r.notes += invalid_examples(shown) + undefined_names(examples, markdown)
                 if examples:
                     print("unrot: comparing the Python examples with its source ...", file=sys.stderr)
                     told = shell.check_examples(names, examples, min(READ_TIMEOUT, max(1.0, left())))

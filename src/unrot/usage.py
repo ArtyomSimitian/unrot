@@ -5,7 +5,8 @@ note, and if the README installed the repo's own Python package, unrot also
 tries to import it. Never a verdict: the README didn't promise anything about it.
 
 And what the README's Python examples use of the project's own package, if the installed one doesn't
-have it (examples.py): unrot doesn't run them, but they can't work.
+have it (examples.py): unrot doesn't run them, but they can't work. Nor if they aren't valid Python, or
+use a name that nothing gives them.
 
 And whether pip took an older release of that package, as the newest needs another Python.
 """
@@ -13,6 +14,7 @@ And whether pip took an older release of that package, as the newest needs anoth
 from __future__ import annotations
 
 import ast
+import builtins
 import json
 import re
 import sys
@@ -24,7 +26,7 @@ from shlex import quote
 from textwrap import dedent
 
 from unrot.check import is_installer, package_name
-from unrot.examples import MARK
+from unrot.examples import MARK, stored
 from unrot.parser import Block, InlineCode
 from unrot.rules import Simple, commands_by_line
 from unrot.script import SHELL_LANGS, language, split_lines
@@ -325,6 +327,12 @@ _SHOWS_ERROR = re.compile(r"Traceback \(|\b(?:raises|suppress|hasattr)\(|^[\w.]*
 _VERSION = re.compile(r"\b(?:v|(?:version|since|in|from) v?)(\d{1,6}(?:\.\d{1,6}){1,3})\b", re.IGNORECASE)
 
 
+def _parse(code: str) -> ast.Module:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return ast.parse(code)
+
+
 def _python(text: str, all_of_it: bool) -> str:
     """The Python code of a block, line by line where it was. What a prompt
     or a notebook adds is no code. If the block may be a sketch, what is
@@ -335,9 +343,7 @@ def _python(text: str, all_of_it: bool) -> str:
     lines = ["" if line.startswith(("!", "%")) else line for line in lines]
     for _ in range(2):
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                ast.parse("\n".join(lines))
+            _parse("\n".join(lines))
             return "\n".join(lines)
         except SyntaxError as e:
             if all_of_it or not e.lineno:
@@ -359,6 +365,11 @@ class Example:
     """The headings and the sentence above it, and its comments."""
 
 
+def _about(block: Block) -> str:
+    comments = re.findall(r"^[ \t]*#.*", block.text, re.MULTILINE)
+    return " ".join((*block.headings, block.prose_before or "", *block.summary, *comments))
+
+
 def python_examples(blocks: Iterable[Block]) -> list[Example]:
     """The Python examples among these blocks, if they import anything."""
     found: list[Example] = []
@@ -372,8 +383,7 @@ def python_examples(blocks: Iterable[Block]) -> list[Example]:
         size += len(code)
         if not code.strip() or size > _MAX_CODE:
             continue
-        comments = re.findall(r"^[ \t]*#.*", block.text, re.MULTILINE)
-        about = " ".join((*block.headings, block.prose_before or "", *block.summary, *comments))
+        about = _about(block)
         skip = _NOT_NOW.search(about) or _SHOWS_ERROR.search(block.text)
         # An indented block without an import may be output: `Client(name='x')`.
         output = block.indented and "import" not in code
@@ -407,6 +417,109 @@ def examples_notes(output: str, examples: Iterable[Example], readme: str) -> lis
             said.append(f"line {first}: {what}")
     more = len(said) - 3
     return [*said[:2], f"{said[2]} (and {more} more like these)"] if more > 0 else said
+
+
+# What Python says of a slip in code, with its lines, rather than of a sketch, a signature, output, words or
+# the syntax of a newer Python, such as quotes within an f-string.
+_SLIP = re.compile(r"""
+      unexpected\ indent \n (?:(?:if|for|while|with|return|await|try|raise)\b | \.?[a-z_][\w.]*\()
+    | (?!.*\n.*\b[rR]?[fF][rR]?["']) (?:
+        expected\ ':' \n (?:if|elif|else|for|while|with|try|finally)\b
+      | invalid\ syntax \n (?!.*(?:(?i:your)|\betc\b|\ (?:from|or)\ |\.\.))
+          (?:from\ [\w.]+\ )? import\ [\w., -]+ (?:\#.*)?$
+      | (?: unmatched | .*\ was\ never\ closed | unterminated\ string | unindent | invalid\ non-printable
+          | unexpected\ character\ after | a\ comma
+        ) .* \n (?: (?:if|elif|else|for|while|with|return|await|try|except|finally|raise|yield|assert|del)\b
+                  | \.?(?:\w+,\ )*[A-Za-z_][\w.]* (?:\[[^]]*\])? (?:\(|\ ?[-+*/|]?=(?!=)) ))""", re.VERBOSE)
+_BLANK = re.compile(r"\.\.\.|…|<[\w -]+>|<\w+ '|\{\{|\bt[\"']")  # to fill in, or for a newer Python
+_ON_PURPOSE = re.compile(r"\b(?:wrong|incorrect|invalid|bad|broken|undefined|missing|mistakes?|E999|fails"
+                         r"|not work|(?:don|won|doesn)['’]t|(?:Syntax|Name|Indentation) ?Error|Python ?2"
+                         r"|(?:with|has|is|raises|gives) (?:an? )?errors?|before(?! \w+ \w))\b|[❌✗🚫]",
+                         re.IGNORECASE)
+_LONG = re.compile(r".{2001}")  # Python itself can take many seconds for such a line
+
+
+def invalid_examples(blocks: Iterable[Block]) -> list[str]:
+    """For the report: a block of Python that isn't valid, if that is a slip."""
+    said: list[str] = []
+    size = 0
+    for block in blocks:
+        if (language(block.info) not in _PYTHON_LANGS or len(block.text) > _MAX_BLOCK
+                or _LONG.search(block.text) or _ON_PURPOSE.search(_about(block))
+                or re.search(r"^[+-]|>>>", block.text, re.MULTILINE)):  # a diff or a prompt
+            continue
+        size += len(block.text)
+        if size > _MAX_CODE:
+            break
+        lines = ["" if line.startswith(("!", "%")) else line for line in split_lines(dedent(block.text))]
+        try:
+            _parse("\n".join(lines))
+        except SyntaxError as e:
+            at, end = e.lineno or 0, max(e.lineno or 0, e.end_lineno or 0)
+            why = e.msg.partition(" (detected")[0]
+            if "forgot a comma" in why and end > at:  # else it may be words
+                why = "a comma may be missing"
+            above = any(re.match(r"\s*[^#\s]", line) for line in lines[:at - 1])  # else it is cut out of code
+            if (_SLIP.match(f"{why}\n{' '.join(lines[at - 1:end]).strip()}")
+                    and (above or why != "unexpected indent")
+                    and not _BLANK.search("\n".join(lines[max(0, at - 2):end + 1]))):
+                said.append(f"line {block.start_line + at - 1} isn't valid Python: {why}")
+        except (ValueError, RecursionError, MemoryError):
+            pass
+    return _first(said)
+
+
+_JSON = {"true": "True", "false": "False", "null": "None"}
+# With a dot behind them, they are modules, not a variable of the reader's.
+_MODULES = {"np", "pd", "plt", "sns", "tf", "torch", "requests", "httpx", "asyncio", "base64", "collections",
+            "csv", "dataclasses", "datetime", "functools", "hashlib", "io", "itertools", "json", "logging",
+            "math", "operator", "os", "pathlib", "pickle", "random", "re", "shutil", "subprocess", "sys",
+            "tempfile", "textwrap", "threading", "time", "uuid"}
+# For a file that the reader has, with imports of its own.
+_IN_A_FILE = re.compile(r"\b(?:settings|conf|conftest)\.py\b|\btop of\b|\busual imports\b", re.IGNORECASE)
+
+
+def undefined_names(examples: Collection[Example], readme: str) -> list[str]:
+    """For the report: `np` or `true` in an example that has imports, though nothing up to there gives it.
+    With `...` in it, or other names that nothing gives, it is a piece of something."""
+    said: list[str] = []
+    bound = {*dir(builtins), "__file__"}
+    imported: dict[str, int] = {}
+    """The words of what imports something, and the first such line. "*": it may give any name."""
+    if any(_LONG.search(x.code) for x in examples):
+        return []
+    within = False  # `from demo import (`
+    for number, line in enumerate(split_lines(readme), 1):
+        if within or "import" in line or line.startswith("%pylab"):
+            for word in re.findall(r"\w+|(?<=import )\*(?! as)", line.replace("%pylab", "import *")):
+                imported.setdefault(word, number)
+            within = ")" not in line and (within or re.search(r"import *\(", line) is not None)
+    for x in examples:
+        tree = _parse(x.code)
+        names = stored(tree)
+        bound |= names
+        lacks: dict[str, int] = {}
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Name) and n.id not in bound:
+                lacks[n.id] = min(n.lineno, lacks.get(n.id, n.lineno))
+        modules = {n.value.id for n in ast.walk(tree) if isinstance(n, ast.Attribute)
+                   and isinstance(n.value, ast.Name) and n.value.id in _MODULES}
+        sketch = any(isinstance(n, ast.Constant) and n.value is ... for n in ast.walk(tree))
+        if (x.skip or sketch or lacks.keys() - modules - _JSON.keys() or _ON_PURPOSE.search(x.about)
+                or _IN_A_FILE.search(x.about) or "annotations" in names  # they needn't be defined
+                or not any(isinstance(n, (ast.Import, ast.ImportFrom)) for n in tree.body)):
+            continue
+        for name, at in sorted(lacks.items(), key=lambda lack: lack[1]):
+            used = x.line + at - 1
+            if min(imported.get(name, used), imported.get("*", used)) >= used:
+                why = (f"which Python spells `{_JSON[name]}`" if name in _JSON
+                       else "but no example above it imports it")
+                said.append(f"line {used} uses `{name}`, {why}")
+    return _first(said)
+
+
+def _first(said: list[str]) -> list[str]:
+    return [f"{said[0]} (and {len(said) - 1} more like this)"] if len(said) > 1 else said
 
 
 def _number(version: str) -> list[int]:
