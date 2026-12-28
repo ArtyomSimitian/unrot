@@ -210,13 +210,24 @@ _RUNS_IT = {"run", "start", "serve", "up", "launch", "deploy", "train", "build",
 _OF_A_FILE = re.compile(r"file|path|director|folder|open|read", re.IGNORECASE)
 
 
-def readers_file(command: str, output: list[str], in_repo: bool = True) -> str | None:
+_GO_MAIN = re.compile(r"^[ \t]*package main\b", re.MULTILINE)
+
+
+def _go_program(c: Simple, errors: list[str]) -> str | None:
+    """The folder of a Go program that go didn't find: `go run ./cmd/app`."""
+    folders = [a.removeprefix("./").rstrip("/") for a in c.args() if a.startswith("./")]
+    return next((f for f in folders if c.name == "go" and any(
+        f"/{f}: directory not found" in line for line in errors)), None)
+
+
+def readers_file(command: str, output: list[str], in_repo: bool = True, above: str = "") -> str | None:
     """The file of the reader's own that a failed command didn't find: data
     by its name (`demo run scan.vcf`), something in their home folder
     (`cd ~/projects/app`) or on a disk of theirs (`/media/x/y`), a project of
     theirs (`cd my-app`), or what an installed tool is to work on (`demo build
     talk.md`, `demo check ./site`, `demo show IMAGE`), unless it is code or settings. The error has to
-    name it, but curl's doesn't. `in_repo`: the README's reader has a copy of the project."""
+    name it, but curl's doesn't. `in_repo`: the README's reader has a copy of the project. Of Go code
+    only a program, if the README shows one `above`, for the reader to write."""
     errors = [line[:_LINE_CHARS] for line in output[-_LAST_LINES:] if _ISNT_THERE.search(line[:_LINE_CHARS])]
     if not errors:
         return None
@@ -232,6 +243,8 @@ def readers_file(command: str, output: list[str], in_repo: bool = True) -> str |
                     re.fullmatch(_DEVICE_FILE, name)) or (c.name == "cd" and _THEIR_FOLDER.fullmatch(name))
                 if (home or theirs) and (upload or any(name in line for line in errors)):
                     return path
+            if _GO_MAIN.search(above) and (program := _go_program(c, errors)):
+                return program
             for path in given_to_tool(c):
                 name = path.removeprefix("./").rstrip("/")
                 base = name.rpartition("/")[2]

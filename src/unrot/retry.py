@@ -152,6 +152,11 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
             break
         result = _again(shell, step, rest, budget, result)
         since = step.readme_line(rest[1] + 1)
+    if step.server_detached and result.server_error is not None and report.port_taken(result.output):
+        # By no server that unrot knows of: a service, or another way to start this one, like
+        # `pm2 start`. The README goes on at once, and something answers. As for any server, no log.
+        result = replace(result, exit_code=0, server_error=None,
+                         output=result.output.partition("--- server log (")[0])
     if asked is not None and not result.timed_out and not result.shell_exited:
         if result.ok:
             result = replace(result, answered=True)
@@ -382,7 +387,7 @@ def _run(shell: ShellSession, step: Step, script: str, budget: Budget) -> BlockR
     if step.server_line is None:
         return shell.run(script, timeout=timeout, install_timeout=install_timeout)
     return shell.run_server(script, step.server_line, timeout=timeout, guessed=step.server_guessed,
-                            install_timeout=install_timeout)
+                            install_timeout=install_timeout, detached=step.server_detached)
 
 
 def _lacks(step: Step, steps: list[Step], result: BlockResult, markdown: str,

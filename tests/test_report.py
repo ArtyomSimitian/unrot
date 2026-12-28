@@ -765,7 +765,8 @@ def test_a_key_does_not_hide_that_the_install_went_wrong() -> None:
     assert _judged(md, dataclasses.replace(warns, lacks_extra=True)).verdict != "fail"
     # Nor that a command which did run wants one.
     asks = BlockResult(1, "KeyError: 'DEMO_API_KEY'\n", 1, 0.1)
-    assert _judged(f"{FIRST}```sh\nsource ~/.bashrc\n```\n", GOOD, asks).verdict == "works-so-far"
+    md = f"{FIRST}Needs an API key.\n\n```sh\nsource ~/.bashrc\n```\n"
+    assert _judged(md, GOOD, asks).verdict == "works-so-far"
 
 
 def test_works_as_far_as_unrot_can_check(capsys) -> None:
@@ -821,11 +822,93 @@ def test_a_file_that_only_the_reader_has() -> None:
     assert ends("demo run scan.vcf", gone, made) == "unclear error"
 
 
+@pytest.mark.parametrize(("shown", "reason"), [
+    ("package main", "needs your file"), ("package demo", "exit code")])
+def test_a_go_program_that_only_the_reader_has(shown: str, reason: str) -> None:
+    md = f"{FIRST}Your `cmd/app/main.go`:\n\n```go\n{shown}\n```\n\n```sh\ngo run ./cmd/app\n```\n"
+    gone = BlockResult(1, "stat /home/ubuntu/demo/cmd/app: directory not found\n", 1, 0.1)
+    assert _judged(md, GOOD, gone, strict=True).blocks[2].reason == reason
+
+
 def test_a_key_that_the_readme_never_mentions() -> None:
     md = f"{FIRST}Set your Zork account up.\n\n```sh\ndemo run\n```\n"
     for key, verdict in (("ZORK_API_KEY", "works-so-far"), ("OTHER_API_KEY", "couldn't-verify")):
         r = _judged(md, GOOD, BlockResult(1, f"KeyError: '{key}'\n", 1, 0.1))
         assert (r.blocks[1].reason, r.verdict) == ("secret", verdict)
+
+
+@pytest.mark.parametrize(("says", "key", "verdict"), [
+    ("Ask Demo what to do.", "DEMO_API_KEY", "couldn't-verify"),
+    ("Ask Demo what to do. It needs an API key.", "DEMO_API_KEY", "works-so-far"),
+    ("Ask Demo what to do. Log in first.", "DEMO_API_KEY", "works-so-far"),
+    ("Put `DEMO_API_KEY` where it finds it.", "DEMO_API_KEY", "works-so-far"),
+    ("Get a free key at https://example.org.", "DEMO_API_KEY", "works-so-far"),
+    ("First `demo auth YOUR_API_KEY`, or another MY_TOKEN.", "DEMO_API_KEY", "works-so-far"),
+    ("Paste the key into the settings.", "DEMO_API_KEY", "works-so-far"),
+    ("A key feature is speed, and a key-value store.", "DEMO_API_KEY", "couldn't-verify"),
+    ("See [the issues](https://github.com/a/demo/issues).", "GITHUB_TOKEN", "couldn't-verify"),
+    ("[Make one](https://github.com/settings/tokens).", "GITHUB_TOKEN", "works-so-far"),
+    ("Lists what is open on GitHub.", "GITHUB_TOKEN", "works-so-far"),
+])
+def test_a_projects_own_name_says_nothing_about_its_key(says: str, key: str, verdict: str) -> None:
+    asks = BlockResult(1, f"KeyError: '{key}'\n", 1, 0.1)
+    r = _judged(f"{FIRST}{says}\n\n```sh\ndemo run\n```\n", GOOD, asks)
+    assert (r.verdict, r.exit_code) == (verdict, 0)
+    assert ("which the README doesn't mention" in r.blocks[1].detail) is (verdict == "couldn't-verify")
+
+
+@pytest.mark.parametrize(("step", "command", "output", "excused"), [
+    ("export DEMO_KEY=your-key", "python x/a.py",
+     "python: can't open file '/w/x/a.py': [Errno 2] No such file", False),
+    ("export DEMO_KEY=your-key", "./go.sh",
+     "/tmp/unrot/block_3_a.sh: line 1: ./go.sh: No such file or directory", False),
+    ("export DEMO_KEY=your-key", "make demo", "make: *** No rule to make target 'demo'.  Stop.", False),
+    ("export DEMO_KEY=your-key", "make demo",  # which the text may have the reader write
+     "make: *** No rule to make target '.env', needed by 'demo'.  Stop.", True),
+    ("export DEMO_KEY=your-key", "demo run", "odd", True),  # the key may do that
+    ("export DEMO_KEY=your-key", "cat out.txt", "cat: out.txt: No such file or directory", True),
+    # What didn't run may have made it, or the value says where it is.
+    ("export DEMO_KEY=your-key\ndemo init", "./go.sh",
+     "bash: line 1: ./go.sh: No such file or directory", True),
+    ("export DEMO_DIR=/path/to/demo", "python $DEMO_DIR/a.py",
+     "python: can't open file '/a.py': [Errno 2] No such file", True),
+])
+def test_a_key_does_not_bring_what_a_command_should_run(
+        step: str, command: str, output: str, excused: bool) -> None:
+    md = f"{FIRST}```sh\n{step}\n```\n\n```sh\n{command}\n```\n"
+    failed = BlockResult(2, f"{output}\n", 1, 0.1)
+    b = _judged(md, GOOD, failed, strict=True).blocks[2]
+    assert (b.status, b.reason) == (("couldn't-verify", "may depend on an earlier step") if excused
+                                    else ("fail", "exit code"))
+    assert _judged(md, GOOD, failed).exit_code == 0
+
+
+@pytest.mark.parametrize(("steps", "excused"), [
+    (["demo new app", "cd app"], True),  # it may only have warned that it has no key
+    (["demo new app\ncd app"], True), (["demo new app && cd app"], True),
+    (["pip install more", "cd app"], False), (["pip install more\ncd app"], False),
+    (["pip install more && cd app"], False), (["cd app"], False),
+])
+def test_a_command_without_its_key_may_have_made_nothing(steps: list[str], excused: bool) -> None:
+    md = f"{FIRST}```sh\nexport DEMO_KEY=your-key\n```\n\n" + "\n".join(f"```sh\n{s}\n```\n" for s in steps)
+    failed = BlockResult(1, "bash: line 1: cd: app: No such file or directory\n",
+                         steps[-1].count("\n") + 1, 0.1)
+    b = _judged(md, GOOD, *[GOOD] * (len(steps) - 1), failed, strict=True).blocks[-1]
+    assert (b.status, b.reason) == (("couldn't-verify", "may depend on an earlier step") if excused
+                                    else ("fail", "exit code"))
+
+
+def test_the_readers_own_folder_excuses_more_than_a_key() -> None:
+    gone = BlockResult(127, "bash: line 1: ./go.sh: No such file or directory\n", 1, 0.1)
+    for folder, status in ("cd your-project\ndemo init", "couldn't-verify"), ("demo --version", "fail"):
+        md = f"{FIRST}```sh\n{folder}\n```\n\n```sh\nexport DEMO_KEY=your-key\n```\n\n```sh\n./go.sh\n```\n"
+        assert _judged(md, GOOD, GOOD, gone, strict=True).blocks[3].status == status
+
+
+def test_a_step_that_failed_excuses_more_than_a_key() -> None:
+    md = f"{FIRST}```sh\nmake\n```\n\n```sh\n./go.sh\n```\n"
+    gone = BlockResult(127, "bash: line 1: ./go.sh: No such file or directory\n", 1, 0.1)
+    assert _judged(md, GOOD, BAD, gone).blocks[2].reason == "may depend on an earlier step"
 
 
 def test_usage_and_cut_lines() -> None:
@@ -1045,7 +1128,7 @@ def test_an_install_and_a_key_in_one_block() -> None:
 
 
 def test_an_install_and_a_step_for_the_reader_in_one_block() -> None:
-    install = "# Demo\n\n```sh\npip install demo\n"
+    install = "# Demo\n\nNeeds an API key.\n\n```sh\npip install demo\n"
     asks = BlockResult(1, "KeyError: 'DEMO_API_KEY'\n", 2, 0.1)
     one = _judged(f"{install}demo run\n```\n", asks)
     two = _judged(f"{install}```\n\n```sh\ndemo run\n```\n", GOOD, dataclasses.replace(asks, failed_line=1))
@@ -1088,6 +1171,23 @@ def test_a_script_that_package_json_does_not_have(capsys) -> None:
     # Any other error of such a step stays as open as it was.
     assert _judged(dev, GOOD, dataclasses.replace(none, output="npm error code E404\n")
                    ).blocks[1].reason == "unclear error"
+
+
+@pytest.mark.parametrize(("command", "users", "publishes", "verdict"), [
+    ("npm start", "npm run build", False, "couldn't-verify"),
+    ("npm run dev", "npm run build && npm run preview", False, "couldn't-verify"),
+    ("npm start", "npm run build", True, "pass"),  # a library, whose users never start it
+    ("npm start", "docker compose up -d", False, "pass"), ("npm start", "node server.js", False, "pass"),
+    ("npm run lint", "npm run build", False, "pass"),
+])
+def test_an_app_that_only_its_developers_start(
+        command: str, users: str, publishes: bool, verdict: str) -> None:
+    md = f"# Demo\n\n## Development\n\n```sh\n{command}\n```\n\n## Use\n\n```sh\n{users}\n```\n"
+    none = BlockResult(1, 'npm error Missing script: "x"\n', 1, 0.1)
+    steps = prepare_all(parse(md), md)
+    steps[1] = dataclasses.replace(steps[1], script=users, unverified=None, line_map=(12,))
+    r = report.build("README.md", steps, {0: none, 1: GOOD}, markdown=md, publishes=publishes)
+    assert (r.verdict, r.blocks[0].status, r.exit_code) == (verdict, "couldn't-verify", 0)
 
 
 def test_an_install_script_that_got_no_network() -> None:

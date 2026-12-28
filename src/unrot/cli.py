@@ -478,9 +478,10 @@ def _load(args: argparse.Namespace, tmp: str) -> _Loaded:
     markdown = _read_markdown(checkout.path, rel)
     with _time_limit(PLAN_TIMEOUT, f"planning {_clean(str(rel))} took longer than {PLAN_TIMEOUT}s"):
         try:
+            ours = published(checkout.path)
             steps = prepare_all(parse(markdown), markdown, _repo_files(checkout.path, checkout.ignored),
                                 args.skip_line, args.stop_line, _package_names(checkout),
-                                _go_programs(checkout.path), published(checkout.path).programs)
+                                _go_programs(checkout.path), ours.programs, not ours.nothing)
             steps = _with_main_files(steps, checkout, markdown)
         except ValueError as e:
             raise UnrotError(f"{_clean(str(rel))}: {e}") from None
@@ -602,7 +603,8 @@ def _run(args: argparse.Namespace) -> int:
                    left: Callable[[], float] = lambda: 0) -> int:
             with _judging():
                 r = report.build(rel, steps, results, out_of_time, args.total_timeout, mismatches, markdown,
-                                 own, python, args.strict, partial, lacking, ours.programs, lacks_python)
+                                 own, python, args.strict, partial, lacking, ours.programs, lacks_python,
+                                 not ours.nothing)
             if shell is not None and (tools := report.tools_for_your_files(steps, markdown)):
                 report.without_tools(r, tools, shell.lacks(tools.values()))
             if shell is not None and r.only_installs:

@@ -109,6 +109,13 @@ def _extension(name: str) -> str:
     return posixpath.splitext(name)[1][1:].lower()
 
 
+_A_COMMAND = re.compile(r"\s*(?:\$ )?(?:python3?|pip3?|uv|node|npm|npx|yarn|pnpm|bun|deno)[ \t]+[\w./-]")
+# Also "your training script", but not "your config file".
+_YOUR_SCRIPT = re.compile(r"\byour (?:(?:own |python |node )*(?:scripts?|programs?|code|files?|solutions?"
+                          r"|apps?|bot)"
+                          r"|(?:[\w-]+ ){1,2}(?:scripts?|programs?))\b", re.IGNORECASE)
+
+
 def _fits(b: Block, name: str) -> bool:
     lang = language(b.info)
     return not b.indented and lang not in SHELL_LANGS and lang in _LANGS.get(_extension(name), ())
@@ -285,6 +292,20 @@ class ShownFiles:
 
     def _before(self, line: int) -> list[Block]:
         return self._blocks[:bisect_left(self._blocks, line, key=lambda b: b.end_line)]
+
+    def code_above(self, name: str, line: int) -> Iterator[Block]:
+        """The code above README line `line` that is of the kind of the file `name`:
+        not `python demo.py`, which some put in a fence for Python."""
+        return (b for b in self._before(line) if _fits(b, name) and not _A_COMMAND.match(b.text))
+
+    def says_yours(self, line: int) -> bool:
+        """Whether "Run your script:" is above the block at README line `line`."""
+        return any(_YOUR_SCRIPT.search((b.prose_before or "")[-300:]) for b in self._blocks
+                   if b.start_line <= line <= b.end_line)
+
+    def shares_part(self, code: Block, line: int) -> bool:
+        """Whether that code and the block at README line `line` are under one heading."""
+        return any(b.headings == code.headings for b in self._blocks if b.start_line <= line <= b.end_line)
 
     def file(self, name: str, line: int) -> ShownFile | None:
         """The file `name` as a reader has it at README line `line`, where a

@@ -580,6 +580,27 @@ def test_a_program_that_does_not_answer(output: str, program: str | None) -> Non
     assert doesnt_answer(output.split("\n")) == program
 
 
+@pytest.mark.parametrize(("command", "output", "path"), [
+    ("go run ./cmd/demo", "stat /home/ubuntu/demo/cmd/demo: directory not found", None),
+    ("go build -o demo ./cmd/demo", "stat /home/ubuntu/demo/cmd/demo: directory not found", None),
+    ("go run ./cmd/demo talk.md", "open talk.md: no such file or directory", "talk.md"),
+    ("go run -race ./cmd/demo ./site", "open site: no such file or directory", "./site"),
+    ("go run main.go check ./site", "open site: no such file or directory", "./site"),
+])
+def test_a_program_that_go_runs_is_the_projects_own(command: str, output: str, path: str | None) -> None:
+    assert readers_file(command, [output]) == path
+
+
+@pytest.mark.parametrize(("above", "path"), [
+    ("Put this in `cmd/app/main.go`:\n\n```go\npackage main\n```\n", "cmd/app"),
+    ("```go\npackage demo\n```\n", None), ("This is the package main of all.\n", None), ("", None),
+])
+def test_a_go_program_that_the_readme_has_the_reader_write(above: str, path: str | None) -> None:
+    gone = ["stat /home/ubuntu/demo/cmd/app: directory not found"]
+    assert readers_file("go run ./cmd/app", gone, above=above) == path
+    assert readers_file("go run ./cmd/app", ["cmd/app/main.go:3:1: syntax error"], above=above) is None
+
+
 @pytest.mark.parametrize(("program", "output"), [
     ("tmux", "Checking prerequisites...\nERROR: tmux is required but not installed. Aborting."),
     ("tmux", "tmux is not installed, or not on the PATH."),

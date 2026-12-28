@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from unrot.published import Published, published, read_settings
 
 
@@ -35,7 +37,8 @@ def test_the_packages_of_each_language(tmp_path) -> None:
         {"@demo/a": ("dm",), "@demo/b": ("b",)},
         {"example.com/demo/v2": ".", "example.com/demo/sdk/go": "sdk/go"},
         {"demo-core": ("demo_core", "dc")},
-        {"own", "dm", "b", "demo_core", "dc", "xtask", "demo", "demo-gui", "dp", "ds", "d.cfg"})
+        {"own", "dm", "b", "demo_core", "dc", "xtask", "demo", "demo-gui", "dp", "ds", "d.cfg"},
+        maybe_more=True)
 
 
 def test_files_that_are_not_what_they_should_be(tmp_path) -> None:
@@ -48,8 +51,22 @@ def test_files_that_are_not_what_they_should_be(tmp_path) -> None:
     (tmp_path / "e").mkdir()
     (tmp_path / "e" / "package.json").symlink_to("/dev/zero")
     (tmp_path / "b" / "go.mod").write_bytes(b"\xff\xfe")
-    assert published(tmp_path) == Published()
+    assert published(tmp_path) == Published(maybe_more=True)
     assert read_settings(tmp_path / "none.toml") == {}
+
+
+@pytest.mark.parametrize(("files", "nothing"), [
+    ({"package.json": '{"name": "demo", "private": true}'}, True),
+    ({"package.json": '{"scripts": {}}'}, True),  # npm publishes nothing without a name
+    ({"package.json": '{"name": "demo"}'}, False),
+    ({"package.json": '{"private": true}', "packages/a/package.json": '{"name": "@demo/a"}'}, False),
+    ({"package.json": '{"private": true}', "go.mod": "module example.com/demo\n"}, False),
+    ({"package.json": '{"private": true}', "Cargo.toml": '[package]\nname = "demo"\n'}, False),
+    ({"package.json": '{"private": true}', "sdk/setup.py": ""}, False),
+])
+def test_a_repo_that_is_only_an_app_publishes_nothing(tmp_path, files, nothing) -> None:
+    _write(tmp_path, files)
+    assert published(tmp_path).nothing is nothing
 
 
 def test_a_repo_with_huge_settings_takes_no_time(tmp_path, monkeypatch) -> None:

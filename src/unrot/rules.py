@@ -922,6 +922,22 @@ _GENERATES = {"init", "new", "create", "startproject", "startapp", "generate", "
 _UNPACKS = {"tar", "unzip", "cookiecutter", "copier", "7z", "gunzip"}
 
 
+_NODE = {"npm", "yarn", "pnpm", "bun"}
+# Python's `import demo`, `from demo import x`, JavaScript's `from "demo"`, `require("demo")`.
+_IMPORTS = re.compile(r"^[ \t]*(?:from|import)[ \t]+(\w[\w.]*)"
+                      r"|\b(?:from|import|require)\b[ (]*[\"']([^\"'\n]+)[\"']", re.MULTILINE)
+
+
+# What starts something else: `python main.py` after installing a node for ComfyUI is ComfyUI's own.
+_ADDS_TO = re.compile(r"\b(?:plug-?ins?|extensions?|add-?ons?|custom[ _]nodes?)\b", re.IGNORECASE)
+# A folder that isn't named: "Each folder is an example", "go to the folder of a chapter".
+_SOME_FOLDER = re.compile(r"\b(?:each|every|its|their) (?:[\w-]+ ){0,2}(?:sub)?(?:folder|directory)\b"
+                          r"|\b(?:folder|directory) of (?:an?|the|each|every|your)\b", re.IGNORECASE)
+_FOLDER = re.compile(r"\w[\w.-]*(?:/[\w.-]+)*")
+# Written as one: `demo`, demo/, the demo folder.
+_AS_FOLDER = re.compile(r"(\w[\w.-]*)(?:`|/(?![\w.])| (?:folder|directory|subfolder|subdirectory)\b)")
+
+
 def _plain_name(name: str) -> str:
     return re.sub(r"[-_.]+", "", name).lower()  # `mytool` is what my-tool installs
 
@@ -989,14 +1005,21 @@ class Rules:
     earlier blocks set, write and download decides about later ones."""
 
     def __init__(self, blocks: list[Block], markdown: str, exists: Exists | None = None,
-                 in_repo: bool = True, own: Collection[str] = (), has_go: Exists | None = None) -> None:
+                 in_repo: bool = True, own: Collection[str] = (), has_go: Exists | None = None,
+                 sets_up_repo: Callable[[str], bool] | None = None) -> None:
         """`in_repo`: the README has its reader work in a copy of the repo. `own`:
         what the repo's package is called. `has_go`: whether a folder of the repo
-        may hold a Go program."""
+        may hold a Go program. `sets_up_repo`: verdict.sets_up_repo, which this
+        module can't import, or None if the repo publishes a package: its README may
+        well go on to a script of the reader's own."""
         self._exists = exists
         self._has_go = has_go
         self._in_repo = in_repo
         self._own = {_plain_name(name) for name in own}
+        self._own_words = [f"-{re.sub(r'[-_.]+', '-', name).lower()}-" for name in own if name]
+        self._sets_up_repo = sets_up_repo
+        self._set_up = False
+        """Whether a command so far set up the repo itself, as in an app's README."""
         self._may_make = False
         """Whether a command ran that may have written any file."""
         self._set_at: dict[str, int] = {}
@@ -1021,6 +1044,9 @@ class Rules:
         """What `ran` added to a set (True) or took out, to undo it."""
         self._asked = self._asked_for(blocks, markdown)
         self._shown = ShownFiles(blocks, markdown.replace("\r\n", "\n"))
+        in_blocks = {i for b in blocks for i in range(b.start_line, b.end_line + 1)}
+        self._text = [line for i, line in enumerate(split_lines(markdown.replace("\r\n", "\n")), 1)
+                      if i not in in_blocks]
         self._wrote: set[str] = set()
         self._env_lines: set[int] = set()  # of what is in the `.env` by now
         self._went = False  # to another folder, in this block
@@ -1272,10 +1298,51 @@ class Rules:
         if _stands_for_yours(name):
             guess = bare and (self._exists is not None or not self._elsewhere)
         else:
-            guess = bare and self._exists is not None and not self._elsewhere and not self._cloned
+            guess = bare and self._exists is not None and not self._elsewhere and not self._cloned and not (
+                self._set_up and _extension(name) in _SCRIPTS and not self._shows_theirs(name, line)
+                and not self._text_explains(name) and not self._in_a_named_folder(name))
         if asked or guess:
             self._yours.add(name)
             return True
+        return False
+
+    def _shows_theirs(self, name: str, line: int) -> bool:
+        """Whether a script of that name may be the reader's own although the README
+        set up the repo: it shows code to put in one, or how to use the project's
+        package, as a library's README does after installing it from source."""
+        if self._shown.file(name, line) is not None or self._shown.says_yours(line):
+            return True
+        code = list(self._shown.code_above(name, line))
+        return bool(code) and (any(self._imports_own(b.text) for b in code)
+                               or self._shown.shares_part(code[-1], line))
+
+    def _text_explains(self, name: str) -> bool:
+        """Whether the README's text may say where a script comes from: it names it ("Copy
+        `bot.example.py` to `bot.py`", "where `demo.py` is:"), speaks of some folder to go
+        to, or the project is only an addition to the program that is started."""
+        named = re.compile(rf"(?<![\w.-]){re.escape(name)}(?![\w-])")
+        return any(p.search(line[:2000]) for line in self._text for p in (named, _SOME_FOLDER, _ADDS_TO))
+
+    def _in_a_named_folder(self, name: str) -> bool:
+        """Whether the README's text names a folder of the repo that has this file: "In the
+        `backend` folder, run:" tells the reader where to go, if not in a command. The
+        project's own name is in every README, so that has to look like a folder."""
+        text = "\n".join(line[:2000] for line in self._text)
+        words = {w.rstrip(".") for w in _FOLDER.findall(text)}
+        words |= {w.lower() for w in words}
+        words = {w for w in words if _plain_name(w) not in self._own} | {*_AS_FOLDER.findall(text)}
+        return any(self._is_there(f"{w}/{name}") for w in words)
+
+    def _imports_own(self, code: str) -> bool:
+        for m in _IMPORTS.finditer(code):
+            module = (m[1] or m[2]).removeprefix("@").rstrip("/")
+            top = module.partition(".")[0]
+            if any(f"-{word}-" in own for own in self._own_words
+                   for word in re.sub(r"[_.]+", "-", module.lower()).split("/") if word.strip("-")):
+                return True
+            if any(self._is_there(f"{folder}{top}{end}") for folder in ("", "src/", "lib/")
+                   for end in ("", ".py") if top):
+                return True
         return False
 
     def _is_there(self, path: str) -> bool:
@@ -1334,10 +1401,20 @@ class Rules:
         return not (c.name == "git" and "clone" in args) and (
             c.name in _UNPACKS or any(a in _GENERATES for a in [c.name, *args[:3]]))
 
+    def _sets_up(self, c: Simple) -> bool:
+        """Whether a command installs what the repo in this folder needs, if that is an app."""
+        if self._sets_up_repo is None:
+            return False
+        if c.name in _NODE:
+            named = [a for a in c.args() if not a.startswith("-")]
+            return named in ([], ["install"], ["i"], ["ci"]) and self._is_there("package.json")
+        return self._sets_up_repo(" ".join(w.text for w in c.words))
+
     def _left(self, c: Simple, stopped: bool = False) -> None:
         """The files a command makes and uses."""
         args = c.args()
         self._may_make |= not _makes_nothing(c)
+        self._set_up |= not stopped and self._sets_up(c)
         if c.name == "git" and "clone" in args:
             names = {posixpath.basename(a.rstrip("/")).removesuffix(".git") for a in args}
             self._change(self._cloned, names, add=True)
@@ -1716,6 +1793,10 @@ def given_to_tool(c: Simple) -> Iterator[str]:
     most one folder down: `demo build talk.md`, `demo check ./site`. What
     lies deeper is likely the project's own, or what an earlier step wrote."""
     words = _installed_tool([w.text for w in c.words])
+    if c.name == "go":  # `go run ./cmd/demo` names the project's own program, and may give that a file
+        words = words[next((i for i, w in enumerate(words) if re.match(r"[^-].*[./]|\.", w)), len(words)):]
+        if c.args()[:1] != ["run"]:
+            return
     for flag, a in pairwise(words):
         flag, _, value = a.partition("=") if a.startswith("-") else (flag, "", a)
         if (m := re.fullmatch(r"(?:\./)?(\w[\w.-]*)(?:/[\w.-]+)?/?", value)) and (

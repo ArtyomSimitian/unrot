@@ -506,7 +506,8 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
           mismatches: dict[int, Mismatch] | None = None, markdown: str = "",
           own: Collection[str] = (), python: int | None = None, strict: bool = False,
           partial: bool = False, lacking: Mapping[int, list[BlockResult]] | None = None,
-          programs: Collection[str] = (), lacks_python: int | None = None) -> RunReport:
+          programs: Collection[str] = (), lacks_python: int | None = None,
+          publishes: bool = True) -> RunReport:
     """`markdown` is the README itself: a failed block's reason depends on
     all the text before it, not only on the blocks and what is right above
     them. Without it, that is all there is to go on. `own` is what the
@@ -520,6 +521,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
     own status. `programs`: the commands that the repo's own files name.
     `lacks_python`: the Python 3 minor version that the README asks for, if
     unrot couldn't install it: what may come from that isn't blamed.
+    `publishes`: whether the repo has a package that others install.
 
     The run goes on after a block that couldn't be verified, but what fails
     after it isn't blamed on the README if the step that didn't happen could
@@ -539,6 +541,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
     serves_on: tuple[int, int] | None = None  # that line, and its port
     old_shell: str | None = None  # what ran in one that a block never left: its variables are gone
     left: tuple[str, int] | None = None  # what ran in a terminal that a server has now, and its line
+    only_keys = True  # all that couldn't be verified is setting keys
     yours: set[str] = set()  # files of the reader's own that a step asked for
     unnamed: dict[str, list[str]] = {}  # tools that the README should name, though it isn't to blame
     lacking = lacking or {}
@@ -618,7 +621,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                             detail=f"{SHOWN_FIRST} ({b.detail})")
             if b.status == "fail" and kind is None and not _cut_below(s, b) and (
                     path := readers_file(_failed_command(s, b), screen_lines(result.output),
-                                         uses_repo(markdown))) and (
+                                         uses_repo(markdown), before)) and (
                     path in yours or not made_above(path, _scripts_before(s, b, steps), before)):
                 yours.add(path)
                 b = replace(b, status=COULDNT_VERIFY, reason=YOUR_FILE,
@@ -674,10 +677,13 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
             b = replace(b, for_contributors=True)
         above = (s.script or "").split("\n")[:s.line_map.index(b.line)] if b.line in s.line_map else []
         went = last_cd("\n".join(above)) or folder
+        if unverified_line is not None and _may_want_a_key(s, b, result):
+            only_keys = False
         if b.status == COULDNT_VERIFY and b.reason != PRINTED_ERROR:  # its commands did run
             if b.reason != SHOWN_FIRST or not did_nothing(s, b):
                 unverified_line = b.line or b.start_line
                 undone.append((_undone(s, b), b.for_contributors, went))
+                only_keys = only_keys and b.reason == SECRET and not took_shell and _only_sets(undone[-1][0])
                 cause = cause if only_tells(undone[-1][0]) and not took_shell else unverified_line
                 if b.reason in ONLY_THE_READER:
                     theirs.append((_undone(s, b), b.reason or "", unverified_line))
@@ -715,7 +721,8 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
             doubt = doubt or blamed is not None and may_come_from(
                 blamed, near, _failed_command(s, b), ours, so_far_ran, for_team)
             if unverified_line is not None and (
-                    lost or blamed is None and cause is not None
+                    lost or blamed is None and cause is not None and not (
+                        only_keys and shown_line is None and result is not None and _nothing_to_run(result))
                     or doubt and blamed is not None and may_come_from(
                         blamed, near, _failed_command(s, b), ours, so_far_ran, for_team, programs)):
                 why = host = lost_file = None
@@ -748,6 +755,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                     itself.add(len(undone))
                 # What comes next points at that line too, where the trouble began.
                 undone.append((_undone(s, b), b.for_contributors, went))
+                only_keys = False
                 if not only_tells(undone[-1][0]):
                     cause = cause or b.line or b.start_line
             elif kind is None and not strict:
@@ -761,6 +769,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                     b = replace(b, reason=PRODUCT, detail=b.detail.replace(ASSUMES_TOOL, PRODUCT, 1))
                 unverified_line = b.line or b.start_line
                 undone.append((_undone(s, b), b.for_contributors, went))
+                only_keys = False
                 cause = cause if only_tells(undone[-1][0]) and not took_shell else unverified_line
             else:
                 b = replace(b, evidence=UNCLEAR if shown is None else CLEAR,
@@ -773,6 +782,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
             # What an empty folder has may not be all that a later step needs.
             to = s.readers_folder[0]
             undone.append((_undone(s, replace(b, line=to)), b.for_contributors, went))
+            only_keys = False
             unverified_line, cause = unverified_line or to, cause or to
         if s.block.index == out_of_time or result is not None and (
                 result.shell_exited or result.timed_out and not result.went_on):
@@ -848,7 +858,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                   # The traceback at the end is of the command that failed.
                   and bad_line(screen_lines(result.output), expected, whole and result.ok) is None)
         if b.reason == SECRET and result is not None and not result.ok:
-            if key := _unnamed_key(screen_lines(result.output)[-TAIL_LINES:], markdown):
+            if key := _unnamed_key(screen_lines(result.output)[-TAIL_LINES:], markdown, own):
                 b = replace(b, unnamed_key=True, detail=b.detail.replace(
                     SECRET, f"{SECRET}: {key}, which the README doesn't mention", 1))
         if result is not None:
@@ -863,6 +873,12 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
     if any(b.status == "pass" and _installs_published(s, own) for s, b in zip(steps, blocks, strict=True)):
         blocks = [replace(b, from_source=True) if b.status == COULDNT_VERIFY and not b.runs_own
                   and _is_from_source(s, own) else b for s, b in zip(steps, blocks, strict=True)]
+    if not publishes and not any(
+            _STARTS.search(s.block.text) and not block_for_contributors(s.block) for s in steps):
+        # Who uses this app starts it as its developers do, so that isn't only their step.
+        blocks = [replace(b, for_contributors=False) if b.status == COULDNT_VERIFY
+                  and b.evidence_reason == SCRIPT.what and _STARTS_APP.search(_failed_command(s, b))
+                  else b for s, b in zip(steps, blocks, strict=True)]
     r = RunReport(readme=str(readme), blocks=blocks, notes=notes(steps))
     r.only_installs = r.verdict in ("pass", WORKS_SO_FAR) and only_installs(ran)
     if not _TELLS_THE_PATH.search(markdown):
@@ -877,6 +893,11 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
 # What a README has to say about it: a variable, or a folder that is on it.
 _TELLS_THE_PATH = re.compile(
     r"\bPATH\b|/bin\b|\b(?:go|cargo|make) install\b|\byour (?:shell |system )?path\b")
+
+
+_STARTS_APP = re.compile(r"\b(?:npm|yarn|pnpm|bun)\s+(?:run\s+)?(?:start|dev|serve)\b")
+# Any other way to start one. Not `npm run preview`, a look at what was built.
+_STARTS = re.compile(_STARTS_APP.pattern + r"|\b(?:node|npx|deno|python3?|docker|docker-compose|podman)\s+\S")
 
 
 def _may_be_own(tool: str, own: Collection[str]) -> bool:
@@ -991,13 +1012,31 @@ _KEY_NAME = re.compile(
     r"\b[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)*_(?:key|token|secret|credentials?|password)\b", re.IGNORECASE)
 
 
-def _unnamed_key(output: list[str], markdown: str) -> str | None:
+# What a README says of a key without its name. An address of its own repo speaks of no GitHub token.
+_SPEAKS_OF_KEYS = re.compile(
+    r"(?<![^\W_])(?:(?:api|access|secret|auth)[ _-]?(?:keys?|tokens?)|tokens?|credentials?|secrets?)\b"
+    r"|\bpasswords?\b|\.env\b|\benvironment variables?\b|\benv vars?\b|\blog[ -]?in\b|\bsign[ -]?(?:in|up)\b"
+    r"|\baccounts?\b|\bauthenticat\w+|\bkeys\b|密钥|令牌|环境变量|キー|トークン|키"
+    # "Get a free key at ...", but not "a key feature" or "a key-value store".
+    r"|\b(?:your|an?|the|this|free|own|personal) key\b(?!-| (?:features?|points?|parts?|ideas?|concepts?"
+    r"|components?|differences?|benefits?|values?|pairs?|bindings?)\b)", re.IGNORECASE)
+_REPO_ADDRESS = re.compile(r"(?:https?://|git@)(?:[\w-]+\.)*github(?:usercontent)?\.com[:/](?!settings)[^\s)\"'<>]*"
+                           r"|https?://img\.shields\.io/[^\s)\"'<>]*", re.IGNORECASE)
+
+
+def _unnamed_key(output: list[str], markdown: str, own: Collection[str] = ()) -> str | None:
     """The key that the error names ("DEMO_API_KEY"), if the README never speaks
-    of its service, by the key's first word: then it leaves out a step."""
+    of its service, by the key's first word: then it leaves out a step. Every
+    README has the project's own name (`own`), so that alone says nothing."""
     names = [name for line in output for name in _KEY_NAME.findall(line[:1000])]
-    text = markdown.lower()
-    said = any(name.split("_")[0].lower() in text for name in names)
-    return names[0] if names and not said else None
+    text = _REPO_ADDRESS.sub("", markdown).lower()
+
+    def said(name: str) -> bool:
+        if any(package_name(name).startswith(f"{package_name(o)}-") for o in own if o):
+            return name.lower() in text or _SPEAKS_OF_KEYS.search(text) is not None
+        return name.split("_")[0].lower() in text
+
+    return names[0] if names and not any(map(said, names)) else None
 
 
 def _is_unnamed(step: Step, b: BlockReport, markdown: str) -> bool:
@@ -1367,6 +1406,29 @@ def _undone(step: Step, b: BlockReport) -> str:
     lines = split_lines(step.block.text)
     at = max((b.line or b.start_line) - step.block.start_line, 0)
     return "\n".join(lines[command_at(lines, at + 1)[0]:])
+
+
+# The shell's, Python's, Node's and make's words for a script, a folder to enter or a target.
+_NOTHING_TO_RUN = re.compile(
+    r"^(?:\S*(?:bash|\.sh): (?:line \d+: )?(?:cd: )?[^\s:]+: No such file or directory"
+    r"|(?:\S*/)?python[\d.]*: can't open file '.*|Error: Cannot find module '/.*"
+    # Not "..., needed by 'run'": that is a file, like the `.env` that the key goes into.
+    r"|make: \*\*\* No rule to make target [^,\n]*)$", re.MULTILINE)
+
+
+def _nothing_to_run(result: BlockResult) -> bool:
+    """Whether what a command should run or enter isn't there: no key that
+    the reader was to set brings that."""
+    return _NOTHING_TO_RUN.search("\n".join(screen_lines(result.output)[-TAIL_LINES:])) is not None
+
+
+def _may_want_a_key(step: Step, b: BlockReport, result: BlockResult | None) -> bool:
+    """Whether a command that worked may only have warned that it has no key, and
+    made nothing: `demo new app`, then `cd app`, in one line too. An install needs none."""
+    failed = [c for _, line in commands_by_line(split_lines(_failed_command(step, b))) for c in line]
+    before = "\n".join(" ".join([c.name, *c.args()]) for c in failed[:-1]) if b.status == "fail" else ""
+    return any(does_something(script) and not only_installs([script])
+               for script in (_script_before(step, b, result), before))
 
 
 def _only_sets(script: str) -> bool:

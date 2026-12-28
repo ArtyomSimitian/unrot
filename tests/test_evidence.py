@@ -736,9 +736,58 @@ CRASH = "Traceback (most recent call last):\n  File \"x.py\", line 1, in <module
     ("curl https://x.org/a", "404: Not Found", "404: Not Found"),
     ("x docs", "<title>404 page</title>", None),
     ("x", "ERROR: pip's dependency resolver does not currently take into account ...", None),
+    ("pnpm --filter @x/web dev", 'No projects matched the filters in "/home/ubuntu/x"',
+     'No projects matched the filters in "/home/ubuntu/x"'),
+    ("pnpm run -F web build\nls", 'No projects matched the filters in "/home/ubuntu/x"\na',
+     'No projects matched the filters in "/home/ubuntu/x"'),
+    # Nothing changed since, or the project's own script asks.
+    ("pnpm --filter '...[origin/main]' test", 'No projects matched the filters in "/home/ubuntu/x"', None),
+    ("pnpm build", 'No projects matched the filters in "/home/ubuntu/x"', None),
 ])
 def test_an_error_in_spite_of_exit_code_0(script, output, line) -> None:
     assert bad_line(output.split("\n"), script) == line
+
+
+LOST = "curl: (6) Could not resolve host: "
+REFUSED = "curl: (7) Failed to connect to {} port 80 after 0 ms: x"
+WGET = "--2026-01-02 03:04:05--  https://x.dev/i.sh\nHTTP request sent, awaiting response... "
+MOVED = (WGET + "302 Found\nLocation: https://y.dev/i.sh [following]\n"
+         "--2026-01-02 03:04:06--  https://y.dev/i.sh\nHTTP request sent, awaiting response... ")
+WGET_404 = "2026-01-02 03:04:06 ERROR 404: Not Found."
+
+
+@pytest.mark.parametrize(("script", "output", "dead"), [
+    ("curl -fsSL https://x.dev/i.sh | sh\nexport A=b", LOST + "x.dev", True),
+    # Without `-s`, its error comes right behind its progress meter.
+    ("curl -L https://x.dev/i.sh | sh\nexport A=b", "  % Total    % Received % Xferd  Average Speed\n"
+     "  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0\r  0     0    0     0"
+     f"    0     0      0      0 --:--:--  0:00:01 --:--:--     0{LOST}x.dev", True),
+    ("curl -fsSL x.dev/i.sh | sh\nexport A=b", REFUSED.format("x.dev"), True),
+    ("wget -qO- https://x.dev/i.sh | sh\nexport A=b",
+     "wget: unable to resolve host address \u2018x.dev\u2019", True),
+    ("wget -O- https://x.dev/i.sh | sh\nexport A=b", f"{WGET}404 Not Found\n{WGET_404}", True),
+    ("wget -O- https://x.dev/i.sh | sh\nexport A=b", f"{MOVED}404 Not Found\n{WGET_404}", True),
+    # An address that the installer tries.
+    ("curl -fsSL https://x.dev/i.sh | sh\nexport A=b", LOST + "mirror.y.dev\nTrying another one", False),
+    ("curl -fsSL https://x.dev/i.sh | sh\nexport A=b", LOST + "eu.x.dev\nTrying another one", False),
+    ("wget -O- https://x.dev/i.sh | sh\nexport A=b",
+     f"{WGET}200 OK\n--2026-01-02 03:04:07--  https://x.dev/more\n{WGET_404}", False),
+    # Another program's words.
+    ("make test\nls", WGET_404, False),
+    ("wget -O- https://x.dev/i.sh | sh\nls", "[app] ERROR 500: tried", False),
+    # A server that isn't up yet.
+    ("curl http://localhost:80 | jq\nls", REFUSED.format("localhost"), False),
+    ("curl http://127.0.0.1:80 | jq\nls", REFUSED.format("127.0.0.1"), False),
+    # Something that tries again, or goes on without it.
+    ("curl --retry 5 https://x.dev/i.sh | sh\nls", LOST + "x.dev", False),
+    ("for i in 1 2 3; do curl https://x.dev/up && break; sleep 1; done\nls", LOST + "x.dev", False),
+    ("until curl https://x.dev/up; do sleep 1; done\nls", LOST + "x.dev", False),
+    ("curl https://x.dev/i.sh | sh || pip install x\nls", LOST + "x.dev", False),
+    ("curl https://x.dev/stream | head -1\nls", "curl: (23) Failure writing output to destination", False),
+])
+def test_a_dead_link_in_a_block_that_goes_on(script: str, output: str, dead: bool) -> None:
+    b = _build(_sh(script), BlockResult(0, f"{output}\n", None, 0.1)).blocks[0]
+    assert (b.status, b.reason) == (("couldn't-verify", "printed an error") if dead else ("pass", None))
 
 
 @pytest.mark.parametrize("strict", [False, True])
