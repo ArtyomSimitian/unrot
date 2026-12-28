@@ -106,7 +106,7 @@ def test_an_earlier_step_that_did_not_happen_may_bring_the_tool() -> None:
 @pytest.mark.docker
 def test_the_rest_of_the_readme_runs(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     (tmp_path / "README.md").write_text(
-        "# T\n\n```sh\necho once >> log\nuv --version\n```\n\n```sh\nuv --version && cat log\n```\n")
+        "# T\n\n```sh\necho once >> log\njust --version\n```\n\n```sh\njust --version && cat log\n```\n")
     assert main(["run", str(tmp_path), "--json"]) == 1
     first, second = json.loads(capsys.readouterr().out)["blocks"]
     assert first["status"] == "fail" and first["reason"] == "assumes a tool"
@@ -217,7 +217,7 @@ def test_pipx_accepts_the_folders_that_unrot_made(tmp_path: Path, capsys: pytest
     (tmp_path / "README.md").write_text("# T\n\n```sh\npipx install pycowsay\n```\n")
     main(["run", str(tmp_path), "--json"])
     [block] = json.loads(capsys.readouterr().out)["blocks"]
-    assert block["supplied"]["status"] == "pass"
+    assert block["status"] == "pass" and "with pipx installed by unrot" in block["detail"]
 
 
 @pytest.mark.parametrize("script, found", [
