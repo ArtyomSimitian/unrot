@@ -12,9 +12,10 @@ import re
 from pathlib import Path
 from urllib.parse import quote
 
-from unrot.report import (BROKEN_BESIDE, PRINTED, SKIP_COMMENT, TAIL_LINES, BlockReport, RunReport, ai_lines,
-                          all_notes, also_wrong, can_skip, clean, error_above, last_printed, nothing_checked,
-                          path_missing, short, shown_output, table_detail, to_show, unsure_error)
+from unrot.report import (BROKEN_BESIDE, PRINTED, SKIP_COMMENT, TAIL_LINES, BlockReport, RunReport, about,
+                          ai_lines, all_notes, also_wrong, can_skip, clean, error_above, is_readme,
+                          last_printed, nothing_checked, path_missing, short, shown_output, table_detail,
+                          to_show, unsure_error)
 from unrot.verdict import COULDNT_VERIFY, WORKS_SO_FAR
 
 ENV = "GITHUB_STEP_SUMMARY"  # the file that GitHub shows on the run's page
@@ -44,7 +45,7 @@ def headline(file: str, r: RunReport) -> str:
     if r.failed:
         verdict = "❌ Broken" if r.sure else "❌ Probably broken, please check"
     elif r.verdict == COULDNT_VERIFY and r.steps_work:
-        verdict = f"⚠️ {BROKEN_BESIDE}"
+        verdict = f"⚠️ {_about(r, BROKEN_BESIDE)}"
     else:
         verdict = {
             "pass": "✅ Works",
@@ -60,19 +61,21 @@ def markdown(file: str, r: RunReport) -> str:
     if r.verdict == "none":
         out += [_text(nothing_checked(r)), ""]
     if r.verdict == COULDNT_VERIFY and r.not_on_path:
-        out += [f"T{_text(path_missing(r)[1:])}.", ""]
+        said_so = path_missing(r)
+        out += [f"{_text('T' + said_so[1:] if said_so.startswith('the ') else said_so)}.", ""]
     b = to_show(r)
     if b is not None:
         what = f"{_code(b.command)} at " if b.command else ""
-        out += [f"{what}{_link(file, b.line or b.start_line, r)}: {_text(table_detail(b))}", ""]
+        why = _text(about(r.readme, table_detail(b)))
+        out += [f"{what}{_link(file, b.line or b.start_line, r)}: {why}", ""]
         said = shown_output(b.output or "")[-TAIL_LINES:] if b.diff is None else list(b.diff)
         out += [_fenced(said), ""]
         if above := error_above(b):
             out += [_text(above), ""]
         if unsure_error(r):
-            out += ["An error like this can be the README's mistake or unrot's.", ""]
+            out += [_about(r, "An error like this can be the README's mistake or unrot's."), ""]
         if can_skip(r, b):
-            out += [f"If the README is right, put `{SKIP_COMMENT}` above this code block.", ""]
+            out += [f"{_about(r, 'If the README is right')}, put `{SKIP_COMMENT}` above this code block.", ""]
         if others := also_wrong(r):
             out += ["Also went wrong, with one line of the output:", "", _fenced(others), ""]
     if r.blocks:
@@ -87,7 +90,7 @@ def markdown(file: str, r: RunReport) -> str:
 
 def _row(file: str, b: BlockReport, r: RunReport) -> str:
     return (f"| {_ICONS.get(b.status, '')} | {_link(file, b.line or b.start_line, r)} "
-            f"| {b.status}: {_text(table_detail(b))} |")
+            f"| {b.status}: {_text(about(r.readme, table_detail(b)))} |")
 
 
 # Whatever Markdown or HTML gives a meaning.
@@ -101,6 +104,11 @@ def _text(text: str) -> str:
     one_line = short(text, 500)
     marked = _MARKS.sub(lambda m: f"&#{ord(m[0])};", one_line)
     return marked.replace("&#64;", "<span>&#64;</span>")
+
+
+def _about(r: RunReport, text: str) -> str:
+    """A fixed text of unrot's own, with the name of the file that was run."""
+    return text if is_readme(r.readme) else _text(about(r.readme, text))
 
 
 def _code(text: str) -> str:

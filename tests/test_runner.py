@@ -265,6 +265,107 @@ def test_self_clone_with_common_options(base_image: str, tmp_path) -> None:
     assert r.exit_code == 129  # git's own usage error
 
 
+def _git(repo, *args: str) -> str:
+    who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    return subprocess.run(["git", "-C", str(repo), *who, *args], check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+@pytest.mark.parametrize("origin", ["https://github.com/example/demo", "git@gitlab.example:me/demo.git"])
+def test_a_pull_leaves_the_copy_as_it_is(base_image: str, tmp_path, origin: str) -> None:
+    from tests.test_checkout import _make_repo
+    from unrot.checkout import from_local
+    repo = _make_repo(tmp_path)
+    _git(repo, "remote", "set-url", "origin", origin)
+    _git(repo, "tag", "v1")
+    (repo / "hello.txt").write_text("edited\n")
+    # Neither repo is there, so the real git gets nothing from it.
+    with ShellSession(base_image, checkout=from_local(repo)) as s:
+        for pull in ("git pull", "git pull origin main", "git pull --rebase origin",
+                     "cd .. && git -C demo pull --ff-only", "git pull origin main --tags",
+                     "git commit -qam mine && git pull"):
+            r = s.run(f"({pull})\ncat hello.txt\n")
+            assert r.ok and r.output == "Already up to date.\nedited\n", (pull, r.output)
+        assert s.run("git pull -q\n").output == ""
+        for real in ("git pull origin gone", "git pull --depth 1", "git pull upstream main",
+                     "git pull /tmp main", "git pull --all origin main", "git pull --rebase=ture",
+                     "git reset -q --hard HEAD~1 && git checkout -q --detach v1 && git pull",
+                     "git switch -qc new && git pull", "cd $(mktemp -d) && git init -q && git pull",
+                     "git remote set-url origin https://github.com/example/fork && git pull"):
+            r = s.run(f"(export GIT_SSH_COMMAND=false; git switch -q main; {real})\n", timeout=60)
+            assert not r.ok and "up to date" not in r.output, (real, r.output)
+
+
+@pytest.mark.parametrize(("setup", "branch"), [
+    ([], "feature"),  # git doesn't know the default branch
+    (["update-ref refs/remotes/origin/main main"], "main"),
+    (["update-ref refs/remotes/origin/main main", "update-ref refs/remotes/origin/master main"], "feature"),
+    (["update-ref refs/remotes/origin/dev main",
+      "symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/dev"], "dev"),
+    (["update-ref refs/remotes/origin/main main", "checkout -q --detach"], "main"),
+    # The project renamed its branch, which git doesn't notice.
+    (["update-ref refs/remotes/origin/main main",
+      "symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/master"], "main"),
+    (["remote remove origin"], "main"),
+])
+def test_the_copy_is_on_the_default_branch(base_image: str, tmp_path, setup: list[str], branch: str) -> None:
+    from tests.test_checkout import _make_repo
+    from unrot.checkout import from_local
+    repo = _make_repo(tmp_path)
+    _git(repo, "checkout", "-qb", "feature")
+    (repo / "new.txt").write_text("staged\n")
+    _git(repo, "add", "new.txt")
+    _git(repo, "commit", "-qm", "more", "--allow-empty")
+    (repo / "hello.txt").write_text("edited\n")
+    (repo / "staged.txt").write_text("x\n")
+    _git(repo, "add", "staged.txt")
+    (repo / "notes.txt").write_text("x\n")
+    for command in setup:
+        _git(repo, *command.split())
+    head = _git(repo, "rev-parse", "HEAD")
+    with ShellSession(base_image, checkout=from_local(repo)) as s:
+        had = s.copy_state()
+        assert had.changed == {"hello.txt", "staged.txt"} and had.new == {"notes.txt"}
+        assert had.branches == {"main", "feature"} - {branch}
+        r = s.run("git symbolic-ref --short HEAD\ngit rev-parse HEAD\ngit status --porcelain\n"
+                  f"git switch {branch}\n")
+        assert r.ok, r.output
+        assert r.output.startswith(f"{branch}\n{head}\n M hello.txt\nA  staged.txt\n?? notes.txt\n")
+        assert f"Already on '{branch}'" in r.output
+    assert _git(repo, "rev-parse", "HEAD") == head  # the user's own is as it was
+
+
+def test_a_pull_with_rebase_refuses_what_the_readme_changed(base_image: str, tmp_path) -> None:
+    with ShellSession(base_image, checkout=_repo(tmp_path)) as s:
+        assert s.run("git pull --rebase\n").output == "Already up to date.\n"
+        r = s.run("echo x >> hello.txt\ngit pull --autostash --rebase=false\nexport GIT_SSH_COMMAND=false\n"
+                  "git pull --rebase\n", timeout=60)
+    assert not r.ok and r.failed_line == 4 and "You have unstaged changes" in r.output, r.output
+
+
+def test_leftovers_of_the_users_work_are_not_in_the_way(base_image: str, tmp_path) -> None:
+    from tests.test_checkout import _make_repo
+    from unrot.checkout import from_local
+    repo = _make_repo(tmp_path)
+    _git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    _git(repo, "branch", "dev")
+    _git(repo, "worktree", "add", "-q", str(tmp_path / "wt"), "dev")
+    _git(repo, "remote", "add", "upstream", "https://github.com/a/demo")
+    _git(repo, "update-ref", "refs/remotes/upstream/main", "main")
+    (repo / ".git" / "hooks").mkdir(exist_ok=True)
+    for name in "pre-commit", "post-checkout":
+        (repo / ".git" / "hooks" / name).write_text("#!/bin/sh\necho no such tool >&2; exit 1\n")
+        (repo / ".git" / "hooks" / name).chmod(0o755)
+    _git(repo, "-c", "core.hooksPath=/dev/null", "-c", "sequence.editor=sed -i '1i break'", "rebase", "-qi",
+         "--root")
+    with ShellSession(base_image, checkout=from_local(repo)) as s:
+        r = s.run("git switch main\ngit switch dev\ngit switch -qc topic\n"
+                  "git remote add upstream https://github.com/a/demo\ngit commit -q --allow-empty -m x\n"
+                  "git status\ncp hello.txt .git/hooks/\n")
+    assert r.ok and "nothing to commit" in r.output and "rebase" not in r.output, r.output
+    assert (repo / ".git" / "hooks" / "pre-commit").exists() and (tmp_path / "wt" / "hello.txt").exists()
+
+
 def test_empty_destination_goes_to_real_git_from_the_start_folder(base_image: str, tmp_path) -> None:
     # The wrapper used to cd for -C and then hand real git the -C again.
     with ShellSession(base_image, checkout=_repo(tmp_path), start_in_repo=False) as s:
@@ -1330,7 +1431,7 @@ def test_a_worktree_with_a_submodule(base_image: str, tmp_path) -> None:
         with ShellSession(base_image, checkout=checkout) as shell:
             r = shell.run("pwd; git status --short --branch; cat hello.txt; git remote get-url origin; ls\n")
             assert r.ok and r.output == (
-                f"/home/ubuntu/lib\n## HEAD (no branch)\nhello\n{lib}\nhello.txt\n"
+                f"/home/ubuntu/lib\n## main...origin/main\nhello\n{lib}\nhello.txt\n"
                 if checkout.name == "lib" else
                 "/home/ubuntu/demo\n## feature\n M hello.txt\nchanged\nhttps://github.com/Example/Demo.git\n"
                 "hello.txt\nlib\n"), r.output

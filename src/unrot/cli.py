@@ -27,10 +27,11 @@ from typing import NamedTuple, NoReturn
 
 from unrot import causes
 from unrot.annotate import command
-from unrot.checkout import (COPY, Checkout, CheckoutError, clone, clone_folder, cloned_slugs,
-                            clones_another, clones_into, clones_itself, copy_size,
+from unrot.checkout import (COPY, NEW_CLONE, Checkout, CheckoutError, Copy, clone, clone_folder,
+                            cloned_slugs, clones_another, clones_into, clones_itself, copy_size,
                             enters_from_above, from_local, git_parts, github_page, github_path, has_remote,
-                            hidden_beside, left_alone, new_beside, not_its_repo, shares_history, top_folder)
+                            hidden_beside, left_alone, makes_repo, new_beside, not_its_repo,
+                            shares_history, state_matters, top_folder)
 from unrot.image import IMAGE_PYTHON, ImageError, ensure_image, find_docker, still
 from unrot.installs import (adds_to_project, block_for_contributors, for_a_project_of, for_contributors,
                             said_for_contributors)
@@ -657,7 +658,8 @@ def _try_starts(r: report.RunReport, steps: list[Step], shell: ShellSession, mar
         return None
 
     if (programs or modules or apart) and left() > 0:
-        print("unrot: checking that what the README installs can start ...", file=sys.stderr)
+        print(f"unrot: checking that what {report.about(r.readme, 'the README')} installs can start ...",
+              file=sys.stderr)
     if (programs or modules) and left() > 0 and (start := load(programs, modules)):
         changed = any(report.may_have_changed(n, steps, r.blocks) for n in {*names, start.package} - {""})
         if changed:
@@ -703,14 +705,17 @@ def _run(args: argparse.Namespace) -> int:
         annotated = _annotation_path(checkout, rel)
         linked = str(rel) if _is_link(checkout.path, args.file, rel) else None
         rel = Path(_clean(str(rel)))  # from here on only printed
+        the_readme = report.about(rel, "the README")
         own = _package_names(checkout)
         ours, has_go = published(checkout.path), _go_programs(checkout.path)
         around = _published_around(checkout)
         python = IMAGE_PYTHON if args.image is None else None
         lacks_python: int | None = None  # the one that the README asks for, if it couldn't be installed
-        # In another repo's clone, a missing branch is the README's mistake.
-        partial = checkout.partial and not any(
-            clones_another(s.script or "", checkout.slug) for s in runnable)
+        # In another repo, a missing branch is the README's mistake.
+        copy = NEW_CLONE if any(
+            clones_another(s.script or "", checkout.slug) or makes_repo(s.script or "") for s in runnable
+        ) else Copy(partial=checkout.partial, newest=checkout.newest)
+        knows_copy = False
 
         results: dict[int, BlockResult] = {}
         ran_late: list[str] = []
@@ -722,13 +727,13 @@ def _run(args: argparse.Namespace) -> int:
                    left: Callable[[], float] = lambda: 0) -> int:
             with _judging():
                 r = report.build(rel, steps, results, out_of_time, args.total_timeout, mismatches, markdown,
-                                 own, python, args.strict, partial, lacking, ours.programs, lacks_python,
+                                 own, python, args.strict, copy, lacking, ours.programs, lacks_python,
                                  _publishes(checkout, ours))
             if shell is not None and (tools := report.tools_for_your_files(steps, markdown)):
                 report.without_tools(r, tools, shell.lacks(tools.values()))
             old_release = shell and _old_release(checkout, runnable, python, shell)
             if shell is not None and r.only_installs:
-                print("unrot: checking that what the README installs can be imported ...", file=sys.stderr)
+                print(f"unrot: checking that what {the_readme} installs can be imported ...", file=sys.stderr)
                 tried = shell.try_import(own)
                 # Without a GPU or a screen it can't work here.
                 if tried and (tried.error is None or missing_need([tried.error]) is None):
@@ -783,7 +788,7 @@ def _run(args: argparse.Namespace) -> int:
                                   if s.block.index in results and cloned_slugs(s.script or "")):
                 r.notes.append(clone_note)
             if claude is not None and r.verdict == COULDNT_VERIFY and not r.steps_work:
-                print(f"unrot: asking {MODEL_NAME} for a second look; this sends the README, all that the "
+                print(f"unrot: asking {MODEL_NAME} for a second look; this sends {the_readme}, all that the "
                       "commands printed, file names and the project files it opens to Anthropic ...",
                       file=sys.stderr)
                 r.ai = look(claude, args.ai_limit or DEFAULT_LIMIT, markdown, r.blocks, steps, checkout.path,
@@ -817,7 +822,7 @@ def _run(args: argparse.Namespace) -> int:
                           limits=limits) as shell:
             if python is not None and (
                     asks := python_for(markdown, _project(checkout, "requires-python"), python)) is not None:
-                print(f"unrot: installing Python 3.{asks}, which the README asks for ...", file=sys.stderr)
+                print(f"unrot: installing Python 3.{asks}, which {the_readme} asks for ...", file=sys.stderr)
                 if shell.use_python(asks):
                     python = asks
                 else:
@@ -835,7 +840,7 @@ def _run(args: argparse.Namespace) -> int:
             def judged(results: dict[int, BlockResult]) -> dict[int, report.BlockReport]:
                 with _judging():
                     r = report.build(rel, steps, results, mismatches=mismatches, markdown=markdown, own=own,
-                                     python=python, strict=args.strict, partial=partial, lacking=lacking,
+                                     python=python, strict=args.strict, copy=copy, lacking=lacking,
                                      programs=ours.programs, lacks_python=lacks_python)
                 return {b.index: b for b in r.blocks}
 
@@ -918,10 +923,13 @@ def _run(args: argparse.Namespace) -> int:
                     mismatches[step.block.index] = mismatch
                 if result.ok and step.block.index not in mismatches:
                     continue
+                if not (copy.newest or knows_copy) and state_matters(step.script or "", result.output):
+                    had, knows_copy = shell.copy_state(), True
+                    copy = replace(copy, changed=had.changed, new=had.new, branches=had.branches)
                 with _judging():
                     so_far = report.build(
                         rel, steps, results, mismatches=mismatches, markdown=markdown, own=own,
-                        python=python, strict=args.strict, partial=partial, lacking=lacking,
+                        python=python, strict=args.strict, copy=copy, lacking=lacking,
                         programs=ours.programs, lacks_python=lacks_python)
                 b = next(b for b in so_far.blocks if b.index == step.block.index)
                 b = b.supplied or b
@@ -1211,19 +1219,22 @@ def _github_annotations(file: str, r: report.RunReport) -> list[str]:
         else:
             evidence = report.shown_output(b.output or "")[-ANNOTATION_TAIL_LINES:]
         what = f"`{report.short(b.command, 200)}`" if b.command else "This step"
-        why = _clean(report.why(b))
+        why = _clean(report.about(r.readme, report.why(b)))
         fails = f"{'fails' if b.sure else 'probably fails'} for a new user: "
         if unsure:
             fails = "failed: " if why.startswith("exit ") else ""
             why += " (a step for contributors)" if b.for_contributors else ""
         message = [f"{what} {fails}{why}", *evidence]
         if unsure:
-            message.append("This can be the README's mistake or unrot's, so it doesn't fail the job.")
+            message.append(report.about(
+                r.readme, "This can be the README's mistake or unrot's, so it doesn't fail the job."))
         if report.can_skip(r, b):
-            message.append(f"If the README is right, put {report.SKIP_COMMENT} above this code block.")
+            message.append(report.about(r.readme, "If the README is right")
+                           + f", put {report.SKIP_COMMENT} above this code block.")
         lines.append(command("warning" if unsure else "error", "\n".join(message), file=file,
                              line=b.line or b.start_line,
-                             title="README step may fail (unrot)" if unsure else "README step fails (unrot)"))
+                             title=f"{'README step' if report.is_readme(r.readme) else 'Step'} "
+                                   f"{'may fail' if unsure else 'fails'} (unrot)"))
     if r.ai is not None and r.ai.status == PROBLEM:
         message = [f"Found by AI ({MODEL_NAME}), so please check: this step probably fails for a new user.",
                    _clean(r.ai.reason), f"Proof, from {_clean(r.ai.source)}: {_clean(r.ai.quote)}"]
@@ -1231,7 +1242,8 @@ def _github_annotations(file: str, r: report.RunReport) -> list[str]:
                              title="unrot AI check"))
     if r.ai is not None and r.ai.status == NO_ANSWER:
         lines.append(command("warning", f"No answer from Claude: {_clean(r.ai.note)}\n"
-                             "The README's own result doesn't change.", title="unrot AI check"))
+                             + report.about(r.readme, "The README's own result doesn't change."),
+                             title="unrot AI check"))
     return lines
 
 

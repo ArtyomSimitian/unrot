@@ -17,7 +17,7 @@ import pytest
 from tests.test_checkout import _make_repo
 from tests.timing import cpu_limit
 from unrot import cli, report, runner
-from unrot.checkout import Checkout, from_local, top_folder
+from unrot.checkout import Checkout, Copy, from_local, top_folder
 from unrot.cli import EXIT_ERROR, EXIT_FAIL, EXIT_PASS, main
 from unrot.parser import parse
 from unrot.planner import prepare_all
@@ -1084,6 +1084,7 @@ class FakeShell:
     absent: set[str] = set()
     stops = False
     commands: tuple[str, ...] = ()
+    copy = Copy()
 
     def __init__(self, *args, **kwargs) -> None:
         pass
@@ -1175,6 +1176,10 @@ class FakeShell:
 
     def commands_of(self, names: set[str]) -> tuple[str, ...]:
         return self.commands
+
+    def copy_state(self) -> Copy:
+        self.calls.append(("copy_state",))
+        return self.copy
 
     def packages_of(self, names: set[str]) -> tuple[str, ...]:
         return ()
@@ -2008,6 +2013,117 @@ def test_a_branch_that_only_cis_checkout_lacks(
     assert fake_run(md, failed)[1][0]["status"] == status
     other = "```sh\ngit clone https://github.com/a/b && cd b\n```\n\n"
     assert fake_run(other + md, OK, failed)[1][1]["status"] == "fail"
+
+
+IN_THE_WAY = ("error: Your local changes to the following files would be overwritten by merge:\n"
+              "\ta b.md\n\tdocs/x.md\nPlease commit your changes or stash them before you merge.\nAborting")
+
+
+@pytest.mark.parametrize(("command", "output", "why"), [
+    ("git pull upstream main", IN_THE_WAY, "changes that aren't committed, in docs/x.md"),
+    ("cd . && git merge origin/main", IN_THE_WAY, "changes that aren't committed, in docs/x.md"),
+    ("git merge origin/main", IN_THE_WAY.replace("docs/x.md", "made.md"), None),  # by the README itself
+    ("git switch old", "error: The following untracked working tree files would be overwritten by checkout:\n"
+     "\tnotes.txt\n\tdocs/x.md\nPlease move or remove them before you switch branches.",
+     "changes that aren't committed, in docs/x.md and 1 more"),
+    ("git rebase main",
+     "error: cannot rebase: You have unstaged changes.\nerror: Please commit or stash them.",
+     "changes that aren't committed"),
+    ("git rebase origin/main", "CONFLICT (content): Merge conflict in x\nerror: could not apply 1a2b3c4... y",
+     "it may not have the project's newest commits, or has others"),
+    ("git merge --ff-only origin/main", "fatal: Not possible to fast-forward, aborting.",
+     "it may not have the project's newest commits, or has others"),
+    ("git checkout -b mine", "fatal: a branch named 'mine' already exists", "it has that branch already"),
+    ("git checkout -b other", "fatal: a branch named 'other' already exists", None),
+    ("git switch gone", "fatal: invalid reference: gone", None),
+    ("cat x", IN_THE_WAY, None),
+])
+def test_git_stops_at_what_only_the_users_copy_has(
+        fake_run, monkeypatch, command: str, output: str, why: str | None) -> None:
+    monkeypatch.setattr(FakeShell, "copy", Copy(
+        changed=frozenset({"docs/x.md"}), new=frozenset({"notes.txt"}), branches=frozenset({"mine"})))
+    failed = BlockResult(1, output + "\n", 1, 0.1)
+    block = fake_run(f"```sh\n{command}\n```\n", failed)[1][0]
+    if why is None:
+        assert block["status"] == "fail"
+    else:
+        assert (block["status"], block["reason"]) == ("couldn't-verify", "your copy")
+        assert block["detail"] == f"your copy: {why} (exit 1 at line 2)"
+    # In another repo it isn't the user's copy.
+    for other in "git clone https://github.com/a/b && cd b", "mkdir b && cd b && git init":
+        md = f"```sh\n{other}\n```\n\n```sh\n{command}\n```\n"
+        assert fake_run(md, OK, failed)[1][1]["status"] == "fail"
+
+
+def test_a_new_file_is_no_change_that_a_rebase_refuses(fake_run, monkeypatch) -> None:
+    monkeypatch.setattr(FakeShell, "copy", Copy(new=frozenset({"notes.txt"})))
+    failed = BlockResult(128, "error: cannot pull with rebase: You have unstaged changes.\n", 1, 0.1)
+    assert fake_run("```sh\ngit pull --rebase origin dev\n```\n", failed)[1][0]["status"] == "fail"
+
+
+@pytest.mark.docker
+def test_your_changes_are_not_in_the_way_of_git(tmp_path, base_image, capsys) -> None:
+    repo = _make_repo(tmp_path)
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                        *args], check=True, capture_output=True)
+    git("checkout", "-qb", "old")
+    (repo / "hello.txt").write_text("old\n")
+    git("commit", "-qam", "old")
+    git("checkout", "-q", "main")
+    git("update-ref", "refs/remotes/origin/main", "old")  # GitHub's is ahead
+    git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+    git("checkout", "-qb", "feature")
+    git("commit", "-q", "--allow-empty", "-m", "mine")
+    (repo / "hello.txt").write_text("edited\n")
+    (repo / "docs").mkdir()
+    # example/demo isn't on GitHub, so no real `git pull` works.
+    (repo / "docs" / "team.md").write_text(
+        "```sh\ngit switch main\ngit pull\ngit switch -c feature\ngit switch -c mine\ncat hello.txt\n```\n\n"
+        "```sh\ngit merge origin/main\n```\n")
+    assert main(["run", "--strict", str(repo / "docs" / "team.md"), "--json"]) == EXIT_PASS
+    r = json.loads(capsys.readouterr().out)
+    assert [b["detail"] for b in r["blocks"]] == [
+        "your copy: it has that branch already (exit 128 at line 4)",
+        "your copy: changes that aren't committed, in hello.txt (exit 2 at line 10)"]
+    assert "Already on 'main'" in r["blocks"][0]["output_tail"]
+    assert "Already up to date." in r["blocks"][0]["output_tail"]
+
+
+def test_the_report_names_the_file_that_was_run(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    page = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(page))
+    repo = _make_repo(tmp_path)
+    (repo / "docs").mkdir()
+    md = "```sh\ngit clone https://github.com/example/demo.git\n```\n\n```sh\nmake x\n```\n"
+    for name in "README.md", "docs/SETUP.md":
+        (repo / name).write_text(md)
+        FakeShell.results = [OK, BlockResult(2, "make: *** [x] Error 1\n", 1, 0.1)]
+        assert main(["run", "--strict", "--annotations", str(repo), "--file", name]) == EXIT_FAIL
+        out = capsys.readouterr().out
+        assert main(["plan", str(repo), "--file", name]) == EXIT_PASS
+        text = "\n".join([out, capsys.readouterr().out, page.read_text()])
+        page.unlink()
+        if name == "README.md":
+            assert "\nREADME: probably broken" in out and text.count("the README") >= 6
+            assert "title=README step fails" in out
+        else:
+            assert "\ndocs/SETUP.md: probably broken" in out and "README" not in text
+            assert "can be SETUP.md's mistake" in out and "If SETUP.md is right, put" in out
+            assert "because SETUP.md clones the project itself" in text and "title=Step fails" in out
+
+
+@pytest.mark.parametrize(("file", "said"), [
+    ("README.md", "The README's own, .github/README.md: this README, the READMEs"),
+    ("docs/readme.markdown", "The README's own, .github/README.md: this README, the READMEs"),
+    ("docs/a\\1.md", "a\\1.md's own, .github/README.md: a\\1.md, the READMEs"),
+])
+def test_about(file: str, said: str) -> None:
+    assert report.about(file, "The README's own, .github/README.md: this README, the READMEs") == said
+    assert report.about(file, "the README.md at the top") == "the README.md at the top"
 
 
 @pytest.mark.parametrize(("error", "said"), [

@@ -14,12 +14,12 @@ from itertools import groupby
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from importlib.metadata import PackageNotFoundError, version
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any
 
 from unrot.annotate import shorten
 from unrot.check import Mismatch, is_installer, package_name
-from unrot.checkout import COPY, clone_folder, wants_branch
+from unrot.checkout import COPY, NEW_CLONE, Copy, blames_copy, clone_folder, wants_branch
 from unrot.evidence import (AT_IMPORT, BUILD, CLEAR, COMMAND, CONFLICT, CRASH, CUT, EXTRA, FLAG, IMPORT,
                             INSTALLED_CLASH, INSTALLED_IMPORT, LINK, MISSPELT, NEEDS_ARGUMENT, NEEDS_OPTION,
                             NEVER_STARTS, NOT_ACTIVATED, NOT_IN_PACKAGE, NOT_ON_PYPI, NO_COMMAND, NO_FOLDER,
@@ -67,6 +67,7 @@ MEMORY = "out of memory"  # the container's limit, not the README's fault
 STILL_SERVING = "still serving"
 CANT_START = "can't start"  # a step that wasn't run, of a program that can't be loaded
 PARTIAL = "checkout without branches"  # git's error comes from how CI checked the repo out
+YOUR_COPY = "your copy"  # git's error comes from what the user's folder has, and a new clone hasn't
 
 
 @dataclass(frozen=True)
@@ -531,7 +532,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
           out_of_time: int | None = None, total_timeout: float = 0,
           mismatches: dict[int, Mismatch] | None = None, markdown: str = "",
           own: Collection[str] = (), python: int | None = None, strict: bool = False,
-          partial: bool = False, lacking: Mapping[int, list[BlockResult]] | None = None,
+          copy: Copy = NEW_CLONE, lacking: Mapping[int, list[BlockResult]] | None = None,
           programs: Collection[str] = (), lacks_python: int | None = None,
           publishes: bool = True) -> RunReport:
     """`markdown` is the README itself: a failed block's reason depends on
@@ -540,7 +541,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
     repo's package is called (package_name), `python` the machine's Python 3
     minor version, if known. A failure whose error doesn't show whose mistake
     it is counts only if `strict`; otherwise it couldn't be verified.
-    `partial`: the repo's copy lacks branches that a reader's clone has.
+    `copy`: how the repo's copy differs from a reader's clone, which the README isn't to blame for.
     `lacking`: how blocks failed for want of a tool, by index; `results` has
     how they did once unrot had installed it, and later blocks go by that.
     If the README does tell its reader about the tool, so does the block's
@@ -717,8 +718,12 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                 b = replace(b, status=COULDNT_VERIFY, reason=UNCLEAR_ERROR, evidence=UNCLEAR,
                             detail=f"{UNCLEAR_ERROR}: may be there in the repo that `{name}` in line {line} "
                                    f"stands for ({b.detail})")
-            if partial and wants_branch(_failed_command(s, b), result.output):
+            if copy.partial and wants_branch(_failed_command(s, b), result.output):
                 b = replace(b, status=COULDNT_VERIFY, reason=PARTIAL, detail=f"{PARTIAL} ({b.detail})")
+            elif stopped_by := blames_copy(
+                    _failed_command(s, b), "\n".join(screen_lines(result.output)), copy):
+                b = replace(b, status=COULDNT_VERIFY, reason=YOUR_COPY,
+                            detail=f"{YOUR_COPY}: {stopped_by} ({b.detail})")
         if b.status == "pass" and b.port is None and result is not None:
             b = _unless_unanswered(b, s, result, steps, markdown, yours)
         if b.status in ("fail", COULDNT_VERIFY) and b.line is not None and b.line in s.line_map and (
@@ -941,6 +946,10 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                   and b.evidence_reason == SCRIPT.what and _STARTS_APP.search(_failed_command(s, b))
                   else b for s, b in zip(steps, blocks, strict=True)]
     r = RunReport(readme=str(readme), blocks=blocks, notes=notes(steps))
+    if stuck := [b for b in blocks if b.reason == YOUR_COPY]:
+        r.notes.append(f"git stopped at {_lines(stuck)}, which may come from your copy: somebody who has "
+                       "just cloned the project doesn't have your changes, commits and branches. To check "
+                       "that step, too, run unrot on a new clone")
     r.only_installs = r.steps_work and only_installs(ran)
     r.broken_ways = _broken_ways(steps, blocks, results)
     if not _TELLS_THE_PATH.search(markdown):
@@ -1713,6 +1722,7 @@ _IN_WORDS = {
     ROOT: "needs to run as root",
     SYSTEMD: "needs systemd",
     PRODUCT: "needs another program",
+    YOUR_COPY: "may come from your copy",
     PYTHON_VERSION: "needs another Python version",
     NETWORK: "no network, or the server is down",
     UNCLEAR_ERROR: "failed, but the cause isn't clear",
@@ -1732,10 +1742,26 @@ _SHELL_ONLY = "unrot runs shell commands: a code block marked sh, bash or consol
 _LINUX_ONLY = "unrot runs commands on Linux, and took this README's to be for another system."
 
 
+def is_readme(file: Path | str) -> bool:
+    return PurePath(file).name.lower() in ("readme.md", "readme.markdown")
+
+
+_THE_README = re.compile(r"\b([Tt]he|this) README\b(?!\.\w)")
+
+
+def about(file: Path | str, text: str) -> str:
+    """unrot's own words about the README, for the file that was run: with its
+    name, if that is another one."""
+    if is_readme(file):
+        return text
+    name = short(PurePath(file).name, 80)
+    return _THE_README.sub(lambda m: name, text)
+
+
 def nothing_checked(report: RunReport) -> str:
     """For a README of which no block ran: why, if it's one thing."""
-    return "Nothing was checked: no block could be run." + _only_other_languages(
-        b.skip_reason for b in report.blocks)
+    return "Nothing was checked: no block could be run." + about(report.readme, _only_other_languages(
+        b.skip_reason for b in report.blocks))
 
 
 def _only_other_languages(skipped: Iterable[str | None]) -> str:
@@ -1801,18 +1827,19 @@ def print_plan(readme: Path | str, steps: list[Step], start_in_repo: bool, more:
         return
     _print_rows(("BLOCK", "LANG", "ACTION", "REASON"), [
         (_quote(f"{rel}:{s.block.start_line}"), clean(language(s.block.info) or "-"), s.action,
-         clean(in_words(s.reason)) + (", runs up to there" if s.unverified and s.script else ""))
+         about(rel, clean(in_words(s.reason))) + (", runs up to there" if s.unverified and s.script else ""))
         for s in steps])
     counts = {a: sum(s.action == a for s in steps) for a in (RUN, BACKGROUND, COULDNT_VERIFY, SKIP)}
     print()
     print(", ".join(f"{n} {a}" for a, n in counts.items() if n))
     if any(s.script is not None for s in steps):
         print("The commands start in the project's folder." if start_in_repo
-              else "The commands start in the home folder, because the README clones the project itself.")
+              else about(rel, "The commands start in the home folder, because the README clones the project "
+                              "itself."))
     else:
-        print("No block would run." + _only_other_languages(s.skip_reason for s in steps))
+        print("No block would run." + about(rel, _only_other_languages(s.skip_reason for s in steps)))
     for note in [*notes(steps), *more]:
-        print(f"Note: {clean(note)}")
+        print(f"Note: {clean(about(rel, note))}")
 
 
 def all_notes(report: RunReport) -> list[str]:
@@ -1821,11 +1848,12 @@ def all_notes(report: RunReport) -> list[str]:
     left = report.not_checked if report.steps_work else []
     keys = [b for b in aside if b.only_sets]
     ours = [b for b in aside if not b.only_sets]
-    return [*_broken_notes(report), *report.notes,
-            *([f"left for the reader to check: {_with_reasons(left)}"] if left else []),
-            *([f"not verified, but only for contributors: {_lines(ours)}"] if ours else []),
-            *([f"not verified, but only sets a value of the reader's own: {_lines(keys)}"] if keys else []),
-            *([note] if note else [])]
+    return [about(report.readme, text) for text in (
+        *_broken_notes(report), *report.notes,
+        *([f"left for the reader to check: {_with_reasons(left)}"] if left else []),
+        *([f"not verified, but only for contributors: {_lines(ours)}"] if ours else []),
+        *([f"not verified, but only sets a value of the reader's own: {_lines(keys)}"] if keys else []),
+        *([note] if note else []))]
 
 
 def _broken_notes(report: RunReport) -> list[str]:
@@ -1969,7 +1997,8 @@ def can_skip(report: RunReport, b: BlockReport) -> bool:
 
 
 def path_missing(report: RunReport) -> str:
-    return f"the README builds {report.not_on_path} and never says how to put it on the PATH"
+    return (about(report.readme, "the README builds")
+            + f" {report.not_on_path} and never says how to put it on the PATH")
 
 
 SHOW_OUTPUT = "--show-output"
@@ -2009,7 +2038,7 @@ def print_table(report: RunReport, show_output: bool = False) -> None:
     # The one line here that starts with repo-controlled text (a file may be
     # named "::error::x.md"); every other one starts with unrot's own.
     rows = [(_quote(clean(f"{rel}:{b.start_line}")), clean(b.lang or "-"), b.status,
-             clean(table_detail(b))) for b in report.blocks]
+             clean(about(rel, table_detail(b)))) for b in report.blocks]
     counts: dict[str, int] = {}
     for b in report.blocks:
         counts[b.status] = counts.get(b.status, 0) + 1
@@ -2024,11 +2053,14 @@ def print_table(report: RunReport, show_output: bool = False) -> None:
         unsure = report.failed and not report.sure
         said = {"fail": "probably broken, please check" if unsure else "broken",
                 WORKS_SO_FAR: "works as far as unrot can check"}
-        print("README: " + said.get(report.verdict, report.verdict))
+        # Alone on its line, a file named "::error::x.md" would be a command to GitHub.
+        what = "README" if is_readme(rel) and "/" not in rel else rel
+        print(_quote(f"{what}: {said.get(report.verdict, report.verdict)}"))
         if unsure_error(report):
-            print("An error like this can be the README's mistake or unrot's: read the output to tell.")
+            print(about(rel, "An error like this can be the README's mistake or unrot's: read the output "
+                             "to tell."))
         elif report.verdict == COULDNT_VERIFY and report.steps_work:
-            print(f"{BROKEN_BESIDE}: see the notes.")
+            print(f"{about(rel, BROKEN_BESIDE)}: see the notes.")
         elif report.verdict == COULDNT_VERIFY:
             print("Nothing failed for certain, but "
                   + (f"{clean(path_missing(report))}, and " if report.not_on_path else "")
@@ -2054,8 +2086,9 @@ def print_table(report: RunReport, show_output: bool = False) -> None:
             for line in failure.diff:
                 print(f"  {clean(line)}")
         if can_skip(report, failure):
-            print(f"\nIf the README is right, put {SKIP_COMMENT} on a line of its own above line "
-                  f"{failure.opens}, where the code block starts. The steps after it then run without it.")
+            print(f"\n{about(rel, 'If the README is right')}, put {SKIP_COMMENT} on a line of its own "
+                  f"above line {failure.opens}, where the code block starts. The steps after it then run "
+                  "without it.")
         if others := also_wrong(report):
             print(f"\n{ALSO_WRONG}")
             for line in others:
@@ -2075,14 +2108,14 @@ def ai_lines(ai: Look, rel: str) -> list[str]:
     if ai.status == NO_ANSWER:
         return [f"{by}no answer: {short(ai.note, 500)}"]
     unseen = [] if ai.saw_files else [
-        f"Claude saw only the README{' and the output' * ai.saw_output}, not your files: "
+        f"{about(rel, 'Claude saw only the README')}{' and the output' * ai.saw_output}, not your files: "
         "this folder isn't a git repository."]
     if not ai.saw_output:
         unseen.append(f"{NO_OUTPUT}.")
     if ai.status != PROBLEM:
-        return [f"{by}found no command that fails. That doesn't prove they all work, so the README stays "
-                f"{COULDNT_VERIFY}.", *unseen]
-    where = {README: "the README", OUTPUT: "the output"}.get(ai.source, clean(ai.source))
+        return [f"{by}found no command that fails. That doesn't prove they all work, so "
+                f"{about(rel, 'the README')} stays {COULDNT_VERIFY}.", *unseen]
+    where = {README: about(rel, "the README"), OUTPUT: "the output"}.get(ai.source, clean(ai.source))
     return [f"{by}line {ai.line} is probably broken, please check",
             f"  Why: {short(ai.reason, 1000)}",
             f"  Proof, from {where}: {short(ai.quote, 300)}",
