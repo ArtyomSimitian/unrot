@@ -437,6 +437,14 @@ _ONLY_OR = re.compile(r"[\W_]*or[\W_]*$", re.IGNORECASE)
 _INTRODUCES = re.compile(r"[:：][*_]{0,3}\s*$")
 
 
+def paragraphs(text: str) -> Iterator[tuple[int, list[str]]]:
+    """The paragraphs of a markdown document, as (line of the first one, lines)."""
+    lines = re.split(r"\r\n?|\n", text.removeprefix("\ufeff"))
+    for tok in _md.parse("\n".join(lines)):
+        if tok.type == "paragraph_open" and tok.map is not None:
+            yield tok.map[0] + 1, lines[tok.map[0]:tok.map[1]]
+
+
 def parse(text: str) -> list[Block]:
     """Return every code block in a markdown document, in order.
 

@@ -22,8 +22,9 @@ them in.
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass
+from typing import NamedTuple
 from functools import lru_cache
 from itertools import pairwise
 from urllib.parse import unquote
@@ -2031,6 +2032,48 @@ def _ends_in_traceback(output: list[str]) -> bool:
         return False
     start = next((i for i in reversed(range(len(lines) - 1)) if not lines[i].startswith("  ")), 0)
     return lines[start] == _HEADER
+
+
+
+class Place(NamedTuple):
+    file: str
+    """Seen from the repo's top folder, or from site-packages if `installed`."""
+    line: int
+    installed: bool = False
+    """In the package as it was installed, which may be another version than the repo's."""
+
+
+_FRAME_AT = re.compile(r'^  File "([^"\n]+)", line (\d{1,9})\b')
+_LIBRARY = re.compile(r"/(?:site|dist)-packages/|/lib(?:64)?/python\d|^<frozen ")
+# Errors that a mistake in code raises. Most others are about what the code was given, or where it
+# ran: a missing file, a value it doesn't know, no network, a class of the project's own.
+_A_BUG = re.compile(
+    r"(?:Type|Attribute|Name|UnboundLocal|Index|ZeroDivision|Assertion|Recursion|FileExists)Error(?::|$)")
+
+
+def raised_in(output: list[str], in_repo: Callable[[str], str | None],
+              own: Collection[str]) -> Place | None:
+    """The place in the project's own code that a traceback at the end of the output (as
+    screen lines) comes from: the last frame that is no library's. `in_repo` says which
+    file of the repo a path is, if any, and `own` are the names of its package. None for an error
+    that says no more than that the code was given something wrong."""
+    if not _ends_in_traceback(output):
+        return None
+    lines = [line for line in output if line.strip()]
+    if not _A_BUG.match(lines[-1]):
+        return None
+    start = max(i for i, line in enumerate(lines) if line == _HEADER)
+    modules = {_plain(name) for name in own}
+    for m in reversed([m for line in lines[start:] if (m := _FRAME_AT.match(line))]):
+        path, line = m[1], int(m[2])
+        if installed := re.search(r"/(?:site|dist)-packages/(([^/]+?)(?:/.+|\.py))$", path):
+            if _plain(installed[2]) in modules:
+                return Place(installed[1], line, installed=True)
+        elif file := in_repo(path):
+            return Place(file, line)
+        elif not _LIBRARY.search(path):
+            return None
+    return None
 
 
 def bad_line(output: list[str], script: str, whole: bool = True) -> str | None:

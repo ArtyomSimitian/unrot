@@ -15,7 +15,7 @@ from urllib.parse import quote
 from unrot.report import (BROKEN_BESIDE, PRINTED, SKIP_COMMENT, TAIL_LINES, BlockReport, RunReport, about,
                           ai_lines, all_notes, also_wrong, can_skip, clean, error_above, is_readme,
                           last_printed, nothing_checked, path_missing, short, shown_output, table_detail,
-                          to_show, unsure_error)
+                          to_show, unsure_error, whose_error)
 from unrot.verdict import COULDNT_VERIFY, WORKS_SO_FAR
 
 ENV = "GITHUB_STEP_SUMMARY"  # the file that GitHub shows on the run's page
@@ -73,7 +73,7 @@ def markdown(file: str, r: RunReport) -> str:
         if above := error_above(b):
             out += [_text(above), ""]
         if unsure_error(r):
-            out += [_about(r, "An error like this can be the README's mistake or unrot's."), ""]
+            out += [_text(whose_error(r)), ""]
         if can_skip(r, b):
             out += [f"{_about(r, 'If the README is right')}, put `{SKIP_COMMENT}` above this code block.", ""]
         if others := also_wrong(r):
