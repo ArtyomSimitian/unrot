@@ -125,7 +125,7 @@ class BlockReport:
     """For `clear`: whether an error like it is nearly always the README's
     mistake (evidence.Kind)."""
     command: str | None = None
-    """For a failure: the command that failed."""
+    """The command that failed, also if nobody knows through whose fault."""
     bad_line: str | None = None
     """For `printed an error`: the line that shows that a command failed,
     though the block exits 0 (evidence.bad_line)."""
@@ -1115,7 +1115,7 @@ def in_readers_folder(step: Step, b: BlockReport, kind: Kind | None, result: Blo
 def _command_shown(step: Step, b: BlockReport) -> str | None:
     """The command that failed, on one line. bash can name any line of one
     that has several: of a JSON text in quotes, say, or of a loop."""
-    if b.status != "fail" or b.line not in step.line_map:
+    if b.status != "fail" and b.reason not in (UNCLEAR_ERROR, "exit code") or b.line not in step.line_map:
         return None
     script, at = step.script or "", step.line_map.index(b.line)
     start, end = next(((a, z) for a, z in statements(script) if a <= at < z), (at, at + 1))

@@ -49,7 +49,7 @@ from unrot.second_look import (DEFAULT_LIMIT, KEY, MODEL_NAME, NO_ANSWER, NOT_AS
                                connect, look, take_key)
 from unrot.shown import ShownFiles
 from unrot.usage import LACKING_TIMEOUT, Wanted, lacking_note, wanted_imports
-from unrot.verdict import SHOWN_FIRST, WORKS_SO_FAR, uses_repo
+from unrot.verdict import PRINTED_ERROR, SHOWN_FIRST, UNCLEAR_ERROR, WORKS_SO_FAR, uses_repo
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
 _README_NAMES = ("readme.md", "readme.markdown")  # in order of preference
@@ -263,7 +263,8 @@ def _parser() -> _Parser:
     scripts.add_argument("--json", action="store_true",
                          help="print the plan and results as one JSON object on stdout, instead of the table")
     scripts.add_argument("--annotations", action="store_true",
-                         help="also print GitHub Actions ::error annotations on the failing README lines")
+                         help="also print GitHub Actions annotations: ::error on the README lines that fail, "
+                              "::warning on those that may")
     plan.add_argument_group("for scripts and CI").add_argument(
         "--json", action="store_true",
         help="print the plan as one JSON object on stdout, instead of the table")
@@ -1004,20 +1005,28 @@ def _annotation_path(checkout: Checkout, rel: Path) -> str:
 ANNOTATION_TAIL_LINES = 5
 
 
+# Why a block that isn't a failure still gets a warning: a command went wrong, and nothing excuses it.
+# "exit code" is a contributor's step whose error is clear.
+_WENT_WRONG = (UNCLEAR_ERROR, PRINTED_ERROR, "exit code", "assumes a tool")
+
+
 def _github_annotations(file: str, r: report.RunReport) -> list[str]:
     """One ::error per failed block, on the README line the table blames,
     with the last few lines of its output, or for `output differs` the diff
-    (the tail may not show the difference). Only failures: a skipped or
-    not-reached block is in the table, and a PR diff full of warnings
+    (the tail may not show the difference). A block that went wrong without
+    showing whose mistake it is gets a ::warning, as it doesn't fail the run.
+    No others: a skipped block, or one that may only have failed because of an
+    earlier one, is in the table, and a PR diff full of warnings
     would hide the one line that matters. It has to make sense by itself:
     GitHub also shows it on a page without the README. What the AI check
-    found is a warning: it doesn't fail the run."""
+    found is a warning too."""
     lines = []
     if r.verdict == "none":
         # A job that checks nothing would stay green for ever.
         lines.append(command("warning", report.nothing_checked(r), file=file, title="unrot"))
     for b in r.blocks:
-        if b.status != "fail":
+        unsure = b.status == COULDNT_VERIFY and b.reason in _WENT_WRONG
+        if b.status != "fail" and not unsure:
             continue
         if b.diff is not None:
             evidence = [_clean(line) for line in b.diff]
@@ -1025,11 +1034,18 @@ def _github_annotations(file: str, r: report.RunReport) -> list[str]:
             evidence = report.shown_output(b.output or "")[-ANNOTATION_TAIL_LINES:]
         what = f"`{report.short(b.command, 200)}`" if b.command else "This step"
         why = _clean(report.why(b))
-        message = [f"{what} {'fails' if b.sure else 'probably fails'} for a new user: {why}", *evidence]
+        fails = f"{'fails' if b.sure else 'probably fails'} for a new user: "
+        if unsure:
+            fails = "failed: " if why.startswith("exit ") else ""
+            why += " (a step for contributors)" if b.for_contributors else ""
+        message = [f"{what} {fails}{why}", *evidence]
+        if unsure:
+            message.append("This can be the README's mistake or unrot's, so it doesn't fail the job.")
         if report.can_skip(r, b):
             message.append(f"If the README is right, put {report.SKIP_COMMENT} above this code block.")
-        lines.append(command("error", "\n".join(message), file=file, line=b.line or b.start_line,
-                             title="README step fails (unrot)"))
+        lines.append(command("warning" if unsure else "error", "\n".join(message), file=file,
+                             line=b.line or b.start_line,
+                             title="README step may fail (unrot)" if unsure else "README step fails (unrot)"))
     if r.ai is not None and r.ai.status == PROBLEM:
         message = [f"Found by AI ({MODEL_NAME}), so please check: this step probably fails for a new user.",
                    _clean(r.ai.reason), f"Proof, from {_clean(r.ai.source)}: {_clean(r.ai.quote)}"]
