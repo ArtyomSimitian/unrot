@@ -25,6 +25,7 @@ import re
 from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass
 from functools import lru_cache
+from itertools import pairwise
 from urllib.parse import unquote
 
 from unrot.check import CONDAS, not_installs
@@ -1887,6 +1888,16 @@ _FATAL = re.compile(r"fatal: ")
 # With curl in the block: its own message, a page's title, GitHub's plain "404: Not Found".
 _HTTP_ERROR = re.compile(r"curl: \(22\) |\s*(?:<head>\s*)?<title>[45]\d\d\b|404: Not Found$")
 _CURL = re.compile(r"(?:^|[\s|;&(])curl\s", re.MULTILINE)
+# curl and wget where nobody is at an address. What they are piped into then runs nothing, and exits 0.
+_NO_HOST = re.compile(r"curl: \([67]\) (?:Could not resolve host: |Failed to connect to )(\S+)"
+                      r"|wget: unable to resolve host address ['\u2018]([^'\u2019\s]+)")
+_METER = re.compile(r"[\s\d:.kMGTP-]+(?=curl: \()")  # curl's own, without `-s`: its error is on the same line
+_WGET_ASKS = re.compile(r"--\d{4}-\d\d-\d\d \d\d:\d\d:\d\d--\s+(?:https?://)?(\S+)")
+_WGET_FAILS = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d ERROR \d{3}: ")
+_TRIES_AGAIN = re.compile(r"\s--retry\b|\bbreak\b")
+# What pnpm says when it did nothing. With `--filter "[main]"` that may only mean that nothing changed.
+_NO_PROJECTS = re.compile(r"No projects matched the filters in \"")
+_FILTERS = re.compile(r"\bpnpm\s(?:[^\n;&|]*\s)?(?:--filter|-F)[\s=]+['\"]?(?![^\s;&|]*\[)")
 
 
 def missing_extra(line: str, script: str) -> tuple[str, str, str] | None:
@@ -1917,6 +1928,28 @@ def asks_extra(text: str, name: str, extra: str) -> bool:
                for asked in _NAMES_EXTRAS.finditer(text))
 
 
+def _dead_link(output: list[str], script: str) -> str | None:
+    """The line with which curl or wget says that nobody is at an address of
+    the script's own, not at one that an installer tries, nor on this machine,
+    where a server may only need more time."""
+    if _TRIES_AGAIN.search(script):
+        return None
+    asked = False  # whether wget is at an address of the script's
+    for above, line in pairwise(["", *output]):
+        if m := _METER.match(line):
+            line = line[m.end():]
+        if m := _NO_HOST.match(line):
+            host = m[1] or m[2]
+            if re.search(r"\.[A-Za-z]", host) and (
+                    re.search(rf"(?<![\w.-]){re.escape(host)}(?![\w-])", script)):
+                return line.strip()
+        elif m := _WGET_ASKS.match(line):
+            asked = m[1].rstrip("/") in script or asked and above.startswith("Location: ")
+        elif asked and _WGET_FAILS.match(line):
+            return line.strip()
+    return None
+
+
 def _ends_in_traceback(output: list[str]) -> bool:
     """Whether the last thing printed is a Python traceback, down to its exception."""
     lines = [line for line in output if line.strip()]
@@ -1932,13 +1965,15 @@ def bad_line(output: list[str], script: str, whole: bool = True) -> str | None:
     the last command's, or the tool just warns. `script` is without the
     commands that expect to fail (`cat x || touch x`), and `whole` if there
     are none: a traceback doesn't say whose it is."""
-    curl, clone = _CURL.search(script), _CLONE.search(script)
+    curl, clone, filters = _CURL.search(script), _CLONE.search(script), _FILTERS.search(script)
     for line in output:
         if no_such_extra([line], script):
             return line.strip()
         if (_NO_SESSION.match(line) or curl and _HTTP_ERROR.match(line) or clone and _FATAL.match(line)
-                or (m := _NO_FILE.match(line)) and m[1] in script):
+                or filters and _NO_PROJECTS.match(line) or (m := _NO_FILE.match(line)) and m[1] in script):
             return line.strip()
+    if dead := _dead_link(output, script):
+        return dead
     return output[-1].strip() if whole and _ends_in_traceback(output) else None
 
 

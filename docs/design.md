@@ -224,7 +224,13 @@ Rules run in order; the first match wins, and the match is the reason:
      have and no earlier command writes or downloads. Without the README
      saying "create `main.py`", only for a bare name: a missing
      `tools/demo.py` is more likely a file the repo moved, which is the
-     README's mistake. After a clone, `init` or `cd` to a folder unrot can't
+     README's mistake. Nor for a script after a command that set up the repo itself
+     (`pip install -r requirements.txt`, `npm install`) in a repo that publishes no package, as in an app's
+     README, unless this one says "your script", has the file's name in its text ("copy `bot.example.py` to
+     `bot.py`"), sends the reader to some folder ("each folder is an example"), speaks of a plugin or extension
+     (`python main.py` then starts the program that it is for), names a folder of the repo that has the script ("in the `backend`
+     folder"), or shows code above that imports the project's package, or code for such a script in the same
+     section. After a clone, `init` or `cd` to a folder unrot can't
      look into, only for names like `my_script.py` or `input.mp4`. The same
      goes for a bare file name given to an installed tool (`ludwig train
      --dataset reviews.csv`, `x < notes.txt`), but not to `cat` alone, `cp`, `pip`
@@ -514,8 +520,9 @@ How a block runs (accepted Dec 21, revised after the second audit):
    link the shell reads nothing and exits 0, and the block would pass. A
    script that ends before its last byte is read is still fine. In a block
    with other commands, whose own functions may count on pipefail being
-   off, the later command that needs the tool fails instead. If it is the
-   block's last command, or one like `bash -c "$(curl ...)"`, it fails when the
+   off, curl's or wget's own error is what shows it, if it names the README's own address
+   (section 4, `printed an error`). If it is the block's
+   last command, or one like `bash -c "$(curl ...)"`, it fails when the
    last line of output is curl's or wget's error.
    Also known and accepted: a block that removes or replaces unrot's ERR
    trap (`trap - ERR`) is judged on its exit status and bash's messages
@@ -745,8 +752,14 @@ workers. Such a block goes on until its time is up, and is then
 
 Only the last command, and only as its own command: a server in the middle
 of a block, `cd app && uvicorn ...` or `uvicorn ... | tee` run in the
-foreground as written (and are found by their port, as above), and
-a command that already ends in `&` is left alone. Decided: ship this and
+foreground as written (and are found by their port, as above). A server
+from the list that the README itself starts with `&`, also behind `nohup`, keeps that `&`, so a later `kill %1` or
+`kill $!` means it, and unrot waits up to 60 s for its port: a crash fails, and the next block finds it up. If it is
+still running without a port by then, or ended well, the block passes, as the README goes on at once too. Any other
+command with an `&` is left alone, as it may be a worker that never listens, and so is any server with an `&` after
+such a command: that one may have taken its port, as another way to start the app, or be an API that it needs. One that ends
+because its port is taken, by nothing that unrot knows of and could stop, passes too: a service has it, or a script that
+put the app in the background. Decided: ship this and
 grow it only if the study shows many READMEs need more. The log directory
 belongs to the image's user (`/tmp/unrot` holds the block files and is
 root-owned), and the server's output never reaches the shell's pipe, so
@@ -1068,7 +1081,10 @@ resolved is an `unclear error`, without any line N. A skipped `demo count path/t
 The run goes on
 after that too, unless the shell is gone or the time is up. A clear failure
 (below) that none of the steps left undone could cause stays a `fail`: a
-package that isn't on PyPI doesn't appear because an API key was set. If a planned stop has commands before it, those run first, and their
+package that isn't on PyPI doesn't appear because an API key was set. Where all
+that was left undone is setting keys, a script, folder or make target that isn't there (not a file that a target needs, like `.env`) doesn't depend on that either,
+unless a command other than an install worked since then (it may only have warned that it has no key, and made nothing): it
+is an `unclear error`, and a `fail` with `--strict`. If a planned stop has commands before it, those run first, and their
 failure is a `fail` like any other. A README where nothing can run needs no
 container.
 
@@ -1114,7 +1130,8 @@ More kinds of missing things are `couldn't-verify` (Dec 24):
   `cd x`): then it leaves out a step.
 - `needs your file`, also when only the error shows it: a data file by its name
   (`scan.vcf`), a blank (`demo show IMAGE`, but not `BUILD`), a device (`/dev/ttyUSB0`), a file that `curl -F x=@a.pdf` can't read, a path in the reader's home folder or on their disk (`/media/x/y`), a project of theirs (`cd my-app`), or a file or
-  folder that an installed tool is given (`demo build talk.md`, `demo check chapters/one.md`), that no
+  folder that an installed tool is given (`demo build talk.md`, `demo check chapters/one.md`, but not the
+  program in `go run ./cmd/demo`, unless Go code with `package main` is above it), that no
   command above makes. Not one more than a folder down, or in a folder that projects have themselves
   (`examples/`, `src/`, `prompts/`, ...), and no path or project after a `demo init`, which should have
   made it, nor `cd my-app` right after a `git clone`. Nor
@@ -1259,7 +1276,9 @@ is `couldn't-verify: printed an error`, also with `--strict`, as the cause isn't
 line, and some tools just warn. The list is short and literal: an extra of the block's own install that
 doesn't exist, output that ends in a Python traceback, `cat` or `find` on a missing
 file that the block names, git's `fatal:` after a `git clone`, a nox session skipped for want of
-its Python, and curl's HTTP errors. A command that expects to fail
+its Python, curl's HTTP errors, pnpm finding no project for a `--filter`, and curl or wget finding nobody at an
+address that the block names (not on this machine, where a server may need more time, nor with `--retry` or in a loop
+that tries again). A command that expects to fail
 (`cat x || touch x`) doesn't count, and what fails later isn't excused by it.
 One of these is a failure, a "probably broken" one: an extra that the newest release on PyPI
 doesn't have either. unrot asks PyPI from the container (`ShellSession.lacks_extra`), as pip
@@ -1282,7 +1301,9 @@ that couldn't be verified don't count if a step for users passed that installs o
 uses something, and all of those steps ran: the README can still pass, with a note
 that names those lines. One that fails still counts, and so does one that runs the
 project's own command: `demo run` under "Running tests" may be what the project is
-for. The same goes for a step that only sets a value of the reader's own (`export API_KEY=your-key`,
+for. So does a start command (`npm start`, `npm run dev`) that `package.json` doesn't have, if the repo publishes no
+package and the README shows its users no other way to start it: "Development" is then how everyone runs that app.
+The same goes for a step that only sets a value of the reader's own (`export API_KEY=your-key`,
 also after an install in the same block): there is nothing to check, and a command that needs the key is a
 step that couldn't be verified itself. The terminal summary ends with `README:` and the verdict in words if any block has one.
 
@@ -1317,6 +1338,8 @@ installs another project or fails: a reader who has the package doesn't need it.
 `couldn't-verify`, with a note that lists those lines and what each of them needs. Any other
 reason (an unclear error, a step that may depend on another) keeps the README at
 `couldn't-verify`, and so does a key that the README never mentions: something there went wrong, and it may be the README's mistake. The detail names that key.
+Its service's name in the text is enough of a mention, but not the project's own name (`DEMO_API_KEY` in Demo's README, which
+then has to speak of a key, token, login or the like), nor GitHub's in an address of a repository.
 
 Decided: after the first failure, stop and mark later blocks `not reached`.
 A real new user stops there too, and later blocks almost always depend on

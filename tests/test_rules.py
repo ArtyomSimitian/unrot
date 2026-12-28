@@ -409,7 +409,7 @@ def test_servers_that_give_their_port_are_background(command: str) -> None:
 
 @pytest.mark.parametrize("command", [
     "tool client --port 8000", "curl -s x.dev  # like http://localhost:5000",
-    "tool  # see http://localhost:5000/docs for the API", "tool serve --port 8000 &",
+    "tool  # see http://localhost:5000/docs for the API", "tool web &",
 ])
 def test_these_stay_in_the_foreground(command: str) -> None:
     assert _one(command).action == "run"
@@ -1186,3 +1186,99 @@ def test_a_comment_that_gives_the_path_on_macos_is_followed(block, script) -> No
 def test_only_the_same_program_of_the_same_venv_counts(comment) -> None:
     s = _one(f"python -m venv .venv\n.venv\\Scripts\\python x.py  {comment}")
     assert (s.unverified, s.unix_venv) == ("other OS", ())
+
+
+# -- a script that isn't in the repo --------------------------------------------
+
+def _after(setup: str, command: str, files: set[str], between: str = "",
+           publishes: bool = False) -> str | None:
+    md = f"# X\n\n## Install\n\n```sh\n{setup}\n```\n\n## Usage\n\n{between}```sh\n{command}\n```\n"
+    return prepare_all(parse(md), md, lambda path: path in files, own={"demo"},
+                       publishes=publishes)[-1].unverified
+
+
+@pytest.mark.parametrize(("setup", "command"), [
+    ("pip install -r requirements.txt", "python server.py"), ("uv sync", "bash setup.sh"),
+    ("poetry install", "streamlit run app.py"), ("pip install -r requirements.txt", "uvicorn main:app"),
+    ("npm install", "node index.js"), ("yarn", "node index.js"),
+    ("pnpm i --frozen-lockfile", "node index.js"),
+    ("pip install -e .", "python server.py"),
+])
+def test_a_missing_script_of_an_app_is_not_the_readers(setup: str, command: str) -> None:
+    files = {"requirements.txt", "package.json", "src/server.py", "demo"}
+    assert _after(setup, command, files) is None
+
+
+CODE = "```python\nimport {}\n{}.run()\n```\n\n"
+
+
+@pytest.mark.parametrize(("setup", "command", "between"), [
+    ("pip install demo", "python main.py", ""),  # which sets up no repo
+    ("npm install express", "node index.js", ""),
+    ("pip install -e .", "python main.py", CODE.replace("{}", "demo")),
+    ("pip install -e .", "python main.py", CODE.replace("{}", "dm")),  # what the repo calls it
+    ("pip install -e .", "python main.py", CODE.replace("{}", "demo") + "### Run it\n\n"),
+    ("pip install -e .", "python main.py", CODE.replace("{}", "flask")),  # right above it
+    ("pip install -e .", "python main.py", "Run your script:\n\n"),
+    ("pip install -r requirements.txt", "python main.py", "Your training script needs no change:\n\n"),
+    ("pip install -r requirements.txt", "python my_script.py", ""),
+    ("pip install -r requirements.txt", "tool --config config.yaml", ""),
+])
+def test_the_script_may_still_be_the_readers(setup: str, command: str, between: str) -> None:
+    files = {"requirements.txt", "package.json", "src/dm", "src", "demo"}
+    assert _after(setup, command, files, between) == "needs your file"
+
+
+@pytest.mark.parametrize(("setup", "command", "between"), [
+    ("npm install", "node index.js", "```js\nconst demo = require('other-name')\n```\n\n### Run it\n\n"),
+    ("pip install -e .", "python main.py", "```\nimport dm\n```\n\n"),
+    ("pip install -e .", "python train.py", ""),
+])
+def test_the_readers_script_for_a_published_package(setup: str, command: str, between: str) -> None:
+    files = {"package.json", "pyproject.toml"}
+    assert _after(setup, command, files, between, publishes=True) == "needs your file"
+    assert _after(setup, command, files, between) is None
+
+
+@pytest.mark.parametrize(("says", "theirs"), [
+    ("In the `backend` folder:", True), ("Go to services/api. There, run:", True), ("### Backend", True),
+    ("Demo has its code in demo/:", True), ("In the demo folder:", True),
+    ("Run Demo:", False),  # every README has the project's name
+    ("In the `frontend` folder:", False), ("Start the server:", False),
+    ("```text\nbackend/\n  main.py\n```", False),  # which doesn't say where to run it
+])
+def test_a_script_in_a_folder_that_the_text_names(says: str, theirs: bool) -> None:
+    files = {"requirements.txt", "backend/main.py", "services/api/main.py", "demo/main.py", "frontend"}
+    found = _after("pip install -r requirements.txt", "python main.py", files, f"{says}\n\n")
+    assert found == ("needs your file" if theirs else None)
+
+
+@pytest.mark.parametrize(("says", "theirs"), [
+    ("Copy `main.example.py` to `main.py`, then:", True), ("Get [main.py](https://example.org/x):", True),
+    ("Each folder is one example. Go there and run:", True), ("Go to the folder of a chapter:", True),
+    ("Clone it into `ComfyUI/custom_nodes`, then:", True), ("Demo is an extension for X:", True),
+    ("Now run your solution:", True), ("Start your app:", True),
+    ("Go to the project folder:", False), ("See `domain.py`, then start it:", False),
+])
+def test_a_script_that_the_text_explains(says: str, theirs: bool) -> None:
+    files = {"requirements.txt", "app.py", "main.example.py"}
+    found = _after("pip install -r requirements.txt", "python main.py", files, f"{says}\n\n")
+    assert found == ("needs your file" if theirs else None)
+
+
+def test_a_script_shown_below_its_command() -> None:
+    md = ("# X\n\n```sh\npip install -r requirements.txt\n```\n\n```sh\npython main.py\n```\n\n"
+          "where `main.py` is:\n\n```python\nprint(1)\n```\n")
+    steps = prepare_all(parse(md), md, lambda path: path == "requirements.txt", publishes=False)
+    assert steps[1].unverified == "needs your file"
+
+
+def test_a_contributors_setup_further_down_changes_nothing() -> None:
+    md = ("# X\n\n```sh\npip install demo\n```\n\n```sh\npython main.py\n```\n\n"
+          "## Contributing\n\n```sh\npip install -e .\n```\n")
+    assert prepare_all(parse(md), md, lambda path: False)[1].unverified == "needs your file"
+
+
+def test_commands_in_a_fence_for_python_are_no_code() -> None:
+    shown = "```python\npython src/other.py\n```\n\n"
+    assert _after("pip install -r requirements.txt", "python server.py", set(), shown) is None

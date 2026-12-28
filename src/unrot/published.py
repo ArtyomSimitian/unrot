@@ -34,6 +34,13 @@ class Published:
     """The crates, and the programs that they name."""
     programs: Collection[str] = frozenset()
     """The commands of all that is in the repo, published or not, Python's too."""
+    maybe_more: bool = False
+    """It has a file of a Python package, which may be published, or more files than were read."""
+
+    @property
+    def nothing(self) -> bool:
+        """Whether it is only an app: people get it by its repo, and run it there."""
+        return not (self.node or self.go or self.rust or self.maybe_more)
 
 
 def published(root: Path) -> Published:
@@ -43,6 +50,7 @@ def published(root: Path) -> Published:
     go: dict[str, str] = {}
     rust: dict[str, Collection[str]] = {}
     programs: set[str] = set()
+    python = False
     folders = files = size = 0
     for folder, below, names in os.walk(root):  # follows no links
         below[:] = sorted(d for d in below if d not in _NOT_ITS_OWN and not d.startswith("."))
@@ -52,11 +60,12 @@ def published(root: Path) -> Published:
             text = _text(path)
             files, size = files + 1, size + len(text)
             if files > _MOST_FILES or size > _MOST_BYTES:
-                return Published(node, go, rust, frozenset(programs))
+                return Published(node, go, rust, frozenset(programs), maybe_more=True)
             if name == "go.mod":
                 if m := _MODULE.search(text):
                     go.setdefault(m[1], path.parent.relative_to(root).as_posix())
             elif name in _PYTHON:
+                python = True
                 programs |= _python_commands(name, text)
             elif name == "package.json":
                 it = _settings(name, text)
@@ -78,7 +87,7 @@ def published(root: Path) -> Published:
                         rust.setdefault(own.lower().replace("_", "-"), has)
         if folders >= _MOST_FOLDERS:
             break
-    return Published(node, go, rust, frozenset(programs))
+    return Published(node, go, rust, frozenset(programs), maybe_more=python or folders >= _MOST_FOLDERS)
 
 
 def _commands(name: str, bins: object) -> tuple[str, ...]:

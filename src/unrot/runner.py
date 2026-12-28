@@ -67,6 +67,7 @@ BG_DIR = "/tmp/unrot-bg"
 DEFAULT_MEMORY = "8g"
 DEFAULT_PIDS = 4096
 SERVER_WAIT = 300.0  # seconds a server gets to start listening; `npm run dev` may install first (3.3)
+DETACHED_WAIT = 60.0  # the same for one that the README starts with `&`: what an app takes to load
 _BUILT_IN = ("", "bin/", "build/", "dist/", "out/", "target/release/", "target/debug/")  # by go, make, cargo
 _LINKS = ".unrot/bin"  # in the home folder: links to what is in one of those, see reach()
 _GO_WAIT = 120  # seconds to download what a Go program of the README imports
@@ -92,6 +93,8 @@ _BEFORE_SERVER = (
     rf"\builtin :; \builtin command mkdir -p {BG_DIR}; "
     r"\builtin export -n __unrot_before; \builtin set -m; } 2>/dev/null; "
 )
+# The file that `nohup app > app.log 2>&1 &` writes to, by a name that needs no shell to read.
+_WRITES_TO = re.compile(r"(?<![\d&>])1?(?:&>|>)>?\s*([\w./-]+)(?=[\s&]|$)")
 _NAMES_PORT = re.compile(r"(?i)\bport\b\W{0,3}\d{2,5}\b|:\d{2,5}\b|', \d{2,5}\)")
 ANSWER_TIME = 300.0  # seconds a command gets that is answered with Enter
 _IN_A_TERMINAL = (  # its size, as `script` has none to pass on
@@ -1821,7 +1824,7 @@ class ShellSession:
 
     def run_server(self, text: str, server_line: int, timeout: float = 600,
                    wait: float = SERVER_WAIT, guessed: bool = False,
-                   install_timeout: float | None = None) -> BlockResult:
+                   install_timeout: float | None = None, detached: bool = False) -> BlockResult:
         """Run a block whose last command, from 0-based script line
         `server_line` on, starts a dev server. The lines before it run as
         usual; the server runs in the background in this same shell (so it
@@ -1836,15 +1839,21 @@ class ShellSession:
         exits 0 without listening is then an ordinary block that finished,
         and one that does neither has the block's whole timeout.
 
+        With `detached`, the command has an `&` of its own, and stays the job
+        that `kill %1` and `$!` mean. A reader's shell goes on at once, so only
+        a server that exits with an error fails: one that has no port after
+        DETACHED_WAIT seconds, or ends well, is left alone.
+
         `install_timeout` is as for run(), for the server too: `uv run app`
         installs first.
 
         The server keeps running for later blocks (`curl localhost:8000`)
         and dies with the container."""
-        return self._with_memory(self._run_server(text, server_line, timeout, wait, guessed, install_timeout))
+        return self._with_memory(self._run_server(text, server_line, timeout, wait, guessed, install_timeout,
+                                                  detached))
 
     def _run_server(self, text: str, server_line: int, timeout: float, wait: float,
-                    guessed: bool, install_timeout: float | None) -> BlockResult:
+                    guessed: bool, install_timeout: float | None, detached: bool) -> BlockResult:
         timeout = _check_seconds("timeout", timeout)
         wait = _check_seconds("wait", wait)
         if self._dead or self.container_id is None:
@@ -1863,7 +1872,7 @@ class ShellSession:
         # A group, so the whole command (continuation lines included) goes
         # to the background; its fds are the log and /dev/null only, so it
         # can't hold the control shell's pipe open or read its input.
-        lines.append(f"}} >{log} 2>&1 </dev/null {OUT_FD}>&- & "
+        lines.append(f"}} >{log} 2>&1 </dev/null {OUT_FD}>&-{';' if detached else ' &'} "
                      r"__unrot_bg=$!; \builtin export -n __unrot_bg")
         result = self._run("\n".join(lines) + "\n", timeout, install_timeout)
         if not result.ok:
@@ -1874,16 +1883,21 @@ class ShellSession:
         if not allowed and last is not None:  # the lines before it took longer, as they installed something
             allowed = max(0.0, min(timeout, last - now))
         try:
-            port, code, error = self._await_server(allowed if guessed else min(wait, allowed), guessed,
-                                                   last, log)
+            most = DETACHED_WAIT if detached else wait
+            port, code, error = self._await_server(allowed if guessed else min(most, allowed), guessed,
+                                                   last, log, detached)
             if port is not None:
                 pid = self._ask(r'\builtin echo "$__unrot_bg"')[1].decode().strip()
                 self._servers[port] = pid
                 return replace(result, port=port, duration=time.monotonic() - start)
+            if detached and (error is None or code is None):
+                return replace(result, duration=time.monotonic() - start)
             if error is None or code is None:
                 return self._not_a_server(text, result, log, start, server_line + 1 if code is None else None)
             # A guessed one that never listened may be no server at all.
             section = self._log_tail(log, titled=not (guessed and error.endswith("before listening")))
+            if detached and (to := _WRITES_TO.search("\n".join(lines[server_line:-1]))):
+                section += self._log_tail(to[1], titled=False)
             self._stop_server()
         except _ShellGone:  # e.g. the server killed its parent
             assert self._proc is not None
@@ -1913,7 +1927,7 @@ class ShellSession:
         return replace(_result("0", text, errors, output, duration), truncated=truncated)
 
     def _await_server(self, allowed: float, guessed: bool, last: float | None, log: str,
-                      ) -> tuple[int | None, int | None, str | None]:
+                      detached: bool = False) -> tuple[int | None, int | None, str | None]:
         """Wait for the server just launched: (port, exit code, error).
         Until `last`, if it is still installing something.
 
@@ -1923,7 +1937,7 @@ class ShellSession:
         put itself in the background (`npm start` running a process
         manager), which works in a terminal too. A `guessed` one may exit 0
         without a port, has no exit code if the time runs out, and must stay
-        up for SETTLE seconds."""
+        up for SETTLE seconds. A `detached` one may do the first two."""
         before = _before(self._ask(r"""\builtin printf '%s\n' "$__unrot_before" """)[1])
         own: dict[int, bool] = {}
         limit = _Limit(allowed, last, lambda: self._installing(before))
@@ -1949,7 +1963,7 @@ class ShellSession:
                 code = int(rc)
                 if code == 0 and new:
                     return min(new), 0, None
-                if code == 0 and guessed:
+                if code == 0 and (guessed or detached):
                     return None, 0, None
                 when = "right after it started listening" if seen else "before listening"
                 return None, code, f"exited with {code} {when}"
@@ -1969,7 +1983,7 @@ class ShellSession:
             if limit.left() <= 0 and (seen or not new):  # a port just seen gets its second poll
                 # Killed by unrot, so it has no exit code of its own.
                 error = f"never listened on a port within {round(limit.seconds, 1):g}s"
-                return None, None if guessed else 1, error
+                return None, None if guessed or detached else 1, error
             seen = new
             time.sleep(0.25)
 
@@ -2062,9 +2076,10 @@ class ShellSession:
 
     def _log_tail(self, log: str, titled: bool) -> str:
         # Lines can be long (a minified bundle in a stack trace): leave room
-        # for the block's own output.
+        # for the block's own output. Only from a file: a README's `> /dev/stdout`
+        # is a pipe here, which tail would read forever.
         _, out = self._ask(
-            rf"\builtin command tail -n {_SERVER_LOG_LINES} {log} 2>/dev/null | "
+            rf"[[ ! -f {log} ]] || \builtin command tail -n {_SERVER_LOG_LINES} -- {log} 2>/dev/null | "
             rf"\builtin command tail -c {MAX_OUTPUT // 2}")
         tail = _decode(out)
         if not titled:

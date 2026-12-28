@@ -379,15 +379,15 @@ def test_last_command_that_starts_a_server_is_background(text: str) -> None:
 
 
 @pytest.mark.parametrize("text", [
-    "uvicorn main:app &\n",  # already in the background
+    "uvicorn main:app & sleep 1\n",
+    "(uvicorn main:app &)\n",
+    "uvicorn main:app & disown\n",
     "docker compose up -d\n",
     "docker compose up --detach\n",
     "uvicorn main:app\ncurl localhost:8000\n",  # not the last command
     "cd app && uvicorn main:app\n",  # one command with a cd: not supported
-    "uvicorn main:app & # in the background\n",
     "docker compose up -d # detached\n",
     "uvicorn 'main:app' | tee log\n",
-    "uvicorn main:app#1&\n",  # no comment: "#" is inside a word
     "npm run build\n",
     "npm install\n",
     "echo uvicorn\n",
@@ -396,6 +396,65 @@ def test_last_command_that_starts_a_server_is_background(text: str) -> None:
 def test_other_commands_are_not_background(text: str) -> None:
     [s] = _steps(f"```bash\n{text}```\n")
     assert not s.background and s.script is not None
+
+
+@pytest.mark.parametrize("command", [
+    "uvicorn main:app &", "uvicorn main:app & # in the background", "nohup uvicorn main:app > app.log 2>&1 &",
+    "npm run dev&", "tool serve --port 8000 &", "uvicorn main:app#1&",  # "#" is inside a word
+])
+def test_a_known_server_that_the_readme_sends_to_the_background(command: str) -> None:
+    [s] = _steps(f"```bash\ncd app\n{command}\n```\n")
+    assert (s.server_line, s.server_guessed, s.server_detached) == (1, False, True)
+    assert s.script == f"cd app\n{command}\n"  # with its `&`, for a `kill %1` further down
+
+
+@pytest.mark.parametrize("command", [
+    "./start-worker.sh &", "python worker.py &", "celery -A app worker &", "python app.py --port 8000 &",
+    "nohup python train.py > train.log 2>&1 &", "./start.sh &", "docker compose up -d &",
+])
+def test_what_may_be_no_server_is_left_alone_in_the_background(command: str) -> None:
+    [s] = _steps(f"```bash\n{command}\n```\n\nThen open http://localhost:8000\n")
+    assert not s.background and not s.server_detached
+
+
+def _planned(md: str):
+    return prepare_all(parse(md), md)
+
+
+@pytest.mark.parametrize("before", [
+    "```bash\npython3 api.py &\n```\n\nor with Node:\n\n",  # another way to start it
+    "```bash\ncd app && npm start &\n```\n\n",
+    "```bash\nnpm start &\necho $! > app.pid\n```\n\n",
+    "```bash\nnpm start &\nsleep 2\ncurl localhost:3000\n```\n\n",
+])
+def test_a_server_after_an_ampersand_that_nobody_waited_for(before: str) -> None:
+    s = _planned(f"{before}```bash\nnpm run dev &\n```\n")[-1]
+    assert (s.script, s.background, s.server_detached) == ("npm run dev &\n", False, False)
+    [*_, s] = _planned(f"{before}<!-- unrot: background -->\n```bash\nnpm run dev &\n```\n")
+    assert s.background  # as the README's author says
+
+
+def test_a_server_that_may_need_what_the_same_block_started() -> None:
+    [s] = _planned("```bash\npython3 api.py 8001 &\nnpm start &\n```\n")
+    assert s.script is not None and not s.background
+
+
+@pytest.mark.parametrize("before", [
+    "npm run dev &",  # which unrot did wait for
+    "npm install 2>&1 | tee log && npm test &> test.log",
+    "make |& tee log",
+    "echo 'a & b' # c & d",
+    "cat > page.html <<EOF\n<p>Don't &amp; & do</p>\nEOF",
+    "docker run -d redis && ./worker.sh &",  # not run here
+])
+def test_a_server_with_an_ampersand_after_other_commands(before: str) -> None:
+    s = _planned(f"```bash\n{before}\n```\n\n```bash\nnpm start &\n```\n")[-1]
+    assert (s.server_line, s.server_detached) == (0, True)
+
+
+def test_only_a_server_with_an_ampersand_is_detached() -> None:
+    [s] = _steps("```bash\nuvicorn main:app\n```\n")
+    assert s.background and not s.server_detached
 
 
 def test_server_line_of_multiline_and_prompt_blocks() -> None:

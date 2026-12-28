@@ -1007,6 +1007,48 @@ def test_a_block_still_serving_when_its_time_is_up_says_so(base_image: str) -> N
         assert (r.timed_out, r.port) == (True, None), r
 
 
+@pytest.mark.parametrize("command", [
+    "python3 -m http.server 8151 &", "python3 -m http.server 8151 & # a comment",
+    "nohup python3 -m http.server 8151 > app.log 2>&1 &"])
+def test_a_server_that_the_readme_sends_to_the_background(shell: ShellSession, command: str) -> None:
+    for stop in ("kill %1", "kill $!"):
+        r = shell.run_server(f"cd /tmp\n{command}\n", 1, timeout=60, detached=True)
+        assert (r.exit_code, r.port) == (0, 8151), r
+        assert shell.run("pwd; curl -sf localhost:8151 >/dev/null\n", timeout=30).output == "/tmp\n"
+        # It is the server itself that these mean.
+        r = shell.run(f"{stop}\nwait\ncurl -s localhost:8151 || echo gone\n", timeout=30)
+        assert r.output.endswith("gone\n"), r
+
+
+def test_a_server_in_the_background_that_crashes(shell: ShellSession) -> None:
+    slow = "python3 -c 'import time; time.sleep(1); import nope'"
+    for script in (f"{slow} &\n", f"nohup {slow} > /tmp/app.log 2>&1 &\n"):
+        r = shell.run_server(script, 0, timeout=60, detached=True)
+        assert (r.exit_code, r.server_error) == (1, "exited with 1 before listening"), r
+        assert "No module named 'nope'" in r.output, r.output  # also from the README's own log
+    r = shell.run_server("nope-server &\n", 0, timeout=60, detached=True)
+    assert r.exit_code == 127 and "nope-server: command not found" in r.output
+
+
+@pytest.mark.parametrize("log", ["/dev/stdout", "/tmp/a-pipe"])
+def test_a_crash_whose_log_is_no_file(shell: ShellSession, log: str) -> None:
+    # Held open, so that whoever reads it waits.
+    assert shell.run("rm -f /tmp/a-pipe; mkfifo /tmp/a-pipe; sleep 600 <>/tmp/a-pipe &\n", timeout=30).ok
+    script = f"python3 -c 'import nope' > {log} 2>&1 &\n"
+    r = shell.run_server(script, 0, timeout=60, detached=True)
+    assert (r.exit_code, r.server_error) == (1, "exited with 1 before listening"), r
+    assert shell.run("echo still here\n", timeout=30).output == "still here\n"
+
+
+def test_what_never_listens_in_the_background_is_left_alone(shell: ShellSession, monkeypatch) -> None:
+    monkeypatch.setattr("unrot.runner.DETACHED_WAIT", 2.0)
+    r = shell.run_server("sleep 4331 &\n", 0, timeout=60, detached=True)
+    assert (r.exit_code, r.port, r.timed_out, r.server_error) == (0, None, False, None) and r.duration < 20
+    assert shell.run("ps -eo args | grep '[s]leep 4331'\n", timeout=30).ok
+    r = shell.run_server("true &\n", 0, timeout=60, detached=True)
+    assert r.ok and r.port is None and r.duration < 2
+
+
 def test_an_explicit_server_that_exits_0_still_fails(shell: ShellSession) -> None:
     r = shell.run_server("echo config broken\n", 0, timeout=60)
     assert not r.ok and r.server_error == "exited with 0 before listening"

@@ -25,7 +25,7 @@ from unrot.rules import (OTHER_OS, OTHER_SHELL, OTHER_SHELL_LANGS, WINDOWS_LANGS
 from unrot.script import (PROMPT_LANGS, SHELL_LANGS, Scanner, fence_language, from_prompts, language, prompt,
                           split_lines, statements, with_dollars)
 from unrot.shown import ShownFile
-from unrot.verdict import uses_repo
+from unrot.verdict import sets_up_repo, uses_repo
 
 IN_PROSE = "install command in prose"
 USAGE = "usage syntax"
@@ -63,6 +63,9 @@ class Step:
     """Only a --port, a comment's address or the text below says that it is
     a server: `python seed.py --port 5432` isn't one. If it exits with 0
     without listening, it was an ordinary command, and passes as one."""
+
+    server_detached: bool = False
+    """The README itself sends that server to the background: `uvicorn app:app &`."""
 
     unverified: str | None = None
     """Why the block can't be checked here: `placeholder`, `secret`, `GPU`,
@@ -203,14 +206,14 @@ _TO_DO = re.compile(r"(?:then,? )?(?:to|get)\b(?!.*\b(?:outputs?|results?|respon
 def prepare_all(blocks: list[Block], markdown: str, exists: Exists | None = None,
                 skip_lines: Collection[int] = (), stop_lines: Collection[int] = (),
                 own: Collection[str] = (), has_go: Exists | None = None,
-                programs: Collection[str] = ()) -> list[Step]:
+                programs: Collection[str] = (), publishes: bool = True) -> list[Step]:
     """prepare() for every block, then the rules that need more than one
     block, each on what the one before it left. `skip_lines` and `stop_lines`
     are README lines that a person said more about than these rules can tell:
     the block with such a line is skipped, as with a directive, or its script
     ends before the command there, `unverified`. `own` is what the repo's
     package is called, `has_go` whether a folder of it may hold a Go program, `programs`
-    the commands that it has.
+    the commands that it has, `publishes` whether it has a package that others install.
 
     1. blocks for another OS are skipped, or all of them if the project
        itself is for another OS (rules.py), and blocks for another shell;
@@ -250,8 +253,9 @@ def prepare_all(blocks: list[Block], markdown: str, exists: Exists | None = None
     steps = [_for_this_os(s) for s in _without_uninstalls(_without_alternatives(steps, exists))]
     lines_md = split_lines(markdown)
     steps = [_with_told_server(s, lines_md) for s in steps]  # server patterns are in prepare()
-    rules = Rules(blocks, markdown, exists, uses_repo(markdown), own, has_go)
-    steps = [_until_unverified(rules, s, stop_lines) for s in steps]
+    rules = Rules(blocks, markdown, exists, uses_repo(markdown), own, has_go,
+                  None if publishes else sets_up_repo)
+    steps = _not_after_another([_until_unverified(rules, s, stop_lines) for s in steps])
     steps = _with_shown_output(steps, lines_md)
     if not not_for_us:
         steps = _with_prose_install(steps, markdown, own)
@@ -630,7 +634,7 @@ def _only(step: Step, keep: list[int]) -> Step:
     expected = tuple((at, text) for at, text in step.expected
                      if starts[bisect_right(starts, at) - 1] in kept)
     return replace(step, script="".join(f"{lines[i]}\n" for i in keep), line_map=line_map,
-                   expected=expected, server_line=None, server_guessed=False)
+                   expected=expected, server_line=None, server_guessed=False, server_detached=False)
 
 
 def _is_next_command(step: Step, nxt: Step, lead_in: str) -> bool:
@@ -827,13 +831,45 @@ _NO_SERVER = re.compile(
     # `--config c.yml` is an option of a server too.
     r"|--(?:build|install|init\w*|create\w*|setup|migrate|download|help|version))(?:\s|$)", re.IGNORECASE)
 
-# A list or pipeline (`cd app && uvicorn`, `uvicorn | tee`), or a server the
-# README already sends to the background with `&`.
+# A list or pipeline: `cd app && uvicorn`, `uvicorn | tee`, `uvicorn & sleep 1`.
 _NOT_ALONE = re.compile(r"[;|]|&&|(?<![>&])&(?!>)")
+# A server that the README itself sends to the background: `nohup uvicorn app:app > app.log 2>&1 &`.
+_DETACHED = re.compile(r"(?:nohup )?(.*[^\s&]) ?&")
 # What the two patterns above must not look into: escaped characters,
 # quoted strings and comments (`uvicorn app:app  # http://localhost/?a=1&b=2`).
 _OPAQUE = re.compile(
     r"""\\\n|(?P<word>\\.|'[^']*'|"(?:\\.|[^"\\])*")|(?<![^\s;|&(])#[^\n]*""", re.DOTALL)
+
+
+# An `&` that ends a command, not the one in `&&`, `2>&1`, `&>` or `|&`.
+_TO_BACKGROUND = re.compile(r"(?<![<>&|])&(?![>&])")
+
+
+def _to_background(lines: list[str]) -> bool:
+    """Whether one of these commands goes to the background."""
+    scan, commands = Scanner(), []
+    for line in lines:
+        if scan.body is None:  # not a heredoc's text
+            commands.append(line)
+        scan.feed(line)
+    text = _OPAQUE.sub(lambda m: "_" if m["word"] else " ", "\n".join(commands))
+    return _TO_BACKGROUND.search(text) is not None
+
+
+def _not_after_another(steps: list[Step]) -> list[Step]:
+    """Don't wait for a server with an `&` of its own after another command with
+    one that unrot didn't wait for. That may be another way to start the same
+    app, whose port is taken then, or an API that the server needs, which had
+    more time to start where someone typed this."""
+    out, unwatched = [], False
+    for step in steps:
+        lines = split_lines(step.script or "")
+        unwatched = unwatched or _to_background(lines[:step.server_line] if step.server_detached else lines)
+        told = step.forced and (step.block.directive or "").strip().lower() == "background"
+        if unwatched and step.server_detached and not told:
+            step = replace(step, server_line=None, server_detached=False)
+        out.append(step)
+    return out
 
 
 def _with_told_server(step: Step, markdown: list[str]) -> Step:
@@ -857,8 +893,8 @@ def _with_server(step: Step, always: bool = False, told: bool = False) -> Step:
     """Mark the step as starting a dev server if its last command is one,
     or whatever it is if `always` (<!-- unrot: background -->).
     Only the last: a server in the middle of a block would leave the rest
-    of the block waiting on it, as it would in a terminal, and a block that
-    starts its server with `&` already runs it in the background."""
+    of the block waiting on it, as it would in a terminal. With an `&` of
+    its own only one that is known: `./worker.sh &` may never listen."""
     assert step.script is not None
     lines = split_lines(step.script)
     start: int | None = None
@@ -876,12 +912,16 @@ def _with_server(step: Step, always: bool = False, told: bool = False) -> Step:
         return step
     bare = _OPAQUE.sub(lambda m: "_" if m["word"] else " ", "\n".join(lines[start:]))
     command = " ".join(bare.split())
+    detached = _DETACHED.fullmatch(command)
+    if detached and not always:
+        command = detached[1]
     comment = " " + lines[-1].rpartition(" #")[2] if " #" in lines[-1] else ""
     known = always or bool(_SERVER.match(command) or _SERVES.match(command))
     server = (known or (_ADDRESS.search(comment[:300]) and not _CLIENTS.match(command))
               or ((told or _PORT.match(command) or _NAMED.match(command))
                   and not _CLIENTS.match(command) and not _NO_SERVER.match(command)))
-    if not always and (not server or _NOT_ALONE.search(command)):
+    if not always and (not server or detached and not known or _NOT_ALONE.search(command)):
         return step
     # A server's output goes to its log: nothing to compare.
-    return replace(step, server_line=start, server_guessed=not known, expected=() if known else step.expected)
+    return replace(step, server_line=start, server_guessed=not known, expected=() if known else step.expected,
+                   server_detached=detached is not None)

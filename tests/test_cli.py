@@ -1109,8 +1109,8 @@ class FakeShell:
         return None
 
     def run_server(self, text: str, server_line: int, timeout: float, guessed: bool,
-                   install_timeout: float | None) -> BlockResult:
-        self.calls.append(("run_server", text, server_line, guessed))
+                   install_timeout: float | None, detached: bool) -> BlockResult:
+        self.calls.append(("run_server", text, server_line, guessed, *(["detached"] * detached)))
         self.limits.append((timeout, install_timeout))
         return self.results.pop(0)
 
@@ -1260,6 +1260,18 @@ def test_an_earlier_server_gives_its_port_to_the_next(fake_run, monkeypatch) -> 
     monkeypatch.setattr(FakeShell, "stops", True)
     _, _, calls = fake_run(md, first, BlockResult(1, TAKEN, 2, 1.0), OK)
     assert calls[-1] == ("run", "\nfoo go\necho two\n")
+
+
+def test_a_server_in_the_background_whose_port_something_else_has(fake_run) -> None:
+    md = "```sh\nmake up\n```\n\n```sh\nflask run{}\n```\n"
+    log = f"--- server log (/tmp/unrot-bg/2.log) ---\n{TAKEN}"
+    taken = BlockResult(1, log, None, 1.0, server_error="exited with 1 before listening")
+    code, blocks, _ = fake_run(md.format(" &"), OK, taken)
+    assert (code, [b["status"] for b in blocks]) == (EXIT_PASS, ["pass", "pass"])
+    _, blocks, _ = fake_run(md.format(" &"), OK, dataclasses.replace(taken, output="KeyError: 'X'\n"))
+    assert blocks[1]["reason"] == "server error"
+    _, blocks, _ = fake_run(md.format(""), OK, taken)  # where the reader sees the error, and waits
+    assert blocks[1]["reason"] == "server error"
 
 
 CREATE = "Create `main.py` with:\n\n```python\nprint('hi')\n```\n\n```sh\npython main.py\n```\n"
@@ -1450,6 +1462,14 @@ def test_what_was_only_taken_for_a_server(fake_run, guessed: bool, result: Block
     assert calls == [("run_server", "python3 -m demo\n", 0, guessed)]
     assert (code, block["status"]) == (EXIT_PASS if status == "pass" else EXIT_FAIL, status)
     assert block["reason"] == (None if status == "pass" else "output differs")
+
+
+def test_a_server_in_the_background_that_crashes_is_no_pass(fake_run) -> None:
+    crash = BlockResult(1, "Error: no such address\n", None, 0.1,
+                        server_error="exited with 1 before listening")
+    code, blocks, calls = fake_run("```sh\nflask run &\n```\n", crash)
+    assert (code, blocks[0]["status"], blocks[0]["line"]) == (1, "fail", 2)
+    assert calls == [("run_server", "flask run &\n", 0, False, "detached")]
 
 
 def _fake_docker(tmp_path, run: str) -> tuple[str, Path]:
@@ -2326,3 +2346,12 @@ def test_the_python_that_the_readme_asks_for(tmp_path, monkeypatch, capsys, work
             "couldn't install Python 3.13, which the README asks for, so this ran with Python 3.12")
     assert note in data["notes"] and len([n for n in data["notes"] if "Python" in n]) == 1
     assert (code, data["verdict"]) == ((EXIT_FAIL, "fail") if works else (EXIT_PASS, "couldn't-verify"))
+
+
+@pytest.mark.parametrize(("package", "action"), [
+    ('{"name": "shop", "private": true}', "run"), ('{"name": "shop"}', "couldn't-verify")])
+def test_only_an_apps_missing_script_is_run(tmp_path, capsys, package: str, action: str) -> None:
+    (tmp_path / "package.json").write_text(package)
+    (tmp_path / "README.md").write_text("# Shop\n\n```sh\nnpm install\n```\n\n```sh\nnode index.js\n```\n")
+    assert main(["plan", str(tmp_path), "--json"]) == EXIT_PASS
+    assert json.loads(capsys.readouterr().out)["blocks"][1]["action"] == action
