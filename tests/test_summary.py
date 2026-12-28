@@ -131,9 +131,11 @@ def test_a_job_that_checks_nothing_gets_a_warning() -> None:
 
 def test_a_readme_that_installs_the_last_release_says_so() -> None:
     md = "```sh\npip install my-tool\nmy-tool --new\n```\n"
-    steps = prepare_all(parse(md), md)
-    assert "installs my-tool from PyPI" in (_released({"my-tool"}, steps) or "")
-    assert _released({"other"}, steps) is None
+    [step] = prepare_all(parse(md), md)
+    assert step.script and "installs my-tool from PyPI" in (_released({"my-tool"}, step.script) or "")
+    assert _released({"other"}, step.script) is None
+    more = "pip install \\\n  my-tool\npip install -r requirements.txt"  # that file is another matter
+    assert _released({"my-tool"}, more) and not _released({"my-tool"}, f"{more}\npip install my-tool==1.0")
 
 
 def test_a_folder_whose_readme_clones_the_repo_says_so(tmp_path) -> None:

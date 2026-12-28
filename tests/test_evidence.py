@@ -500,6 +500,12 @@ def test_what_uv_says_of_a_missing_extra() -> None:
     assert missing_extras([release], "uv pip install -e '.[gui]'") == []
 
 
+def test_an_extra_that_only_unrots_own_project_lacks() -> None:
+    error = "error: Extra `dev` is not defined in the `optional-dependencies` table for `{}`"
+    assert _what(error.format("demo")) is not None
+    assert _what(error.format("my-project")) is None
+
+
 def test_an_extra_that_another_package_asks_for() -> None:
     line = PIP_LACKS.format("gui")
     assert bad_line([line], "pip install demo[gui]") is None

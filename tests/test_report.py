@@ -2017,50 +2017,54 @@ def test_a_way_for_contributors_only_is_none_for_users() -> None:
     assert _judged(md, GOOD, GOOD).verdict == "pass"
 
 
-@pytest.mark.parametrize(("code", "at"), [
-    ("demo serve --token your-token", 12),
-    ("$ demo serve --token your-token", 12),
-    ("uvx demo serve --token your-token", None),  # which may take another version
-    ("python -m demo --token your-token", None),
-    ("other --token your-token", None),
+_NO_Y = "ModuleNotFoundError: No module named 'y'"
+
+
+@pytest.mark.parametrize(("start", "code", "held_back", "at", "says"), [
+    (Start("", "demo.x", _NO_Y), "python\nimport os\nimport demo.x", "", 13,
+     "`demo.x` needs `y`, which nothing here installs"),
+    (Start("demo", "demo", "ModuleNotFoundError: No module named 'x.y'", "x", "x", "2.1"),
+     "sh\n$ demo --token your-token", "", 12,
+     "`demo` needs `x.y`, which the installed x 2.1 doesn't have"),
+    (Start("demo", "demo", _NO_Y), 'json\n{"command": "uvx",\n "args": ["demo"]}', "", 13,
+     "`demo` needs `y`, which nothing here installs"),
+    (Start("demo", "demo", _NO_Y), "text\nx", "", None, ""),
+    # It may be there after a step that needs the reader.
+    (Start("demo", "demo", _NO_Y), "sh\ndemo --token your-token", "pip install -r /path/to/x.txt", 12, ""),
 ])
-def test_a_program_that_cant_start(code: str, at: int | None) -> None:
-    md = f"{FIRST}## Use\n\n```sh\n{code}\n```\n"
+def test_a_program_or_module_that_cant_start(
+        start: Start, code: str, held_back: str, at: int | None, says: str) -> None:
+    md = f"{FIRST}## Use\n\n```{code}\n```\n\n```sh\n{held_back}\n```\n"
     steps = prepare_all(parse(md), md)
     r = report.build("README.md", steps, {0: GOOD}, markdown=md, own={"demo"})
-    assert r.verdict == "works-so-far"
-    report.wont_start(r, Start("demo", "demo.cli", "ModuleNotFoundError: No module named 'x.y'", "x", "x"),
-                      steps)
+    report.wont_start(r, start, steps, at)
     b = r.blocks[1]
-    if at is None:
-        assert r.verdict == "couldn't-verify" and r.wont_start and b.status == "couldn't-verify"
-        assert ("the README names the program `demo`, which no step ran, and it can't start: importing "
-                "demo.cli fails with ModuleNotFoundError: No module named 'x.y'"
-                ) in report.to_json(r)["notes"]
-    else:
-        assert (r.verdict, r.sure, b.line, b.reason) == ("fail", False, at, "can't start")
-        assert b.command == "demo serve --token your-token" and "No module named 'x.y'" in (b.output or "")
-        assert report.table_detail(b) == "demo can't start (line 12, not run): importing demo.cli fails"
+    if not says:
+        assert r.verdict == "couldn't-verify" and r.wont_start and b.status != "fail"
+        assert ("the README names the program `demo`, which no step ran, and it can't start: it needs `y`, "
+                "which nothing here installs") in report.to_json(r)["notes"]
+        report.wont_start(r, start, steps, at, alone=True)
+        assert (r.verdict == "fail") is (at is not None)
+        return
+    assert (r.verdict, r.sure, b.status, b.line, b.reason) == ("fail", False, "fail", at, "can't start")
+    assert report.table_detail(b) == f"line {at} can't work: {says} (only the import was tried)"
+    assert start.error in (b.output or "") and report.to_json(r)["blocks"][1]["command"]
+    report.print_table(r)
 
 
-@pytest.mark.parametrize(("package", "dev", "output", "verdict"), [
-    ("lib-x", "", "", "fail"),
-    ("", "", "", "couldn't-verify"),  # a module that readers may have
-    ("lib-x", "pip install -e .", "Successfully installed demo-1.0\n", "fail"),
-    ("lib-x", "pip install -e .", "Successfully installed demo-1.0 lib_x-0.1\n", "couldn't-verify"),
-    ("lib-x", "uv pip install -e .", " - lib-x==2.0\n + lib-x==0.1\n", "couldn't-verify"),
-    ("lib-x", "pip install 'lib_x<1'", "", "couldn't-verify"),
-    ("lib-x", "pip install -q -e .", "", "couldn't-verify"),
-    ("lib-x", "make install", "", "couldn't-verify"),
-    ("lib-x", "pytest", "", "fail"),
+@pytest.mark.parametrize(("dev", "output", "changed"), [
+    ("", "", False),
+    ("pip install -e .", "Successfully installed demo-1.0\n", False),
+    ("pip install -e .", "Successfully installed demo-1.0 lib_x-0.1\n", True),
+    ("uv pip install -e .", " - lib-x==2.0\n + lib-x==0.1\n", True),
+    ("pip install 'lib_x<1'", "", True),
+    ("pip install -q -e .", "", True),
+    ("make install", "", True),
+    ("pytest", "", False),
 ])
-def test_a_program_that_a_step_for_contributors_may_have_broken(
-        package: str, dev: str, output: str, verdict: str) -> None:
-    md = (f"{FIRST}## Use\n\n```sh\ndemo serve --token your-token\n```\n\n"
-          f"## Contributing\n\n```sh\n{dev}\n```\n")
+def test_what_a_step_for_contributors_may_have_changed(dev: str, output: str, changed: bool) -> None:
+    md = f"{FIRST}## Contributing\n\n```sh\n{dev}\n```\n"
     steps = prepare_all(parse(md), md)
-    ran = {0: GOOD, 2: BlockResult(0, output, None, 0.1)} if dev else {0: GOOD}
+    ran = {0: GOOD, 1: BlockResult(0, output, None, 0.1)} if dev else {0: GOOD}
     r = report.build("README.md", steps, ran, markdown=md, own={"demo"})
-    report.wont_start(r, Start("demo", "demo.cli", "ImportError: cannot import name 'a' from 'x'", "x",
-                               package), steps)
-    assert (r.verdict, r.sure and verdict == "fail") == (verdict, False)
+    assert report.may_have_changed("lib-x", steps, r.blocks) is changed

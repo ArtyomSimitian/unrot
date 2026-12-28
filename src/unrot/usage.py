@@ -19,7 +19,7 @@ import json
 import re
 import sys
 import warnings
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass
 from importlib.resources import files
 from shlex import quote
@@ -81,7 +81,8 @@ class Import:
     """The last line of its traceback, if it failed."""
 
 
-START_TIMEOUT = 20  # for a program that no step ran
+START_TIMEOUT = 60  # for the programs that no step ran, and what the examples import
+APART_TIMEOUT = 150  # with an environment of its own, which gets 90 of them for pip
 IMPORT_TIMEOUT = 120  # seconds; torch alone can take 20 on a slow disk
 READ_TIMEOUT = 60  # for what the README only shows, which matters less
 _MARK = "unrot-import"
@@ -170,22 +171,27 @@ def read_import(output: str) -> Import | None:
 
 @dataclass(frozen=True)
 class Start:
-    """An attempt to load a program that the README names and no step ran."""
+    """An attempt to load a program that the README names and no step ran, or a module that its examples
+    import."""
     program: str
+    """Empty for a module."""
     module: str
     error: str
     lacking: str = ""
     """The top-level module, or the one of the class, that has no such part or name."""
     package: str = ""
     """What brought that one, if it is installed and isn't the project's own."""
+    version: str = ""
+    """Of that package."""
 
 
-# Run like _SCRIPT: does what the program's own command does before it calls its `main`, and no more.
+# Run like _SCRIPT: does what the program's own command does before it calls its `main`, and the imports that
+# its `main` starts with, and no more.
 _START_SCRIPT = r'''
-import os, sys
+import ast, importlib, inspect, os, sys, textwrap
 from importlib import metadata
-programs = sys.argv[2:]
 def same(name): return name.lower().replace("_", "-").replace(".", "-")
+programs, modules = {same(p): p for p in sys.argv[2].split(",")}, sys.argv[3].split(",")
 own = {same(name) for name in sys.argv[1].split(",")}
 def lacking(error):
     if isinstance(error, AttributeError):
@@ -201,104 +207,219 @@ def lacking(error):
     top = inside.split(".")[0]
     try: found = {*metadata.packages_distributions().get(top, ())}
     except Exception: found = ()
-    return top, "" if len(found) != 1 or same([*found][0]) in own else [*found][0]
+    if len(found) > 1:  # opentelemetry, say: whose file is it?
+        its = {inside.replace(".", "/") + end for end in (".py", "/__init__.py")}
+        found = {n for n in found if its & {*map(str, metadata.files(n) or ())}}
+    if len(found) != 1 or same([*found][0]) in own: return top, ""
+    return top, [*found][0] + " " + metadata.version([*found][0])
+def begin(e):
+    main = e.load()
+    try: body = ast.parse(textwrap.dedent(inspect.getsource(main))).body[0].body
+    except Exception: return
+    # What it imports before it does anything else.
+    for node in body[1:] if ast.get_docstring(ast.Module(body, [])) else body:
+        if not isinstance(node, (ast.Import, ast.ImportFrom)): break
+        exec(compile(ast.Module([node], []), "main", "exec"), {**inspect.unwrap(main).__globals__})
+def attempt(program, module, load):
+    try: load()
+    except (ImportError, AttributeError) as error:
+        # The README may be ahead of the release, or wrong: that is for the examples' own check.
+        if not program and (module + ".").startswith((getattr(error, "name", "") or "-") + "."): return
+        top, package = lacking(error)
+        if not package and elsewhere: return
+        said = type(error).__name__ + ": " + (str(error).strip().splitlines() or [""])[0]
+        sys.stdout.flush()
+        said = "\t".join(("unrot-start", program, module, top, package, said))
+        os.write(1, ("\n" + said + "\n").encode("utf-8", "replace"))
+    except BaseException: pass  # a key, a screen or a file of the reader's
+tops, elsewhere = set(), False
 for name in sys.argv[1].split(","):
     try: found = metadata.distribution(name)
     except metadata.PackageNotFoundError: continue
+    # On another system it brings more.
+    needs = " ".join(found.requires or ())
+    elsewhere = any(s in needs for s in ("sys_platform", "platform_system", "os_name"))
+    tops.add(same(name).replace("-", "_"))  # `pip install -e .` lists no modules
     for e in found.entry_points:
-        if e.group != "console_scripts" or e.name not in programs: continue
-        try: e.load()
-        except (ImportError, AttributeError) as error:
-            said = type(error).__name__ + ": " + (str(error).strip().splitlines() or [""])[0]
-            sys.stdout.flush()
-            said = "\t".join(("unrot-start", e.name, e.value.split(":")[0].strip(), *lacking(error), said))
-            os.write(1, ("\n" + said + "\n").encode("utf-8", "replace"))
-        except BaseException: pass  # a key, a screen or a file of the reader's
+        if e.group == "console_scripts" and same(e.name) in programs:
+            attempt(programs[same(e.name)], e.value.split(":")[0].strip(), lambda: begin(e))
+try: tops |= {top for top, of in metadata.packages_distributions().items() if own & {*map(same, of)}}
+except Exception: pass
+for module in modules:
+    if module.split(".")[0] in tops: attempt("", module, lambda: importlib.import_module(module))
 sys.stdout.flush()
 os._exit(0)
 '''
 
 
-def start_command(names: Collection[str], programs: Iterable[str]) -> str:
-    """For the README's shell: load these programs of the project's own package, by any of these names."""
-    argv = " ".join(map(quote, (",".join(sorted(names)), *programs)))
+def start_command(names: Collection[str], programs: Iterable[str], modules: Iterable[str] = ()) -> str:
+    """For the README's shell: load these programs and modules of the project's own package, by any of
+    these names."""
+    argv = " ".join(quote(",".join(them)) for them in (sorted(names), programs, modules))
     return (r'( \builtin cd -- "$(\builtin command -p mktemp -d)" && \builtin command python -c '
             f"{quote(_START_SCRIPT)} {argv} </dev/null 2>/dev/null )")
 
 
+def apart(package: str, command: str) -> str:
+    """For the README's shell: this command, with nothing but this package installed, as `uvx` does it."""
+    return (r'( d="$(\builtin command -p mktemp -d)"; \builtin command python -m venv "$d" && '
+            rf'{_BRIEFLY} 90 "$d/bin/pip" install -q {quote(package)} </dev/null >/dev/null 2>&1 && '
+            rf'PATH="$d/bin:$PATH" && {command}; \builtin command -p rm -rf "$d" )')
+
+
 def read_starts(output: str) -> list[Start]:
     """What start_command() printed: which can't be loaded, and not for want of something else."""
-    found = re.findall(r"^unrot-start\t([^\t\n]+)\t([^\t\n]+)\t([^\t\n]*)\t([^\t\n]*)\t(.+)$",
+    found = re.findall(r"^unrot-start\t([^\t\n]*)\t([^\t\n]+)\t([^\t\n]*)\t([^\t\n]*)\t(.{1,1000})",
                        output, re.MULTILINE)
-    return [Start(program, module, re.sub(r"(No module named '[^']*')\. .*", r"\1", error), top, package)
+    return [Start(program, module, re.sub(r"(No module named '[^']*')\. .*", r"\1", error), top,
+                  *package.partition(" ")[::2])
             for program, module, top, package, error in found]
 
 
-_RUNNERS = r"(?:(?:uvx|uv run|uv tool run|pipx run)(?: --?[\w-]+(?:[= ]\S+)?)* )?"
-_DATA_LANGS = {"json", "jsonc", "json5", "toml", "yaml", "yml"}
+_SETTINGS_LANGS = {"json", "jsonc", "json5", "toml"}  # not YAML: `command:` is mostly a container's
 
 
-def programs_not_run(programs: Iterable[str], ran: Iterable[str], blocks: Iterable[Block],
-                     inline: Iterable[InlineCode], own: Collection[str]) -> list[str]:
+def _calls(program: str, setting: bool = False) -> re.Pattern[str]:
+    name = "[-_]".join(map(re.escape, re.split("[-_]", program)))
+    return re.compile(rf"\bcommand[\"']?\s*[:=]\s*(?:\[\s*)?[\"'](?:[^\s\"']*/)?({name})[\"']" if setting else
+                      rf"^[ \t]*(?:[$>%] )?(?:\w+=\S+ )*(?:uv run(?: -[\w-]+(?:[= ](?!-)\S+)?)* )?"
+                      rf"({name})(?=\s|$)", re.MULTILINE)
+
+
+def _with_commands(blocks: Iterable[Block]) -> Iterator[tuple[Block, bool]]:
+    """Those that may have a command in them, and whether that is an app's setting."""
+    for block in blocks:
+        lang = language(block.info)
+        if not lang or lang in _SETTINGS_LANGS or lang in SHELL_LANGS:
+            yield block, lang in _SETTINGS_LANGS
+
+
+def names_called(scripts: Iterable[str]) -> set[str]:
+    """What may be a program that these scripts run: not in `cd demo` or `claude mcp add demo`."""
+    return {w.rpartition("/")[2] for script in scripts for _, line in commands_by_line(split_lines(script))
+            for c in line if c.words and c.name not in _SETUP and c.args()[:2] != ["mcp", "add"]
+            and not installs(" ".join([c.name, *c.args()])) for w in (c.name, *c.args())}
+
+
+def programs_not_run(programs: Iterable[str], ran: Iterable[str], blocks: Collection[Block],
+                     inline: Collection[InlineCode], own: Collection[str]) -> dict[str, int | None]:
     """Which of the project's `programs` the README tells its reader to run, or an app of theirs, though
-    none of the scripts that `ran` did."""
-    words = {w.rpartition("/")[2] for script in ran for _, line in commands_by_line(split_lines(script))
-             for c in line if c.words and not installs(" ".join([c.name, *c.args()]))
-             for w in (c.name, *c.args())}
-    code = [(language(b.info), b.text) for b in blocks]
-    spans = [(c.text, c.prose.partition(f"`{c.text}`")[2]) for c in inline]
+    none of the scripts that `ran` did: as it spells them, and on which line, but None in a sentence. Not
+    with `uvx`, which is for runs_apart()."""
+    called = names_called(ran)
+    found: dict[str, int | None] = {}
+    for program in programs:
+        if program in called:
+            continue
+        for block, setting in _with_commands(blocks):
+            if m := _calls(program, setting).search(block.text):
+                found[m[1]] = block.start_line + block.text.count("\n", 0, m.start(1))
+                break
+        else:
+            for c in inline:
+                if (m := _calls(program).match(c.text)) and (
+                        " " in c.text.strip() or package_name(program) not in own or re.match(
+                            r"\W{0,3}(?:command|program|server)\b", c.prose.partition(f"`{c.text}`")[2])):
+                    found[m[1]] = None
+                    break
+    return found
 
-    def named(program: str) -> bool:
-        name = "[-_]".join(map(re.escape, re.split("[-_]", program)))
-        command = re.compile(rf"^[ \t]*(?:[$>%] )?(?:\w+=\S+ )*{_RUNNERS}{name}(?=\s|$)", re.MULTILINE)
-        setting = re.compile(rf"[\"']{name}[\"'](?!\s*:)")
-        return any((setting if lang in _DATA_LANGS else command).search(text) for lang, text in code
-                   if lang in _DATA_LANGS or not lang or lang in SHELL_LANGS) or any(
-            command.match(text) and (" " in text.strip() or package_name(program) not in own
-                                     or re.match(r"\W{0,3}(?:command|program|server)\b", after))
-            for text, after in spans)
-    return [p for p in programs if p not in words and named(p)]
+
+_WORD = re.compile(r"[^\s\"',:\[\]{}]+(?:\[[\w,.-]+\])?")
+
+
+def runs_apart(blocks: Iterable[Block], own: Collection[str]) -> dict[str, tuple[int, str]]:
+    """The programs that the README has `uvx` or `pipx run` start, itself or an app of the reader's, from
+    the project's own package, no matter which version: on which README line, and what to install."""
+    found: dict[str, tuple[int, str]] = {}
+    for block, _ in _with_commands(blocks):
+        at = [*_WORD.finditer(block.text)]
+        words = [m[0] for m in at]
+        for i, word in enumerate(words):
+            if word.rpartition("/")[2] != "uvx" and words[max(i - 1, 0):i + 1] != ["pipx", "run"]:
+                continue
+            rest = [m for m in at[i + 1:i + 6] if m[0] not in ("args", "=", "-y", "-q")]
+            spec = rest[1][0] if len(rest) > 2 and rest[0][0] in ("--from", "--spec") else ""
+            if not (rest := rest[2:] if spec else rest):
+                continue
+            program = rest[0][0].removesuffix("@latest")
+            spec = (spec or program).removesuffix("@latest")
+            if re.fullmatch(r"[A-Za-z][\w.-]*", program) and package_name(spec.partition("[")[0]) in own:
+                line = block.start_line + block.text.count("\n", 0, rest[0].start())
+                found.setdefault(program, (line, spec))
+    return found
 
 
 # Of Python's own, or beside it, but not on every machine or in every version.
-_PARTS_OF_PYTHON = {*sys.stdlib_module_names, "distutils", "imp", "asynchat", "asyncore", "smtpd",
-                    "setuptools", "pkg_resources"}
+_PARTS_OF_PYTHON = {*sys.stdlib_module_names, "setuptools", "pkg_resources", *(
+    "distutils imp asynchat asyncore smtpd binhex formatter parser symbol aifc audioop cgi cgitb chunk crypt "
+    "imghdr mailcap msilib nis nntplib ossaudiodev pipes sndhdr spwd sunau telnetlib uu xdrlib").split()}
 # Only Windows or macOS has them.
 _OTHER_SYSTEM = re.compile(
-    r"win32\w*|winreg|pythoncom|pywintypes|win(?:rt|pty)|wmi|comtypes|objc|AppKit|Foundation|Cocoa"
-    r"|Quartz|CoreFoundation|PyObjCTools|ScriptingBridge|rumps")
+    r"(?:^|\.)_*(?:winreg|pythoncom|pywintypes|winrt|winpty|wmi|comtypes|objc|AppKit|Foundation|Cocoa"
+    r"|Quartz|CoreFoundation|PyObjCTools|ScriptingBridge|rumps)(?:\.|$)"
+    r"|(?i:(?<![a-z])win(?:32|_|dows|dll)|darwin|macos|osx)")
+# What only another program or a system package brings, whatever a README calls that.
+_OF_A_HOST = re.compile(r"rospy|rclpy|\w+_msgs|bpy|hou|maya|pcbnew|idaapi|arcpy|qgis|RPi|osgeo|gi|wx|MySQLdb")
 _READERS_SETTINGS = re.compile(r"(?:.*_)?(?:settings|config|conf|secrets?|credentials|local)$")
 # How a README may call what brings a module. A `py` or `python-` in front needs no entry.
-_CALLED = {"cv2": "opencv", "PIL": "pillow", "bs4": "beautiful ?soup", "sklearn": "scikit-learn",
-           "gi": "gobject", "fitz": "mupdf", "skimage": "scikit-image", "Crypto": "cryptodome"}
+_CALLED = {"cv2": "opencv", "PIL": "pillow", "bs4": r"beautiful ?soup4?", "sklearn": "scikit[- ]learn",
+           "attr": "attrs", "fitz": "mupdf", "skimage": "scikit[- ]image", "Crypto": "cryptodome",
+           "Bio": "biopython", "dns": "dnspython", "huggingface": "hugging ?face"}
+# An extra or a file that brings more, but not for contributors: `pip install '.[viz]'`, `--with viz`.
+# A README that lists its optional dependencies ("...:") knows them all.
+_BRINGS_MORE = (r"--(?:all-)?extras?\b|\bextras?\b|\boptional dependenc(?!.*:\s*$)"
+                r"|(?:\.\[[\w, -]*?|--(?:with|group|only-group)[= ])\b(?!dev|test|lint|doc)[a-z]"
+                r"|\b(?:requirements|environment)(?![-_./]?(?:dev|test|lint|doc))[\w/-]*\.(?:txt|ya?ml)\b")
+
+
+def _named(module: str, text: str) -> bool:
+    """Whether a text names a module, or what brings it."""
+    spelled = "[-_.]?".join(re.split(r"[_.]", module))
+    if "." not in module:
+        spelled = rf"(?:py|python\d?-?)?(?:{'|'.join(filter(None, (spelled, _CALLED.get(module))))})"
+    return re.search(rf"(?<![a-z0-9]){spelled}(?![a-z0-9])", text, re.IGNORECASE) is not None
+
+
+def _missing(start: Start) -> tuple[str, bool]:
+    """What isn't there, and whether that is a module; "" if the error is another one."""
+    m = re.match(r"ModuleNotFoundError: No module named '([\w.]+)'"
+                 r"|ImportError: cannot import name '([^']+)'(?: from (?:partially initialized module )?"
+                 r"'([^']+)')?|AttributeError: (?:(?:partially initialized |type )?(?:module|object) )?"
+                 r"'(?!NoneType')([^']+)' (?:object )?has no attribute '([^']+)'", start.error)
+    return (".".join(filter(None, m.group(1, 3, 2, 4, 5))), bool(m[1])) if m else ("", False)
 
 
 def cant_start(start: Start, readme: str, own: Collection[str]) -> bool:
-    """Whether nobody can start it after what the README installs: a module or a name isn't there, and the
-    README says nothing about the module, or about extras that may bring it. Not for what Python itself
-    lacks, in this version or on this system, nor for settings that the reader is to write."""
-    if not re.match(r"ModuleNotFoundError: No module named '|ImportError: cannot import name '"
-                    r"|AttributeError: (?:module|type object|partially initialized module) '"
-                    r"|AttributeError: '(?!NoneType')[^']+' object has no attribute '", start.error):
+    """Whether nobody can start it after what the README installs: an installed package of someone else's
+    doesn't have the module or name, or a module isn't there at all. Not if the README may say what to do
+    about it, nor for what Python itself lacks, in this version or on this system."""
+    missing, is_module = _missing(start)
+    if not missing or _OTHER_SYSTEM.search(missing):
         return False
-    if start.lacking.lstrip("_") in _PARTS_OF_PYTHON:
+    if start.package:
+        name = "[-_.]".join(map(re.escape, re.split("[-_.]", start.package)))
+        return start.lacking.lstrip("_") not in _PARTS_OF_PYTHON and not (
+            is_module and _named(missing, readme) or re.search(
+                rf"(?<![\w-]){name}(?:\[[\w,.-]*\])?`? ?(?:>=? ?[\w.]+ ?, ?)?"
+                r"(?:(?:==|<|~=)=? ?\d|\d+\.[\dx])", readme, re.IGNORECASE))
+    top = missing.split(".")[0]
+    # A part of its own may be for a step to write.
+    if not is_module or top.lstrip("_") in _PARTS_OF_PYTHON or _OF_A_HOST.fullmatch(top) or (
+            _READERS_SETTINGS.match(missing.rpartition(".")[2]) or top == start.module.split(".")[0]
+            or package_name(top) in own):
         return False
-    lacks = re.match(r"ModuleNotFoundError: No module named '([\w.]+)'", start.error)
-    if lacks is None:
-        # For one that has no `obj` or `name` to tell by.
-        said = re.search(r" from '(\w+)|^AttributeError: module '(\w+)", start.error)
-        return said is None or (said[1] or said[2]).lstrip("_") not in _PARTS_OF_PYTHON
-    top = lacks[1].split(".")[0]
-    if top.lstrip("_") in _PARTS_OF_PYTHON or _OTHER_SYSTEM.fullmatch(top) or (
-            not start.package and _READERS_SETTINGS.match(lacks[1].rpartition(".")[2])):
-        return False
-    spelled = "[-_.]?".join(re.split(r"[_.]", lacks[1]))
-    if "." not in lacks[1]:
-        spelled = rf"(?:py|python\d?-?)?(?:{'|'.join(filter(None, (spelled, _CALLED.get(top))))})"
     names = "|".join("[-_.]".join(map(re.escape, name.split("-"))) for name in own)
-    extras = rf"--(?:all-)?extras?\b|\bextras?\b|\b(?:{names})\["
-    return not (re.search(rf"(?<![a-z0-9]){spelled}(?![a-z0-9])", readme, re.IGNORECASE)
-                or "." not in lacks[1] and re.search(extras, readme, re.IGNORECASE))
+    first = top.split("_")[0]  # LangChain, for langchain_core
+    return not (_named(top, readme) or len(first) > 3 and _named(first, readme)
+                or re.search(rf"{_BRINGS_MORE}|\b(?:{names})\[", readme, re.IGNORECASE | re.MULTILINE))
+
+
+def what_it_needs(start: Start) -> str:
+    """What the program or module can't be loaded for, for the report."""
+    return f"`{_missing(start)[0]}`, which " + (
+        f"the installed {start.package} {start.version}".rstrip() + " doesn't have" if start.package
+        else "nothing here installs")
 
 
 _PYTHON_LANGS = {"python", "py", "python3", "py3", "pycon", "ipython", "python-repl"}
@@ -306,7 +427,8 @@ _MAX_BLOCK, _MAX_CODE = 50_000, 500_000
 # Code that isn't for the package as it is: of an old version, of one to come, or how not to do it.
 _NOT_NOW = re.compile(
     r"\b(?:migrat\w+|upgrading|change ?log|release notes|what's new|breaking changes?|deprecat\w+|legacy"
-    r"|obsolete|removed|renamed|no longer|old|older|before|previous(?:ly)?|prior to|instead of|planned"
+    r"|obsolete|removed (?:in|from|since)|renamed|no longer|old|older|previous(?:ly)?|prior to|planned"
+    r"|(?-i:Before|BEFORE)(?!(?-i: [a-z]))|before (?:v|version )?\d"
     r"|roadmap|coming soon|upcoming|unreleased|not yet|in the future|proposed|wrong|incorrect"
     r"|not (?:\w+ ){1,5}yet|next (?:\w+ )?(?:release|version)|(?<![\d.])v?\d+(?:\.\d+){0,3}\.x"
     r"|(?<!\bis )(?<!\bare )(?<!\bbe )used to (?:be|work)"
@@ -391,14 +513,29 @@ def python_examples(blocks: Iterable[Block]) -> list[Example]:
     return found if any("import" in x.code for x in found) else []
 
 
+def example_imports(examples: Iterable[Example]) -> dict[str, int]:
+    """The modules that these examples import, but not in a `try` or a function, and on which README line."""
+    found: dict[str, int] = {}
+    for x in examples:
+        for node in [] if x.skip else _parse(x.code).body:
+            names = ([a.name for a in node.names] if isinstance(node, ast.Import) else
+                     [node.module or ""] if isinstance(node, ast.ImportFrom) and not node.level else [])
+            for name in names:
+                found.setdefault(name, x.line + node.lineno - 1)
+    return found
+
+
 def examples_command(names: Collection[str], examples: Iterable[Example], timeout: float) -> str:
     """For the README's shell: what the project's own package, by any of these names, doesn't have of what
     the examples use. examples.py only reads files, but a stranger's: they may be made to take forever."""
     asked = json.dumps({"names": sorted(names), "examples": [
         {"line": x.line, "code": x.code, "skip": x.skip} for x in examples]})
     script = (files("unrot") / "examples.py").read_text(encoding="utf-8")
-    return (rf"\builtin printf %s {quote(asked)} | \builtin command timeout -k 5 {max(1, round(timeout))} "
-            rf"python -I -c {quote(script)} 2>/dev/null")
+    # `uv add` puts the package into the `.venv` of the folder, whose Python isn't the shell's.
+    limit = max(1, round(timeout / 2))
+    return (r'( for p in python "$PWD/.venv/bin/python"; do '
+            rf"\builtin printf %s {quote(asked)} | \builtin command timeout -k 5 {limit} "
+            rf'"$p" -I -c {quote(script)} 2>/dev/null && \builtin break; done )')
 
 
 def examples_notes(output: str, examples: Iterable[Example], readme: str) -> list[str]:
@@ -413,7 +550,7 @@ def examples_notes(output: str, examples: Iterable[Example], readme: str) -> lis
         newer = has and any(_number(v) > _number(has[1]) for v in _VERSION.findall(above))
         comments = " ".join(ln.partition("#")[2] for ln in lines[int(first) - 1:int(last)])
         if not (newer or _READERS_OWN.search(what) or _NOT_NOW.search(comments)
-                or module and _comes_otherwise(module, name, readme)):
+                or module and _comes_otherwise(module, name, readme, own=what.split(" ")[0])):
             said.append(f"line {first}: {what}")
     more = len(said) - 3
     return [*said[:2], f"{said[2]} (and {more} more like these)"] if more > 0 else said
@@ -526,14 +663,16 @@ def _number(version: str) -> list[int]:
     return [int(n) for n in re.findall(r"\d{1,9}", version)[:3]]
 
 
-def _comes_otherwise(module: str, name: str, readme: str) -> bool:
-    """Whether the README shows a file of that name, or another package or an extra that may bring it."""
+def _comes_otherwise(module: str, name: str, readme: str, own: str) -> bool:
+    """Whether the README shows a file of that name, or a package beside its own one or an extra that may
+    bring it."""
     top, _, sub = module.partition(".")
     path = re.escape(module).replace(r"\.", "/")
     return (re.search(rf"\b{path}\.py\b", readme) is not None
-            or any(re.search(rf"\b{re.escape(top).replace('_', '[-_]')}(?:-|\[(?:[\w-]+, ?)*)"
-                             rf"{re.escape(part).replace('_', '[-_]')}\b", readme) is not None
-                   for part in (sub.partition(".")[0], "" if sub else name) if part))
+            or any(package_name(found[0]) != package_name(own)
+                   for part in (sub.partition(".")[0], "" if sub else name) if part
+                   for found in re.finditer(rf"\b{re.escape(top).replace('_', '[-_]')}(?:-|\[(?:[\w-]+, ?)*)"
+                                            rf"{re.escape(part).replace('_', '[-_]')}\b", readme)))
 
 
 @dataclass(frozen=True)

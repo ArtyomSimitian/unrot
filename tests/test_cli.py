@@ -21,7 +21,7 @@ from unrot.checkout import Checkout, from_local, top_folder
 from unrot.cli import EXIT_ERROR, EXIT_FAIL, EXIT_PASS, main
 from unrot.parser import parse
 from unrot.planner import prepare_all
-from unrot.usage import Example, Import, OldRelease, Release, Start
+from unrot.usage import Example, Import, OldRelease, Release, Start, read_starts, start_command
 from unrot.runner import BlockResult, SessionError, ShellSession
 from unrot.shown import ShownFile
 
@@ -1074,6 +1074,7 @@ class FakeShell:
     limits: list[tuple[float, float | None]] = []
     imported: Import | None = None
     metadata_open: str | None = None
+    newest = False
     starts: list[Start] = []
     old: OldRelease | None = None
     asked: list[str] = []
@@ -1152,13 +1153,17 @@ class FakeShell:
     def try_import(self, names: set[str]) -> Import | None:
         return self.imported
 
-    def try_start(self, names: set[str], programs: list[str], timeout: float) -> list[Start]:
-        self.calls.append(("try_start", *programs))
+    def try_start(self, names: set[str], programs: list[str], modules: dict[str, int], timeout: float,
+                  package: str = "") -> list[Start]:
+        self.calls.append(("try_start", *programs, *modules, *[package] * (package != "")))
         return self.starts
 
     def old_release(self, name: str) -> OldRelease | None:
         self.asked.append(name)
         return self.old
+
+    def is_newest(self, name: str) -> bool:
+        return self.newest
 
     def check_examples(self, names: set[str], examples: list[Example], timeout: float) -> str:
         self.misfit_limits.append(timeout)
@@ -1765,6 +1770,8 @@ def test_nothing_runs_once_the_container_is_out_of_memory(tmp_path, monkeypatch,
         def run(self, script: str, timeout: float, install_timeout: float | None) -> BlockResult:
             ran.append(script)
             return BlockResult(128, "", None, 0.1, shell_exited=True, out_of_memory=True)
+        def commands_of(self, names: set[str]) -> tuple[str, ...]:
+            return ()
     monkeypatch.setattr(cli, "ShellSession", Shell)
     monkeypatch.setattr(cli, "ensure_image", lambda image: "img")
     repo = _make_repo(tmp_path)
@@ -2048,7 +2055,17 @@ def test_a_note_if_the_installed_package_lacks_what_an_example_uses(tmp_path, mo
         m.setattr(cli, "PLAN_TIMEOUT", 1)
         assert run(OK, ">=3.9") == ("pass", [], False)
     verdict, notes, asked = run(BlockResult(1, "no", 1, 0.1), ">=3.9")
-    assert verdict != "pass" and note not in notes and not asked
+    assert verdict != "pass" and note in notes and asked  # what was installed is the same
+    plain, readme = readme, readme.replace("install demo\n", "install demo\npip install demo==0.9\n")
+    assert run(OK, ">=3.9") == ("pass", [], False)  # another way to install, with an older release
+    with monkeypatch.context() as m:
+        m.setattr(FakeShell, "newest", True)
+        assert run(OK, ">=3.9")[:2] == ("pass", [note])
+    wrong = "```python\nimport demo\ndemo.run(true)\n```\n"  # with any release
+    readme = readme.replace("## Contributing", f"{wrong}\n## Contributing")
+    verdict, notes, asked = run(OK, ">=3.9")
+    assert (verdict, asked) == ("pass", False) and ["uses `true`" in n for n in notes] == [True]
+    readme = plain
     (repo / "pyproject.toml").write_text('[tool.poetry]\nname = "demo"\ndependencies.python = "^3.99"\n')
     FakeShell.results, FakeShell.calls = [OK], []
     assert main(["run", str(repo)]) == EXIT_PASS and not FakeShell.calls[1:]
@@ -2058,7 +2075,7 @@ def test_a_note_if_the_installed_package_lacks_what_an_example_uses(tmp_path, mo
     monkeypatch.setattr(FakeShell, "try_import", lambda self, names: self.calls.append(("try_import",)))
     capsys.readouterr()
     run(OK, ">=3.9")
-    assert [c[0] for c in FakeShell.calls][-2:] == ["try_import", "check_examples"]
+    assert [c[0] for c in FakeShell.calls][-3:] == ["try_import", "check_examples", "try_start"]
     FakeShell.results = [OK]
     main(["run", str(repo), "--total-timeout", "20"])
     assert FakeShell.misfit_limits[0] == 60 and 0 < FakeShell.misfit_limits[1] <= 20
@@ -2090,10 +2107,11 @@ def test_a_program_that_no_step_ran_is_loaded(tmp_path, monkeypatch, capsys) -> 
         _write(repo, f"```sh\npip install demo\n```\n\n{says}\n\n```sh\n{use}\n```\n")
         FakeShell.results, FakeShell.calls = [OK, result], []
         main(["run", str(repo), "--json"])
-        return json.loads(capsys.readouterr().out)["verdict"], ("try_start", "demo") in FakeShell.calls
+        return json.loads(capsys.readouterr().out)["verdict"], any(
+            c[:2] == ("try_start", "demo") for c in FakeShell.calls)
 
     assert run("demo --token your-token") == ("fail", True)
-    assert run("uvx demo --token your-token") == ("couldn't-verify", True)
+    assert run("uvx demo --token your-token") == ("fail", True)
     assert run("demo --token your-token", says="Get x.y first.") == ("works-so-far", True)
     assert run("demo") == ("pass", False)
     assert run("other --token your-token") == ("works-so-far", False)
@@ -2108,6 +2126,114 @@ def test_a_program_that_no_step_ran_is_loaded(tmp_path, monkeypatch, capsys) -> 
         m.setattr(FakeShell, "old", OldRelease(Release("demo", "1.0", "3.12.3"), "2.0", ">=3.13"))
         (repo / "pyproject.toml").write_text('[project]\nname = "demo"\nrequires-python = ">=3.13"\n')
         assert run("demo --token your-token") == ("works-so-far", False)
+    # If a step of the README's failed, only what gets an environment of its own is tried.
+    (repo / "pyproject.toml").write_text('[project]\nname = "demo"\n')
+    for settings, verdict, asked_for in (
+            ('{"command": "demo"}', "couldn't-verify", []),
+            ('{"command": "uvx", "args": ["demo"]}', "fail", [("demo", "demo")])):
+        _write(repo, f"```sh\nmake x\n```\n\n```json\n{settings}\n```\n")
+        FakeShell.results, FakeShell.calls = [BlockResult(1, "odd\n", 1, 0.1)], []
+        main(["run", str(repo), "--json"])
+        assert json.loads(capsys.readouterr().out)["verdict"] == verdict
+        assert [c[1:] for c in FakeShell.calls if c[0] == "try_start"] == asked_for
+
+    # Named in passing, and run elsewhere: that line is it.
+    _write(repo, "```sh\npip install demo\n```\n\nIt has a `demo` command.\n\n```sh\npipx run demo\n```\n")
+    monkeypatch.setattr(FakeShell, "commands", ("demo",))
+    FakeShell.results, FakeShell.calls = [OK, OK], []
+    main(["run", str(repo), "--json"])
+    data = json.loads(capsys.readouterr().out)
+    assert ([b["line"] for b in data["blocks"] if b["status"] == "fail"], data["wont_start"]) == ([8], None)
+
+    # A contributor's clone took the place of the release, which may be fine.
+    monkeypatch.setattr(FakeShell, "commands", ("demo",))
+    for more, alone, verdict in (("", [lost], "fail"), ("", [], "works-so-far"),
+                                 ("pip install -r /path/to/x.txt\n", [lost], "couldn't-verify")):
+        _write(repo, f"```sh\npip install demo\n```\n\n```sh\n{more}demo --token your-token\n```\n\n"
+                     "## Contributing\n\n```sh\npip install -q -e .\n```\n")
+        monkeypatch.setattr(FakeShell, "try_start",
+                            lambda self, *asked, there=alone: there if asked[-1] == "demo" else [lost])
+        FakeShell.results = [OK, OK]
+        main(["run", str(repo), "--json"])
+        assert json.loads(capsys.readouterr().out)["verdict"] == verdict
+
+
+_SETTINGS = '```json\n{"command": "demo-x"}\n```\n'
+
+
+@pytest.mark.parametrize(("readme", "code", "requires", "blamed"), [
+    (_SETTINGS, "import no_such", "", 6),
+    ("```python\nfrom demo_x.cli import main\n```\n", "import no_such", "", 6),
+    # An extra, by a name that packages share.
+    ('| Gemini | `pip install "demo-x[gemini]"` |\n|---|---|\n\n```python\nimport demo_x.cli\n```\n',
+     "from google import genai", "", None),
+    # What only its host has, or the reader's own app.
+    ("Install the Clover framework first.\n\n```python\nimport demo_x.cli\n```\n", "import rospy", "", None),
+    ("If your app uses LangChain:\n\n```python\nimport demo_x.cli\n```\n",
+     "from langchain_core.callbacks import X", "", None),
+    (f"macOS only.\n\n{_SETTINGS}", "from EventKit import X", "y; sys_platform == 'darwin'", None),
+    # A held-back step writes it.
+    ("This writes `schema.py`:\n\n```sh\npython get.py --token <your-token>\n```\n\n"
+     "```python\nimport demo_x.cli\n```\n", "from demo_x.schema import X", "", None),
+    # A step that wasn't run brings it.
+    ("```python\n!pip install no-such-too\nimport demo_x.cli\n```\n", "import no_such", "", None),
+    ("<!-- unrot: skip -->\n```sh\npip install more\n```\n\n```python\nimport demo_x.cli\n```\n",
+     "import no_such", "", None),
+    ("```python\nimport demo_x.cli\n```\n\nmacOS:\n\n```sh\nbrew install more\n```\n",
+     "import no_such", "", 6),
+    # The function that a decorator hides is in this module, not in the decorator's.
+    (_SETTINGS, "from lib_y.wrap import wrap\n@wrap\ndef main():\n    from .app import run", "", None),
+    (_SETTINGS, "from lib_y.wrap import wrap\n@wrap\ndef main():\n    from no_such import run", "", 6),
+    # Only what a contributor installed can't start.
+    ('```json\n{"command": "uvx", "args": ["demo-x"]}\n```\n\n## Development\n\n```sh\npip install -q -e .\n'
+     "```\n", "from demo_x._pages import X", "", None),
+    # Not run, another program, and a version that nobody tried.
+    ('```toml\ndependencies = ["demo-x"]\n```\n', "import no_such", "", None),
+    ('```json\n{"command": "docker", "args": ["run", "demo-x"]}\n```\n', "import no_such", "", None),
+    ('```json\n{"command": "uvx", "args": ["--from", "demo-x==0.9", "demo-x"]}\n```\n',
+     "import no_such", "", None),
+    # The README knows about it.
+    (_SETTINGS, "import lib_y.gone", "", 6),
+    (f'{_SETTINGS}\nIf it stops with an import error: install `"lib-y<2"`.\n', "import lib_y.gone", "", None),
+])
+def test_who_is_blamed_for_a_program_that_cant_start(
+        readme: str, code: str, requires: str, blamed: int | None, tmp_path, monkeypatch, capsys) -> None:
+    there = tmp_path / "installed"
+    for name, module, needs in ("demo-x", "demo_x", requires), ("lib-y", "lib_y", ""):
+        info = there / f"{module}-1.0.dist-info"
+        info.mkdir(parents=True)
+        (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n"
+                                       + f"Requires-Dist: {needs}\n" * bool(needs))
+        (info / "top_level.txt").write_text(f"{module}\n")
+        (there / module).mkdir()
+        (there / module / "__init__.py").touch()
+    (there / "demo_x-1.0.dist-info/entry_points.txt").write_text(
+        "[console_scripts]\ndemo-x = demo_x.cli:main\n")
+    (there / "demo_x/cli.py").write_text(code + "\ndef main(): pass\n" * ("def main" not in code))
+    (there / "demo_x/app.py").write_text("def run(): pass\n")
+    (there / "lib_y/wrap.py").write_text(
+        "import functools\ndef wrap(f):\n    @functools.wraps(f)\n    def g(): f()\n    return g\n")
+    (there / "google").mkdir()
+    monkeypatch.setenv("PYTHONPATH", str(there))
+    monkeypatch.setenv("PATH", str(Path(sys.executable).parent), prepend=os.pathsep)
+
+    def try_start(self, names, programs, modules, timeout, package="") -> list[Start]:
+        if package:
+            return []  # it isn't on PyPI
+        return read_starts(subprocess.run(["bash", "-c", start_command(names, programs, modules)],
+                                          text=True, capture_output=True, check=True).stdout)
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    monkeypatch.setattr(FakeShell, "commands", ("demo-x",))
+    monkeypatch.setattr(FakeShell, "try_start", try_start)
+    repo = _make_repo(tmp_path)
+    (repo / "pyproject.toml").write_text('[project]\nname = "demo-x"\n')
+    _write(repo, f"```sh\npip install .\n```\n\n{readme}")
+    FakeShell.results = [OK, OK]
+    main(["run", str(repo), "--json"])
+    r = json.loads(capsys.readouterr().out)
+    assert [b["line"] for b in r["blocks"] if b["status"] == "fail"] == [blamed] * (blamed is not None)
+    assert r["wont_start"] is None
 
 
 def test_a_note_if_pip_took_an_old_release_for_its_python(tmp_path, monkeypatch, capsys) -> None:
@@ -2138,6 +2264,8 @@ def test_a_note_if_pip_took_an_old_release_for_its_python(tmp_path, monkeypatch,
     # The repo's own version isn't out yet, or PyPI doesn't answer.
     same, notes, _ = run(new, result=failed, old=None)
     assert same == verdict != "pass" and "its last release was tested, not your copy" in notes
+    assert "last release" not in run("", "pip install demo==1.0", failed, None)[1]
+    assert "last release" not in run("", "exit 3\n```\n\n```sh\npip install demo", failed, None)[1]
     # This Python will do, nobody can read it, or the README picks the version: PyPI isn't asked.
     started = time.monotonic()
     for requires, command in (('requires-python = ">=3.9"', "pip install demo"), ("", "pip install demo"),

@@ -1328,7 +1328,7 @@ So does a `pass` that only installs things (`usage.py`): **"only the install was
 tested"**, as no command does more with it than `--version` or `--help`, or none that unrot could check, if there are
 others. If the README
 installed the repo's own Python package, unrot then imports it, with the README's Python and from an empty folder, and the note says whether that
-works: some packages install, but crash on import. It never changes the verdict. A package
+works: some packages install, but crash on import. That alone never changes the verdict (below: if an example imports it). A package
 that can't be found, takes more than two minutes, or needs a GPU or a screen, isn't mentioned.
 
 **A broken way beside one that works** (`report._broken_ways`; decided Dec 28). A README isn't a `pass`, but
@@ -1341,36 +1341,51 @@ that name is anywhere for any Python. Any other error may be for what that step 
 nothing after a `git checkout` counts either.
 A file that the way needs and the repo doesn't have is no sign: a source package lacks some that the clone has.
 
-**A program that no step started** (`usage.start_command`, `cant_start`). A command of the project's own
-package that the README names as one to run (at the start of a line in a shell block, behind `uvx` or `uv run`, as a string in a
-JSON, TOML or YAML block, or as code in a sentence), and that is in no step that ran, is loaded once all that ran works: its module is
-imported and its function looked up, as its script in `bin` does, but not called, for at most five programs and 20 seconds. It is the last question about the package, as one that hangs
-takes the shell with it, and programs that only steps for contributors name aren't asked about. Only three errors
-count, all of them the same for everyone: a module that isn't there, a name that can't be imported, an attribute that an
-object doesn't have. Not a missing module that the README names, also by its package (`yaml` is PyYAML, `cv2` OpenCV), or that may come from an extra if
-it speaks of extras; not what Python itself lacks in this version (`collections.Mapping`, `pkg_resources`) or on this
-system (`winreg`, `ctypes.windll`); not a settings module, which the reader is to write; not if pip took an older release for this Python. Then the README is `couldn't-verify`,
-with a note, as a missing module may be one that readers have. Only if a name or a part is missing from a package of
-someone else's that the README did install, and that no step for contributors may have replaced, and a step for users
-calls the program itself and was held back for a key, a file or a blank, is that step a failure (`can't start`),
-a "probably broken" one: it was never run, but it can't work for anyone.
+**A program or an import that no step tried** (`usage.start_command`, `cant_start`, `cli._try_starts`). If all that ran works, unrot loads two things of the
+project's own package: a command that the README has its reader run and that no step ran, and the modules that its Python examples import, but not in a `try` or a function.
+The README has it run with a line of a shell block that starts with it (or with `uv run`), or with the value of `command` in an app's JSON or TOML settings; a package
+name in a list of dependencies or behind `docker run` is no call, nor is `cd demo` or `claude mcp add demo`. As code in a sentence it is one, too, but then only a note can come of it. A command's
+module is imported and its function looked up, as its script in `bin` does; the imports that the function
+starts with are done too, as many do `from .server import run` only there, but it isn't called. At most five programs, and 60 seconds. It is the last question about the package, as one that hangs
+takes the shell with it, and what only contributors are shown isn't asked about.
+
+What `uvx` or `pipx run` starts, itself or in an app's settings, is always loaded in an environment of its own with nothing else in it, made with
+`venv` and pip and removed afterwards (90 seconds for the install), as no other step matters to it: so it is tried even if another step went wrong. One such program is enough, and only one that
+takes any version of the project's own package: not `demo@1.2`, `git+...` or `--with x`.
+
+The README's line is then a failure (`can't start`), a "probably broken" one, as it was never run, but can't work for anyone. Most are packages that need another one without an upper limit, whose next major
+version broke them. Only two things count, and wherever the README may know better, unrot says nothing:
+
+- An installed package of someone else's doesn't have the module, name or attribute. Not if the README pins that package or gives it an upper limit (`x<2`, `x 1.x`), or names the missing module, nor for a name that only Windows or macOS has (`win_service_iter`).
+- A module isn't there at all. Not if the README names it, its package (`yaml` is PyYAML) or its first part (LangChain, for `langchain_core`), or speaks of more to install (an extra, `.[viz]`, `--with viz`, `requirements-viz.txt`, optional dependencies that it doesn't list), unless that is for contributors (`.[dev]`); not a part of the project's own package, which
+  a step may have to write; not what Python itself lacks in some version (`cgi`) or on some system (`winreg`), or what only a host program or a system package brings (`rospy`, `bpy`); not a settings module, which
+  the reader is to write; not if the package needs other things on another system (`sys_platform` in its metadata).
+
+Nor if pip took an older release for this Python. In the recorded runs of 3,963 READMEs, 13 imported their own package in an example, passed the conditions of then and couldn't be imported: read by hand,
+all 13 were broken for everyone. Without such an example it was 8 of 11 (the rest: a Keras without its backend, twice, and a beta that a second install replaces), so there it stays a note.
+Two doubts are left. A step that installs something and didn't work, or wasn't run (but not one for another system, or another way), may have had to bring what is missing: then the README is `couldn't-verify`, with a note for a
+program. And a step for contributors may have put a clone, or other versions, in the release's place: then the release that the README installs is tried once more in an environment of its own, and has to
+fail in the same way. If the README installs none for its users, nothing is said.
 A held-back step whose program isn't there at all is `couldn't-verify: assumes a tool` (`report.without_tools`), only for a file of the reader's: with
 a blank, too many such lines aren't commands.
 
 **What the Python examples use** (`examples.py`). unrot runs only shell commands, so a README can pass whose Python
-example fails on its first line: `from demo import x`, where the released `demo` has no `x`. If the README passes (or
-works so far), unrot compares its Python blocks, untagged ones and Python tagged as shell too, with the source of the
-project's own installed package. Nothing is imported or run: a script reads both as syntax trees, with the README's Python
+example fails on its first line: `from demo import x`, where the released `demo` has no `x`. Whatever the verdict, if
+the package got installed, unrot compares its Python blocks, untagged ones and Python tagged as shell too, with the source of the
+project's own installed package, in the README's Python or else in the folder's `.venv` (uv). Nothing is imported or run: a script reads both as syntax trees, with the README's Python
 (3.9 or newer) in isolated mode. After 20 seconds it tells what it has found by then, and it reads only regular files of the package, no links, up to 1 MB each. Each thing that can't work
 gets a note, at most three, and never changes the verdict: "line 14: `run()` of demo 1.2 takes no `speed`". There are four: an import, or an
 attribute of a module, a class or an object, that isn't there; an argument by name that a function doesn't take; one that it
-needs; and too many. An object is known only if the examples or the package make it by calling its class: what other functions return, or what is set on `self`, isn't followed.
+needs; and too many. An object is known if the examples or the package make it by calling its class (`self.jobs = Jobs()`, but not `jobs = Jobs()` in the
+class itself, as in an ORM), or if an annotation names that class: what a function returns, an attribute, what is set on `self`.
+Not if another class of the package inherits from it, also under another name, as the object may be one of those. Python's own plain `@dataclass` takes its fields; Pydantic's, for one, may take others.
+A module of someone else's that nothing seems to install isn't told: a step that didn't run, an extra or another package may bring it.
 It must be right, so unrot says nothing about what the source doesn't tell for sure: a name bound in an `if` or a `try`, or to two things in the
-examples; what has a decorator, a metaclass or a `__new__`, or a class whose base is from another package; a name that code elsewhere in the package sets; `__getattr__`, `setattr`, `globals()`, `exec`, `extend_path`;
+examples; what has another decorator, a metaclass or a `__new__`, or a class whose base is from another package; a name that code elsewhere in the package sets; `__getattr__`, `setattr`, `globals()`, `exec`, `extend_path`;
 a compiled module, or one with a `.pyi` beside it; a call shortened with `...` or a comment; a lambda or a comprehension. Nor about a block for contributors, an indented one without an import, which may be output, or one that shows an error, or whose
 heading, sentence above or comments speak of a later version, an old one, a migration, a plan or what doesn't work; what the README has the code of,
 or a name like `MyTool` or `some_function`, which the reader writes; a module that an extra or another package in the README may
-bring; or a package whose `requires-python` isn't for this Python, as pip then takes an older release.
+bring; an older release than the newest on PyPI, if the README installs both; or a package whose `requires-python` isn't for this Python, as pip then takes an older release.
 Two more notes come from the text of the examples alone, each at most once: the first line, and how many more there are.
 One is for a block tagged as Python that isn't valid Python. It needs a line that looks like code and one of a few of Python's messages, such
 as a bracket that is never closed, a comma missing at a line's end or an unexpected indent; a bare "invalid syntax" counts only on an import, as it is

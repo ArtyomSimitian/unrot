@@ -47,7 +47,8 @@ from unrot.needs import command_from, commands_in, enter_is_no
 from unrot.script import Scanner, statements
 from unrot.shown import ShownFile
 from unrot.supply import environment_command, install_command, python_command, shell_command
-from unrot.usage import (IMPORT_TIMEOUT, Example, Extras, Import, OldRelease, Start, commands_command,
+from unrot.usage import (IMPORT_TIMEOUT, Example, Extras, Import, OldRelease, Start, apart,
+                         commands_command,
                          examples_command, extras_command, import_command, installs, read_commands,
                          read_extras, read_import, read_packages, read_release, read_starts,
                          release_command, start_command)
@@ -1478,13 +1479,16 @@ class ShellSession:
         self._dead = status is None  # it still runs
         return read_import(_decode(out))
 
-    def try_start(self, names: Collection[str], programs: list[str], timeout: float) -> list[Start]:
-        """Those of these programs of the project's own package that can't even be loaded, in the
-        shell as the README left it."""
-        if self._dead or not programs:
+    def try_start(self, names: Collection[str], programs: Collection[str], modules: Collection[str],
+                  timeout: float, package: str = "") -> list[Start]:
+        """Those of these programs and modules of the project's own package that can't even be loaded, in
+        the shell as the README left it, or in an environment that has nothing but this `package`."""
+        if self._dead or not programs and not modules:
             return []
+        command = start_command(names, programs, modules)
+        command = apart(package, command) if package else command
         try:
-            status, out, _, _ = self._control(start_command(names, programs), timeout=timeout)
+            status, out, _, _ = self._control(command, timeout=timeout)
         except (SessionError, _ShellGone):
             self._dead = True
             return []
@@ -1858,6 +1862,12 @@ class ShellSession:
         told = self._ask_pypi(_ASK_PYPI, name)
         newest = read_extras(told)
         return newest is not None and newest.version == version and newest.lacks(extra)
+
+    def is_newest(self, name: str) -> bool:
+        """Whether what is installed of this package is its newest release on PyPI."""
+        mine = self.extras_of(name)
+        newest = read_extras(self._ask_pypi(_ASK_PYPI, name)) if mine else None
+        return mine is not None and newest is not None and newest.version == mine.version
 
     def extras_of(self, name: str) -> Extras | None:
         """Which extras this package has, as the README installed it."""
