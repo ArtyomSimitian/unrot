@@ -11,8 +11,8 @@ from unrot import evidence, report
 from unrot.check import Mismatch
 from unrot.evidence import (BUILD, NO_REPO, TOOL, Kind, MissingExtra, allows, bad_line, clear_error,
                             comes_otherwise, effects, left_to_reader, may_come_from, misnames,
-                            missing_extras, misspells, needs_python, not_activated, only_formats, only_tells,
-                            pip_beside, pip_does_it_too, pip_installs, pip_works, pipx_extras, python_for,
+                            missing_extras, misspells, needs_python, not_activated, only_tells,
+                            pip_does_it_too, pip_installs, pip_works, pipx_extras, python_for,
                             runs_only, unknown_option, wants_login, wants_other_python)
 from unrot.parser import parse
 from unrot.planner import prepare_all
@@ -573,8 +573,8 @@ def test_contributor_steps_and_time_limits_are_never_clear() -> None:
     ("# Everything", "fail"),
 ])
 def test_a_comment_that_says_a_step_is_for_contributors(comment: str, status: str) -> None:
-    md = f"## Install\n\n```sh\npip install demo\n\n{comment}\nexport A=1\npoetry install\n```\n"
-    missing = BlockResult(127, "/tmp/unrot/block_1.sh: line 5: poetry: command not found\n", 5, 0.1)
+    md = f"## Install\n\n```sh\npip install demo\n\n{comment}\nexport A=1\npip install old\n```\n"
+    missing = BlockResult(1, "ERROR: No matching distribution found for old", 5, 0.1)
     steps = prepare_all(parse(md), md)
     assert report.build("README.md", steps, {0: missing}, markdown=md).blocks[0].status == status
 
@@ -663,7 +663,7 @@ def test_a_whole_package_system_that_the_reader_may_have() -> None:
     error = "/tmp/unrot/block_1.sh: line 1: conda: command not found\n"
     [b] = _one(f"{md}\nOr `pip install x`.\n", error, 127, 1).blocks
     assert (b.status, b.reason, b.missing_tool) == ("couldn't-verify", "another product", "conda")
-    assert _one(md, error, 127, 1).blocks[0].status == "fail"
+    assert _one(md, error, 127, 1).blocks[0].reason == "unclear error"
 
 
 def test_a_build_whose_needs_the_readme_names_too_late() -> None:
@@ -675,13 +675,6 @@ def test_a_build_whose_needs_the_readme_names_too_late() -> None:
     assert _one(chain, error, 1, 1).verdict == "couldn't-verify"
     late = _one(md + "```sh\nsudo apt-get install -y cmake libdemo-dev\n```\n", error, 1, 1)
     assert late.blocks[0].status == "couldn't-verify"
-
-
-def test_a_tool_in_an_example_is_not_the_only_way() -> None:
-    error = "/tmp/unrot/block_1.sh: line 1: poetry: command not found\n"
-    md = "Install the group{}:\n\n```sh\npoetry run --group x pytest\n```\n"
-    assert _one(md.format(", for example with"), error, 127, 1).verdict == "couldn't-verify"
-    assert _one(md.format(""), error, 127, 1).verdict == "fail"
 
 
 def test_a_program_that_asks_for_a_package_the_readme_never_names() -> None:
@@ -749,8 +742,8 @@ def test_a_tool_that_a_failed_install_may_bring(install) -> None:
     missing = BlockResult(127, "/tmp/unrot/block_1_x.sh: line 1: pre-commit: command not found", 1, 0.1)
     b = _build(_sh(install, "pre-commit install"), BlockResult(1, "boom", 1, 0.1), missing).blocks[1]
     assert (b.status, b.reason) == ("couldn't-verify", "may depend on an earlier step")
-    named = _build(_sh("npm install x", "pre-commit install"), BlockResult(1, "boom", 1, 0.1), missing)
-    assert named.blocks[1].status == "fail"
+    named = _build(_sh("npm install x", "pre-commit install"), OK, missing).blocks[1]
+    assert (named.status, named.reason) == ("couldn't-verify", "unclear error")
 
 
 @pytest.mark.parametrize("chain", ["cd backend && echo ok", "cd backend && \\\n  echo ok"])
@@ -991,16 +984,6 @@ def test_usage_shown_above_the_setup_of_the_repo(above: str, below: str, error: 
     assert r.blocks[at].reason == reason
 
 
-@pytest.mark.parametrize(("command", "status"), [
-    ("poetry remove old && poetry add demo", "couldn't-verify"), ("poetry add demo", "fail"),
-])
-def test_uninstalling_is_for_who_has_the_tool(command: str, status: str) -> None:
-    md = f"```sh\n{command}\n```\n"
-    missing = BlockResult(127, "/tmp/unrot/block_1.sh: line 1: poetry: command not found\n", 1, 0.1)
-    steps = prepare_all(parse(md), md)
-    assert report.build("README.md", steps, {0: missing}, markdown=md).blocks[0].status == status
-
-
 @pytest.mark.parametrize(("line", "above", "expected"), [
     ("pipx install demo", "Install this via pip or pipx (or your favourite package manager):", True),
     ("uv add demo  # or: pip install demo", "", True),
@@ -1010,12 +993,6 @@ def test_uninstalling_is_for_who_has_the_tool(command: str, status: str) -> None
 ])
 def test_a_readme_that_says_pip_does_it_too(line: str, above: str, expected: bool) -> None:
     assert pip_does_it_too(line, above) is expected
-    md = f"{above}\n\n```sh\n{line}\n```\n"
-    tool = line.split()[0]
-    missing = BlockResult(127, f"/tmp/unrot/block_1.sh: line 1: {tool}: command not found\n", 1, 0.1)
-    steps = prepare_all(parse(md), md)
-    status = report.build("README.md", steps, {0: missing}, markdown=md).blocks[0].status
-    assert status == ("fail" if not expected and tool == "poetry" else "couldn't-verify")
 
 
 def test_what_an_earlier_step_makes_is_no_missing_package() -> None:
@@ -1027,34 +1004,14 @@ def test_what_an_earlier_step_makes_is_no_missing_package() -> None:
     assert clear_error(choice, "demo run x", lead_in="Then:") is not None
 
 
-@pytest.mark.parametrize(("command", "elsewhere", "status"), [
-    ("pipx install my-demo", "Or run `pip install my_demo`.", "couldn't-verify"),
-    ('uv tool install "my-demo[all]"', "```sh\npip install -U 'my-demo[all]'\n```", "couldn't-verify"),
-    ("poetry add my-demo", "`uv pip install my-demo` works too.", "fail"),
-    ("poetry add my-demo", "Plugins: `pip install my-demo-extra`.", "fail"),
-    ("poetry add my-demo", "```sh\npoetry add my-demo\n```", "fail"),
-    ("pipx install my-demo", "```sh\npipx install my-demo\n```", "couldn't-verify"),
-    # What else the tool is for isn't needed to have the package.
-    ("uv run examples/chat.py", "`pip install my-demo`", "couldn't-verify"),
-    ("just web", "`pip install my-demo`", "couldn't-verify"),
-    ("ffmpeg -version", "`pip install my-demo`", "fail"),
-    ("curl -s https://x.org/list | jq '.[] | .name'", "`pipx install my-demo`", "couldn't-verify"),
-    ("jq . list.json", "`pipx install my-demo`", "fail"),
-    ("URL=$(curl -s https://x.org/list | jq -r .url)", "`pipx install my-demo`", "fail"),
-    ("curl -s https://x.org/list | jq -r .url > url.txt", "`pipx install my-demo`", "fail"),
-    ("test -f list.json || jq -n 1", "`pipx install my-demo`", "fail"),
-])
-def test_a_tool_is_no_must_if_pip_installs_the_same(command: str, elsewhere: str, status: str) -> None:
-    md = f"## Quick start\n\n```sh\n{command}\n```\n\n## More\n\n{elsewhere}\n"
-    tool = "jq" if "jq" in command else command.split()[0]
+@pytest.mark.parametrize("command", [
+    "pipx install my-demo", "poetry add my-demo", "conda install my-demo", "cmake -B build", "jq . x.json"])
+def test_a_tool_that_the_readme_never_mentions_is_only_named(command: str) -> None:
+    md, tool = f"## Quick start\n\n```sh\n{command}\n```\n", command.split()[0]
     missing = BlockResult(127, f"/tmp/unrot/block_1.sh: line 1: {tool}: command not found\n", 1, 0.1)
-    steps = prepare_all(parse(md), md)[:1]
-    r = report.build("README.md", steps, {0: missing}, markdown=md, own={"my-demo"})
-    assert r.blocks[0].status == status
-    # The report still says so, if the README isn't blamed for it.
-    named = [n for n in r.notes if n.startswith("the README doesn't say how to get")]
-    assert named == ([] if status == "fail" else [
-        f"the README doesn't say how to get {tool}, which line 4 needs"])
+    r = _build(md, missing, own={"my-demo"})
+    assert r.verdict == "couldn't-verify" and r.blocks[0].detail.startswith("assumes a tool")
+    assert r.notes == [f"the README doesn't say how to get {tool}, which line 4 needs"]
 
 
 @pytest.mark.parametrize(("command", "kind"), [
@@ -1250,15 +1207,6 @@ def test_a_readme_that_warns_of_pip(lead_in: str) -> None:
     assert not pip_does_it_too("uv add demo", lead_in)
 
 
-@pytest.mark.parametrize(("title", "names"), [
-    ("### pipx / pip (any distro)", True), ("# with pip/pipx, pipx recommended:", True),
-    ("Using **pip** or **pipx**", True), ("### pipx", False), ("### pipx, not pip", False),
-    ("### uv pip or pipx", False), ("### pip", False), ("### pipx (faster than pip or pipx)", False),
-])
-def test_a_title_that_names_pip_beside_a_tool(title: str, names: bool) -> None:
-    assert pip_beside("pipx", title) is names
-
-
 def _kind_of(error: str, command: str = "pip install demo", lead_in: str = "", readme: str = "",
              path: str = "") -> Kind | None:
     output = _crash(error, path) if path else error.split("\n")
@@ -1436,7 +1384,6 @@ def test_patterns_are_fast_on_a_long_line() -> None:
                      "## x\nRequires Windows\n", "## x\nfirst install uv\n"):
             left_to_reader("uv", text * 8000)
             pip_installs("demo", text * 8000)
-            only_formats("jq", text * 8000)
             clear_error([f"No such file or directory: '{text * 20}'", "ERROR: Failed to build 'x'"],
                         "pip install x", readme=text * 8000)
             sets_up_repo(text * 8000)

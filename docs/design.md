@@ -1148,7 +1148,8 @@ failure is a `fail` like any other. A README where nothing can run needs no
 container.
 
 `assumes a tool the README doesn't install` (for example `poetry` with no install
-step) is a `fail` with its own reason, so the study can count it separately.
+step) has its own reason, so the study can count it separately. It is a `fail` with `--strict` only: otherwise
+`couldn't-verify`, or what the step came to with the tool if unrot could install it, and a note names the tool.
 It applies when a shell said `<tool>: command not found` about the failing
 line, not another one (a `sh -c`, script or `env` message, which names no
 line of the block, counts if the block ended in 127, or make said `Error 127`
@@ -1266,7 +1267,7 @@ each `fail` says whether its error shows what's wrong with the README:
   (not one in quotes, as in `demo ask "why —explain it"`), a note after `//` that npm takes for one more
   package, a build that needs OpenSSL's old hashes, so a Node.js before 17, in a README that
   names no version of it, a lockfile that is out
-  of date, a well-known tool the README doesn't install. Not where the README's "Requirements" list
+  of date. Not where the README's "Requirements" list
   macOS or Windows and it never names Linux, or it says "This package can only be installed on z/OS" (or "Requires Windows",
   if that isn't about one feature), nor a build in "the virtual environment of your Demo Server", nor a missing module whose extra a comment at the command
   names ("needs the [plot] extra"), nor a crash while the program handles that a file from the command isn't there,
@@ -1295,8 +1296,7 @@ failure can still be unrot's mistake, and some kinds of error are far more often
 is "broken" only if a step fails with an error of a kind that proved right again and again when
 READMEs were judged one by one (`Kind.sure`): a package that pip doesn't find, an option or command that doesn't exist, a dead link, a repository
 that is gone, versions that conflict, and an import that fails inside an installed package. With any
-other failure (a well-known tool that the README doesn't install, as readers disagree whether it has to say so,
-a package that doesn't build, code of the project's own folder that doesn't import, a wrong
+other failure (a package that doesn't build, code of the project's own folder that doesn't import, a wrong
 folder, and with `--strict` an unclear one) it is "probably broken, please check". Both exit with 1, and the
 block's own status is `fail` for both, with a `sure` of its own. A kind moves up only when new READMEs, judged after the rule was written, show that it is
 rarely wrong.
@@ -1464,8 +1464,7 @@ then has to speak of a key, token, login or the like), nor GitHub's in an addres
 
 Decided: after the first failure, stop and mark later blocks `not reached`.
 A real new user stops there too, and later blocks almost always depend on
-earlier ones. One exception: a tool the README never installs. The block fails,
-but if unrot can install the tool (`supply.py`: uv, pipx, poetry, pnpm, jq and
+earlier ones. One exception: a tool the README never installs. If unrot can install the tool (`supply.py`: uv, pipx, poetry, pnpm, jq and
 the like), it does so outside the README's shell, runs the block again from the
 command that failed (`retry.py`; `cd app &&` in front of it has worked), and goes on.
 Not if commands after that one ran already, as they would run twice.
@@ -1474,25 +1473,20 @@ if it is where they leave it (`.`, `bin/`, `target/release/`, ...), seen from th
 the repo's, and isn't a file of the repo, unrot links it and runs the block again, for the steps after it. The link
 is in `~/.unrot/bin`, last on the PATH, out of the way of the README's own `sudo cp demo /usr/local/bin/`. A reader gets "command not found", so that
 block itself is no pass: it couldn't be verified, unless it fails with the program too. For a tool that unrot
-installed, what the block came to then decides about later
-blocks, not about its own status, unless the README isn't to blame for the tool:
+installed, what the block came to counts, and a note says that the README doesn't tell how to get the tool, unless it
+does in some way:
 it links to it (a badge alone tells nothing), lists it as needed (under a heading or a line "**Prerequisites**", also below the block, or in a
 line such as "Requirements (Linux): Ubuntu 24.04, ffmpeg 6 or later"), says to "just install `uv`" or that it is
-needed ("Requires uv 0.5 or later", "Make sure uv is installed"; not "We use uv", or "For the docs, ..."),
-it has an "existing conda environment" in mind, its heading is
-"pipx / pip", it shows a plain `pip install` of its own package (a note still names the tool), the step is for
-contributors, or the tool is uv or pipx (decided on Dec 27, 2026: most Python developers know them, so a note is
-enough). With `--strict` only the first of these counts, that the README tells its reader about the tool; uv and
-pipx that it says nothing about still fail there. With the pip way a new user has the package, and what else needs uv or `just`
-(a demo, a checkout, a web page to build) they can leave: that isn't what makes a README
-broken. It doesn't excuse a program that does part of the work, like ffmpeg or cmake. `jq` at the
-end of a pipe only makes the output nicer to read, so it is never to blame. A step for contributors is
+needed ("Requires uv 0.5 or later", "Make sure uv is installed"; not "We use uv", or "For the docs, ..."), or
+it has an "existing conda environment" in mind. Until Dec 28, 2026 the block failed for it, except for uv and pipx. In the READMEs judged
+one by one, that was wrong or debatable more often than right: readers know such tools, or have them. With
+`--strict` it still fails for each that the README says nothing about. A step for contributors is
 about that step only: a later one that runs the tool is judged as if it weren't there. If a block lacks several tools,
 its detail names them all. A step that wasn't run for want of a file of the reader's `assumes a tool`, too, if its command
 isn't there at the end and the README never says how to get it: the file alone wouldn't do.
 
 **conda.** For `conda` or `mamba` that is Miniforge, for `micromamba` its own program, both a fixed version
-with its SHA-256. Whose fault it is that the tool is missing follows the rules above. Its packages come from conda-forge
+with its SHA-256. The rules above hold for them, too. Its packages come from conda-forge
 (conda.anaconda.org). unrot doesn't use Anaconda's installer or its `defaults` channel by itself, as a company has to
 look at their terms first; if the README or its `environment.yml` names `defaults`, `pytorch` or `nvidia`, conda gets
 them from there, as the reader's would.
@@ -1609,9 +1603,8 @@ Decided details, because they change the study's numbers:
   adding tools the README tells users to install would hide genuine errors.
   (The image build uses uv to fetch the standalone Python, then deletes it
   with its cache.) READMEs that use one with no install step for it, in a
-  code block or in prose (ruff, FastAPI), are reported as "assumes a tool
-  the README doesn't install", a category of its own rather than plain
-  "broken". An install step that is only in prose is run (see 3.2).
+  code block or in prose (ruff, FastAPI), get a note that says so, and with
+  `--strict` fail with "assumes a tool the README doesn't install". An install step that is only in prose is run (see 3.2).
 - **Network** is on (installs need it). No credentials of any kind are in the
   image or the environment. The container has no route to 169.254.0.0/16, where a cloud
   machine hands out its credentials, nor to the IPv6 addresses for that of AWS and Google Cloud. A second
@@ -1845,6 +1838,6 @@ is `.unrot.toml`.
 
 Settled on Dec 21, 2026: no uv, pipx or poetry in the image, and a README
 that uses one without installing it fails with "assumes a tool the README
-doesn't install" (uv and pipx: only a note since Dec 27); install commands found in prose are run, and the README
+doesn't install" (since Dec 27 only a note for uv and pipx, since Dec 28 for all tools; `--strict` still fails); install commands found in prose are run, and the README
 gets a "not copy-pasteable" note; SSH clones are not intercepted and end up
 as `couldn't-verify: SSH key`.

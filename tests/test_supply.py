@@ -1,5 +1,5 @@
-"""A tool the README takes for granted: it fails for that, and the rest of it
-is run with the tool installed."""
+"""A tool the README takes for granted: a note says so (with --strict it fails for
+that), and the rest of it is run with the tool installed."""
 
 from __future__ import annotations
 
@@ -26,11 +26,11 @@ def _result(code: int, output: str = "") -> BlockResult:
 
 
 def _build(blocks: list[str], results: list[BlockResult],
-           lacking: dict[int, list[BlockResult]], intro: str = "") -> report.RunReport:
+           lacking: dict[int, list[BlockResult]], intro: str = "", strict: bool = False) -> report.RunReport:
     md = "# T\n\n" + intro + "\n\n".join(f"```sh\n{b}\n```" for b in blocks) + "\n"
     steps = prepare_all(parse(md), md)
     done = {s.block.index: r for s, r in zip(steps, results, strict=False)}
-    return report.build("README.md", steps, done, markdown=md, lacking=lacking)
+    return report.build("README.md", steps, done, markdown=md, lacking=lacking, strict=strict)
 
 
 def test_a_package_of_its_own_for_every_tool() -> None:
@@ -71,9 +71,9 @@ def test_an_install_ends_in_the_container_too(monkeypatch: pytest.MonkeyPatch) -
     assert shell.supply("uv") and asked[0][:3] == ("exec", "c", "timeout")
 
 
-def test_the_readme_still_fails_and_later_blocks_are_judged() -> None:
+def test_the_readme_fails_if_strict_and_later_blocks_are_judged() -> None:
     lacking = {0: [_result(127, NO_POETRY)]}
-    r = _build(["poetry install", "poetry run x"], [_result(0), _result(0)], lacking)
+    r = _build(["poetry install", "poetry run x"], [_result(0), _result(0)], lacking, strict=True)
     assert r.verdict == "fail" and [b.status for b in r.blocks] == ["fail", "pass"]
     first = r.blocks[0]
     assert first.missing_tool == "poetry" and first.supplied is not None and first.supplied.status == "pass"
@@ -84,7 +84,7 @@ def test_what_the_rest_of_the_block_came_to_decides_about_later_blocks() -> None
     lacking = {0: [_result(127, NO_POETRY)]}
     results = [_result(1, "odd"), _result(1, "cat: made-by-it: No such file")]
     r = _build(["poetry install", "cat made-by-it"], results, lacking)
-    assert [b.status for b in r.blocks] == ["fail", "couldn't-verify"]
+    assert [b.status for b in r.blocks] == ["couldn't-verify", "couldn't-verify"]
     assert r.blocks[1].reason == "may depend on an earlier step"
 
 
@@ -108,7 +108,7 @@ def test_an_earlier_step_that_did_not_happen_may_bring_the_tool() -> None:
 def test_the_rest_of_the_readme_runs(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     (tmp_path / "README.md").write_text(
         "# T\n\n```sh\necho once >> log\njust --version\n```\n\n```sh\njust --version && cat log\n```\n")
-    assert main(["run", str(tmp_path), "--json"]) == 1
+    assert main(["run", str(tmp_path), "--json", "--strict"]) == 1
     first, second = json.loads(capsys.readouterr().out)["blocks"]
     assert first["status"] == "fail" and first["reason"] == "assumes a tool"
     assert first["supplied"]["status"] == "pass"

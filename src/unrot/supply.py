@@ -1,5 +1,5 @@
 """Tools that unrot installs itself, when a README runs one without saying how
-to get it: the README still fails, but the rest of it can be tried."""
+to get it: that is only a note (a failure with --strict), and the rest can be tried."""
 
 import re
 

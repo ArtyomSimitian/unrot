@@ -1176,17 +1176,6 @@ def test_shown_above_its_own_install() -> None:
     assert _judged(md, crash, GOOD).blocks[0].reason == "installed further down"
 
 
-def test_ways_to_install_beside_conda() -> None:
-    def ends(tool: str, heading: str, more: str = "") -> str:
-        lacks = BlockResult(127, f"/tmp/unrot/block_1.sh: line 1: {tool}: command not found\n", 1, 0.1)
-        md = f"# Demo\n\n## {heading}\n\n```sh\n{tool} install demo\n```\n{more}"
-        return _judged(md, lacks).blocks[0].status
-    apt = "\n### Ubuntu\n\n```sh\nsudo apt install {}\n```\n"
-    assert ends("conda", "Conda", apt.format("py3-demo")) == "couldn't-verify"
-    assert ends("conda", "Conda", apt.format("gcc")) == "fail"
-    assert ends("poetry", "Poetry", apt.format("py3-demo")) == "fail"
-
-
 def test_a_tool_run_as_a_module() -> None:
     no = BlockResult(1, "/usr/bin/python3: No module named pipx\n", 1, 0.1)
     for first, status in ((FIRST, "couldn't-verify"), ("# Demo\n\n", "fail")):
@@ -1391,7 +1380,7 @@ def test_an_install_script_that_got_no_network() -> None:
         assert (b.status, b.reason) == (status, reason)
     # A tool that the README never installs is missing with a network, too.
     said = "curl: (6) Could not resolve host: astral.sh\nbash: line 2: jq: command not found\n"
-    b = _judged(md.replace("uv --version", "jq ."), BlockResult(127, said, 2, 0.1)).blocks[0]
+    b = _judged(md.replace("uv --version", "jq ."), BlockResult(127, said, 2, 0.1), strict=True).blocks[0]
     assert (b.status, b.reason) == ("fail", "assumes a tool")
 
 
@@ -1433,21 +1422,8 @@ def test_a_step_for_contributors_does_not_excuse_a_tool_that_users_need() -> Non
     dev = "## Development\n\n```sh\n./setup.sh\n```\n\n"
     use = "## Usage\n\n```sh\npoetry run demo\n```\n"
     lacks = BlockResult(127, "bash: line 1: poetry: command not found\n", 1, 0.1)
-    r = _judged(FIRST.replace("pip", "npm") + dev + use, GOOD, BAD, GOOD, lacking={2: [lacks]})
+    r = _judged(FIRST.replace("pip", "npm") + dev + use, GOOD, BAD, GOOD, lacking={2: [lacks]}, strict=True)
     assert r.verdict == "fail" and r.blocks[2].reason == "assumes a tool"
-
-
-def test_a_tool_that_unrot_installed_for_an_earlier_step() -> None:
-    lacks = {0: [BlockResult(127, "bash: line 1: poetry: command not found\n", 1, 0.1)]}
-    md = ("# Demo\n\nInstall it with poetry or pip:\n\n```sh\npoetry add demo\n```\n\n"
-          "Run it:\n\n```sh\npoetry run demo\n```\n")
-    r = _judged(md, GOOD, GOOD, lacking=lacks)
-    assert [(b.status, b.reason) for b in r.blocks] == [("pass", None), ("fail", "assumes a tool")]
-    # The first step fails for it, so the next one needn't.
-    r = _judged(md.replace("poetry or pip", "poetry"), GOOD, GOOD, lacking=lacks)
-    assert [b.status for b in r.blocks] == ["fail", "pass"]
-    r = _judged(f"{md}\nWithout poetry, omit `poetry run`.\n", GOOD, GOOD, lacking=lacks)
-    assert r.verdict == "pass"
 
 
 @pytest.mark.parametrize(("above", "reason"), [
@@ -1462,8 +1438,8 @@ def test_a_package_missing_after_an_install(above: str, reason: str) -> None:
 @pytest.mark.parametrize(("comment", "status"), [
     ("# or, from a development checkout", "couldn't-verify"), ("# or, from another folder", "fail")])
 def test_a_line_for_contributors(comment: str, status: str) -> None:
-    lacks = BlockResult(127, "bash: line 3: poetry: command not found\n", 3, 0.1)
-    assert _judged(f"# D\n\n```sh\npwd\n{comment}\npoetry run demo\n```\n", lacks).blocks[0].status == status
+    gone = BlockResult(1, "ERROR: No matching distribution found for old", 3, 0.1)
+    assert _judged(f"# D\n\n```sh\npwd\n{comment}\npip install old\n```\n", gone).blocks[0].status == status
 
 
 @pytest.mark.parametrize(("gap", "after", "broken"), [
@@ -1726,14 +1702,15 @@ def test_all_tools_that_a_block_lacks_are_named() -> None:
     lacks = [BlockResult(127, f"bash: line {n}: {tool}: command not found\n", n, 0.1)
              for n, tool in ((1, "jq"), (2, "tox"))]
     md = "# Demo\n\n```sh\njq . x.json\ntox\n```\n"
-    [b] = _judged(md, GOOD, lacking={0: lacks}).blocks
+    [b] = _judged(md, GOOD, lacking={0: lacks}, strict=True).blocks
     assert b.missing_tool == "jq" and b.detail.endswith("jq (exit 127 at line 4), also without tox (line 5)")
     dev = _judged(f"# Demo\n\n## Contributing\n\n{md[8:]}", GOOD, lacking={0: lacks})
     assert dev.blocks[0].detail == "0.1s (with jq and tox installed by unrot)"
     third = BlockResult(127, "bash: line 3: uv: command not found\n", 3, 0.1)
-    [b] = _judged(md.replace("tox\n", "tox\nuv sync\n"), GOOD, lacking={0: [*lacks, third]}).blocks
+    [b] = _judged(md.replace("tox\n", "tox\nuv sync\n"), GOOD, lacking={0: [*lacks, third]},
+                  strict=True).blocks
     assert "; with jq, tox and uv installed by unrot, the rest" in report.table_detail(b)
-    assert "also" not in _judged(md, GOOD, lacking={0: lacks[:1]}).blocks[0].detail
+    assert "also" not in _judged(md, GOOD, lacking={0: lacks[:1]}, strict=True).blocks[0].detail
 
 
 def test_a_server_on_another_port_than_the_one_asked() -> None:
@@ -1816,11 +1793,18 @@ def test_the_package_has_no_command_at_all() -> None:
         assert _judged(text, GOOD, result).blocks[1].status == "couldn't-verify"
 
 
-def test_a_tool_the_readme_never_mentions_is_only_probably_broken() -> None:
-    missing = BlockResult(127, "bash: line 1: poetry: command not found\n", 1, 0.1)
-    r = _judged("# Demo\n\n```sh\npoetry install\n```\n", missing)
-    assert (r.verdict, r.sure) == ("fail", False)
-    assert r.blocks[0].evidence_reason == "the README doesn't install it"
+@pytest.mark.parametrize("tool", ["poetry", "conda", "cmake"])
+def test_a_tool_the_readme_never_mentions_is_only_a_note(tool: str) -> None:
+    missing = BlockResult(127, f"bash: line 1: {tool}: command not found\n", 1, 0.1)
+    md = f"# Demo\n\n```sh\n{tool} install\n```\n"
+    note = f"the README doesn't say how to get {tool}, which line 4 needs"
+    for strict, verdict, notes in ((False, "pass", [note]), (True, "fail", [])):
+        r = _judged(md, GOOD, lacking={0: [missing]}, strict=strict)
+        assert (r.verdict, r.sure, r.notes) == (verdict, False, notes)
+    r = _judged(md, BlockResult(1, "npm error code E404\n", 1, 0.1), lacking={0: [missing]})
+    assert r.verdict == "fail"  # what goes wrong with the tool still counts
+    r = _judged(md, missing)  # nor could unrot install it
+    assert (r.verdict, r.notes) == ("couldn't-verify", [note])
 
 
 def test_a_step_in_the_folder_of_another_package_is_no_repeated_install() -> None:
