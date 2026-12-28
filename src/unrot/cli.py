@@ -10,6 +10,7 @@ import errno
 import io
 import math
 import os
+import posixpath
 import re
 import shlex
 import signal
@@ -26,6 +27,7 @@ from pathlib import Path
 from typing import NamedTuple, NoReturn
 
 from unrot import causes
+from unrot.advice import outside_blocks, python_or_python3
 from unrot.annotate import command
 from unrot.checkout import (COPY, NEW_CLONE, Checkout, CheckoutError, Copy, clone, clone_folder,
                             cloned_slugs, clones_another, clones_into, clones_itself, copy_size,
@@ -44,7 +46,7 @@ from unrot.check import Mismatch, compare, compare_help, only_asks_help, package
 from unrot.evidence import NO_REPO, allows, pip_installs, python_for
 from unrot.needs import ONLY_THE_READER, missing_need
 from unrot.planner import COULDNT_VERIFY, Step, apt_without_update, prepare_all
-from unrot.rules import commands_by_line, paths_here
+from unrot.rules import commands_by_line, paths_here, written_by
 from unrot.retry import BLOCK_TIMEOUT, Budget, Ran, from_failure, run_step
 from unrot.script import split_lines
 from unrot.second_look import (DEFAULT_LIMIT, KEY, MODEL_NAME, NO_ANSWER, NOT_ASKED, PROBLEM, AiError, Look,
@@ -676,11 +678,22 @@ def _try_starts(r: report.RunReport, steps: list[Step], shell: ShellSession, mar
             report.wont_start(r, start, steps, at, alone=True)
 
 
+def _advice(target: report.Target, markdown: str, steps: list[Step], image: str | None = None) -> list[str]:
+    """What a step can't show. How a line does on another machine is only for its owner, and
+    another `image` than unrot's may not have `python` either."""
+    with contextlib.suppress(UnrotError), _judging():
+        return outside_blocks(markdown, steps) + (
+            python_or_python3(markdown, steps) if target.kind == "local" and image is None else [])
+    return []
+
+
 def _plan(args: argparse.Namespace) -> int:
     """Always exit 0: a plan has no verdict."""
     with tempfile.TemporaryDirectory(prefix="unrot-") as tmp:
         loaded = _load(args, tmp)
-        more = [note for note in (_shown_on_github(loaded.checkout, args.file),
+        advice = _advice(loaded.target, loaded.markdown, loaded.steps)
+        more = advice + [note for note in (
+                                  _shown_on_github(loaded.checkout, args.file),
                                   _clones_the_original(loaded.checkout, loaded.steps),
                                   _left_behind(loaded.checkout),
                                   _not_copied(loaded.checkout, loaded.steps), loaded.clone_note) if note]
@@ -738,6 +751,8 @@ def _run(args: argparse.Namespace) -> int:
                                  _publishes(checkout, ours), builds=builds)
             if shell is not None and (tools := report.tools_for_your_files(steps, markdown)):
                 report.without_tools(r, tools, shell.lacks(tools.values()))
+            with contextlib.suppress(UnrotError), _judging():
+                report.name_own_code(r, _in_repo(checkout, steps), own)
             old_release = shell and _old_release(checkout, runnable, python, shell)
             if shell is not None and r.only_installs:
                 print(f"unrot: checking that what {the_readme} installs can be imported ...", file=sys.stderr)
@@ -774,6 +789,7 @@ def _run(args: argparse.Namespace) -> int:
                 r.notes.append(f"couldn't install Python 3.{lacks_python}, which the README asks for, so "
                                f"this ran with Python 3.{python}")
             r.notes += [old_release] if old_release else []
+            r.notes += _advice(target, markdown, steps, args.image)
             r.notes += ran_late
             if as_root:
                 r.notes.append(f"line{'s' * (len(as_root) > 1)} {', '.join(map(str, sorted(as_root)))} only "
@@ -1147,6 +1163,27 @@ def _repo_has(checkout: Checkout) -> Callable[[str], bool]:
     return _copied_files(checkout) if checkout.top else _repo_files(checkout.path)
 
 
+def _in_repo(checkout: Checkout, steps: list[Step]) -> Callable[[str], str | None]:
+    """Which file of the repo a path in the container is, seen from its top folder, if any. None
+    for one that the README writes itself: what is wrong in that is the README's."""
+    has = _copied_files(checkout)
+    written = {posixpath.basename(f.name) for s in steps for f in s.files}
+    for s in steps:
+        for _, line in commands_by_line(split_lines(s.script or "")):
+            written.update(posixpath.basename(p) for c in line for p in (
+                *written_by(c), *(c.args() if c.name in ("sed", "patch") else ())))
+    name = checkout.top_name or checkout.name
+    inside = re.compile(rf"/(?:home/[^/]+|root)/{re.escape(name)}/(.+)", re.IGNORECASE)
+
+    def file(path: str) -> str | None:
+        m = inside.fullmatch(posixpath.normpath(path))
+        if m is None or posixpath.basename(path) in written:
+            return None
+        return m[1] if has(posixpath.relpath(m[1], checkout.within or ".")) else None
+
+    return file
+
+
 def _with_main_files(steps: list[Step], checkout: Checkout, markdown: str) -> list[Step]:
     """With the program that the README shows for the steps that run it without naming it, in
     the project of the reader's that an earlier one added the repo's package to: `cargo add
@@ -1232,9 +1269,12 @@ def _github_annotations(file: str, r: report.RunReport) -> list[str]:
             fails = "failed: " if why.startswith("exit ") else ""
             why += " (a step for contributors)" if b.for_contributors else ""
         message = [f"{what} {fails}{why}", *evidence]
+        where = report.place(r, b)
         if unsure:
-            message.append(report.about(
+            message.append(f"{where} It doesn't fail the job." if where else report.about(
                 r.readme, "This can be the README's mistake or unrot's, so it doesn't fail the job."))
+        elif where:
+            message.append(where)
         if report.can_skip(r, b):
             message.append(report.about(r.readme, "If the README is right")
                            + f", put {report.SKIP_COMMENT} above this code block.")

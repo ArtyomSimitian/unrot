@@ -1,6 +1,7 @@
 """report.py without Docker: the JSON shape, from fake results."""
 
 import dataclasses
+import html
 import io
 import json
 import os
@@ -14,9 +15,9 @@ from typing import Any
 import pytest
 
 from tests.timing import cpu_limit
-from unrot import report
+from unrot import report, summary
 from unrot.check import Mismatch
-from unrot.cli import EXIT_ERROR, main
+from unrot.cli import EXIT_ERROR, _github_annotations, main
 from unrot.parser import parse
 from unrot.runner import BlockResult
 from unrot.planner import prepare, prepare_all
@@ -59,8 +60,8 @@ def test_json_shape() -> None:
                   "reason": None, "missing_tool": None, "server_error": None, "line": None,
                   "exit_code": 0, "timed_out": False, "shell_exited": False, "duration": 0.5,
                   "port": None, "answered": False, "evidence": None, "evidence_reason": None, "sure": False,
-                  "command": None, "bad_line": None, "for_contributors": False, "supplied": None,
-                  "output_diff": None, "output_tail": "hi"}
+                  "command": None, "bad_line": None, "raised_in": None,
+                  "for_contributors": False, "supplied": None, "output_diff": None, "output_tail": "hi"}
     assert bad["line"] == 6 and bad["exit_code"] == 1
     assert (bad["evidence"], bad["evidence_reason"]) == ("unclear", None)
     assert bad["output_tail"] == "boom\n::error::x"  # control characters gone
@@ -2230,3 +2231,30 @@ def test_only_the_first_of_many_passing_steps_are_listed() -> None:
     r = _strict("README.md", prepare_all(parse(md), md), ran)
     lines = report.last_printed(r)
     assert lines[0] == "line 2: x" and lines[-1] == "and 3 more" and len(lines) == 11
+
+
+def test_the_report_names_the_line_of_the_projects_own_code(capsys: pytest.CaptureFixture[str]) -> None:
+    md = "```sh\npython -m demo.run\n```\n"
+    output = ("Traceback (most recent call last):\n"
+              "  File \"/home/ubuntu/demo/demo/run.py\", line 66, in main\n    run_dir.mkdir()\n"
+              "FileExistsError: [Errno 17] File exists: 'runs/1'\n")
+    steps = prepare_all(parse(md), md)
+
+    def built(strict: bool) -> report.RunReport:
+        r = report.build("README.md", steps, {0: BlockResult(1, output, 1, 0.1)}, markdown=md, strict=strict)
+        report.name_own_code(r, lambda path: path.removeprefix("/home/ubuntu/demo/"), {"demo"})
+        return r
+
+    for strict in (True, False):
+        r = built(strict)
+        assert report.to_json(r)["blocks"][0]["raised_in"] == {
+            "file": "demo/run.py", "line": 66, "installed": False}
+        report.print_table(r)
+        out = capsys.readouterr().out
+        said = ("This error comes out of the project's own code, at demo/run.py line 66. It can be a bug "
+                "there, something that the README leaves out, or unrot's container: ")
+        assert said in out
+        assert said in html.unescape(summary.markdown("README.md", r))
+        [annotation] = _github_annotations("README.md", r)
+        assert said in annotation
+        assert "read the output to tell" not in out

@@ -24,13 +24,12 @@ from unrot.evidence import (AT_IMPORT, BUILD, CLEAR, COMMAND, CONFLICT, CRASH, C
                             INSTALLED_CLASH, INSTALLED_IMPORT, LINK, MISSPELT, NEEDS_ARGUMENT, NEEDS_OPTION,
                             NEVER_STARTS, NOT_ACTIVATED, NOT_IN_PACKAGE, NOT_ON_PYPI, NO_COMMAND, NO_FOLDER,
                             NO_OPTION, NO_REPO, NO_TARGET, OLD_PYTHON, PACKAGE, SCRIPT, TOOL, UNCLEAR,
-                            WRONG_FOLDER, WRONG_PYTHON, Kind, MissingExtra, after_cd, asks_extra, bad_line,
-                            clear_error, comes_otherwise, expects_no_extra, in_other_folder,
-                            installs_build, last_cd,
-                            last_error, left_to_reader, may_be_elsewhere, may_come_from, misnames,
-                            missing_extras, misspells, names_program, needs_python, no_such_extra,
-                            not_activated, not_pythons, only_tells, pip_does_it_too, pip_installs, pip_works,
-                            runs_only, told_to_have, wants_other_python)
+                            WRONG_FOLDER, WRONG_PYTHON, Kind, MissingExtra, Place, after_cd, asks_extra,
+                            bad_line, clear_error, comes_otherwise, expects_no_extra, in_other_folder,
+                            installs_build, last_cd, last_error, left_to_reader, may_be_elsewhere,
+                            may_come_from, misnames, missing_extras, misspells, names_program, needs_python,
+                            no_such_extra, not_activated, not_pythons, only_tells, pip_does_it_too,
+                            pip_installs, pip_works, raised_in, runs_only, told_to_have, wants_other_python)
 from unrot.installs import block_for_contributors, gets_only_others
 from unrot.needs import (DISPLAY, GIT_REPO, NETWORK, NO_BUILD, ONLY_THE_READER, PRODUCT, PROMPT,
                          PYTHON_VERSION, RATE_LIMIT, ROOT, STAYS, SYSTEMD, YOUR_ENV, YOUR_PROJECT,
@@ -136,6 +135,9 @@ class BlockReport:
     bad_line: str | None = None
     """For `printed an error`: the line that shows that a command failed,
     though the block exits 0 (evidence.bad_line)."""
+    raised_in: Place | None = None
+    """For an error that doesn't show whose mistake it is: where in the project's own code a
+    Python traceback comes from (evidence.raised_in)."""
     supplied: BlockReport | None = None
     """For a block that lacked a tool, which unrot then installed: how the
     block did from there on. The block's own status is what it is without."""
@@ -1217,6 +1219,31 @@ def without_tools(report: RunReport, tools: Mapping[int, str], absent: Collectio
     report.only_installs = report.only_installs and report.steps_work
 
 
+def name_own_code(report: RunReport, in_repo: Callable[[str], str | None], own: Collection[str]) -> None:
+    """Say where an error that shows nobody's mistake was raised, if that is in the project's code."""
+    for i, b in enumerate(report.blocks):
+        if b in _unclear(report) and b.exit_code and b.output is not None:
+            report.blocks[i] = replace(b, raised_in=raised_in(screen_lines(b.output), in_repo, own))
+
+
+def whose_error(report: RunReport) -> str:
+    """What to make of the error shown, if it doesn't say whose mistake it is (unsure_error)."""
+    b = to_show(report)
+    return (place(report, b) if b else None) or about(
+        report.readme, "An error like this can be the README's mistake or unrot's: read the output to tell.")
+
+
+def place(report: RunReport, b: BlockReport) -> str | None:
+    """Where in the project's own code the block's error comes from, if that is known."""
+    if b.raised_in is None:
+        return None
+    whose = "installed package" if b.raised_in.installed else "project's own code"
+    at = f"at {short(b.raised_in.file, 200)} line {b.raised_in.line}"
+    return f"This error comes out of the {whose}, {at}. " + about(
+        report.readme, "It can be a bug there, something that the README leaves out, or unrot's container: "
+                       "that has no screen or GPU, and runs the steps without a pause.")
+
+
 def may_have_changed(package: str, steps: list[Step], blocks: list[BlockReport]) -> bool:
     """Whether a step for contributors may have put another version of this package there."""
     name = "[-_.]+".join(map(re.escape, package_name(package).split("-")))
@@ -1894,6 +1921,8 @@ def print_plan(readme: Path | str, steps: list[Step], start_in_repo: bool, more:
     rel = clean(str(readme))
     if not steps:
         print(_quote(f"{rel} has no code blocks, so there is nothing to check. {_ONLY_BLOCKS}"))
+        for note in more:
+            print(f"Note: {clean(note)}")
         return
     _print_rows(("BLOCK", "LANG", "ACTION", "REASON"), [
         (_quote(f"{rel}:{s.block.start_line}"), clean(language(s.block.info) or "-"), s.action,
@@ -2104,6 +2133,8 @@ def print_table(report: RunReport, show_output: bool = False) -> None:
     rel = clean(report.readme)
     if not report.blocks:
         print(_quote(f"{rel} has no code blocks, so there is nothing to check. {_ONLY_BLOCKS}"))
+        for note in all_notes(report):
+            print(f"Note: {clean(note)}")
         return
     # The one line here that starts with repo-controlled text (a file may be
     # named "::error::x.md"); every other one starts with unrot's own.
@@ -2127,8 +2158,7 @@ def print_table(report: RunReport, show_output: bool = False) -> None:
         what = "README" if is_readme(rel) and "/" not in rel else rel
         print(_quote(f"{what}: {said.get(report.verdict, report.verdict)}"))
         if unsure_error(report):
-            print(about(rel, "An error like this can be the README's mistake or unrot's: read the output "
-                             "to tell."))
+            print(whose_error(report))
         elif report.verdict == COULDNT_VERIFY and report.steps_work:
             print(f"{about(rel, BROKEN_BESIDE)}: see the notes.")
         elif report.verdict == COULDNT_VERIFY:
@@ -2280,6 +2310,9 @@ def to_json(report: RunReport) -> dict[str, Any]:
             "sure": b.sure,
             "command": text(b.command),
             "bad_line": text(b.bad_line),
+            "raised_in": None if b.raised_in is None else {
+                "file": _plain(b.raised_in.file), "line": b.raised_in.line,
+                "installed": b.raised_in.installed},
             "supplied": None if b.supplied is None else {
                 "status": b.supplied.status, "detail": _plain(b.supplied.detail),
                 "reason": b.supplied.reason, "line": b.supplied.line,
