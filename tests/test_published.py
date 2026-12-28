@@ -168,7 +168,9 @@ def test_a_program_that_the_repo_builds(tmp_path: Path, name: str, text: str) ->
 @pytest.mark.parametrize(("name", "text"), [
     ("demo.toml", ""), ("demo.md", "TARGET = demo"), ("demo/x.c", ""),
     ("vendor/demo.c", ""), (".github/demo", ""),
-    ("internal/demo.go", ""), ("Makefile", "TOOLS = demo\nPACKAGES = demo\n"), ("Makefile", "all: demo\n"),
+    ("internal/demo.go", ""), ("scripts/demo.sh", ""), ("src/demo.py", ""),
+    ("Makefile", "install:\n\tcp x.conf /etc/demo/conf.d/\n"),
+    ("Makefile", "TOOLS = demo\nPACKAGES = demo\n"), ("Makefile", "all: demo\n"),
     ("Makefile", "deps:\n\tcurl -L -o demo https://x.dev/demo\n"), ("Makefile", "demo: build\n\tdemo\n"),
     ("Makefile", "run:\n\tdemo serve\n"), ("Makefile", "# demo needs gcc\n"),
     ("Makefile", "install:\n\tcp demo.conf /etc/\n"), ("Makefile", "DEMO = other\nTARGET = demo-cli\n")])

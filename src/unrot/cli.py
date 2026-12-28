@@ -724,7 +724,8 @@ def _run(args: argparse.Namespace) -> int:
         around, built = _published_around(checkout), built_here(checkout.path)
 
         # `make install` there may be for that one.
-        other = next((s.block.start_line for s in steps if clones_another(s.block.text, checkout.slug)), None)
+        other = next((s.block.start_line for s in steps if clones_another(s.block.text, checkout.slug)
+                      or _UNPACKS.search(s.block.text)), None)
 
         def builds(tool: str, line: int) -> bool:
             return (other is None or line < other) and (tool in ours.programs or built(tool))
@@ -864,7 +865,7 @@ def _run(args: argparse.Namespace) -> int:
                 with _judging():
                     r = report.build(rel, steps, results, mismatches=mismatches, markdown=markdown, own=own,
                                      python=python, strict=args.strict, copy=copy, lacking=lacking,
-                                     programs=ours.programs, lacks_python=lacks_python, builds=builds)
+                                     programs=ours.programs, lacks_python=lacks_python)
                 return {b.index: b for b in r.blocks}
 
             in_project: str | None = None  # the tool whose project of the reader's the shell went to
@@ -953,7 +954,7 @@ def _run(args: argparse.Namespace) -> int:
                     so_far = report.build(
                         rel, steps, results, mismatches=mismatches, markdown=markdown, own=own,
                         python=python, strict=args.strict, copy=copy, lacking=lacking,
-                        programs=ours.programs, lacks_python=lacks_python, builds=builds)
+                        programs=ours.programs, lacks_python=lacks_python)
                 b = next(b for b in so_far.blocks if b.index == step.block.index)
                 b = b.supplied or b
                 if (b.status != COULDNT_VERIFY or result.shell_exited
@@ -1000,6 +1001,8 @@ def _run(args: argparse.Namespace) -> int:
 
             return finish(results, out_of_time, mismatches, shell, budget.left)
 
+
+_UNPACKS = re.compile(r"\b(?:tar\s+-?-?\w*x|unzip\s|git submodule\b)")  # the source of something else, maybe
 
 MOST_PROGRAMS = 5  # to load, of a project that has many
 

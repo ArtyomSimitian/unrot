@@ -26,7 +26,7 @@ from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass
 from typing import NamedTuple
 from functools import lru_cache
-from itertools import pairwise
+from itertools import dropwhile, pairwise
 from urllib.parse import unquote
 
 from unrot.check import CONDAS, not_installs, package_name as _plain
@@ -1538,19 +1538,25 @@ def installs_build(script: str, tool: str) -> bool:
         for c in line:
             words = [w.text for w in c.words]
             if words[:1] in (["sh"], ["bash"]):
-                words = [w for w in words[1:] if not w.startswith("-")]
+                words = [*dropwhile(lambda w: w.startswith("-"), words[1:])]
                 words[:1] = [f"./{w.removeprefix('./')}" for w in words[:1]]
             if not words:
                 continue
             name, args = words[0], words[1:]
             packages = [a.rsplit("/", 1)[-1] for a in args if a.endswith((".deb", ".rpm"))]
+            last = args[-1].rstrip("/").rsplit("/", 1)[-1] if args else ""
             if (name in ("make", "gmake", "ninja", "just", "task", "meson", "cmake")
-                    and any(map(_INSTALL_TARGET.fullmatch, args)) and not {"-n", "--dry-run"} & {*args}
-                    or name in ("./install", "./install.sh")
-                    or name in ("cargo", "go") and "install" in args[:2] and any(
-                        a.startswith((".", "--path")) for a in args)
+                    and any(map(_INSTALL_TARGET.fullmatch, args)) and not any(
+                        a in ("-n", "--dry-run") or a == "-C" and "make" in name or "/" in a and "=" not in a
+                        for a in args)
+                    or name in ("./install", "./install.sh") and not any(
+                        a.startswith(("--un", "--help", "-h")) for a in args)
+                    # The other programs of the project have folders of their own.
+                    or name == "cargo" and args[:2] == ["install", "--path"] and last in (".", tool)
+                    or name == "go" and args[:1] == ["install"] and args[-1].startswith(".") and (
+                        last in (".", "...", tool))
                     or name in ("dpkg", "rpm", "apt", "apt-get", "dnf", "yum") and any(
-                        p.startswith((tool, "*")) for p in packages)
+                        p.startswith("*") or re.match(rf"{re.escape(tool)}(?:[_.]|-\d)", p) for p in packages)
                     or name in ("install", "cp", "mv", "ln") and len(args) > 1 and (
                         _BIN.fullmatch(args[-1].removesuffix(f"/{tool}")) is not None)
                     and any(a.rsplit("/", 1)[-1] == tool for a in args)):

@@ -210,7 +210,10 @@ def _settings(name: str, text: str) -> dict[str, Any]:
 _BUILD_FILES = {"makefile", "gnumakefile", "makefile.am", "justfile", "cmakelists.txt", "meson.build",
                 "install.sh"}
 _LONGEST = 300  # line of one: the patterns below take quadratic time
-_SOURCES = (".sh", ".py", ".pl", ".rb", ".c", ".cc", ".cpp", ".go", ".rs", ".in")
+_COMPILED = (".c", ".cc", ".cpp", ".go", ".rs")
+_ANY = (".sh", ".py", ".pl", ".rb", ".in", *_COMPILED)
+# Not scripts/terraform.sh or src/redis.py: those are as often about another program.
+_SOURCES = {".": _ANY, "bin": _ANY, "cmd": _ANY, "src": _COMPILED, "scripts": ()}
 _BUILDS = (
     # TARGET := demo, BIN = $(BUILD)/demo. Not TOOLS or PACKAGES: those are what it needs.
     r"^[ \t]*(?:export[ \t]+)?(?:TARGET|BIN|PROG|PROGRAM|EXE|EXECUTABLE|CMD|bin_PROGRAMS"
@@ -219,7 +222,7 @@ _BUILDS = (
     # demo: main.c
     r"^(?:[\w.$(){{}}/-]+/)?{}[ \t]*:[^=\n]*\.(?:c|cc|cpp|go|rs|o)\b",
     # install -m 755 build/demo $(PREFIX)/bin/
-    r"(?:^|[;&])[ \t@-]*(?:sudo[ \t]+)?(?:install|cp|ln|mv)[ \t][^\n]*[/ \t\"']{}(?![\w.-])",
+    r"(?:^|[;&])[ \t@-]*(?:sudo[ \t]+)?(?:install|cp|ln|mv)[ \t][^\n]*[/ \t\"']{}(?![\w./-])",
     r"^(?![^\n]*\b(?:curl|wget)\b)[^\n]*[ \t]-o[ \t]*[\"']?(?:[\w.$(){{}}-]{{1,60}}/){{0,9}}{}(?![\w.-])",
     r"^[ \t]*(?:add_executable|executable|project)[ \t]*\([ \t]*['\"]?{}(?![\w.-])",
 )
@@ -242,8 +245,8 @@ def built_here(root: Path) -> Callable[[str], bool]:
             if within == "cmd":
                 names.update(below)
             for name in here:
-                if within in (".", "bin", "src", "script", "scripts", "cmd"):
-                    end = next((e for e in _SOURCES if name.endswith(e)), "")
+                if within in _SOURCES:
+                    end = next((e for e in _SOURCES[within] if name.endswith(e)), "")
                     names.add(name.removesuffix(end))
                 if name.lower() in _BUILD_FILES and size < _MOST_BYTES:
                     text = _text(Path(folder, name))

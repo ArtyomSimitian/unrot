@@ -547,7 +547,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
           own: Collection[str] = (), python: int | None = None, strict: bool = False,
           copy: Copy = NEW_CLONE, lacking: Mapping[int, list[BlockResult]] | None = None,
           programs: Collection[str] = (), lacks_python: int | None = None,
-          publishes: bool = True, builds: Callable[[str, int], bool] = lambda *_: False) -> RunReport:
+          publishes: bool = True, builds: Callable[[str, int], bool] | None = None) -> RunReport:
     """`markdown` is the README itself: a failed block's reason depends on
     all the text before it, not only on the blocks and what is right above
     them. Without it, that is all there is to go on. `own` is what the
@@ -562,7 +562,8 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
     `lacks_python`: the Python 3 minor version that the README asks for, if
     unrot couldn't install it: what may come from that isn't blamed.
     `publishes`: whether the repo has a package that others install. `builds`: whether a
-    command seems to be one of the repo's own, which a step at this README line may install.
+    command seems to be one of the repo's own, which a step at this README line may install; None while
+    the run goes on, as these words are only for people and nothing should go by them.
 
     The run goes on after a block that couldn't be verified, but what fails
     after it isn't blamed on the README if the step that didn't happen could
@@ -955,7 +956,8 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
         folder = last_cd(did) or folder
         ran.append((s.script or "") if b.status == "pass" or sets
                    else did if partly and not b.for_contributors else "")
-    blocks = [_with_its_install(i, blocks, steps, markdown, own, builds) for i in range(len(blocks))]
+    if builds is not None:
+        blocks = [_with_its_install(i, blocks, steps, markdown, own, builds) for i in range(len(blocks))]
     # Last: the steps after it had the project, so it excuses nothing.
     blocks = [replace(b, status=COULDNT_VERIFY, reason=PLACEHOLDER, line=s.blank_clone[0], partly=True,
                       detail=f"{PLACEHOLDER} at line {s.blank_clone[0]}, the rest ran with unrot's copy")
@@ -1004,30 +1006,37 @@ def _with_its_install(i: int, blocks: list[BlockReport], steps: list[Step], mark
             package_name(tool) in own or builds(tool, steps[n].block.start_line))
 
     if b.reason == MAY_DEPEND:
-        for n in range(i):
-            if (blocks[n].line or blocks[n].start_line) == b.waits_for and (
-                    brings(n, _undone(steps[n], blocks[n]))):
-                # Not "a tool the README doesn't install".
-                assumed = rf"\({re.escape(ASSUMES_TOOL)}: {re.escape(tool)} (\(.*\))\)$"
-                return replace(b, detail=re.sub(assumed, r"\1", b.detail))
-        return b
+        assumed = re.search(rf"\({re.escape(ASSUMES_TOOL)}: {re.escape(tool)} (\(.*\))\)$", b.detail)
+        if assumed is None or not any(brings(n, steps[n].block.text) for n in range(i)):
+            return b
+        return replace(b, detail=b.detail[:assumed.start()] + assumed[1])  # it does install it
     above = steps[i].block.text.split("\n")[:max((b.line or 0) - b.start_line, 0)]
     if any(brings(n, steps[n].block.text) for n in range(i)) or brings(i, "\n".join(above)):
         return b  # it was to be there already
     install = [n for n in range(i + 1, len(steps)) if brings(n, steps[n].block.text)]
-    at = next((blocks[n] for n in install if blocks[n].status == COULDNT_VERIFY
-               and brings(n, _undone(steps[n], blocks[n]))), None)
-    if at is None or at.waits_for == (b.line or b.start_line) or (
+    first = next((n for n in install if blocks[n].status == COULDNT_VERIFY
+                  and brings(n, _undone(steps[n], blocks[n]))), None)
+    if first is None or blocks[first].waits_for == (b.line or b.start_line) or (
             any(blocks[n].status == "pass" for n in install)):
         return b
-    line, why = at.line or at.start_line, _IN_WORDS.get(at.reason or "", "")
-    if at.waits_for is not None:
+    at = blocks[first]
+    failed = line = at.line or at.start_line
+    why = _IN_WORDS.get(at.reason or "", "")
+    left = _undone(steps[first], at).split("\n")
+    below = next((k for k, text in enumerate(left) if brings(first, text)), None)
+    if below is not None:  # `make deps` failed, and `make install` is two lines below it
+        above_it = len(split_lines(steps[first].block.text)) - len(left)
+        line = max(steps[first].block.start_line + above_it + below, failed)
+    if at.waits_for is None and line != failed:
+        why = f"needs line {failed} to work first"
+    elif at.waits_for is not None:
         why = (f"may depend on line {at.waits_for}" if at.reason == MAY_DEPEND
                else f"needs line {at.waits_for} to work first")
     elif not why.startswith(("needs ", "has ", "failed", "asks ", "hit ")):
         why = "couldn't be checked"
     said = SHOWN_FIRST if b.reason == SHOWN_FIRST else ASSUMES_TOOL
-    return replace(b, reason=SHOWN_FIRST, evidence=None, evidence_reason=None, waits_for=at.waits_for or line,
+    return replace(b, reason=SHOWN_FIRST, evidence=None, evidence_reason=None,
+                   waits_for=at.waits_for or failed,
                    detail=b.detail.replace(f"{said}: {tool}",
                                            f"{SHOWN_FIRST}: {tool}, by line {line}, which {why}", 1))
 

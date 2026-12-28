@@ -591,7 +591,8 @@ NOT_THERE = BlockResult(127, _not_found("demo", 1), 1, 0.1)
     "make\nsudo make install", "make\nsudo install -m755 build/demo /usr/local/bin/",
     "make\nsudo ./install.sh", "make\nbash -e install.sh", "make\nsudo cp demo /usr/local/sbin/demo",
     "make deb\nsudo apt-get install -y ./demo_1.0_all.deb", "make deb\nsudo dpkg -i ../*.deb",
-    "make\ncmake --install build", "cd demo\ncargo install --path cli", "cd demo\ngo install ./cmd/demo"])
+    "make\ncmake --install build", "cd demo\ncargo install --path crates/demo",
+    "cd demo\ngo install ./cmd/demo", "ninja -C build\nsudo ninja -C build install"])
 def test_a_command_of_the_projects_own_names_the_step_that_should_install_it(install: str) -> None:
     md = f"{SHOWN}```sh\n{install}\n```\n"
     first, second = _with_builds(md, NOT_THERE, _no_systemd(2))
@@ -609,7 +610,7 @@ def test_a_command_of_the_projects_own_names_the_step_that_should_install_it(ins
 
 def test_a_command_of_the_python_package_names_the_step_that_should_install_it() -> None:
     b = _build(f"{SHOWN}```sh\npip install demo && demo setup\n```\n", NOT_THERE, _no_systemd(1),
-               own={"demo"})[0]
+               own={"demo"}, builds=lambda *_: False)[0]
     assert b.detail == "installed further down: demo, by line 6, which needs systemd (exit 127 at line 2)"
     assert (b.reason, b.waits_for) == ("installed further down", 6)
 
@@ -627,11 +628,23 @@ def test_the_install_that_waits_for_another_step_is_named_with_it() -> None:
     assert first.waits_for == last.waits_for == 6
     assert first.detail == (
         "installed further down: demo, by line 10, which may depend on line 6 (exit 127 at line 2)")
-    # Not "a tool the README doesn't install", if line 6 was to install it.
+    # Not "a tool the README doesn't install".
+    assert last.detail == "may depend on line 6 (exit 127 at line 14)"
+    *_, last = _with_builds(md.replace("sudo make install", "make x"), NOT_THERE, bad, bad, NOT_THERE)
     assert last.detail == ("may depend on line 6 (assumes a tool the README doesn't install: demo "
                            "(exit 127 at line 14))")
-    *_, last = _with_builds(md.replace("make deps", "make all install"), NOT_THERE, bad, bad, NOT_THERE)
-    assert last.detail == "may depend on line 6 (exit 127 at line 14)"
+
+
+def test_the_line_that_installs_is_named_with_the_one_above_it_that_failed() -> None:
+    md = f"{SHOWN}```console\n$ make deps\n$ make\n$ sudo make install\n```\n"
+    b = _with_builds(md, NOT_THERE, BlockResult(1, "it went wrong\n", 1, 0.1))[0]
+    assert b.waits_for == 6 and b.detail == (
+        "installed further down: demo, by line 8, which needs line 6 to work first (exit 127 at line 2)")
+
+
+def test_a_run_that_goes_on_does_not_go_by_these_words() -> None:
+    md = f"{SHOWN}```sh\nsudo make install\n```\n"
+    assert _build(md, NOT_THERE, _no_systemd(1), strict=False)[0].reason == "unclear error"
 
 
 def test_a_step_never_waits_for_one_that_waits_for_it() -> None:
@@ -645,7 +658,9 @@ def test_a_step_never_waits_for_one_that_waits_for_it() -> None:
     "make", "make install-deps", "make uninstall", "make -n install", "cp demo.toml ~/bin/", "~/.fzf/install",
     "cp demo ~/.config/", "cp build/bin/demo ~/backup/demo", "mv /usr/local/bin/demo /tmp/",
     "pip install widget", "sudo apt install widget", "sudo install -d /usr/local/bin",
-    "sudo dpkg -i widget_1.0.deb"])
+    "sudo dpkg -i widget_1.0.deb", "sudo dpkg -i demo-common_1.0.deb", "sudo make -C deps/libfoo install",
+    "sudo make -C libfoo install", "cmake --install build/libfoo", "cargo install --path crates/demo-server",
+    "go install ./cmd/mockgen", "bash install.sh --uninstall", "./install.sh --help"])
 def test_a_step_that_installs_something_else_is_not_named(other: str) -> None:
     assert _with_builds(f"{SHOWN}```sh\n{other}\n```\n", NOT_THERE, _no_systemd(1))[0].waits_for is None
 
