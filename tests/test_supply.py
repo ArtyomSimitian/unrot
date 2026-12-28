@@ -18,6 +18,7 @@ from unrot.runner import BlockResult, ShellSession
 from unrot.supply import install_command, shell_command
 
 NO_UV = "/tmp/unrot/block_1.sh: line 1: uv: command not found"
+NO_POETRY = NO_UV.replace("uv:", "poetry:")
 
 
 def _result(code: int, output: str = "") -> BlockResult:
@@ -71,18 +72,18 @@ def test_an_install_ends_in_the_container_too(monkeypatch: pytest.MonkeyPatch) -
 
 
 def test_the_readme_still_fails_and_later_blocks_are_judged() -> None:
-    lacking = {0: [_result(127, NO_UV)]}
-    r = _build(["uv venv", "uv run x"], [_result(0), _result(0)], lacking)
+    lacking = {0: [_result(127, NO_POETRY)]}
+    r = _build(["poetry install", "poetry run x"], [_result(0), _result(0)], lacking)
     assert r.verdict == "fail" and [b.status for b in r.blocks] == ["fail", "pass"]
     first = r.blocks[0]
-    assert first.missing_tool == "uv" and first.supplied is not None and first.supplied.status == "pass"
+    assert first.missing_tool == "poetry" and first.supplied is not None and first.supplied.status == "pass"
     assert report.to_json(r)["blocks"][0]["supplied"]["status"] == "pass"
 
 
 def test_what_the_rest_of_the_block_came_to_decides_about_later_blocks() -> None:
-    lacking = {0: [_result(127, NO_UV)]}
-    results = [_result(1, "odd"), _result(1, "cat: made-by-uv: No such file")]
-    r = _build(["uv venv", "cat made-by-uv"], results, lacking)
+    lacking = {0: [_result(127, NO_POETRY)]}
+    results = [_result(1, "odd"), _result(1, "cat: made-by-it: No such file")]
+    r = _build(["poetry install", "cat made-by-it"], results, lacking)
     assert [b.status for b in r.blocks] == ["fail", "couldn't-verify"]
     assert r.blocks[1].reason == "may depend on an earlier step"
 

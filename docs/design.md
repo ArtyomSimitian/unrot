@@ -1063,7 +1063,7 @@ package that isn't on PyPI doesn't appear because an API key was set. If a plann
 failure is a `fail` like any other. A README where nothing can run needs no
 container.
 
-`assumes a tool the README doesn't install` (for example `uv` with no install
+`assumes a tool the README doesn't install` (for example `poetry` with no install
 step) is a `fail` with its own reason, so the study can count it separately.
 It applies when a shell said `<tool>: command not found` about the failing
 line, not another one (a `sh -c`, script or `env` message, which names no
@@ -1315,8 +1315,9 @@ blocks, not about its own status, unless the README isn't to blame for the tool:
 it links to it, lists it as needed (under a heading or a line "**Prerequisites**", also below the block, or in a
 line such as "Requirements (Linux): Ubuntu 24.04, ffmpeg 6 or later") or says
 to "just install `uv`", it has an "existing conda environment" in mind, its heading is
-"pipx / pip", it shows a plain `pip install` of its own package (a note still names the tool), or the step is for
-contributors. With the pip way a new user has the package, and what else needs uv or `just`
+"pipx / pip", it shows a plain `pip install` of its own package (a note still names the tool), the step is for
+contributors, or the tool is uv or pipx (decided on Dec 27, 2026: most Python developers know them, so a note is
+enough; `--strict` still fails it). With the pip way a new user has the package, and what else needs uv or `just`
 (a demo, a checkout, a web page to build) they can leave: that isn't what makes a README
 broken. It doesn't excuse a program that does part of the work, like ffmpeg or cmake. `jq` at the
 end of a pipe only makes the output nicer to read, so it is never to blame. A step for contributors is
@@ -1663,6 +1664,6 @@ is `.unrot.toml`.
 
 Settled on Dec 21, 2026: no uv, pipx or poetry in the image, and a README
 that uses one without installing it fails with "assumes a tool the README
-doesn't install"; install commands found in prose are run, and the README
+doesn't install" (uv and pipx: only a note since Dec 27); install commands found in prose are run, and the README
 gets a "not copy-pasteable" note; SSH clones are not intercepted and end up
 as `couldn't-verify: SSH key`.

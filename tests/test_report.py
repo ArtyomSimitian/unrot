@@ -901,7 +901,7 @@ def test_shown_above_its_own_install() -> None:
     assert _judged(md, crash, GOOD).blocks[0].reason == "installed further down"
 
 
-def test_ways_to_install_beside_conda_or_pipx() -> None:
+def test_ways_to_install_beside_conda() -> None:
     def ends(tool: str, heading: str, more: str = "") -> str:
         lacks = BlockResult(127, f"/tmp/unrot/block_1.sh: line 1: {tool}: command not found\n", 1, 0.1)
         md = f"# Demo\n\n## {heading}\n\n```sh\n{tool} install demo\n```\n{more}"
@@ -909,9 +909,7 @@ def test_ways_to_install_beside_conda_or_pipx() -> None:
     apt = "\n### Ubuntu\n\n```sh\nsudo apt install {}\n```\n"
     assert ends("conda", "Conda", apt.format("py3-demo")) == "couldn't-verify"
     assert ends("conda", "Conda", apt.format("gcc")) == "fail"
-    assert ends("pipx", "pipx", apt.format("py3-demo")) == "fail"
-    assert ends("pipx", "pipx / pip") == "couldn't-verify"
-    assert ends("pipx", "Install") == "fail"
+    assert ends("poetry", "Poetry", apt.format("py3-demo")) == "fail"
 
 
 def test_a_tool_run_as_a_module() -> None:
@@ -1141,22 +1139,22 @@ def test_getting_the_code_proves_nothing_for_users() -> None:
 
 def test_a_step_for_contributors_does_not_excuse_a_tool_that_users_need() -> None:
     dev = "## Development\n\n```sh\n./setup.sh\n```\n\n"
-    use = "## Usage\n\n```sh\nuv run demo\n```\n"
-    lacks = BlockResult(127, "bash: line 1: uv: command not found\n", 1, 0.1)
+    use = "## Usage\n\n```sh\npoetry run demo\n```\n"
+    lacks = BlockResult(127, "bash: line 1: poetry: command not found\n", 1, 0.1)
     r = _judged(FIRST.replace("pip", "npm") + dev + use, GOOD, BAD, GOOD, lacking={2: [lacks]})
     assert r.verdict == "fail" and r.blocks[2].reason == "assumes a tool"
 
 
 def test_a_tool_that_unrot_installed_for_an_earlier_step() -> None:
-    lacks = {0: [BlockResult(127, "bash: line 1: uv: command not found\n", 1, 0.1)]}
-    md = ("# Demo\n\nInstall it with uv or pip:\n\n```sh\nuv add demo\n```\n\n"
-          "Run it:\n\n```sh\nuv run demo\n```\n")
+    lacks = {0: [BlockResult(127, "bash: line 1: poetry: command not found\n", 1, 0.1)]}
+    md = ("# Demo\n\nInstall it with poetry or pip:\n\n```sh\npoetry add demo\n```\n\n"
+          "Run it:\n\n```sh\npoetry run demo\n```\n")
     r = _judged(md, GOOD, GOOD, lacking=lacks)
     assert [(b.status, b.reason) for b in r.blocks] == [("pass", None), ("fail", "assumes a tool")]
     # The first step fails for it, so the next one needn't.
-    r = _judged(md.replace("uv or pip", "uv"), GOOD, GOOD, lacking=lacks)
+    r = _judged(md.replace("poetry or pip", "poetry"), GOOD, GOOD, lacking=lacks)
     assert [b.status for b in r.blocks] == ["fail", "pass"]
-    r = _judged(f"{md}\nWithout uv, omit `uv run`.\n", GOOD, GOOD, lacking=lacks)
+    r = _judged(f"{md}\nWithout poetry, omit `poetry run`.\n", GOOD, GOOD, lacking=lacks)
     assert r.verdict == "pass"
 
 
@@ -1172,8 +1170,8 @@ def test_a_package_missing_after_an_install(above: str, reason: str) -> None:
 @pytest.mark.parametrize(("comment", "status"), [
     ("# or, from a development checkout", "couldn't-verify"), ("# or, from another folder", "fail")])
 def test_a_line_for_contributors(comment: str, status: str) -> None:
-    lacks = BlockResult(127, "bash: line 3: uv: command not found\n", 3, 0.1)
-    assert _judged(f"# D\n\n```sh\npwd\n{comment}\nuv run demo\n```\n", lacks).blocks[0].status == status
+    lacks = BlockResult(127, "bash: line 3: poetry: command not found\n", 3, 0.1)
+    assert _judged(f"# D\n\n```sh\npwd\n{comment}\npoetry run demo\n```\n", lacks).blocks[0].status == status
 
 
 @pytest.mark.parametrize(("gap", "after", "broken"), [
@@ -1527,8 +1525,8 @@ def test_the_package_has_no_command_at_all() -> None:
 
 
 def test_a_tool_the_readme_never_mentions_is_only_probably_broken() -> None:
-    missing = BlockResult(127, "bash: line 1: uv: command not found\n", 1, 0.1)
-    r = _judged("# Demo\n\n```sh\nuv sync\n```\n", missing)
+    missing = BlockResult(127, "bash: line 1: poetry: command not found\n", 1, 0.1)
+    r = _judged("# Demo\n\n```sh\npoetry install\n```\n", missing)
     assert (r.verdict, r.sure) == ("fail", False)
     assert r.blocks[0].evidence_reason == "the README doesn't install it"
 
@@ -1595,3 +1593,18 @@ def test_a_block_that_got_as_far_as_planned_says_so() -> None:
         "has a blank for the reader to fill in (line 3), the lines above it pass")
     bad = report.build("README.md", steps, {0: BlockResult(1, "", 1, 0.1)}).blocks[0]
     assert "pass" not in report.table_detail(bad)
+
+
+@pytest.mark.parametrize(("tool", "command"), [
+    ("uv", "uv tool install demo"), ("uvx", "uvx demo"), ("pipx", "pipx install demo")])
+def test_a_readme_may_use_uv_or_pipx_without_saying_how_to_get_it(tool: str, command: str) -> None:
+    missing = BlockResult(127, f"bash: line 1: {tool}: command not found\n", 1, 0.1)
+    md = f"# Demo\n\n```sh\n{command}\n```\n"
+    r = _judged(md, GOOD, lacking={0: [missing]})
+    assert r.verdict == "pass" and f"with {tool} installed by unrot" in r.blocks[0].detail
+    assert r.notes == [f"the README doesn't say how to get {tool.replace('uvx', 'uv')}, which line 4 needs"]
+    assert _judged(md, BAD, lacking={0: [missing]}).verdict != "pass"
+    assert _judged(md, missing).verdict == "couldn't-verify"  # unrot couldn't get it either
+    steps = prepare_all(parse(md), md)
+    strict = report.build("README.md", steps, {0: GOOD}, markdown=md, lacking={0: [missing]}, strict=True)
+    assert strict.verdict == "fail"
