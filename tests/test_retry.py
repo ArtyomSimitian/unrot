@@ -9,8 +9,10 @@ import pytest
 from unrot import report
 from unrot.parser import parse
 from unrot.planner import prepare_all
+from unrot.published import Published
 from unrot.retry import Budget, Ran, run_step
 from unrot.runner import BlockResult
+from unrot.usage import Extras
 
 
 class FakeShell:
@@ -84,11 +86,11 @@ def _missing(tool: str, line: int, last: int | None = None) -> BlockResult:
     return BlockResult(1, error, last, 0.1, earlier_error=line)
 
 
-def _run(script: str, *results: BlockResult) -> tuple[FakeShell, Ran]:
+def _run(script: str, *results: BlockResult, own: Collection[str] = ()) -> tuple[FakeShell, Ran]:
     md = f"# T\n\n```sh\n{script}\n```\n"
     steps = prepare_all(parse(md), md)
     shell = FakeShell(*results)
-    return shell, run_step(shell, steps[0], steps, Budget(100, None), md, set())  # type: ignore[arg-type]
+    return shell, run_step(shell, steps[0], steps, Budget(100, None), md, own)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(("script", "line", "again"), [
@@ -145,6 +147,70 @@ def test_the_commands_that_the_package_has(code: int, said: str, asked: bool,
     monkeypatch.setattr(FakeShell, "commands_of", lambda self, names: ("demo-cli",))
     _, ran = _run("demo --all", BlockResult(code, said, 1, 0.1))
     assert ran.result.own_commands == (("demo-cli",) if asked else ())
+
+
+DEMO = Extras("1.0", {"cli"}, {"numpy>=2"})
+OURS, IN_REPO = replace(DEMO, placed=True), replace(DEMO, placed=True, in_repo=True)
+
+
+@pytest.mark.parametrize(("script", "package", "installed", "newest", "found"), [
+    ("pip install demo[gui]", "demo", None, DEMO, True),
+    ("pip install demo[gui]", "demo", OURS, Extras("1.0", {"gui"}, ()), False),
+    ("pip install demo[gui]", "demo", None, Extras("2.0", (), ()), False),  # not for this Python, say
+    ("pip install .[gui]", "demo", OURS, None, True),
+    ("pip install .[gui]", "demo-core", IN_REPO, None, True),
+    # Another project's, or one that the README has made; and it may be a dependency's.
+    ("pip install .[gui]", "example", OURS, None, False), ("pip install .[gui]", "demo", DEMO, DEMO, False),
+    ("pip install .[gui]", "demo", None, DEMO, False),
+    ("pip install .[gui]", "demo", replace(OURS, needs={"demo-gui>=1"}), None, False),
+    ("pipx install demo[gui]", "", DEMO, DEMO, True), ("pipx install .[gui]", "", OURS, None, True),
+    ("pipx install demo[cli]", "", DEMO, DEMO, False), ("pipx install demo[gui]", "", None, DEMO, False),
+])
+def test_an_extra_that_no_reader_gets(script: str, package: str, installed: Extras | None,
+                                      newest: Extras | None, found: bool,
+                                      monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(FakeShell, "extras_of", lambda self, name: installed, raising=False)
+    monkeypatch.setattr(FakeShell, "lacks_extra", lambda self, name, version, extra: (
+        newest is not None and newest.version == version and newest.lacks(extra)), raising=False)
+    said = f"WARNING: {package} 1.0 does not provide the extra 'gui'" if package else "done!"
+    result = _run(script, replace(OK, output=f"{said}\n"), own={"demo"})[1].result
+    line = said if package else "demo 1.0 does not provide the extra 'gui' (pipx doesn't say so)"
+    assert (result.lacks_extra, result.extra_line) == (found, line if found else None)
+
+
+@pytest.mark.parametrize(("above", "script", "python", "found"), [
+    ("", "pip install .[gui]", {".": {"cli"}, "server": {"web"}}, True),
+    # Another project of the repo has it, or the README speaks of its folder.
+    ("", "pip install .[gui]", {".": {"cli"}, "server": {"GUI"}}, False),
+    ("", "pipx install .[gui]", {".": {"cli"}, "server": {"gui"}}, False),
+    ("In `server`, run:", "pip install .[gui]", {"server": ()}, False),
+    ("From `server/`:", "pip install -e '.[gui]'", {"apps/server": ()}, False),
+    ("Go to [server](./server):", "pip install .[gui]", {"server": ()}, False),
+    ("From apps/server/:", "pip install .[gui]", {"apps/server": ()}, False),
+    ("### Server", "pip install .[gui]", {"server": ()}, False),
+    ("### Server", "cd server\npip install .[gui]", {"server": ()}, True),
+    ("### Server", "cd server && pip install .[gui]", {"server": ()}, True),
+    ("From source, with a server:", "pip install .[gui]", {".": (), "server": ()}, True),
+    ("In `tests`, there are some:", "pip install .[gui]", {".": ()}, True),
+    ("In `server`, run:", "pip install demo[gui]", {"server": {"gui"}}, True),
+])
+def test_an_extra_that_another_folder_may_have(above: str, script: str, python: dict[str, Collection[str]],
+                                               found: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(FakeShell, "extras_of", lambda self, name: OURS, raising=False)
+    monkeypatch.setattr(FakeShell, "lacks_extra", lambda self, *asked: True, raising=False)
+    md = f"# x\n\n{above}\n\n```sh\n{script}\n```\n"
+    steps = prepare_all(parse(md), md)
+    shell = FakeShell(replace(OK, output="WARNING: demo 1.0 does not provide the extra 'gui'\n"))
+    ran = run_step(shell, steps[0], steps, Budget(100, None), md, {"demo"},  # type: ignore[arg-type]
+                   Published(python=python))
+    assert ran.result.lacks_extra is found
+
+
+def test_the_extra_that_is_missing_among_others(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(FakeShell, "lacks_extra", lambda self, *asked: asked[2] == "gui", raising=False)
+    said = [f"WARNING: demo 1.0 does not provide the extra '{extra}'" for extra in ("all", "data", "gui")]
+    result = _run("pip install demo[all,data,gui]", replace(OK, output="\n".join(said)))[1].result
+    assert result.extra_line == said[2]
 
 
 def test_conda_installs_into_an_environment() -> None:

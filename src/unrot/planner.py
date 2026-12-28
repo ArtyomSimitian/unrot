@@ -12,9 +12,8 @@ from bisect import bisect_right
 from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass, replace
 
-from unrot.check import is_installer
-from unrot.check import package_name as _plain
-from unrot.commands import (cannot_be_commands, is_folder_tree, is_menu, is_shown_output,
+from unrot.check import is_installer, package_name as _plain
+from unrot.commands import (cannot_be_commands, is_folder_tree, is_menu, is_shown_output, is_table,
                             looks_like_commands, printed_lines, readme_commands, usage_syntax)
 from unrot.installs import (Candidate, LeftOut, alternatives, install_in_blocks, install_in_prose,
                             only_pip_installs, prose_block, slug, without)
@@ -250,7 +249,7 @@ def prepare_all(blocks: list[Block], markdown: str, exists: Exists | None = None
     steps = [Step(s.block, None, (), OTHER_SHELL) if s.script is not None and not s.forced
              and for_other_shell(s.block, above, title) else s
              for above, s in zip([None, *blocks], steps, strict=False)]
-    steps = [_for_this_os(s) for s in _without_uninstalls(_without_alternatives(steps, exists))]
+    steps = [_for_this_os(s) for s in _without_uninstalls(_without_alternatives(steps, exists, programs))]
     lines_md = split_lines(markdown)
     steps = [_with_told_server(s, lines_md) for s in steps]  # server patterns are in prepare()
     rules = Rules(blocks, markdown, exists, uses_repo(markdown), own, has_go,
@@ -331,13 +330,13 @@ def _is_other_option(step: Step, nxt: Step, lead_in: str) -> bool:
             or (for_other_os(nxt.block) and not for_other_os(step.block)))
 
 
-def _without_alternatives(steps: list[Step], exists: Exists | None) -> list[Step]:
+def _without_alternatives(steps: list[Step], exists: Exists | None, programs: Collection[str]) -> list[Step]:
     """A README that offers one package through several installers: keep the
     first one the image can run (installs.alternatives)."""
     left_out = alternatives(
         [None if s.script is None else Candidate(s.script, s.line_map, s.block.headings,
                                                       s.block.prose_before or "", s.forced) for s in steps],
-        [s.block.headings for s in steps], exists or (lambda _: False))
+        [s.block.headings for s in steps], exists or (lambda _: False), programs)
     return [_leave_out(s, left_out[i]) if i in left_out and not s.forced else s for i, s in enumerate(steps)]
 
 
@@ -739,7 +738,7 @@ def prepare(block: Block, names: frozenset[str] = frozenset(), programs: Collect
     # No shell language, or console without prompts: may be output or prose.
     prompts = lang in PROMPT_LANGS and any(map(prompt, lines))
     if not forced and not prompts and (not lang or lang in PROMPT_LANGS) \
-            and not looks_like_commands(lines, names):
+            and not looks_like_commands(lines, names, programs):
         what = "indented block" if block.indented else "no prompts" if lang else "no language tag"
         return Step(block, None, (), f"{what}, not commands")
     if all(not ln.strip() or ln.lstrip().startswith("#") for ln in lines) and not prompts:
@@ -747,7 +746,8 @@ def prepare(block: Block, names: frozenset[str] = frozenset(), programs: Collect
     if not forced and is_folder_tree(lines):
         return Step(block, None, (), FOLDER_TREE)
     if not forced and not prompts and (
-            cannot_be_commands(lines) or is_shown_output(lines, block.prose_before or "")):
+            cannot_be_commands(lines) or is_table(lines, {*names, *programs})
+            or is_shown_output(lines, block.prose_before or "", {*names, *programs})):
         return Step(block, None, (), f"{f'tagged {lang}' if lang else 'no language tag'}, not commands")
     # Prompt style only for console blocks, or when the block's first command
     # line (comments aside) is a prompt with a command. A `$ ` line further

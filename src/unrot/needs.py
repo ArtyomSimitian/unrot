@@ -21,7 +21,7 @@ from textwrap import dedent
 
 from unrot.commands import KNOWN
 from unrot.rules import (DOCKER, EDITOR, GPU, PLACEHOLDER, SECRET, YOUR_FILE, Simple, commands_by_line,
-                         given_to_tool, written_by)
+                         given_to_tool, writes_to, written_by)
 from unrot.script import split_lines, statements
 
 DISPLAY, PROMPT, RATE_LIMIT = "display", "prompt", "rate limit"
@@ -209,6 +209,11 @@ _THEIRS = re.compile(
     r"|ya?ml|toml|json|ini|cfg|conf|properties|env|lock|in|example|sample|template|tmpl|j2|service|db|sqlite3?"
     r"|log|out|com|org|net|io|dev|ai|app)$)"
     r"(?:[A-Za-z]\w{1,9}|\d{3})$")
+# Code: `demo -w script.sh`.
+_SOURCE = re.compile(r"(?!test_|(?:\w*[_.-])?(?:examples?|samples?|demo|test|setup|config|settings|manage)\b)"
+                     r"[A-Za-z][\w-]*\.(?:sh|bash|py|[jt]sx?|c|cc|cpp|h|hpp|cs|rs|go|java|kt|rb|php|pl|lua|swift|asm|s|v|sv)")
+# Whatever the project has, it wouldn't call a file of its own that: `demo -w script.sh`.
+_ANY_SOURCE = re.compile(r"(?:script|snippet|source|code|program|input|file)\d*\.\w+")
 # JSON, XML and SQL hold data as often as settings: `demo import trace.json`.
 _RECORDS = re.compile(r"(?!(?:\w*[_.-])?(?:config\w*|conf|settings?|package|manifest|schema|tsconfig|spec"
                       r"|examples?|samples?|demo|test)\b)[A-Za-z][\w-]*\.(?:json|xml|sql)", re.IGNORECASE)
@@ -220,6 +225,12 @@ _CURL_CANT_READ = "curl: (26) Failed to open/read local data"
 _UPLOAD = re.compile(r"[\w.-]+=@(?:\./)?([^;/]+)(?:;.*)?")
 _SAMPLE = re.compile(r"example|sample|demo|test|toy", re.IGNORECASE)
 _RUNS_IT = {"run", "start", "serve", "up", "launch", "deploy", "train", "build", "new", "init", "create"}
+# What a program says of a file or folder that it was given and can't use, but not of one that it writes,
+# nor of a word that it doesn't expect.
+_NO_USE = re.compile(r"(?!.*(?:\b(?:writ\w*|creat\w*|sav(?:e|ing)|already|denied|permissions?"
+                     r"|unexpected|unknown|unrecogni[sz]ed|(?:un)?support(?:ed)?|options?|command)\b"
+                     r"|(?<!not )\bexists?\b)).*(?:\b(?:error|no|not|cannot|invalid)\b|n['\u2019]t\b)",
+                     re.IGNORECASE)
 _OF_A_FILE = re.compile(r"file|path|director|folder|open|read", re.IGNORECASE)
 
 
@@ -242,13 +253,16 @@ def readers_file(command: str, output: list[str], in_repo: bool = True, above: s
     name it, but curl's doesn't. `in_repo`: the README's reader has a copy of the project. Of Go code
     only a program, if the README shows one `above`, for the reader to write."""
     errors = [line[:_LINE_CHARS] for line in output[-_LAST_LINES:] if _ISNT_THERE.search(line[:_LINE_CHARS])]
-    if not errors:
+    last = next((line.rstrip(" .'\"/") for line in reversed(output) if line.strip()), "")[:_LINE_CHARS]
+    if not errors and not _NO_USE.match(last):
         return None
     for _, commands in commands_by_line(split_lines(command)):
         for c in commands:
-            for word in c.args():
-                path = (word.rpartition("=")[2] if word.startswith("-") else word).removeprefix("./")
-                if upload := c.name == "curl" and _CURL_CANT_READ in errors[-1] and _UPLOAD.fullmatch(word):
+            for flag, word in pairwise(["", *c.args()]):
+                path = (word.rpartition("=")[2] if word.startswith("-") or "=~/" in word else word
+                        ).removeprefix("./")
+                if upload := c.name == "curl" and errors and _CURL_CANT_READ in errors[-1] and (
+                        _UPLOAD.fullmatch(word)):
                     path = upload[1]
                 home = re.match(r"~/[^\s.]", path) is not None
                 name = path[2:] if home else path
@@ -256,14 +270,20 @@ def readers_file(command: str, output: list[str], in_repo: bool = True, above: s
                     re.fullmatch(_DEVICE_FILE, name)) or (c.name == "cd" and _THEIR_FOLDER.fullmatch(name))
                 if (home or theirs) and (upload or any(name in line for line in errors)):
                     return path
+                # "demo: error: /home/x/plugins", whatever else it says
+                if home and last.endswith(f"/{name.rstrip('/')}") and _NO_USE.match(last) and not (
+                        writes_to(flag, word)):
+                    return path
             if _GO_MAIN.search(above) and (program := _go_program(c, errors)):
                 return program
             for path in given_to_tool(c):
                 name = path.removeprefix("./").rstrip("/")
                 base = name.rpartition("/")[2]
                 # After a `git clone`, `demo import flow.json` or `psql -f init.sql` is likely the project's.
-                data = _DATA.match(base) or not in_repo and name == base and (
-                    _RECORDS.fullmatch(name) and not _RUNS_IT.intersection(starts(c)))
+                data = _DATA.match(base) or name == base and (
+                    not in_repo and _RECORDS.fullmatch(name)
+                    or _SOURCE.fullmatch(name) and (not in_repo or _ANY_SOURCE.fullmatch(name))) and (
+                    not _RUNS_IT.intersection(starts(c)))
                 # `demo train data/x.csv` may be a file that the project has moved.
                 if (in_repo or not data or name != f"data/{base}" or _SAMPLE.search(base)) and (
                         _OF_THE_REPO.match(name) if "/" in path
@@ -275,6 +295,139 @@ def readers_file(command: str, output: list[str], in_repo: bool = True, above: s
                 if any(named.search(line) and _OF_A_FILE.search(line) for line in errors):
                     return path
     return None
+
+
+# What a file that the README shows leaves to fill in: `open("PATH_TO_FILE")`
+_TO_FILL_IN = re.compile(r"(['\"])((?:PATH_TO|YOUR)_[A-Z_]+)\1")
+# `demo list DATABASE`, but `demo quote AAPL` and `demo --level ERROR` may mean just that.
+_CAPS = re.compile(r"[A-Z]{3,}(?:[-_][A-Z]+)*")
+_OF_WHAT = re.compile("[-_](?:id|name|key)$")
+_ISNT_KNOWN = re.compile(rf"{_ISNT_THERE.pattern}|\bunknown\b|\bno such\b", re.IGNORECASE)
+
+
+def stand_in(command: str, output: list[str]) -> str | None:
+    """The word in capitals that a failed command was given as it is, for the reader's own
+    ("No such command 'COMMAND'", "unknown step type 'TYPE'"), and that its error says isn't
+    there. The error or the command has to say before it what it stands for, and the command's own
+    name doesn't. Or `PATH_TO_FILE` in quotes, from wherever it is."""
+    last = next((line[:_LINE_CHARS] for line in reversed(output) if line.strip()), "")
+    if (m := _TO_FILL_IN.search(last)) and _ISNT_THERE.search(last):
+        return m[2]
+    errors = [line[:_LINE_CHARS] for line in error_lines(output) if _ISNT_KNOWN.search(line[:_LINE_CHARS])]
+    for c in commands_in(command):
+        for n, word in enumerate(c.words[1:], 1):
+            if word.quoted or not _CAPS.fullmatch(word.text) or c.words[n - 1].text.startswith("-"):
+                continue
+            before = " ".join(w.text for w in c.words[:n] if not w.text.startswith("-"))
+            whole = word.text.lower()  # `TASK-ID` is a task's, but `TASK-ALPHA` is one
+            says = {whole, *(re.split("[-_]", whole) if _OF_WHAT.search(whole) else ())} - {c.name.lower()}
+            for line in errors:
+                m = re.search(rf"(?<![\w-]){re.escape(word.text)}(?![\w-])", line)
+                if m and says.intersection(re.findall(r"[a-z]{3,}", f"{before}\n{line[:m.start()]}")):
+                    return word.text
+    return None
+
+
+_LACKS_CONFIG = re.compile(r"\bconfig(?:uration)?(?: file)?\b", re.IGNORECASE)
+_CONFIG_FILE = r"[\w./~-]*\.(?:ini|ya?ml|toml|json|cfg|conf)\b"
+# "Create `~/.config/demo.yaml`.", "It will generate a `demo.ini`", and a block that starts with its name
+_HAS_CONFIG = re.compile(
+    rf"\b(?i:(?:creat|generat|sav|writ)(?:e[sd]?|ing))\b(?:(?!\.\s|\bfrom\b|\breads?\b)[^\n]){{0,60}}?"
+    rf"(?<![\w./~-])({_CONFIG_FILE})"
+    rf"|^[^\w\n]{{0,9}}#[ \t]*({_CONFIG_FILE})[ \t]*$", re.MULTILINE)
+# "Create x", "you need to create x", but not "it will create x"
+_TELLS_READER = re.compile(
+    r"(?:\b[Yy]ou(?:['\u2019]ll| (?:will|can|must|should|may|also|(?:need|have|want) to))+ "
+    r"|\b(?:[Pp]lease|(?:Then|First|Now),?) )(?:create|generate|save|write)\Z"
+    r"|(?:Create|Generate|Save|Write)\Z")
+_DOESNT = re.compile(r"(?:\b(?:no|not|never|without)\b|n['\u2019]t\b)[^.,;:\n]*\Z", re.IGNORECASE)
+_BY_ITSELF = re.compile(r"\bfirst (?:run|start|use|time|launch)\b|\bautomatically\b", re.IGNORECASE)
+_WITH = re.compile(r"[^\w\n]*(?:with|using|via|by running)(?: the)? (`[^`\n]+`)")
+
+
+def _programs(prose: str) -> list[str]:
+    """The programs in backticks, each with the word after it: `demo login --all` is "demo login"."""
+    plain = re.compile(r"[A-Za-z][\w./-]*").fullmatch
+    return [" ".join(takewhile(plain, code.split()[:2])) for code in re.findall(r"`([^`\n]+)`", prose)
+            if not re.fullmatch(_CONFIG_FILE, code)]
+
+
+def _left_to_make(m: re.Match[str], prose: str, ran: str) -> bool:
+    """Whether the text tells its reader to make the settings file that `m` found, or names in
+    the same paragraph the program that makes it, and that isn't in the commands that `ran`."""
+    if m[2]:
+        return True
+    verb = re.match(r"\w+", m[0])
+    before = prose[max(m.start() - _LINE_CHARS, 0):m.start()].rpartition("\n\n")[2]
+    if verb is None or _DOESNT.search(before[-80:]):
+        return False
+    makers = _programs(before)
+    if told := _TELLS_READER.search(before[-80:] + verb[0]) is not None:
+        by = _WITH.match(prose, m.end())
+        makers = _programs(by[1]) if by else []
+    elif _BY_ITSELF.search(before.rpartition(". ")[2] + prose[m.start():m.end() + 80].partition("\n")[0]):
+        return False
+    return (told or makers != []) and all(
+        p and not (p in ran and re.search(rf"(?<![\w-]){re.escape(p)}(?![\w-])", ran)) for p in makers)
+
+
+def lacks_config(command: str, output: list[str], prose: str, before: str) -> str | None:
+    """The settings file that the README's text above has its reader make, or a program that
+    isn't in the commands `before` ("run `demo-login`, which will generate a `demo.ini`"), if
+    the last thing a failed command says is that it has no configuration. Not one that it names."""
+    end = [line[:_LINE_CHARS] for line in output if line.strip()][-4:]  # it may list where it looked
+    at = next((n for n, ln in enumerate(end) if _LACKS_CONFIG.search(ln) and _ISNT_THERE.search(ln)), None)
+    last = "" if at is None else "\n".join(end[at:])
+    if not last or _SETS_UP.search(before) or any(
+            re.search(rf"(?<![\w-]){re.escape(a)}(?![\w-])", last) for c in commands_in(command)
+            for a in c.args() if "." in a):
+        return None
+    ran = f"{before}\n{command}"
+    said = {path.rpartition("/")[2] for path in re.findall(rf"{_CONFIG_FILE}|[\w.~-]*/[\w./~-]+", last)
+            if not re.fullmatch(r"/home/ubuntu/[\w.-]+", path)}  # where it runs
+    return next((name for m in reversed([*_HAS_CONFIG.finditer(prose)]) if (
+        base := (name := m[1] or m[2]).rpartition("/")[2]) not in before and (not said or base in said)
+        and _left_to_make(m, prose, ran)), None)
+
+
+# Python's modules for Windows' own functions, and the packages that have them
+_WINDOWS_MODULE = re.compile(r"\bNo module named '(?:pythoncom|pywintypes|win32\w+|winreg|_winapi|msvcrt)'")
+_WINDOWS_PACKAGE = re.compile(
+    r"\b(?:no matching distributions available for your environment:\s+|No matching distribution found for )"
+    r"(pywin32|pypiwin32|pywinpty)\b")
+_FOR_WINDOWS = re.compile(
+    r"\b(?:[Oo]nly (?:works|runs|available|supported)(?: on)?|(?:works|runs|supported|available) only on"
+    r"|[Rr]equires(?: Microsoft)?) Windows\b(?! or\b)|\bWindows[- ]only\b")
+# "Demo is not a Windows-only tool", "it no longer requires Windows"
+_NOT_NOW = re.compile(r"(?:\b(?:not|never|no longer)|n['\u2019]t)(?: \w+){0,2} \Z", re.IGNORECASE)
+
+
+def for_windows(output: list[str], readme: str) -> bool:
+    """Whether a command lacks what only Windows has, and the README says that it is for Windows.
+    A module has to be the last thing that it lacks. A package may be for a part of the project,
+    so the README has to name it on the same line."""
+    last = next((line[:_LINE_CHARS] for line in reversed(output) if line.strip()), "")
+    package = _WINDOWS_PACKAGE.search("\n".join(output))
+    if package is None and not _WINDOWS_MODULE.search(last):
+        return False
+    return any((package is None or re.search(rf"(?<![\w-]){package[1]}(?![\w-])", line)) and any(
+        not _NOT_NOW.search(line[max(m.start() - 40, 0):m.start()]) for m in _FOR_WINDOWS.finditer(line))
+        for line in readme.split("\n"))
+
+
+_IS_THERE = re.compile(r"(?<![\w./-])([\w-][\w.-]*\.\w+)[`'\"]? already exists\b", re.IGNORECASE)
+
+
+def starts_own_project(command: str, output: list[str], before: str) -> bool:
+    """Whether `uv init` failed because it ran in the project's copy, which has the file that it
+    makes: a reader starts a project of theirs. Not if `before`, the commands above, has it too,
+    or goes to a clone."""
+    first = next((c for c in reversed(commands_in(command))), None)
+    if first is None or first.name != "uv" or first.args()[:1] != ["init"] or re.search(
+            r"\bcd ", before.partition("git clone ")[2]) or re.search(r"(?<![\w./-])uv init\b", before):
+        return False
+    made = [m[1] for line in error_lines(output) if (m := _IS_THERE.search(line[:_LINE_CHARS]))]
+    return any(name not in before for name in made)
 
 
 # A program as a project's releases have it: `demo-linux-amd64`, `demo-1.2-x86_64.AppImage`.
@@ -506,13 +659,15 @@ def lacks_mail_server(error: str, readme: str) -> bool:
 # What makes a whole folder, whatever its parts are called: `demo init`, `npx create-demo`.
 _SETS_UP = re.compile(r"(?<![\w./-])(?:init|new|create(?:-[\w-]+)?|startproject|scaffold|generate"
                       r"|cookiecutter|copier)(?![\w./-])")
+# "Save this as `talk.dat`:" is for the reader to do, and "it creates a `talk.dat`" isn't.
+_TOLD = re.compile(r"Save (?:this|it|the following)\b")
 # The last command above gets a folder, so `cd my-app` right after it is where it should be.
 _JUST_GOT = re.compile(r"\b(?:git clone|gh repo clone|degit|unzip|tar)\b[^\n]*\s*\Z")
 
 
 def made_above(path: str, commands: str, prose: str) -> bool:
     """Whether the README has the reader make this file, or its folder,
-    above: a command names it or sets up a project, or the text says that one
+    above: a command names it (or code without its ending) or sets up a project, or the text says that one
     writes it."""
     home = "/".join(path.split("/")[:2]) if path.startswith("~/") else path
     if _THEIR_FOLDER.fullmatch(path) and _JUST_GOT.search(commands):
@@ -520,7 +675,11 @@ def made_above(path: str, commands: str, prose: str) -> bool:
     if re.match(r"(?i)(?!~|existing|legacy)", path) and not _DATA.match(path) and (
             "/" in path or _THEIR_FOLDER.fullmatch(path)) and _SETS_UP.search(commands):
         return True
-    return home in commands or re.search(_MAKES_IT + re.escape(home), prose, re.IGNORECASE) is not None
+    if _SOURCE.fullmatch(path) and re.search(
+            rf"(?<![\w-]){re.escape(path.partition('.')[0])}(?![\w-])", commands):  # `demo new talk`: talk.py
+        return True
+    return home in commands or any(not _TOLD.match(m[0]) for m in re.finditer(
+        _MAKES_IT + re.escape(home), prose, re.IGNORECASE))
 
 
 def makes_environment(commands: str) -> bool:

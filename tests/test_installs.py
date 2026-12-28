@@ -1442,6 +1442,72 @@ def test_a_checkout_is_another_way_to_install(between: str, second: str, expecte
     assert _runs(md) == expected
 
 
+@pytest.mark.parametrize(("script", "left"), [
+    ("uv run demo\n\n# Or on its own\ndemo", [3]), ("demo go -x\n# or\nuvx demo go -x", [2]),
+    ("demo go\n# or\nuv run demo stop", []), ("demo go\n# then\nuv run demo go", []),
+    ("demo go\n# or\ndemo go", []), ("demo go\n# or\npipx run demo go\n# or\nuv run demo go", [2, 4]),
+    ("uv add demo\n# or\npip install demo\n\nuv run demo go\n# or\ndemo go", [0, 4]),
+])
+def test_the_same_command_with_and_without_a_runner(script: str, left: list[int]) -> None:
+    [step] = _steps("# X\n\n## Install\n\n" + _sh(script))
+    start = step.block.start_line
+    assert [line - start for line, _ in step.left_out] == left
+
+
+@pytest.mark.parametrize(("pip", "conda", "package", "runs"), [
+    ("**With `pip`:**", "**With `conda`:**", "demo-x", [True, False]),
+    ("Via pip:", "Via conda + [forge](https://x.org):", "demo.py", [True, False]),
+    ("Via PyPI:", "From conda-forge:", "demo-x\nconda install demo-all", [True, False]),
+    ("With pip:", "With conda:", "demo-extra", [True, True]),
+    ("With pip:", "With conda:", "demo-x other", [True, True]),
+    ("With pip:", "With conda:", "demo-x\nconda install other", [True, True]),
+    ("With pip:", "With conda:", "cudatoolkit", [True, True]),
+    ("With pip:", "Then add this:", "demo-x", [True, True]),
+    ("First:", "With conda:", "demo-x", [True, True]),
+])
+def test_conda_has_another_name_for_it(pip: str, conda: str, package: str, runs: list[bool]) -> None:
+    ways = f"{pip}\n\n{_sh('pip install demo[x]')}\n{conda}\n\n{_sh('conda install ' + package)}"
+    assert _runs(f"# X\n\n## Install\n\n{ways}") == runs
+    assert _runs(f"# X\n\n## Install\n\n{_sh('brew install conda')}\n{ways}") == [False, *runs]
+
+
+@pytest.mark.parametrize(("script", "more", "runs"), [
+    ("conda config --add channels conda-forge", "", False),
+    ("conda search demo\nmamba repoquery depends demo", "", False),
+    ("conda config --add channels conda-forge", "conda create -n x", True),
+    ("conda config --add channels conda-forge", "conda install other", True),
+    ("conda config --add channels conda-forge\ndemo go", "", True),
+])
+def test_what_sets_conda_up_for_an_install_left_out(script: str, more: str, runs: bool) -> None:
+    md = (f"# X\n\n## Install\n\n{_sh('pip install demo')}\n### Conda\n\n{_sh(script)}\nThen:\n\n"
+          f"{_sh('conda install demo')}\n{_sh(more or 'demo')}")
+    assert _runs(md) == [True, runs, False, True]
+    assert _runs(f"# X\n\n## Install\n\n{_sh(script)}\n{_sh('conda install demo')}") == [True, True]
+
+
+_DEMO = "git clone https://github.com/x/demo\ncd demo\n"
+
+
+@pytest.mark.parametrize(("first", "lead_in", "second", "later", "runs"), [
+    ("uv sync", "Alternatively, with pip:", "pip install -e .[dev]", "uv run pytest", False),
+    ("pip install -e .", "Or with uv:", "uv sync", "pytest", False),
+    ("uv sync", "Alternatively, with pip:", "pip install -e .[dev]", "pytest", True),
+    ("uv sync", "Or with pip:", "pip install -e .[dev]", "uv run pytest\npytest", True),
+    ("uv sync", "Or with pip:", "pip install -e .[dev]", "uv run pytest\npython -m tests", True),
+    ("uv sync", "Or with pip:", "pip install -e .[dev]", "uv run pytest\nA=1 python3 x.py", True),
+    ("uv sync", "Or with pip:", "pip install -e .[dev]", "uv run pytest\ndm go", True),
+    ("uv sync", "Or with pip:", "pip install -e .[dev]", "uv run dm go\npython -m pip install x", False),
+    ("pip install -e .", "Or with uv:", "uv sync", "dm go", False),
+    ("uv sync", "Then:", "pip install -e .[dev]", "uv run pytest", True),
+    ("uv sync", "Or with pip:", "pip install -e .\nmake all", "uv run pytest", True),
+])
+def test_a_second_clone_after_or(first: str, lead_in: str, second: str, later: str, runs: bool) -> None:
+    md = (f"# X\n\n## Development\n\n{_sh(_DEMO + first)}\n{lead_in}\n\n{_sh(_DEMO + second)}\n"
+          f"## Tests\n\n{_sh(later)}")
+    steps = prepare_all(parse(md), md, programs=["dm"])
+    assert [s.script is not None for s in steps] == [True, runs, True]
+
+
 @pytest.mark.parametrize("heading", ["Running the tests", "🚦 Run unit tests and lint", "Tests"])
 @pytest.mark.parametrize(("code", "expected"), [
     ("pytest -q", True), ("make test", True),

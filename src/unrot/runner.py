@@ -40,16 +40,16 @@ from typing import IO, NamedTuple, Self, TypeVar
 
 from unrot import causes
 from unrot.answer import called_off, plain, press_enter
-from unrot.check import CONDAS, package_name
+from unrot.check import CONDAS
 from unrot.checkout import Checkout, git_parts, in_copy, write_config
 from unrot.image import IMAGE_PYTHON, check_name, default_tag
 from unrot.needs import command_from, commands_in, enter_is_no
 from unrot.script import Scanner, statements
 from unrot.shown import ShownFile
 from unrot.supply import environment_command, install_command, python_command, shell_command
-from unrot.usage import (IMPORT_TIMEOUT, Import, Lacking, Wanted, commands_command,
-                         import_command, installs, read_commands, read_import, read_lacking, read_packages,
-                         wanted_command)
+from unrot.usage import (IMPORT_TIMEOUT, Extras, Import, Lacking, OldRelease, Wanted, commands_command,
+                         extras_command, import_command, installs, read_commands, read_extras, read_import,
+                         read_lacking, read_packages, read_release, release_command, wanted_command)
 
 BLOCK_DIR = "/tmp/unrot"
 TEMPLATE_DIR = "/opt/unrot/repo"  # clean copy of the repo under test; never modified
@@ -184,7 +184,7 @@ print("version", info["version"])
 for extra in info.get("provides_extra") or []:
     print("extra", extra)
 for need in info.get("requires_dist") or []:
-    print("needs", need.split(";")[0].strip())
+    print("needs", " ".join(need.split()))
 """
 # What PyPI has for a requirement: a file for this machine ("here"), only ones for others
 # ("elsewhere"), neither (""), or no answer to give ("down"). Any other trouble pip prints itself.
@@ -225,6 +225,20 @@ print("elsewhere", platform.system(), here) if others and not ours else None
 _NOT_FETCHED = re.compile(r"^Err:\d+ https?://(?:[\w-]+\.)*(?:archive|security|ports)\.ubuntu\.com/"
                           r".*\n(?!  404 )", re.MULTILINE)
 _ASK_TIME = 15  # seconds for PyPI or Ubuntu's servers to say how they are; no step asks both
+# With a version that was installed, and for which Python: the newest one and its `requires-python`,
+# if it is newer and excludes that Python. pip's own rules, so that `!=3.12` allows 3.12.3.
+_ASK_NEWER = """import json, sys, urllib.request
+from pip._vendor.packaging.specifiers import SpecifierSet
+from pip._vendor.packaging.version import Version
+name, version, python = sys.argv[1:]
+with urllib.request.urlopen(f"https://pypi.org/pypi/{name}/json", timeout=20) as answer:
+    told = json.load(answer)
+info = told["info"]
+requires = " ".join((info["requires_python"] or "").split())
+if (version in told["releases"] and Version(info["version"]) > Version(version) and len(requires) <= 200
+        and not SpecifierSet(requires).contains(python, prereleases=True)):
+    print("newer", info["version"], requires, sep="\\t")
+"""
 _PUBLIC = "https://github.com/git/git"
 # Where a cloud machine gives its credentials to any program that asks: AWS, Google
 # Cloud, Azure and others at 169.254.169.254, the first two over IPv6 as well.
@@ -584,7 +598,12 @@ class BlockResult:
 
     lacks_extra: bool = False
     """The newest release of what the block installs doesn't have an extra
-    that the block asks for (ShellSession.lacks_extra)."""
+    that the block asks for, or the project's own copy, if it installs that
+    (retry.py)."""
+
+    extra_line: str | None = None
+    """With `lacks_extra`: the line that says so. pipx doesn't show it, so
+    then it isn't in `output`."""
 
     index_down: bool = False
     """pip or apt found no such package, and no wonder: PyPI or Ubuntu's servers
@@ -1427,6 +1446,22 @@ class ShellSession:
             self._dead = True
             return ()
 
+    def old_release(self, name: str) -> OldRelease | None:
+        """The release of this package that the README installed for its
+        Python, if PyPI has a newer one that needs another Python."""
+        if self._dead:
+            return None
+        try:
+            status, out, _, _ = self._control(release_command(name), timeout=30)
+        except (SessionError, _ShellGone):
+            self._dead = True
+            return None
+        self._dead = status is None  # it still runs
+        if (got := read_release(_decode(out))) is None:
+            return None
+        told = self._ask_pypi(_ASK_NEWER, name, got.version, got.python).rstrip("\n").split("\t")
+        return OldRelease(got, told[1], told[2]) if told[0] == "newer" and len(told) == 3 else None
+
     def try_import(self, names: Collection[str]) -> Import | None:
         """Import the first of these packages that the README installed for
         its Python, in the shell as the README left it. None if there is
@@ -1800,20 +1835,25 @@ class ShellSession:
     def lacks_extra(self, name: str, version: str, extra: str) -> bool:
         """Whether this is the newest version on PyPI, and has no such extra.
         An older one may be there for its Python version, or from an earlier
-        step. Not if it always installs what the extra is named after."""
+        step."""
         if self._dead or self.container_id is None:
             raise RuntimeError("session is not running")
+        told = self._ask_pypi(_ASK_PYPI, name)
+        newest = read_extras(told)
+        return newest is not None and newest.version == version and newest.lacks(extra)
+
+    def extras_of(self, name: str) -> Extras | None:
+        """Which extras this package has, as the README installed it."""
+        if self._dead:
+            return None
         try:
-            told = self._docker("exec", self.container_id, "sh", "-c", 'python3 -I -c "$@" 2>/dev/null; :',
-                                "sh", _ASK_PYPI, name, timeout=60)
-        except SessionError:
-            return False
-        plain = package_name(extra)
-        lines = [line.split(" ", 1) for line in told.splitlines() if " " in line]
-        return ["version", version] in lines and not any(
-            what == "extra" and package_name(value) == plain
-            or what == "needs" and f"-{plain}-" in f"-{re.sub(r'[^a-z0-9]+', '-', value.lower())}-"
-            for what, value in lines)
+            status, out, _, _ = self._control(extras_command(name, self._repo_folder(), TEMPLATE_DIR),
+                                              timeout=30)
+        except (SessionError, _ShellGone):
+            self._dead = True
+            return None
+        self._dead = status is None  # it still runs
+        return read_extras(_decode(out))
 
     def on_pypi(self, requirement: str) -> tuple[str, ...]:
         """What PyPI says of a package that pip found nowhere (_ASK_INDEX), as pip says the same if
@@ -1869,6 +1909,13 @@ class ShellSession:
         # How each starts as an ELF file, then its word size and byte order, and its processor.
         return (len(theirs) == 20 and theirs[:4] == ours[:4]
                 and theirs[4:6] + theirs[18:] != ours[4:6] + ours[18:])
+    def _ask_pypi(self, script: str, *args: str) -> str:
+        """What this script prints in the container, "" if PyPI doesn't answer."""
+        try:
+            return self._docker("exec", self.container_id or "", "sh", "-c",
+                                'python3 -I -c "$@" 2>/dev/null; :', "sh", script, *args, timeout=60)
+        except SessionError:
+            return ""
 
     def answer(self, text: str, failed_line: int, timeout: float = ANSWER_TIME,
                asked: Collection[str] = ()) -> BlockResult | None:

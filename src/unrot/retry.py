@@ -8,13 +8,14 @@ from __future__ import annotations
 import re
 import sys
 import time
-from collections.abc import Collection, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 
 from unrot import report
-from unrot.check import is_installer
-from unrot.evidence import bad_line, missing_extra, unknown_option, wants_login
+from unrot.check import is_installer, package_name
+from unrot.evidence import (bad_line, missing_extras, names_folder, pipx_extras, unknown_option,
+                            wants_login)
 from unrot.installs import installs_into_active, own_programs
 from unrot.needs import (PROMPT, command_from, commands_in, enter_is_no, gets_input, missing_need,
                          needs_first_shell, only_reads, other_error, prepares, starts, went_wrong)
@@ -182,11 +183,11 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
     if not result.ok and not result.timed_out and not result.shell_exited:
         with budget.paused():
             result = _asked_why(shell, result, step.script or "")
-    if result.ok and (bad := bad_line(report.screen_lines(result.output),
-                                      *unhandled(step.script or ""))) and (lacks := missing_extra(
-                bad, step.script or "")):
+    if result.ok:
         with budget.paused():
-            result = replace(result, lacks_extra=shell.lacks_extra(*lacks))
+            line = _without_extra(shell, report.screen_lines(result.output),
+                                  unhandled(step.script or "")[0], own, _elsewhere(step, ours))
+        result = replace(result, lacks_extra=line is not None, extra_line=line)
     if not result.ok and not result.shell_exited and not result.timed_out and (
             result.exit_code == 127 or unknown_option(report.screen_lines(result.output))):
         with budget.paused():
@@ -283,6 +284,51 @@ def _asked_why(shell: ShellSession, result: BlockResult, script: str) -> BlockRe
     if (program := _NOT_OURS.findall(output)[-1:]) and shell.for_another_processor(program[0]):
         return replace(result, no_build=program[0])
     return result
+
+
+_MOST_EXTRAS = 5  # to look up, for one step
+
+
+def _elsewhere(step: Step, ours: Published | None) -> Callable[[str], bool]:
+    """Whether the README may mean another folder than unrot is in, for a step that asks for this
+    extra of the project's own copy: one of its other projects has it, or the text above names one."""
+    if ours is None:
+        return lambda extra: False
+    has = {package_name(extra) for extras in ours.python.values() for extra in extras}
+    lines = (step.script or "").split("\n")
+
+    def elsewhere(extra: str) -> bool:
+        before = next(("\n".join([*lines[:n], line.partition("[")[0]]) for n, line in enumerate(lines)
+                       if "[" in line and extra in line), "")
+        heading = "".join(step.block.headings[-1:])
+        return package_name(extra) in has or names_folder(step.block.prose_before or "", heading, before,
+                                                          ours.python)
+    return elsewhere
+
+
+def _without_extra(shell: ShellSession, output: list[str], script: str, own: Collection[str],
+                   elsewhere: Callable[[str], bool]) -> str | None:
+    """The line that says that a package doesn't have an extra that the
+    script asks for, if that is so for every reader: its newest release on
+    PyPI doesn't either, or it is the project's own copy, and not one from `elsewhere`."""
+    def copy_lacks(package: str, extra: str) -> bool:
+        found = None if elsewhere(extra) else shell.extras_of(package)
+        return (found is not None and found.placed and (found.in_repo or package_name(package) in own)
+                and found.lacks(extra))
+
+    said = {lack: line for line, lack in missing_extras(output, script)}
+    for lack, line in list(said.items())[:_MOST_EXTRAS]:
+        if (shell.lacks_extra(lack.package, lack.version, lack.extra) if lack.by_name
+                else copy_lacks(lack.package, lack.extra)):
+            return line
+    for name, extra in pipx_extras(script)[:_MOST_EXTRAS]:
+        for package in [name] if name else sorted(own):
+            found = shell.extras_of(package)
+            if found is not None and found.lacks(extra) and (
+                    not found.placed and shell.lacks_extra(package, found.version, extra) if name
+                    else copy_lacks(package, extra)):
+                return f"{package} {found.version} does not provide the extra '{extra}' (pipx doesn't say so)"
+    return None
 
 
 # The last one counts, and not Python's own modules: after `import tomllib` fails, many try `tomli`.

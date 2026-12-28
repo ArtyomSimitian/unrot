@@ -21,10 +21,10 @@ from dataclasses import dataclass, replace
 from functools import lru_cache
 from itertools import pairwise
 
-from unrot.check import CONDAS, package_name
+from unrot.check import CONDAS, is_installer, package_name
 from unrot.parser import Block, InlineCode, first_heading
 from unrot.published import Published
-from unrot.rules import for_other_os, for_this_os, names_ours
+from unrot.rules import OTHER_SHELL_LANGS, WINDOWS_LANGS, for_other_os, for_this_os, names_ours
 from unrot.script import Scanner, language, prompt, split_lines
 from unrot.verdict import installs as mentions_install
 
@@ -749,6 +749,124 @@ def _by_setuptools(scripts: list[Candidate | None], options: list[_Option],
                     break
 
 
+def _the_same(conda: Install, ways: list[Install]) -> bool:
+    """`x-y`, next to pip's `x[y]`, `x.py` next to `x`, `x-all` next to any `x[y]`: nothing else."""
+    names: set[str] = set()
+    for name, _, extras in (p.partition("[") for pip in ways for p in pip.packages):
+        parts = [_name(e.strip()) for e in extras.rstrip("]").split(",") if e.strip()]
+        names |= {name, *(f"{name}-{y}" for y in ("py", "python", *parts, *["all"] * bool(parts)))}
+    return bool(conda.packages) and all(_name(p) in names for p in conda.packages)
+
+
+_BY = r"\W*(?:or )?(?:with|via|using|from) \W*"
+_BY_CONDA = re.compile(rf"{_BY}(?:conda|mamba)\b", re.IGNORECASE)
+_BY_PIP = re.compile(rf"{_BY}(?:pip3?|pypi)\b", re.IGNORECASE)
+
+
+def _by_conda(scripts: list[Candidate | None], parsed: list[list[_Command]], in_list: list[bool],
+              options: list[_Option], kept: set[_Option]) -> Iterator[tuple[_Option, _Option]]:
+    """"With pip:" `pip install 'x[y]'`, then "With conda:" `conda install x-y`: on
+    conda-forge a package may have another name. Only in one section, and without conda."""
+    pip: _Option | None = None
+    ways: list[Install] = []  # all of that block
+    step = -1  # the block with conda
+    for o in options:
+        script = scripts[o.step]
+        if script is None or o.command < 0 or not in_list[o.step] or not o.ours:
+            continue
+        label = _label(script, parsed[o.step], o.command)[:80]
+        if o.available and o.install.tool == "pip" and o in kept and _BY_PIP.match(label):
+            pip = o
+            ways = [way.install for way in options if way.step == o.step and way.install.tool == "pip"]
+        elif pip is not None and not o.available and o.install.tool in CONDAS and (
+                _the_same(o.install, ways)) and (o.step == step or _BY_CONDA.match(label)
+                and script.headings == scripts[pip.step].headings):  # type: ignore[union-attr]
+            step = o.step
+            yield o, pip
+
+
+# What sets conda up or looks something up, for an install.
+_FOR_CONDA = {"config", "search", "repoquery", "update", "info", "list"}
+
+
+def _conda_left_over(parsed: list[list[_Command]], options: list[_Option],
+                     dropped: dict[int, list[tuple[_Option, _Option]]], keep: dict[int, set[int]]
+                     ) -> dict[int, int]:
+    """`conda config --add channels conda-forge`, where every `conda install` gives way to
+    a `pip install`, and nothing else uses conda. {step: README line of the pip install}."""
+    lines = [way.line for pairs in dropped.values() for o, way in pairs if o.install.tool in CONDAS]
+    if not lines or any(o.available for o in options if o.install.tool in CONDAS):
+        return {}
+    gone = {(o.step, o.command) for pairs in dropped.values() for o, _ in pairs}
+    out: dict[int, int] = {}
+    for n, cmds in enumerate(parsed):
+        found = [_unwrap(w)[:2] for c, command in enumerate(cmds) for w in command.parts or [("?",)]
+                 if (n, c) not in gone or c in keep.get(n, set())]
+        fits = [len(w) == 2 and w[0] in CONDAS and w[1] in _FOR_CONDA for w in found]
+        if found and all(fits):
+            out[n] = lines[0]
+        elif any(w[:1] and w[0] in CONDAS and not fit for w, fit in zip(found, fits, strict=True)):
+            return {}
+    return out
+
+
+# With a tool that runs it, and without: the same command.
+_RUNNERS = ("uv run ", "uvx ", "pipx run ", "poetry run ", "pdm run ", "pipenv run ", "hatch run ")
+
+
+def _said_or_run(scripts: list[Candidate | None], parsed: list[list[_Command]],
+                 left: dict[int, list[LeftOut]]) -> dict[int, list[LeftOut]]:
+    """`uv run demo`, "# Or", `demo`: the second does the same again, if the first runs."""
+    out: dict[int, list[LeftOut]] = {}
+    for n, script in enumerate(scripts):
+        if script is None or script.forced:
+            continue
+        gone = {part.first for part in left.get(n, [])}
+        for before, command in pairwise(parsed[n]):
+            if len(before.parts) != 1 or len(command.parts) != 1 or before.first in gone:
+                continue
+            ways = [" ".join(c.parts[0]) for c in (before, command)]
+            bare = {next((way[len(r):] for r in _RUNNERS if way.startswith(r)), way) for way in ways}
+            above = _lines_of(script.text)[command.first - 1].strip()
+            if ways[0] != ways[1] and len(bare) == 1 and above.startswith("#") and _OR.match(
+                    above.lstrip("# ")):
+                out.setdefault(n, []).append(
+                    LeftOut(command.first, command.last, script.lines[before.first]))
+    return out
+
+
+def _runs_itself(words: tuple[str, ...], programs: Collection[str]) -> bool:
+    """`pytest`, `python x.py` or a program of the repo's, not through `uv run`."""
+    bare = _unwrap(words)
+    before = words[:len(words) - len(bare)]
+    return not parse_install(words) and (any(map(_PYTHON.match, (*before, *bare[:1]))) or (
+        bare[:1] != () and (bare[0] == "pytest" or bare[0].lower() in programs)))
+
+
+def _cloned_twice(scripts: list[Candidate | None], parsed: list[list[_Command]],
+                  available: Callable[[str], bool], programs: Collection[str]) -> dict[int, int]:
+    """`git clone x`, `cd x`, `uv sync`, then "Or with pip:" and a block that starts with the
+    same clone, and only installs: run too, it would make a clone inside the first one. Not
+    if later steps may need what only the second does. {step: README line of the first}."""
+    out: dict[int, int] = {}
+    for n, script in enumerate(scripts[1:], 1):
+        before = scripts[n - 1]
+        if script is None or before is None or script.forced or script.headings != before.headings or (
+                not _OR.match(script.prose.strip())):
+            continue
+        one, two = ([w for c in cmds for w in c.parts or [("?",)]] for cmds in (parsed[n - 1], parsed[n]))
+        if len(two) < 3 or one[:2] != two[:2] or two[0][:2] != ("git", "clone") or two[1][0] != "cd" or (
+                not all(_installs_project(w) or parse_install(w) for w in two[2:])):
+            continue
+        tools = {_unwrap(w)[0] for w in one[2:] if _installs_project(w)}
+        later = [w for cmds in parsed[n + 1:] for c in cmds for w in c.parts]
+        runs = any(w[:2] == (tool, "run") for w in later for tool in tools)
+        itself = any(_runs_itself(w, programs) for w in later)
+        if runs and not itself or not any(available(_tool(_unwrap(w))) for w in two[2:]):
+            out[n] = before.lines[parsed[n - 1][0].first]
+    return out
+
+
 _CHECKOUT = re.compile(
     r"\W*(?:or )?(?:[\w-]+ ){0,3}from (?:an? |the )?(?:[\w-]+ )?"
     r"(?:source|clone|checkout|repo(?:sitory)?|git)\b",
@@ -858,7 +976,7 @@ def _join_conda(groups: dict[tuple[object, str], list[_Option]]) -> None:
 
 
 def alternatives(scripts: list[Candidate | None], all_headings: list[tuple[str, ...]],
-                 exists: Callable[[str], bool]) -> dict[int, list[LeftOut]]:
+                 exists: Callable[[str], bool], programs: Collection[str] = ()) -> dict[int, list[LeftOut]]:
     """The commands to leave out, by position in `scripts`, because the
     README already installs the same package another way. Of several ways,
     the first whose tool the image has (or an earlier block installs) is
@@ -987,7 +1105,8 @@ def alternatives(scripts: list[Candidate | None], all_headings: list[tuple[str, 
             else:
                 instead.setdefault(o, set()).add(chosen)
 
-    for o, chosen in [*_said_or(scripts, parsed, options, in_list), *_by_setuptools(scripts, options, kept)]:
+    for o, chosen in [*_said_or(scripts, parsed, options, in_list), *_by_setuptools(scripts, options, kept),
+                      *_by_conda(scripts, parsed, in_list, options, kept)]:
         if o not in instead and not scripts[o.step].forced:  # type: ignore[union-attr]
             kept.discard(o)
             instead[o] = {chosen}
@@ -1013,11 +1132,17 @@ def alternatives(scripts: list[Candidate | None], all_headings: list[tuple[str, 
     repeats = _again(scripts, parsed, parts, installed_by)
     repeats |= _managed(parsed, parts, [pair for pairs in dropped.values() for pair in pairs], keep)
     repeats |= _from_checkout(scripts, parsed, in_list, options, kept)
+    repeats |= _conda_left_over(parsed, options, dropped, keep) | _cloned_twice(
+        scripts, parsed, available, programs)
     repeats |= {n: line for n, line in _in_docker(parsed, parts, installed_by, own, services).items()
                 if not available("docker", n)}
-    for n, extra in _same_scripts(scripts, parsed, here, in_list, available).items():
-        gone = {part.first for part in out.get(n, [])}
-        out[n] = sorted([*out.get(n, []), *(p for p in extra if p.first not in gone)], key=lambda p: p.first)
+    same = _same_scripts(scripts, parsed, here, in_list, available)
+    for more in (same, _said_or_run(scripts, parsed, {n: [*out.get(n, []), *same.get(n, [])]
+                                                      for n in {*out, *same}})):
+        for n, extra in more.items():
+            gone = {part.first for part in out.get(n, [])}
+            out[n] = sorted([*out.get(n, []), *(p for p in extra if p.first not in gone)],
+                            key=lambda p: p.first)
     for n, line in _other_environments(scripts, parsed, used, available).items():
         out[n] = [LeftOut(c.first, c.last, line) for c in parsed[n]]
     moved_on: dict[int, int] = {}  # README lines that are left out in turn
@@ -2239,10 +2364,15 @@ _PYTHONS = {"python", "py", "python3", "ipython", "pycon"}
 
 
 def only_pip_installs(block: Block) -> bool:
-    """Whether a block is nothing but `pip install x` and the like: commands,
-    even if its fence says "python" or "text"."""
+    """Whether a block is nothing but `pip install x` and the like, or starts with
+    `$ pip install x`: commands, even if its fence says "python" or "text"."""
     if language(block.info) in _FILES:
         return False
+    lines = split_lines(block.text)
+    first = prompt(next((ln for ln in lines if ln.strip()), ""))
+    if first and is_installer((first["cmd"] or "").strip()) and (
+            language(block.info) not in WINDOWS_LANGS | OTHER_SHELL_LANGS):
+        return True
     parts = [words for c in commands(block.text) for words in c.parts or [("?",)]]
     found = [parse_install(words) for words in parts]
     return bool(found) and all(i is not None and i.tool in ("pip", "pipx", "uv") and _unwrap(w)[0] != "uvx"

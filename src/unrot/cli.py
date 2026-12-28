@@ -49,8 +49,8 @@ from unrot.script import split_lines
 from unrot.second_look import (DEFAULT_LIMIT, KEY, MODEL_NAME, NO_ANSWER, NOT_ASKED, PROBLEM, AiError, Look,
                                connect, look, take_key)
 from unrot.shown import ShownFiles
-from unrot.usage import LACKING_TIMEOUT, Wanted, lacking_note, wanted_imports
 from unrot.verdict import PRINTED_ERROR, SHOWN_FIRST, UNCLEAR_ERROR, WORKS_SO_FAR, uses_repo
+from unrot.usage import LACKING_TIMEOUT, Wanted, lacking_note, old_release_note, picks_version, wanted_imports
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
 _README_NAMES = ("readme.md", "readme.markdown")  # in order of preference
@@ -397,11 +397,11 @@ def _requires_python(checkout: Checkout) -> str:
 
 
 def _setting(checkout: Checkout, name: str, *keys: str) -> str:
-    """A text in one of the repo's TOML or JSON files, or ""."""
+    """A text in one of the repo's TOML or JSON files, or "": no name or version is long."""
     value: object = read_settings(checkout.path / name)
     for key in keys:
         value = value.get(key, {}) if isinstance(value, dict) else {}
-    return value if isinstance(value, str) else ""
+    return value if isinstance(value, str) and len(value) <= 200 else ""
 
 
 def _own_package(checkout: Checkout) -> str:
@@ -603,6 +603,18 @@ def _released(own: set[str], steps: list[Step]) -> str | None:
                      "what is only in your copy works once you release it")
 
 
+def _old_release(checkout: Checkout, steps: list[Step], python: int | None,
+                 shell: ShellSession) -> str | None:
+    """What to know if the README installed an older release of the project from
+    PyPI, as the newest needs another Python. Only asks if the repo does too."""
+    name, requires = _own_package(checkout), _requires_python(checkout)
+    if not name or not requires or python is not None and allows(requires, python) or any(
+            picks_version(name, s.script or "") for s in steps):
+        return None
+    old = shell.old_release(name)
+    return old_release_note(old) if old else None
+
+
 def _plan(args: argparse.Namespace) -> int:
     """Always exit 0: a plan has no verdict."""
     with tempfile.TemporaryDirectory(prefix="unrot-") as tmp:
@@ -655,6 +667,7 @@ def _run(args: argparse.Namespace) -> int:
                                  _publishes(checkout, ours))
             if shell is not None and (tools := report.tools_for_your_files(steps, markdown)):
                 report.without_tools(r, tools, shell.lacks(tools.values()))
+            old_release = shell and _old_release(checkout, runnable, python, shell)
             if shell is not None and r.only_installs:
                 print("unrot: checking that what the README installs can be imported ...", file=sys.stderr)
                 tried = shell.try_import(own)
@@ -679,6 +692,7 @@ def _run(args: argparse.Namespace) -> int:
             if lacks_python is not None:
                 r.notes.append(f"couldn't install Python 3.{lacks_python}, which the README asks for, so "
                                f"this ran with Python 3.{python}")
+            r.notes += [old_release] if old_release else []
             r.notes += ran_late
             if as_root:
                 r.notes.append(f"line{'s' * (len(as_root) > 1)} {', '.join(map(str, sorted(as_root)))} only "
@@ -686,7 +700,8 @@ def _run(args: argparse.Namespace) -> int:
             r.notes += [note for note in (
                     _shown_on_github(checkout, args.file), inside, _left_behind(checkout),
                     _not_copied(checkout, runnable), _metadata_open(shell)) if note]
-            if r.failed and target.kind == "local" and (released := _released(own, runnable)):
+            if r.failed and target.kind == "local" and not old_release and (
+                    released := _released(own, runnable)):
                 r.notes.append(released)
             if target.kind == "local" and not (checkout.slug or checkout.inside) and any(
                     b.status == "fail" and b.evidence_reason == NO_REPO.what for b in r.blocks):

@@ -21,7 +21,7 @@ from unrot.checkout import Checkout, from_local, top_folder
 from unrot.cli import EXIT_ERROR, EXIT_FAIL, EXIT_PASS, main
 from unrot.parser import parse
 from unrot.planner import prepare_all
-from unrot.usage import Import, Lacking, Wanted
+from unrot.usage import Import, Lacking, OldRelease, Release, Wanted
 from unrot.runner import BlockResult, SessionError, ShellSession
 from unrot.shown import ShownFile
 
@@ -1074,6 +1074,8 @@ class FakeShell:
     limits: list[tuple[float, float | None]] = []
     imported: Import | None = None
     metadata_open: str | None = None
+    old: OldRelease | None = None
+    asked: list[str] = []
     lacking: list[Lacking] = []
     lacking_limits: list[float] = []
     answers: list[BlockResult] = []
@@ -1148,6 +1150,10 @@ class FakeShell:
 
     def try_import(self, names: set[str]) -> Import | None:
         return self.imported
+
+    def old_release(self, name: str) -> OldRelease | None:
+        self.asked.append(name)
+        return self.old
 
     def lacking_imports(self, names: set[str], wanted: list[Wanted], timeout: float) -> list[Lacking]:
         self.lacking_limits.append(timeout)
@@ -2037,6 +2043,43 @@ def test_a_note_if_the_installed_package_lacks_what_an_example_imports(tmp_path,
     FakeShell.results = [OK]
     main(["run", str(repo), "--total-timeout", "20"])
     assert FakeShell.lacking_limits[0] == 60 and 0 < FakeShell.lacking_limits[1] <= 20
+
+
+def test_a_note_if_pip_took_an_old_release_for_its_python(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    old = OldRelease(Release("demo", "1.0", "3.12.3"), "2.0", ">=3.13")
+    repo = _make_repo(tmp_path)
+
+    def run(requires: str, command: str = "pip install demo", result: BlockResult = OK,
+            old: OldRelease | None = old, table: str = "project") -> tuple[str, str, list[str]]:
+        (repo / "pyproject.toml").write_text(f'[{table}]\nname = "Demo"\n{requires}\n')
+        _write(repo, f"```sh\n{command}\ndemo run\n```\n")
+        monkeypatch.setattr(FakeShell, "old", old)
+        monkeypatch.setattr(FakeShell, "asked", [])
+        FakeShell.results = [result]
+        main(["run", "--strict", str(repo), "--json"])
+        data = json.loads(capsys.readouterr().out)
+        return data["verdict"], " ".join(data["notes"]), FakeShell.asked
+
+    new = 'requires-python = ">=3.13"'
+    note = ("the README installed demo 1.0, not the newest, 2.0: that one needs Python >=3.13, and with "
+            "Python 3.12, as here, a reader gets the older one without a warning")
+    assert run(new) == ("pass", note, ["demo"])
+    assert run('dependencies.python = "^3.13"', table="tool.poetry") == ("pass", note, ["demo"])
+    failed = BlockResult(1, "no", 1, 0.1)
+    verdict, notes, _ = run(new, result=failed)
+    assert note in notes and "last release" not in notes  # it wasn't the last one
+    # The repo's own version isn't out yet, or PyPI doesn't answer.
+    same, notes, _ = run(new, result=failed, old=None)
+    assert same == verdict != "pass" and "its last release was tested, not your copy" in notes
+    # This Python will do, nobody can read it, or the README picks the version: PyPI isn't asked.
+    started = time.monotonic()
+    for requires, command in (('requires-python = ">=3.9"', "pip install demo"), ("", "pip install demo"),
+                              (f'requires-python = ">=3.13{" " * 20_000}x"', "pip install demo"),
+                              (new, "pip install 'demo>=1,<2'"), (new, "pip install demo -r x.txt")):
+        assert run(requires, command) == ("pass", "", []), command
+    assert time.monotonic() - started < 10
 
 
 def test_uv_add_of_the_repos_own_package_runs_in_a_project(fake_run) -> None:

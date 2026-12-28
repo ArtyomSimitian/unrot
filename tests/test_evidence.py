@@ -9,11 +9,11 @@ import pytest
 from tests.timing import cpu_limit
 from unrot import evidence, report
 from unrot.check import Mismatch
-from unrot.evidence import (BUILD, NO_REPO, TOOL, Kind, allows, bad_line, clear_error, comes_otherwise,
-                            effects, left_to_reader, may_come_from, misnames, missing_extra, misspells,
-                            needs_python, not_activated, only_formats, only_tells, pip_beside,
-                            pip_does_it_too, pip_installs, pip_works, python_for, runs_only,
-                            unknown_option, wants_login, wants_other_python)
+from unrot.evidence import (BUILD, NO_REPO, TOOL, Kind, MissingExtra, allows, bad_line, clear_error,
+                            comes_otherwise, effects, left_to_reader, may_come_from, misnames,
+                            missing_extras, misspells, needs_python, not_activated, only_formats, only_tells,
+                            pip_beside, pip_does_it_too, pip_installs, pip_works, pipx_extras, python_for,
+                            runs_only, unknown_option, wants_login, wants_other_python)
 from unrot.parser import parse
 from unrot.planner import prepare_all
 from unrot.runner import BlockResult
@@ -217,6 +217,10 @@ def test_wrong_folder_after_its_own_clone() -> None:
     ("pip config set global.index-url https://x.io", {"package sources"}),
     ("sudo apt install ./demo-release_1_all.deb", {"package sources"}),
     ("export PIP_INDEX_URL=https://x.io", {"package sources"}),
+    # Where it is to work, and not what it does.
+    ("demo --env prod run deploy", set()), ("demo deploy --env=dev", set()),
+    ("demo --env prod setup", {"a setup script"}), ("demo setup --env dev", {"a setup script"}),
+    ("demo env create", {"a setup script"}), ("./env.sh --env dev", {"a setup script"}),
 ])
 def test_effects(script, found) -> None:
     assert effects(script) >= found and (found or not effects(script))
@@ -358,6 +362,23 @@ def test_a_tool_that_the_text_says_is_needed(tool: str, text: str, told: bool) -
     assert left_to_reader(tool, f"# demo\n\n{text}\n") is told
 
 
+def test_a_badge_tells_nothing_about_a_tool() -> None:
+    badge = "![uv](https://img.shields.io/x.json)"
+    for alone in badge, f"[{badge}](https://x.org/uv)", f"[![CI](https://x.org/a)](https://x.org) {badge}":
+        assert not left_to_reader("uv", f"# demo\n\n{alone}\n"), alone
+        assert left_to_reader("uv", f"# demo\n\n{alone}\n\nIt uses [uv](https://x.org/uv).\n"), alone
+    assert left_to_reader("uv", "![Install uv](https://x.org/a.svg)")
+
+
+def test_a_long_word_with_an_extra_takes_no_time() -> None:
+    for text in "a" * 40000, "[a" * 20000, "a[" * 20000, "a[b" * 20000:
+        with cpu_limit(2, text[:3]):
+            pipx_extras(f"pipx install {text}")
+            missing_extras([PIP_LACKS.format("gui")], f"pip install {text}")
+            evidence.names_folder(f"in {text}", text, "", {"x"})
+            evidence.expects_no_extra("gui", text, text, text)
+
+
 def test_a_long_line_or_many_empty_ones_take_no_time() -> None:
     ran = ".venv/bin/pip install demo\n"
     for text in ("\n" * 20000, " " * 20000, "a && " * 5000):
@@ -451,17 +472,61 @@ def test_what_could_add_a_command_to_the_own_program() -> None:
         assert may_come_from(kind, [undone], "demo remote --help", {"demo"}) is may, undone
 
 
-def test_which_extra_is_missing() -> None:
-    warns = "WARNING: demo-x 1.0 does not provide the extra '{}'"
-    found = ("demo-x", "1.0", "gui")
-    for script in ("pip install demo-x[gui]", "pip install 'Demo_x[cli, GUI]==1.0'"):
-        assert missing_extra(warns.format("gui"), script) == found, script
-    assert missing_extra("warning: The package `demo-x==1.0` does not have an extra named `gui`",
-                         "uv pip install demo-x[gui]") == found
-    # Another package asks for it.
-    assert missing_extra(warns.format("gui"), "pip install demo[gui]") is None
-    for sample in ("extra", "extra1", "your-extra", "all", "provider"):
-        assert missing_extra(warns.format(sample), f"pip install demo-x[{sample}]") is None, sample
+PIP_LACKS = "WARNING: demo-x 1.0 does not provide the extra '{}'"
+UV_LACKS = "warning: The package `demo-x{}` does not have an extra named `gui`"
+
+
+@pytest.mark.parametrize(("script", "by_name"), [
+    ("pip install demo-x[gui]", True), ("pip install 'Demo_x[cli, GUI]==1.0'", True),
+    (r"pip install demo.x\[gui\]", True), ("uvx --from=demo-x[gui] demo", True),
+    ("pip install 'demo-x[gui] @ git+https://x.org/demo'", False), ("pip install -e .[gui]", False),
+    ('pip install "/home/me/other[cli,gui]"', False), ("pip install dist/*.whl[gui]", False),
+    ('pip install -e "$PWD"[gui]', False), ("pip install git+https://x.org/demo#egg=demo-x[gui]", False),
+])
+def test_which_extra_is_missing(script: str, by_name: bool) -> None:
+    line = PIP_LACKS.format("gui")
+    assert missing_extras(["Collecting x", line], script) == [
+        (line, MissingExtra("demo-x", "1.0", "gui", by_name))]
+    assert bad_line([line], script) == line
+
+
+def test_what_uv_says_of_a_missing_extra() -> None:
+    release, folder = UV_LACKS.format("==1.0"), UV_LACKS.format(" @ file:///home/me/demo")
+    assert missing_extras([release], "uv pip install demo-x[gui]") == [
+        (release, MissingExtra("demo-x", "1.0", "gui", True))]
+    assert missing_extras([folder], "uv pip install -e '.[gui]'") == [
+        (folder, MissingExtra("demo-x", "", "gui", False))]
+    # A dependency's, as it comes from an index.
+    assert missing_extras([release], "uv pip install -e '.[gui]'") == []
+
+
+def test_an_extra_that_another_package_asks_for() -> None:
+    line = PIP_LACKS.format("gui")
+    assert bad_line([line], "pip install demo[gui]") is None
+    for how in "Collecting", "Requirement already satisfied:":
+        assert bad_line([f"{how} Demo_X[cli,gui]>=1 (from demo==2.0)", line], "pip install .[gui]") is None
+    assert bad_line(["Collecting demo-x[gui] (from -r x.txt (line 1))", line], "pip install .[gui]") == line
+    assert bad_line([line], "# or pip install demo-x[gui]\npip install x") is None
+
+
+def test_only_one_of_several_extras_is_missing() -> None:
+    said = [PIP_LACKS.format(extra) for extra in ("all", "dev-tools")]
+    script = "pip install 'demo-x[all,cli,Dev_Tools]'"
+    assert [lack.extra for _, lack in missing_extras(said, script)] == ["dev-tools"]
+    assert bad_line(said[1:], script) == said[1]
+
+
+def test_a_sample_of_an_extra() -> None:
+    for sample, bad in (("extra", False), ("extra1", False), ("x", False), ("your-extra", False),
+                        ("optionlist", False), ("all", True), ("provider", True)):
+        line, script = PIP_LACKS.format(sample), f"pip install demo-x[{sample.upper()}]"
+        assert missing_extras([line], script) == [] and (bad_line([line], script) == line) is bad, sample
+
+
+def test_the_extras_that_pipx_is_to_bring() -> None:
+    script = "pip install x[a]\npipx install -f 'demo[gui, cli]' && python3 -m pipx install .[dev]\npipx list"
+    assert pipx_extras(script) == [("demo", "gui"), ("demo", "cli"), ("", "dev")]
+    assert pipx_extras("pipx install demo[extra] x\npipx run demo[gui]") == []
 
 
 def test_a_virtual_environment_that_the_text_asks_for() -> None:
@@ -2167,6 +2232,14 @@ def test_an_installed_package_that_fails_while_it_is_imported(error: str) -> Non
     assert clear_error(_on_import("TypeError: unsupported operand type(s) for |: 'str' and 'NoneType'"),
                        "demo", own={"demo"}) is None
     assert clear_error(_drawn("TypeError: 'NoneType' object is not iterable"), "demo", own={"demo"}) is None
+
+
+def test_an_environment_to_work_in_brings_no_command() -> None:
+    kind = clear_error(["Error: No such command 'init'."], "demo init", own={"demo"})
+    assert kind is not None
+    assert not may_come_from(kind, ["dm --env prod run deploy"], "demo init", {"demo"})
+    for undone in ("dm --env prod install x", "dm setup --env prod"):
+        assert may_come_from(kind, [undone], "demo init", {"demo"}), undone
 
 
 def test_no_command_of_a_program_helps_it_to_start() -> None:

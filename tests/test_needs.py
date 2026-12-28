@@ -9,9 +9,10 @@ from tests.test_checkout import _make_repo
 from tests.timing import cpu_limit
 from unrot import report
 from unrot.cli import EXIT_FAIL, EXIT_PASS, main
-from unrot.needs import (by_hand, doesnt_answer, enter_is_no, file_not_found, lacks_program, made_above,
-                         missing_need, needs_first_shell, not_set_up, readers_file, refuses_key, stays,
-                         unset_setting, waits_for)
+from unrot.needs import (by_hand, doesnt_answer, enter_is_no, file_not_found, for_windows, lacks_config,
+                         lacks_program, made_above, missing_need, needs_first_shell, not_set_up,
+                         readers_file, refuses_key, stand_in, starts_own_project, stays, unset_setting,
+                         waits_for)
 from unrot.parser import parse
 from unrot.planner import prepare_all
 from unrot.runner import BlockResult
@@ -439,6 +440,166 @@ def test_a_file_to_upload_that_the_error_does_not_name(command: str, path: str |
     error = "curl: (26) Failed to open/read local data from file/application"
     assert readers_file(command, [error]) == path
     assert readers_file(command, ["curl: (7) Failed to connect", "a.txt not found"]) is None
+
+
+@pytest.mark.parametrize(("command", "says", "path"), [
+    ("demo --add ~/plugins", "demo: error: /home/ubuntu/plugins", "~/plugins"),
+    ("demo --root main=~/dev", "demo: root 'main' is not a directory: /home/ubuntu/dev", "~/dev"),
+    ("demo scan ~/code", "Cannot scan: not an accessible folder: /home/ubuntu/code.", "~/code"),
+    # It may be the program that can't make it, or something else that went wrong.
+    ("demo new ~/code", "Error: already there: /home/ubuntu/code", None),
+    ("demo new ~/code", "Error: a project exists at /home/ubuntu/code", None),
+    ("demo new ~/code", "Error: cannot write to /home/ubuntu/code", None),
+    ("demo x -o ~/code", "Error: invalid folder: /home/ubuntu/code", None),
+    ("demo scan ~/code", "Scanning /home/ubuntu/code", None),
+    ("demo scan ~/code", "Error: no parser for /home/ubuntu/code/x", None),
+    # The README gives the program a word that it doesn't take.
+    ("demo scan ~/code", "Error: unexpected argument, not a name: /home/ubuntu/code", None),
+    ("demo ~/code", "Error: unknown command: /home/ubuntu/code", None),
+    ("demo ~/code", "Error: not a recognized word, unrecognized: /home/ubuntu/code", None),
+    ("demo scan ~/code", "Error: no such option: scan /home/ubuntu/code", None),
+    ("demo scan --all ~/code", "Error: --all is not supported for /home/ubuntu/code", None),
+    ("demo scan --all ~/code", "Error: unsupported: /home/ubuntu/code", None),
+])
+def test_a_place_in_the_readers_home_folder(command: str, says: str, path: str | None) -> None:
+    assert readers_file(command, ["demo 1.0", says]) == path
+
+
+@pytest.mark.parametrize(("command", "in_repo", "found"), [
+    ("demo -w script.sh", True, True), ("demo check snippet.cpp", True, True),
+    ("demo parse intent.py", False, True), ("demo parse intent.py", True, False),
+    ("demo run script.sh", False, False), ("demo check src/intent.py", False, False),
+    ("demo check test_intent.py", False, False), ("bash script.sh", False, False),
+])
+def test_code_that_a_tool_is_to_work_on(command: str, in_repo: bool, found: bool) -> None:
+    path = command.split()[-1]
+    assert readers_file(command, [f"lstat {path}: no such file or directory"], in_repo) == (
+        path if found else None)
+
+
+@pytest.mark.parametrize(("commands", "made"), [
+    ("demo new talk", True), ("demo add --name=talk", True), ("demo new talks", False), ("demo setup", False),
+])
+def test_code_that_a_command_above_names(commands: str, made: bool) -> None:
+    assert made_above("talk.go", commands, "") is made
+    assert not made_above("talk.md", commands, "")
+
+
+@pytest.mark.parametrize(("command", "error", "word"), [
+    ("demo list DATABASE", "Invalid value for 'database': file 'DATABASE' does not exist.", "DATABASE"),
+    ("demo COMMAND --help", "Error: No such command 'COMMAND'.", "COMMAND"),
+    ("demo help TYPE  # its keys", "error: unknown step type 'TYPE'", "TYPE"),
+    ("demo task done TASK-ID", "Error: Item 'TASK-ID' not found.", "TASK-ID"),
+    ("disk-tool list DISK", "Invalid value: DISK does not exist", "DISK"),
+    ("python dump.py", "FileNotFoundError: [Errno 2] No such file or directory: 'PATH_TO_FILE'",
+     "PATH_TO_FILE"),
+    # Meant as it is, and the README's mistake.
+    ("demo quote AAPL", "Error: symbol 'AAPL' not found.", None),
+    ("demo --format JSON x", "Error: unknown format JSON (choose from json, csv)", None),
+    ("demo show TASK-ALPHA", "Error: task 'TASK-ALPHA' not found", None),
+    ("demo load DEMO", "demo: error: preset DEMO not found", None),
+    ("demo run", "Error: variable PATH_TO_MODEL not found in the settings", None),
+    ("demo run", "KeyError: YOUR_FOLDER not found", None),
+    ("demo show NIGHT", "Unknown theme NIGHT, not in: night, day", None),
+    ('demo query "TABLE"', "Error: no such table: TABLE", None),
+    ("demo list DATABASE", "Error: the database is locked", None),
+])
+def test_a_word_that_stands_for_the_readers_own(command: str, error: str, word: str | None) -> None:
+    assert stand_in(command, ["Usage: demo [OPTIONS]", error]) == word
+
+
+@pytest.mark.parametrize(("above", "before", "error", "path"), [
+    ("Run `demo-login`. It will generate a `demo.ini` here.", "", "Could not find configuration file.",
+     "demo.ini"),
+    ("Create `~/.config/demo.yaml`.", "", "Configuration file does not exist: /home/ubuntu/.config/demo.yaml",
+     "~/.config/demo.yaml"),
+    ("```yaml\n# .demo.yml\njobs: []\n```", "pip install demo",
+     "Config not found! Looked in /home/ubuntu/demo", ".demo.yml"),
+    # Another file, one that a command was to make, and a README that doesn't tell of any.
+    ("Create `demo.yaml`.", "", "Configuration file not found: /etc/demo/other.toml", None),
+    ("Create `demo.yaml`.", "", "SSH config file not found: /home/ubuntu/.ssh/demo/config", None),
+    ("This creates a `demo.yaml`:", "demo init", "Error: config file not found", None),
+    ("Create `demo.yaml`:", "cp demo.example demo.yaml", "Error: config file not found", None),
+    ("The settings are in `demo.yaml`.", "", "Error: config file not found", None),
+    ("Create `demo.yaml`.", "", "Error: the config file has no jobs", None),
+    ("First, you need to create a `demo.yaml`.", "", "Error: config file not found", "demo.yaml"),
+    ("If you have none, please create a `demo.yaml`.", "", "Error: config file not found", "demo.yaml"),
+    ("Create `demo.yaml` with `demo-login`.", "", "Error: config file not found", "demo.yaml"),
+    # A program should have made it, or nobody has to.
+    ("Demo creates a `demo.yaml` on its first run.", "", "Error: config file not found", None),
+    ("`demo-gui` creates a `demo.yaml` on its first run.", "", "Error: config file not found", None),
+    ("It will create a `demo.yaml`.", "", "Error: config file not found", None),
+    ("Run `demo check`. It will create a `demo.yaml`.", "", "Error: config file not found", None),
+    ("`demo-login --all` creates a `demo.yaml`.", "demo-login", "Error: config file not found", None),
+    ("Create `demo.yaml` with `demo-login`.", "demo-login", "Error: config file not found", None),
+    ("Run `demo-login`.\n\nDemo creates a `demo.yaml`.", "", "Error: config file not found", None),
+    ("There is no need to create a `demo.yaml`.", "", "Error: config file not found", None),
+    ("You don't have to create a `demo.yaml`.", "", "Error: config file not found", None),
+    ("Create a project from `demo.yaml`.", "", "Error: config file not found", None),
+    ("Create a project. Its settings are in `demo.yaml`.", "", "Error: config file not found", None),
+])
+def test_settings_that_the_reader_was_told_to_make(above: str, before: str, error: str,
+                                                   path: str | None) -> None:
+    assert lacks_config("demo check --all", ["demo 1.0", error], above, before) == path
+
+
+def test_settings_that_the_command_names() -> None:
+    error = ["Error: config file not found: demo.yaml"]
+    assert lacks_config("demo check --file demo.yaml", error, "Create `demo.yaml`.", "") is None
+
+
+@pytest.mark.parametrize(("command", "error", "before", "found"), [
+    ("uv init", "error: Cannot initialize a project in `/x` because `pyproject.toml` already exists", "",
+     True),
+    ("uv init --app", "error: pyproject.toml already exists", "pip install demo", True),
+    ("uv init", "error: no name given", "", False),
+    ("uv sync", "error: pyproject.toml already exists", "", False),
+    # The project's own should cope with it.
+    ("demo init", "error: demo.yaml already exists (use --force)", "pip install demo", False),
+    ("demo init", "The following paths are ignored by one of your .gitignore files:", "", False),
+    ("uv init", "The following paths are ignored by one of your .gitignore files:", "", False),
+    # The README's own order, or its own folder
+    ("uv init", "error: pyproject.toml already exists", "uv init x", False),
+    ("uv init", "error: pyproject.toml already exists", "touch pyproject.toml", False),
+    ("uv init", "error: pyproject.toml already exists", "git clone https://x.org/demo\ncd demo", False),
+])
+def test_a_new_project_inside_the_projects_own_copy(command: str, error: str, before: str,
+                                                    found: bool) -> None:
+    assert starts_own_project(command, [error], before) is found
+
+
+@pytest.mark.parametrize(("error", "readme", "found"), [
+    ("ModuleNotFoundError: No module named 'pythoncom'", "Requires Windows and Excel.", True),
+    ("Some have no matching distributions available for your environment:\n    pywin32",
+     "It installs `pywin32` and only works on Windows.", True),
+    ("ModuleNotFoundError: No module named 'winreg'", "Mostly for Windows.", False),
+    ("ModuleNotFoundError: No module named 'winreg'", "Requires Windows or macOS.", False),
+    ("ModuleNotFoundError: No module named 'demo'", "Requires Windows.", False),
+    # Something else went wrong, or the README says it of something else or no more.
+    ("warning: No module named 'win32api', no tray icon\ndemo: error: unrecognized arguments: --fast",
+     "The tray icon is Windows-only.", False),
+    ("ERROR: No matching distribution found for pywin32", "The tray icon is Windows-only.", False),
+    ("ERROR: No matching distribution found for pywin32",
+     "The tray icon is Windows-only.\nIt uses `pywin32`.", False),
+    ("ERROR: No matching distribution found for pywin32", "`pywinpty` is Windows-only.", False),
+    ("ERROR: No matching distribution found for pywin32", "The `x` extra (`pywin32`) is Windows-only.", True),
+    ("ModuleNotFoundError: No module named 'winreg'", "Demo is not Windows-only: it runs on Linux.", False),
+    ("ModuleNotFoundError: No module named 'winreg'", "Demo isn't a Windows-only tool.", False),
+    ("ModuleNotFoundError: No module named 'winreg'", "Demo is no longer Windows-only.", False),
+    ("ModuleNotFoundError: No module named 'winreg'", "It does not run on Linux. Windows only!", True),
+])
+def test_what_only_windows_has(error: str, readme: str, found: bool) -> None:
+    assert for_windows(error.split("\n"), readme) is found
+
+
+@pytest.mark.parametrize(("prose", "made"), [
+    ("Save this as `talk.dat`:", False), ("Save the following in a file `talk.dat`:", False),
+    ("Create the model `talk.dat` with `demo x`:", True), ("Save the results as `talk.dat`:", True),
+    ("Then it will save it as `talk.dat`.", True),
+    ("It saves the talk as `talk.dat`.", True), ("This creates `talk.dat`:", True),
+])
+def test_a_file_that_the_reader_is_told_to_save(prose: str, made: bool) -> None:
+    assert made_above("talk.dat", "demo x", prose) is made
 
 
 @pytest.mark.parametrize(("command", "above", "found"), [
