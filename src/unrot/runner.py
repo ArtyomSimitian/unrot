@@ -41,7 +41,7 @@ from typing import IO, NamedTuple, Self, TypeVar
 from unrot import causes
 from unrot.answer import called_off, plain, press_enter
 from unrot.check import CONDAS
-from unrot.checkout import COPY, Checkout, git_parts, in_copy, write_config
+from unrot.checkout import COPY, Checkout, Copy, git_parts, in_copy, write_config
 from unrot.image import IMAGE_PYTHON, check_name, default_tag
 from unrot.needs import command_from, commands_in, enter_is_no
 from unrot.script import Scanner, statements
@@ -372,6 +372,8 @@ _RUN_BLOCK = (
 # real git. Being a file rather than a shell function, it also covers clones
 # from scripts, `sh -c`, `make` and `git -C dir clone`; `sudo git clone`
 # still gets the real git because sudo resets PATH.
+# A `git pull` in that copy gets nothing: the reader has just cloned, and what
+# GitHub has by now would replace the commit, or the changes, under test.
 # Never intercepted: SSH URLs (a new user has no SSH key on GitHub, so that
 # clone really fails for them), git:// (GitHub shut it down in 2022) and
 # schemeless github.com/o/r (real git treats it as a local path).
@@ -394,6 +396,47 @@ while (( $# )); do
 done
 # A partial-clone filter git accepts; anything else is real git's to judge.
 filter_ok() { [[ $1 =~ ^(blob:none|blob:limit=[0-9]+[kKmMgG]?|tree:[0-9]+)$ ]]; }
+# Whether `git pull` with these arguments, but for its options, has nothing to get for a reader.
+up_to_date() {
+  local d base branch changed copy=(--git-dir=/opt/unrot/repo/.git)
+  unset CDPATH
+  for d in "${cd_to[@]}"; do cd -- "$d" || return 1; done
+  # In the copy, or a clone of it: with that commit, and commits of the reader's own at most.
+  base=$("$real" "${copy[@]}" rev-parse -q --verify 'HEAD^{commit}') || return 1
+  "$real" merge-base --is-ancestor "$base" HEAD || return 1
+  [[ $("$real" config --get-all remote.origin.url) == \
+     $("$real" "${copy[@]}" config --get-all remote.origin.url) ]] || return 1
+  # `git pull --rebase` first refuses files that have changed: not for the user's own changes.
+  changed=(status --porcelain --untracked-files=no)
+  (( !rebase )) || [[ -z $("$real" "${changed[@]}") || -n $("$real" -C /opt/unrot/repo "${changed[@]}") ]] ||
+    return 1
+  branch=$("$real" "${copy[@]}" symbolic-ref -q HEAD)
+  case $# in
+    0|1) [[ ${1-origin} == origin && $("$real" symbolic-ref -q HEAD) == "$branch" ]] ;;
+    2) [[ $1 == origin && refs/heads/$2 == "$branch" ]] ;;
+    *) return 1 ;;
+  esac
+}
+if [[ ${1-} == pull ]]; then
+  shift
+  from=() quiet=0 every=0 rebase=0
+  for a in "$@"; do
+    case $a in
+      -q|--quiet) quiet=1 ;;
+      -v|--verbose|--progress|--no-progress|--ff|--no-ff|--ff-only|--no-autostash|\
+      -p|--prune|-t|--tags|--no-tags|--stat|-n|--no-stat|--edit|--no-edit|\
+      --recurse-submodules) ;;
+      -r|--rebase|--rebase=true|--rebase=merges|--rebase=interactive) rebase=1 ;;
+      --no-rebase|--rebase=false|--autostash) rebase=0 ;;
+      --all) every=1 ;;
+      -*) exec "$real" "${all[@]}" ;;
+      *) from+=("$a") ;;
+    esac
+  done
+  (( !every || !${#from[@]} )) && (up_to_date "${from[@]}") 2>/dev/null || exec "$real" "${all[@]}"
+  (( quiet )) || echo "Already up to date."
+  exit 0
+fi
 [[ ${1-} == clone ]] || exec "$real" "${all[@]}"
 shift
 only=()  # the submodules asked for; none: all
@@ -465,6 +508,47 @@ mkdir -p -- "$dest" && cp -a -- /opt/unrot/repo/. "$dest/" || exit 128
 if (( recursive )); then
   cd -- "$dest" && "$real" submodule update --init --recursive --quiet -- "${only[@]}" || exit 128
 fi
+"""
+
+# Run as root in the container on the copy of the repo, to make it what a reader has
+# who has just cloned. Out go the user's own hooks (git-lfs, pre-commit), other remotes than
+# `origin`, worktrees, which keep a branch to themselves, and a rebase or a merge that isn't done.
+# And a new clone is on the default branch, which the copy stands for: the branch gets
+# its name here, or `git switch main` would leave the copy for a `main` that may be months
+# old, or stop at changes that no reader has. No file changes, nor what is staged. If git doesn't know
+# which branch that is, as after actions/checkout, the copy stays on its own.
+_AS_NEW_CLONE = r"""
+command -v git >/dev/null 2>&1 && cd "$1" && [ -d .git ] && [ ! -L .git ] || exit 0
+g() { git --git-dir=.git -c core.hooksPath=/dev/null "$@" 2>/dev/null; }
+rm -rf .git/hooks .git/worktrees .git/rebase-merge .git/rebase-apply .git/sequencer .git/MERGE_HEAD \
+  .git/MERGE_MODE .git/MERGE_MSG .git/CHERRY_PICK_HEAD .git/REVERT_HEAD
+mkdir .git/hooks  # for a step such as `cp hooks/* .git/hooks/`
+g config --unset-all core.hooksPath
+! g remote | grep -qx origin || g remote | grep -vx origin | while IFS= read -r other; do
+  g remote remove "$other"
+done
+commit=$(g rev-parse -q --verify 'HEAD^{commit}') || exit 0
+there() { g rev-parse -q --verify "$1^{commit}" >/dev/null; }
+# origin/HEAD stays as it was when the project renames its branch.
+name=$(g symbolic-ref -q refs/remotes/origin/HEAD) && name=${name#refs/remotes/origin/} &&
+  there "refs/remotes/origin/$name" || {
+  name= in=refs/remotes/origin
+  [ -n "$(g remote)" ] || in=refs/heads
+  for n in main master; do ! there "$in/$n" || name="$name$n"; done
+}
+case $name in ''|mainmaster) exit 0 ;; esac
+[ "$(g symbolic-ref -q HEAD)" != "refs/heads/$name" ] || exit 0
+g update-ref "refs/heads/$name" "$commit" && g symbolic-ref HEAD "refs/heads/$name" || exit 0
+[ -z "$(g remote)" ] || {
+  g config "branch.$name.remote" origin && g config "branch.$name.merge" "refs/heads/$name"
+} || :
+"""
+
+# What of the copy a new clone doesn't have: files with changes that aren't
+# committed, new files, and branches but for the one that it is on.
+_COPY_STATE = r"""
+cd "$1" && git status --porcelain -z --untracked-files=all --no-renames && printf '\0' &&
+git for-each-ref --format='%(HEAD)%(refname:lstrip=2)' refs/heads
 """
 
 # Run as root in the container right after the repo is copied in, before
@@ -919,11 +1003,12 @@ class ShellSession:
         if co is not None:
             self._copy_repo(co)
             self._docker("exec", "-u", "root", cid, "sh", "-c", _SANITIZE_GIT_CONFIG, "sh", TEMPLATE_DIR)
+            self._docker("exec", "-u", "root", cid, "sh", "-c", _AS_NEW_CLONE, "sh", TEMPLATE_DIR)
             # It is root's so far; the user must own the copy so
             # that `cp -a` and later `pip install -e .` work without sudo.
             self._docker("exec", "-u", "root", cid, "chown", "-R", owner, TEMPLATE_DIR, timeout=600)
-            if co.slug:
-                self._install_wrapper(co.slug, co.also or "")
+            if co.slug or co.sha:
+                self._install_wrapper(co.slug or "", co.also or "")
             if self.start_in_repo:
                 workdir = self._repo_folder()
                 # Done here, synchronously and checked, so a failure is a
@@ -936,7 +1021,7 @@ class ShellSession:
                 )
 
         self._open_shell(["bash", "--noprofile", "--norc"], workdir)
-        if co is not None and co.slug:
+        if co is not None and (co.slug or co.sha):
             self._setup_shell([_OPEN_BASHRC, f"export PATH={WRAPPER_DIR}:$PATH"])
         else:
             self._setup_shell([_OPEN_BASHRC])
@@ -1219,6 +1304,20 @@ class ShellSession:
             '{ printf "#!/bin/bash\\nreal=%q\\n" "$real"; cat; } > "$1/git" && chmod 755 "$1/git"',
             "bash", WRAPPER_DIR, input=script.encode(),
         )
+
+    def copy_state(self) -> Copy:
+        """What the repo's copy had from the start that a new clone
+        hasn't. Asked in here, as `git status` runs programs that the repo's own config names."""
+        try:
+            out = self._docker("exec", self.container_id or "", "sh", "-c", _COPY_STATE, "sh", TEMPLATE_DIR,
+                               timeout=60)
+        except SessionError:  # no git, or no repo
+            return Copy()
+        listed, _, refs = out.rpartition("\0")
+        files = [entry for entry in listed.split("\0") if entry]
+        return Copy(changed=frozenset(f[3:] for f in files if not f.startswith("??")),
+                    new=frozenset(f[3:] for f in files if f.startswith("??")),
+                    branches=frozenset(r[1:] for r in refs.splitlines() if r.startswith(" ")))
 
     def close(self) -> None:
         self._dead = True

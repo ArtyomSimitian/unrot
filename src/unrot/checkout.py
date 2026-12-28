@@ -48,6 +48,10 @@ class Checkout:
     """Shallow, or on no branch, as actions/checkout leaves it: `git pull` or
     `git checkout main` fails in it, but not in a reader's clone."""
 
+    newest: bool = False
+    """A clone that unrot just made, of the default branch: all that git says in it, it
+    says to a reader, too."""
+
     inside: str | None = None
     """For a subfolder of a repo from GitHub that is copied without the rest of
     it: that repo's slug. Its own is None."""
@@ -595,7 +599,7 @@ def clone(url: str, dest: str | Path, ref: str | None = None) -> Checkout:
     # The folder name `git clone URL` would pick, in the URL's case.
     name = Path(url.rstrip("/")).name.removesuffix(".git")
     return Checkout(path=dest.resolve(), name=name, slug=slug, sha=_git(dest, "rev-parse", "HEAD"),
-                    partial=_partial(dest))
+                    partial=_partial(dest), newest=ref is None)
 
 
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
@@ -803,16 +807,93 @@ def clones_another(block_text: str, slug: str | None) -> bool:
                for args in map(_clone_args, _commands(block_text)))
 
 
+@dataclass(frozen=True)
+class Copy:
+    """How the copy of the repo in the container may differ, for git, from what
+    a reader has just cloned."""
+
+    partial: bool = False
+    """Checkout.partial"""
+
+    newest: bool = True
+    """Checkout.newest"""
+
+    changed: frozenset[str] = frozenset()
+    """Files with changes that aren't committed."""
+
+    new: frozenset[str] = frozenset()
+    """Files that aren't in git."""
+
+    branches: frozenset[str] = frozenset()
+    """Branches that a clone doesn't start with."""
+
+
+NEW_CLONE = Copy()
+
 # What git says when the branch, or the history, that a command wants isn't there.
 _NO_BRANCH = re.compile(
     r"You are not currently on a branch|did not match any file\(s\) known to git|invalid reference: "
     r"|refusing to merge unrelated histories|specify how to reconcile divergent branches")
 _WANTS_BRANCH = re.compile(r"\s*git\s+(?:pull|checkout|switch)\b")
+_MOVES = {"pull", "merge", "rebase", "checkout", "switch", "branch", "cherry-pick", "revert", "stash"}
+
+# What it says when the state of the repo is in the way. First, with the files below it: "Your local
+# changes to the following files would be overwritten by merge:", "The following untracked working tree
+# files would be removed by checkout:".
+_IN_THE_WAY = re.compile(
+    r"^error: (?:Your local changes to the following files would be overwritten"
+    r"|The following untracked working tree files would be (?:overwritten|removed)) by [\w -]+:\n"
+    r"((?:[ \t]+\S.*\n?)+)", re.MULTILINE)
+_NOT_COMMITTED = re.compile(
+    r"^error: (?:cannot [\w -]+: (?:You have unstaged changes|Your index contains uncommitted changes)"
+    r"|(?:Your local changes|your local changes) would be overwritten by"
+    r"|(?:Pulling|Merging|Cherry-picking|Reverting|Rebasing) is not possible because you have unmerged files"
+    r"|you need to resolve your current index first|Entry '.*' (?:not uptodate|would be overwritten))"
+    r"|^fatal: You have not concluded your|^.+: needs merge$",
+    re.MULTILINE)
+_OTHER_COMMITS = re.compile(
+    r"^CONFLICT \(|^fatal: (?:Not possible to fast-forward|Need to specify how to reconcile divergent "
+    r"branches)|^error: could not apply [0-9a-f]+", re.MULTILINE)
+_BRANCH_THERE = re.compile(r"^fatal: a branch named '(.+)' already exists", re.MULTILINE)
 
 
 def wants_branch(command: str, output: str) -> bool:
     """Whether this git command failed for what a partial checkout lacks."""
     return bool(_WANTS_BRANCH.match(command) and _NO_BRANCH.search(output))
+
+
+def _moves(command: str) -> bool:
+    """Whether a command has git go to other commits, which the state of the repo can prevent."""
+    return any("git" in words and not _MOVES.isdisjoint(words) for words in _commands(command))
+
+
+def makes_repo(block_text: str) -> bool:
+    """True if the block runs `git init`."""
+    return any("git" in words and "init" in words for words in _commands(block_text))
+
+
+def state_matters(command: str, output: str) -> bool:
+    """Whether blames_copy() needs to know what is changed in the copy, and its branches."""
+    return _moves(command) and any(
+        says.search(output) for says in (_IN_THE_WAY, _NOT_COMMITTED, _BRANCH_THERE))
+
+
+def blames_copy(command: str, output: str, copy: Copy) -> str | None:
+    """What of the copy stopped this git command, if a reader who has just cloned
+    the project doesn't have that."""
+    if copy.newest or not _moves(command):
+        return None
+    listed = {line.strip() for m in _IN_THE_WAY.finditer(output) for line in m[1].splitlines()}
+    # Not a file that only the README's own steps changed.
+    yours = sorted(listed & (copy.changed | copy.new))
+    if yours or copy.changed and _NOT_COMMITTED.search(output):
+        return "changes that aren't committed" + (
+            f", in {yours[0]}{f' and {len(yours) - 1} more' * (len(yours) > 1)}" if yours else "")
+    if any(m[1] in copy.branches for m in _BRANCH_THERE.finditer(output)):
+        return "it has that branch already"
+    if _OTHER_COMMITS.search(output):
+        return "it may not have the project's newest commits, or has others"
+    return None
 
 
 def enters_from_above(block_text: str, co: Checkout) -> tuple[str, str, int] | None:

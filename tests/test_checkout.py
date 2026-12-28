@@ -697,6 +697,7 @@ def test_a_commit_is_checked_out_on_the_default_branch(tmp_path: Path) -> None:
         return subprocess.run(["git", "-C", str(co.path), *args], check=True, capture_output=True,
                               text=True).stdout.strip()
     assert git("symbolic-ref", "HEAD") == "refs/heads/main"
+    assert not co.newest and clone(f"file://{src}", tmp_path / "newest").newest
     git("pull", "--quiet")  # as in "to update: git pull"
     assert git("rev-parse", "HEAD") == from_local(src).sha
 
