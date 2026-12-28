@@ -39,10 +39,11 @@ from pathlib import Path
 from typing import IO, NamedTuple, Self, TypeVar
 
 from unrot import causes
-from unrot.answer import called_off, press_enter
+from unrot.answer import called_off, plain, press_enter
 from unrot.check import CONDAS, package_name
 from unrot.checkout import Checkout, git_parts, in_copy, write_config
 from unrot.image import IMAGE_PYTHON, check_name, default_tag
+from unrot.needs import command_from, commands_in, enter_is_no
 from unrot.script import Scanner, statements
 from unrot.shown import ShownFile
 from unrot.supply import environment_command, install_command, python_command, shell_command
@@ -79,6 +80,7 @@ DRAWS = 60.0  # the same for a game or an animation, which draws where nobody se
 _POLL = 10.0
 # How a full-screen program gets the terminal to itself, and how it gives it back.
 _SCREEN_ON, _SCREEN_OFF = b"\x1b[?1049h", b"\x1b[?1049l"
+_MOVES_CURSOR = re.compile(rb"\x1b\[[\d;]*[A-Hdf]|\x08")  # to a place on the screen, to draw there
 LOOK_AGAIN = 30.0  # seconds between looks at whether a block past its limit still installs something
 _MAX_NEEDS = 50  # paths of one block that enter_clone() looks for
 _SERVER_LOG_LINES = 20
@@ -117,6 +119,8 @@ _CHANGES_SHELL = re.compile(
     r"|\A\s*\w+=[\"']?(?:\$\(|`)")  # x=$(ask)
 # Variables that every bash has.
 _OF_BASH = re.compile(r"BASH\w*|E?UID|HOSTNAME|HOSTTYPE|MACHTYPE|OSTYPE|PPID|RANDOM|SECONDS|SHELL|TERM")
+# An alias that only adds color, as Ubuntu's ~/.bashrc has for `ls` and `grep`.
+_COLORED = re.compile(r"^alias (\S+)='\1 --color=auto'$", re.MULTILINE)
 _FINDS = "import sys, importlib.util as u; sys.exit(u.find_spec(sys.argv[1]) is None)"
 # Both addresses: some servers listen on only one of them. Then over TLS, with any certificate.
 _ASK_HTTP = (
@@ -297,6 +301,21 @@ _ON_ERROR = (
     "readonly -f __unrot_on_error __unrot_quiet"
 )
 _TRAP = r"{ __unrot_on_error; } 2>/dev/null || \builtin return"
+
+
+# Debian's and Ubuntu's ~/.bashrc does nothing in a shell that isn't interactive, and unrot's isn't,
+# though it stands for one that is. Only that shell gets past these lines, and only if they are
+# exactly the usual ones: a script that sources the file still gets nothing, as at the reader's. Nor
+# with `set -u`, where a variable that the file doesn't expect to be missing would end the shell.
+_OPEN_BASHRC = r"""(
+f=~/.bashrc; [[ -f $f && -w $f ]] || exit 0
+swap() { [[ $text != *"$1"* ]] || text=${text%%"$1"*}$2${text#*"$1"}; }
+old=$(cat "$f"; echo .); old=${old%.}; text=$old
+swap $'\ncase $- in\n    *i*) ;;\n      *) return;;\nesac\n' \
+  $'\ncase $-${__unrot_terminal-} in\n    *u*,i) return;;\n    *i*) ;;\n      *) return;;\nesac\n'
+swap $'\n[ -z "$PS1" ] && return\n' $'\n[ -z "$PS1${__unrot_terminal-}" ] && return\n'  # root's on Ubuntu
+[[ $text == "$old" ]] || printf %s "$text" >"$f"
+) 2>/dev/null || :"""
 
 
 # One block, as sent to the control shell. The block's file is first checked
@@ -557,6 +576,12 @@ class BlockResult:
     """GitHub asked who we are, for a repository that the block gets, and did
     so again while it served a public one (ShellSession.hides)."""
 
+    said_no: bool = False
+    """It asked whether to do something, and got Enter or nothing, which is a
+    no there: what the reader says yes to may not have happened. Or its script
+    ran again from the start with Enter: what it does before its question
+    happened twice, or went another way."""
+
     lacks_extra: bool = False
     """The newest release of what the block installs doesn't have an extra
     that the block asks for (ShellSession.lacks_extra)."""
@@ -603,6 +628,10 @@ class BlockResult:
 
     no_screen: bool = False
     """With `timed_out`: it draws with SDL, on a screen that isn't there."""
+
+    asks_again: bool = False
+    """With `timed_out`: it asked the same question over and over, as nobody
+    answered."""
 
     answered: bool = False
     """A command of the block asked something, and passed once unrot pressed
@@ -780,6 +809,8 @@ class ShellSession:
         self._helper: str | None = None  # the name of a second container that may still be there
         self.metadata_open: str | None = None
         """Why the README's commands could ask a cloud machine for its credentials, if so."""
+        self._drawn = 0.0  # when it last drew there
+        self._asks_again = False  # whether the running block turned out to go round a question
         self._python = IMAGE_PYTHON
         self._hooks: list[str] = []  # what each new shell runs, for the tools that unrot installed
         self._awaited: bytes | None = None  # how the sentinel line starts that _control waits for
@@ -885,9 +916,9 @@ class ShellSession:
 
         self._open_shell(["bash", "--noprofile", "--norc"], workdir)
         if co is not None and co.slug:
-            self._setup_shell([f"export PATH={WRAPPER_DIR}:$PATH"])
+            self._setup_shell([_OPEN_BASHRC, f"export PATH={WRAPPER_DIR}:$PATH"])
         else:
-            self._setup_shell()
+            self._setup_shell([_OPEN_BASHRC])
 
     def _close_metadata(self, cid: str) -> str | None:
         """Leave the container no route to where a cloud machine hands out its
@@ -945,6 +976,11 @@ class ShellSession:
             "umask 022",
             # As a login sets them; `docker exec` doesn't.
             'export USER="${USER:-$(id -un 2>/dev/null)}"; export LOGNAME="${LOGNAME:-$USER}"',
+            # And as a terminal does. bash makes up a TERM=dumb and, from the user's entry, a SHELL
+            # that may be another one, and exports neither: `tput` fails, and `pnpm setup` is lost.
+            "[[ ${TERM-dumb} != dumb ]] || TERM=xterm-256color; "
+            "[[ ${SHELL-} == */bash ]] || SHELL=$BASH; export TERM SHELL",
+            "readonly __unrot_terminal=,i",
             _ON_ERROR,
             f"__unrot_trap={shlex.quote(_TRAP)}",
             'declare -r __unrot_bash="$BASH"',
@@ -1498,7 +1534,9 @@ class ShellSession:
         at_last, at_now = f"{BG_DIR}/{self._count}.last", f"{BG_DIR}/{self._count}.at"
         start = time.monotonic()
         self._serves, self._port_since, self._screen_since, self._draws = None, {}, None, False
+        self._asks_again = False
         text = text.replace("\r\n", "\n")
+        script, replaced = _as_in_a_terminal(text)
         downloader = _pipes_download(text)
         marker = _marker(at_last)
         # Writing the file is plumbing with its own time limit: a block with
@@ -1507,7 +1545,7 @@ class ShellSession:
             before = _before(self._docker(
                 "exec", "-i", "-u", "root", self.container_id, "sh", "-c",
                 f'umask 022 && cat > "$1" && chmod 444 "$1" && {_READ_PORTS}; echo /proc/[0-9]*', "sh", path,
-                input=_note_each(_note_the_last(text, marker), at_now).encode(), timeout=60,
+                input=_note_each(_note_the_last(script, marker), at_now).encode(), timeout=60,
             ).encode())
         except SessionError:
             if not self._died_of_memory():
@@ -1528,7 +1566,8 @@ class ShellSession:
                                lambda: self._installing(before)),
                 status='"$__unrot_rc $__unrot_line/$__unrot_pipe"',
                 serving=lambda: self._web_server(before) or self._draws_unseen(
-                    before, time.monotonic() - max(start, self._last_output)),
+                    before, time.monotonic() - max(start, self._last_output))
+                or self._redraws() and not self._installing(before) or self._asks_in_vain(text, at_now),
             )
         except _ShellGone:
             with self._cond:
@@ -1539,6 +1578,8 @@ class ShellSession:
         for added in (_and(marker), marker, _BEFORE_SERVER):
             out = out.replace(added.encode(), b"")
         out = _NOTE.sub(b"", out)
+        for command, instead in replaced:
+            out = out.replace(instead.encode(), command.encode())
         output = _tail(out, truncated)
         truncated = truncated or len(out) > MAX_OUTPUT
         with self._cond:
@@ -1572,7 +1613,8 @@ class ShellSession:
                 self.close()
             return BlockResult(None, output, real[0] if real else None, duration, timed_out=True,
                                truncated=truncated, port=port, went_on=went_on, at_line=at_line,
-                               full_screen=screen, no_screen=self._draws)
+                               full_screen=screen, no_screen=self._draws,
+                               asks_again=self._asks_again)
         rc, _, pipe = rc.partition("/")
         if downloader and pipe in _STOPPED_READING[downloader]:
             rc = "0 "  # the script had what it needed before its end
@@ -1664,6 +1706,38 @@ class ShellSession:
             return False
         self._draws = any(int(pid) not in before.pids for pid in told.split() if pid.isdecimal())
         return self._draws
+
+    def _redraws(self) -> bool:
+        """Whether a full-screen program goes on drawing (`watch date`): it waits
+        for its keys as much as one that is still. Not one that writes line after
+        line there: it may be at work."""
+        now = time.monotonic()
+        return (self._screen_since is not None and now - self._screen_since >= DRAWS
+                and now - self._drawn < HOLDS)
+
+    def _asks_in_vain(self, text: str, at_now: str) -> bool:
+        """Whether a script of the running block goes round a question that gets no answer."""
+        with self._cond:
+            tail = bytes(self._buf[-MAX_OUTPUT:])
+        self._asks_again = asks_again(tail) and (
+            _READS.search(self.script_of(text, self._line_now(at_now))) is not None)
+        return self._asks_again
+
+    def script_of(self, text: str, at: int | None) -> str:
+        """The text of the shell scripts that the command on this 1-based line runs, or
+        any command if it isn't known. Read from where the shell is, which may be busy."""
+        if self._dead:
+            return ""
+        lines, found = text.split("\n"), []
+        first, end = command_from(text, at) or (0, 0 if at is not None else len(lines))
+        for name in _scripts_run("\n".join(lines[first:end])):
+            try:
+                found.append(self._docker("exec", self.container_id or "", "sh", "-c",
+                                          'cd "/proc/$1/cwd" && [ -f "$2" ] && head -c 100000 -- "$2"', "sh",
+                                          self._shell_pid, name, timeout=30))
+            except SessionError:
+                continue
+        return "\n".join(found)
 
     def _new_terminal(self, at_last: str) -> bool | None:
         """Leave the shell to the server that it runs, and go on in a new one,
@@ -1796,10 +1870,12 @@ class ShellSession:
         return (len(theirs) == 20 and theirs[:4] == ours[:4]
                 and theirs[4:6] + theirs[18:] != ours[4:6] + ours[18:])
 
-    def answer(self, text: str, failed_line: int, timeout: float = ANSWER_TIME) -> BlockResult | None:
+    def answer(self, text: str, failed_line: int, timeout: float = ANSWER_TIME,
+               asked: Collection[str] = ()) -> BlockResult | None:
         """Run the command on this 1-based script line again, which wanted an
         answer, and press Enter at each question; then the lines after it.
-        None if it didn't pass like that. It runs in a shell of its own, so
+        None if it didn't pass like that, or came to none of the questions
+        `asked`, if there are any: then it did something else. It runs in a shell of its own, so
         a command that changes this one isn't tried."""
         if self._dead or self.container_id is None:
             raise RuntimeError("session is not running")
@@ -1828,7 +1904,8 @@ class ShellSession:
         except (SessionError, _ShellGone):
             return None
         errors = _bash_errors(f"{where}.cmd", output.replace("\r\n", "\n").encode())
-        if code != 0 or called_off(output) or _real_errors(command, errors):
+        if code != 0 or called_off(output) or _real_errors(command, errors) or (
+                asked and not came_to(asked, output)):
             # A process killed for its memory here isn't the next block's.
             self._oom_kills = self._ran_out_of_memory()
             return None
@@ -1845,6 +1922,8 @@ class ShellSession:
         listed = [_decode(self._ask(rf"\builtin compgen {kind}")[1]).split()
                   for kind in ("-v", "-e", "-A function", "-a")]
         variables, exported, functions, aliases = map(set, listed)
+        if aliases:
+            aliases -= set(_COLORED.findall(_decode(self._ask(r"\builtin alias")[1])))
         used = set(re.findall(r"\$\{?[#!]?(\w+)", command))
         # A loop's or an assignment's own.
         used -= {a or b for a, b in re.findall(r"\bfor\s+(\w+)\s|(?<![\w-])(\w+)=", command)}
@@ -2196,7 +2275,11 @@ class ShellSession:
                 if serving is not None and self._screen_since is not None and (
                         now - max(self._screen_since, self._last_output) >= HOLDS):
                     return None, self._take_all_locked(), self._dropped, False
-                if serving is not None and now >= max(next_poll, self._last_output + _POLL):
+                quiet = now >= self._last_output + _POLL
+                if serving is not None and now >= next_poll and not quiet and not (
+                        self._redraws() or asks_again(bytes(self._buf[-MAX_OUTPUT:]))):
+                    next_poll = now + _POLL / 5
+                elif serving is not None and now >= next_poll:
                     self._cond.release()
                     try:
                         is_server = serving()
@@ -2301,6 +2384,8 @@ class ShellSession:
                     self._screen_since = self._screen_since or time.monotonic()
                 elif off > on:
                     self._screen_since = None
+                if self._screen_since is not None and _MOVES_CURSOR.search(chunk):
+                    self._drawn = self._last_output
                 if len(self._buf) > _BUFFER_LIMIT:
                     cut = len(self._buf) - _BUFFER_LIMIT // 2
                     # Cut at a line boundary, so an error message isn't split
@@ -2323,6 +2408,137 @@ class ShellSession:
                         self._cond.notify_all()
                         self._cond.wait_for(lambda: self._awaited is None, timeout=1)
                 self._cond.notify_all()
+
+
+_STARTS = r"(?:^|&&|\|\||;|\{[ \t]|\b(?:then|do|else)[ \t])[ \t]*"
+_ENDS = r"(?=[ \t]*(?:$|;|&&|\|\|)|[ \t]+#)"
+_SOURCES = re.compile(
+    _STARTS + r"((?:source|\.)[ \t]+(\"?(?:~|\$HOME|\$\{HOME\})/"
+    r"\.(?:bashrc|bash_profile|bash_login|profile)\"?))" + _ENDS, re.MULTILINE)
+_NEW_SHELL = re.compile(
+    _STARTS + r"(exec((?:[ \t]+-l)?)[ \t]+(?:\"?\$(?:SHELL|\{SHELL\})\"?|(?:(?:/usr)?/bin/)?bash)"
+    r"((?:[ \t]+(?:-l|-i|-il|-li|--login))*))" + _ENDS, re.MULTILINE)
+
+
+def _as_in_a_terminal(script: str) -> tuple[str, list[tuple[str, str]]]:
+    """The script, with what works only for somebody at a terminal put so that it
+    works here, on the same lines; and each such command with what is there instead.
+     - `exec $SHELL`, `exec bash -l`: it would read a new shell's commands from nowhere and end.
+       What the reader wants of it is that bash reads its startup files again.
+     - `source ~/.bashrc`: that its last line is a `[ -d x ] && ...` which isn't so is no failure to
+       anyone who types this. Nor does the reader's shell end at an unset variable."""
+    found = [(m, _sourced(m[2])[:-2] + f" {{ [[ -r {m[2]} ]]; }} 2>/dev/null; }}")
+             for m in _SOURCES.finditer(script)]
+    for m in _NEW_SHELL.finditer(script):
+        files = ["bash_profile", "bash_login", "profile"] if "l" in m[2] + m[3] else ["bashrc"]
+        either = "; el".join(f"if [[ -r ~/.{file} ]]; then {_sourced(f'~/.{file}')}" for file in files)
+        found.append((m, f"{{ {either}; fi; }}"))
+    replaced = []
+    for m, instead in sorted(found, key=lambda each: each[0].start(), reverse=True):
+        if _is_command(script[:m.start(1)]):
+            script = script[:m.start(1)] + instead + script[m.end(1):]
+            replaced.append((m[1], instead))
+    return script, replaced
+
+
+def _sourced(file: str) -> str:
+    """Sources a file that isn't written for `set -u` or `set -e`, whatever it returns."""
+    return ("{ if { [[ -o nounset ]]; } 2>/dev/null; then \\builtin set +u; "
+            f"\\builtin source {file} || \\builtin :; \\builtin set -u; "
+            f"else \\builtin source {file} || \\builtin :; fi; }}")
+
+
+def _is_command(before: str) -> bool:
+    """Whether what comes after this start of a script is a command for this
+    shell, also in an `if` or a loop: not text, nor in a here-document or a subshell."""
+    scanner, with_quote = Scanner(), Scanner()
+    for line in before.split("\n"):
+        scanner.feed(line)
+    for line in f"{before}'".split("\n"):  # which in a comment opens nothing
+        with_quote.feed(line)
+    return (scanner.command_position and with_quote.quote == "'"
+            and not (scanner.quote or scanner.heredocs or scanner.body or scanner.parens))
+
+
+# A question in a shell script, and one whose words bash prints only at a terminal.
+_READS = re.compile(r"(?m)^[^#\n]*?(?<![^\s;&|({!])(?:read|select)\s")
+_READS_WITH_PROMPT = re.compile(
+    r"(?m)^[^#\n]*?(?<![^\s;&|({!])read(?:\s+-(?!\w*p)\w+(?:\s+[\d.]+)?)*\s+-\w*p\s*"
+    r"""\$?("(?:[^"\\]|\\.|\\\n)*"|'[^']*'|[^\s;"']+)""")
+# What bash puts something else for: `$name`, `${name}`, `$(whoami)`, "\n".
+_FILLED_IN = re.compile(r"\$\{[^}]*\}|\$\([^)]*\)|\$[\w@*#?]|`[^`]*`|\\.", re.DOTALL)
+
+# Where a script ends, or where it isn't sure any more that it does.
+_TURNS = re.compile(r"\s*(?:(?:exit|if|fi|else|elif|esac|done)\b|[})]|\S*;;)|.*\bread\s")
+
+
+def questions(source: str) -> list[str]:
+    """What a shell script's `read -p` asks: `Go on? [y/N] `."""
+    return [q[1:-1] if q[0] in "\"'" else q for q in _READS_WITH_PROMPT.findall(source)]
+
+
+def came_to(asked: Collection[str], output: str) -> bool:
+    """Whether one of these questions is in what a script printed, by its longest part without a variable."""
+    parts = [max((p.strip() for p in re.split(r"\n", _FILLED_IN.sub("\n", q))), key=len) for q in asked]
+    return any(len(part) > 2 and part in plain(output) for part in parts)
+
+
+def ends_itself(source: str, output: str) -> bool:
+    """Whether a script printed this last where it says that it ends: "Created .env. Fill it
+    in, and start this again." and `exit 1`. Then no question stopped it."""
+    said = output.rstrip().rsplit("\n", 1)[-1].strip()
+    if len(said) < 3:
+        return False
+    lines = source.split("\n")
+    for at, line in enumerate(lines):
+        if said in line:
+            if re.search(r";\s*exit\b", line.split(said, 1)[1]):
+                return True
+            turn = next(filter(_TURNS.match, lines[at + 1:]), "")
+            if turn.lstrip().startswith("exit"):
+                return True
+    return False
+
+
+def took_no(source: str, output: str) -> bool:
+    """Whether a script that got no answer, or only Enter, may have taken that for a no. bash shows
+    a `read -p` only at a terminal, so its own text has to tell."""
+    return _READS.search(source) is not None and enter_is_no("\n".join([*questions(source), output]))
+
+
+def _scripts_run(command: str) -> list[str]:
+    """The files that a command runs as scripts: `./install.sh`, `bash tools/setup.sh -v`."""
+    found = []
+    for c in commands_in(command):
+        args = [a for a in c.args() if not a.startswith("-")]
+        if re.fullmatch(r"(?:/(?:usr/)?bin/)?(?:ba|da)?sh", c.name):
+            if args and "-c" not in c.args():
+                found.append(args[0])
+        elif "/" in c.name:
+            found.append(c.name)
+    return found
+
+
+_WANTS_ANSWER = re.compile(
+    rb"(?i)\b(?:please|pls) (?:answer|enter|type|choose|select|pick|respond|reply|provide|try again)\b"
+    # Not "Invalid option: --fast", from a script that goes round its arguments.
+    rb"|\b(?:invalid|wrong|unknown|unrecogni[sz]ed|not a valid) "
+    rb"(?:choice|option|input|answer|response|selection|entry|reply)\b(?![^\w\n]*-)"
+    rb"|\by(?:es)?(?:/| or )no?\b")
+_COLOR = re.compile(rb"\x1b\[[\d;]*m")
+_LONGEST_ROUND = 2000
+
+
+def asks_again(tail: bytes) -> bool:
+    """Whether the end of a program's output is nothing but one question or
+    complaint about the answer, over and over: hundreds of times at least, so not what
+    says "still waiting" once a second."""
+    if len(tail) < MAX_OUTPUT:
+        return False
+    end = tail[-40:]
+    each = len(tail) - len(end) - tail.rfind(end, 0, -1)
+    return (each <= _LONGEST_ROUND and tail[each:] == tail[:-each]
+            and _WANTS_ANSWER.search(_COLOR.sub(b"", tail[-2 * each:])) is not None)
 
 
 def _marker(path: str) -> str:

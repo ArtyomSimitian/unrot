@@ -16,12 +16,12 @@ from unrot import report
 from unrot.check import is_installer
 from unrot.evidence import bad_line, missing_extra, unknown_option, wants_login
 from unrot.installs import installs_into_active, own_programs
-from unrot.needs import (PROMPT, command_from, commands_in, missing_need, needs_first_shell, only_reads,
-                         other_error, prepares, starts)
+from unrot.needs import (PROMPT, command_from, commands_in, enter_is_no, gets_input, missing_need,
+                         needs_first_shell, only_reads, other_error, prepares, starts, went_wrong)
 from unrot.planner import Step
 from unrot.published import Published
 from unrot.rules import Simple, commands_by_line
-from unrot.runner import BlockResult, ShellSession, after_and, unhandled
+from unrot.runner import BlockResult, ShellSession, after_and, ends_itself, questions, took_no, unhandled
 from unrot.script import split_lines, statements
 from unrot.supply import install_command
 from unrot.verdict import command_at, installs, missing_tool
@@ -76,6 +76,7 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
     as_root: list[tuple[int, int]] = []  # the script lines, from 0, and where the command ends
     tried: set[str] = set()
     since, way = 0, 0
+    twice = False  # whether a script that fell silent at its question ran again from its start
     behind: tuple[int, int | None] | None = None  # the server that the rest runs next to, and its line
     rest: tuple[str, int] | None = None
     earlier = "\n".join(s.script or "" for s in steps if s.block.index < step.block.index)
@@ -120,9 +121,7 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
                 rest = "\n".join(lines), rest[1]
         elif step.server_line is None and result.failed_line is not None and (
                 missing_need(report.screen_lines(result.output)) == PROMPT):
-            print("unrot: it asks something; again, with Enter for the defaults ...", file=sys.stderr)
-            answered = shell.answer(step.script or "", result.failed_line, budget.step()[0])
-            if answered is None or answered.failed_line == result.failed_line:
+            if (answered := _answered(shell, step, result, result.failed_line, budget)) is None:
                 break
             result = answered
             continue
@@ -146,6 +145,16 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
             if not supplied:
                 break
             lacked.append(result)
+        elif (step.server_line is None and result.failed_line is not None and result.exit_code == 1
+                and not went_wrong(report.screen_lines(result.output))
+                and (asked_of := questions(source := shell.script_of(step.script or "", result.failed_line)))
+                and not ends_itself(source, result.output)):
+            # Not if it says why it failed: a second run may hide that. Nor is the question surely
+            # the reason, so if Enter doesn't help, nothing is said of it.
+            if (answered := _answered(shell, step, result, result.failed_line, budget, asked_of)) is None:
+                break
+            result, twice = answered, True
+            continue
         else:
             break
         if rest is None:
@@ -165,6 +174,7 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
             del lacked[count:]
     if behind is not None and not result.kept_terminal and not result.shell_exited and not result.timed_out:
         result = replace(result, kept_terminal=True, port=behind[0], at_line=behind[1])
+    result = replace(result, said_no=twice or _said_no(shell, step, result))
     if (not result.ok and not result.timed_out and not result.shell_exited
             and (url := wants_login(result.output, step.script or ""))):
         with budget.paused():
@@ -200,6 +210,32 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
         got_to = statements(step.script or "")[-1][0] + 1  # bash names no line for its last command
     worked = tuple(step.readme_line(at + 1) for at, end in as_root if result.ok or got_to > end)
     return Ran(result, lacked, worked, since)
+
+
+def _answered(shell: ShellSession, step: Step, result: BlockResult, line: int,
+              budget: Budget, asked: Collection[str] = ()) -> BlockResult | None:
+    """The step from this script line on, with Enter for each of its questions; None if that didn't help."""
+    print("unrot: it asks something; again, with Enter for the defaults ...", file=sys.stderr)
+    answered = shell.answer(_enters_pipenv(step.script or ""), line, budget.step()[0], asked)
+    return None if answered is None or answered.failed_line == result.failed_line else answered
+
+
+# `./install.sh -y`: what it would ask has its yes.
+_SAYS_YES = re.compile(
+    r"[^;&|\n]*\s(?:-y|--(?:yes|assume-yes|no-input|non-interactive|unattended))(?=[\s;&|)]|$)[^;&|\n]*")
+
+
+def _said_no(shell: ShellSession, step: Step, result: BlockResult) -> bool:
+    """Whether a question of this step may have got a no (BlockResult.said_no)."""
+    script = step.script or ""
+    if result.answered:
+        return enter_is_no("\n".join([*questions(script), *report.screen_lines(result.output)]))
+    if not result.ok:
+        if result.shell_exited or result.failed_line is None:
+            return False
+        script = "\n".join(script.split("\n")[:result.failed_line - 1])  # what ran before it
+    script = _SAYS_YES.sub(":", script)
+    return not gets_input(script) and took_no(shell.script_of(script, None), result.output)
 
 
 # At the end of an install of its own (`pip install .`), too, whose output pip indents.

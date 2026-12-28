@@ -16,6 +16,8 @@ from unrot.runner import BlockResult
 class FakeShell:
     """Gives each run the next of `results`, and installs whatever it's asked."""
 
+    script = "read -p 'Go on? ' x\n"  # what is in install.sh
+
     def __init__(self, *results: BlockResult) -> None:
         self.results = list(results)
         self.ran: list[str] = []
@@ -50,7 +52,10 @@ class FakeShell:
     def conda_python(self) -> int | None:
         return None
 
-    def answer(self, text: str, failed_line: int, timeout: float) -> BlockResult:
+    def script_of(self, text: str, at: int | None) -> str:
+        return self.script if "install.sh" in (text if at is None else text.split("\n")[at - 1]) else ""
+
+    def answer(self, text: str, failed_line: int, timeout: float, asked: Collection[str] = ()) -> BlockResult:
         self.ran.append(f"answer from {failed_line}")
         return self.results.pop(0)
 
@@ -491,3 +496,61 @@ def test_asking_why_does_not_cost_the_readme_its_time(monkeypatch) -> None:
     monkeypatch.setattr(FakeShell, "on_pypi", slow)
     run_step(FakeShell(BlockResult(1, _DOWN, 1, 0.1)), steps[0], steps, budget, md, set())  # type: ignore[arg-type]
     assert budget.left() == 100
+
+
+def test_a_script_with_a_question_gets_enter() -> None:
+    silent = BlockResult(1, "Installing\n", 1, 0.1)
+    shell, ran = _run("./install.sh", silent, replace(OK, answered=True))
+    assert shell.ran[-1] == "answer from 1" and ran.result.answered
+    # Enter doesn't help: as it was, and nothing is said of a question.
+    _, ran = _run("./install.sh", silent, silent)
+    assert ran.result == silent
+    # Another script, and one that says why it failed.
+    assert len(_run("./other.sh", silent)[0].ran) == 1
+    for other in (replace(silent, output="Error: no space left\n"), replace(silent, exit_code=2),
+                  replace(silent, output="ModuleNotFoundError: No module named 'x'\nDone\n")):
+        assert len(_run("./install.sh", other)[0].ran) == 1
+
+
+def test_a_script_that_says_it_ends_does_not_run_twice(monkeypatch) -> None:
+    script = "[ -f .env ] || {\n  cp a .env\n  echo 'Fill in .env.'\n  exit 1\n}\nread -p 'Go? ' x\n"
+    monkeypatch.setattr(FakeShell, "script", script)
+    said = BlockResult(1, "Fill in .env.\n", 1, 0.1)
+    assert len(_run("./install.sh", said)[0].ran) == 1
+    shell, _ = _run("./install.sh", replace(said, output="Ready.\n"), OK)
+    assert shell.ran[-1] == "answer from 1"
+
+
+def test_a_question_that_got_a_no(monkeypatch) -> None:
+    fails = BlockResult(1, "", 2, 0.1)
+
+    def said_no(script: str, *results: BlockResult) -> bool:
+        return _run(script, *results)[1].result.said_no
+    # It got Enter for an answer.
+    silent = BlockResult(1, "", 1, 0.1)
+    assert said_no("./install.sh", silent, BlockResult(0, "Get it? [y/N] \n", None, 0.1, answered=True))
+    asks = replace(silent, output="Get it? [Y/n] EOFError: EOF when reading a line\n")
+    yes = BlockResult(0, "Get it? [Y/n] \n", None, 0.1, answered=True)
+    assert not said_no("./install.py", asks, yes)
+    # What a script does before its question happened twice.
+    assert said_no("./install.sh", silent, yes)
+    # Nobody answered, and the script went on without.
+    assert not said_no("./install.sh", OK)
+    monkeypatch.setattr(FakeShell, "script", "read -p 'Get it? [y/N] ' x\n")
+    assert said_no("./install.sh", OK) and said_no("./install.sh\npython a.py", fails)
+    # The README's own yes, but not another command's.
+    assert not said_no("./install.sh -y", OK) and not said_no("cd a && bash install.sh --yes; ls", OK)
+    assert said_no("apt-get install -y git && ./install.sh", OK)
+    assert not said_no("yes | ./install.sh", OK) and not said_no("./other.sh", OK)
+    assert not said_no("python a.py\n./install.sh", BlockResult(1, "Error: no\n", 2, 0.1))
+
+
+def test_pipenv_shell_after_a_question(monkeypatch) -> None:
+    told = []
+
+    def answer(self: FakeShell, text: str, *_: object) -> BlockResult:
+        told.append(text)
+        return OK
+    monkeypatch.setattr(FakeShell, "answer", answer)
+    _run("./install.sh\npipenv shell\npython a.py", BlockResult(1, "", 1, 0.1))
+    assert "pipenv shell" not in told[0] and "pipenv run" in told[0] and told[0].count("\n") == 3

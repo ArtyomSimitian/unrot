@@ -57,6 +57,14 @@ _WENT_WRONG = re.compile(
     r"|wait(?:ing)? (?:for|on|until|to)\b(?! (?:(?:file|more|new) )?changes))\b", re.IGNORECASE)
 
 
+_NAMES_ERROR = re.compile(r"\w(?:Error|Exception)\b")
+
+
+def went_wrong(output: list[str]) -> bool:
+    """Whether there is any word of an error in a command's output."""
+    return any(_WENT_WRONG.search(ln[:500]) or _NAMES_ERROR.search(ln[:500]) for ln in output)
+
+
 def stays(script: str, at: int | None, output: list[str], full_screen: bool) -> bool:
     """Whether the command from 1-based script line `at` on, which was still
     running when its time was up, is meant to: a full-screen program, a
@@ -123,6 +131,9 @@ _SETS_NAMES = {"alias", "read", "declare", "typeset", "readonly", "mapfile", "re
 _SETS_ANYTHING = {"source", ".", "eval", "shopt"}
 _ONLY_EXPORTS = re.compile(r"\bactivate\b|/\.cargo/env$|/\.local/bin/env$")
 _FUNCTION = re.compile(r"^\s*(?:function\s+([\w.:+-]+)|([\w.:+-]+)[ \t]*\([ \t]*\))", re.MULTILINE)
+# It reads ~/.bashrc again (runner.py), which may set anything too.
+_NEW_SHELL = re.compile(
+    r"^(?:.*[;&|])?\s*exec\s+(?:-l\s+)?(?:\"?\$\{?SHELL\b|(?:/\S*/)?bash\b)", re.MULTILINE)
 _FIRST_SHELL = re.compile(r"(?:deactivate|popd|fg|bg|jobs|wait|disown)(?: |$)|cd -$|kill (?:-\S+ )*%")
 
 
@@ -132,6 +143,8 @@ def needs_first_shell(script: str, before: str) -> bool:
     variables that aren't exported, aliases, functions and jobs of its own."""
     commands = commands_in(script)
     if "$!" in script or any(_FIRST_SHELL.match(" ".join(w.text for w in c.words)) for c in commands):
+        return True
+    if _NEW_SHELL.search(before):
         return True
     names, exported = {a or b for a, b in _FUNCTION.findall(before)}, set()
     for c in commands_in(before):
@@ -744,6 +757,7 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
             r"(?i:\b(?:requires?|needs?) (?:an interactive|a) terminal\b"
             r"|\binteractive (?:session|terminal) (?:is )?required\b|\bcan only be used in a terminal\b"
             r"|\bfailed to initialize terminal\b|\bcould not find terminal\b|\berror: not a terminal$"
+            r"|^_curses\.error: (?:(?:no)?(?:cbreak|raw)|endwin)\(\) returned ERR$"
             r"|\bstdin is not a (?:tty|terminal)\b|\bunable to run interactively\b"
             r"|\bcould not open (?:a (?:new )?)?tty\b|\bhas no terminal to prompt in\b)",
             # Go's, right below what it asks: "Enter password for your key:"
@@ -859,6 +873,19 @@ def gets_input(command: str) -> bool:
     commands = [c for _, found in commands_by_line(split_lines(command)) for c in found]
     return _REDIRECTED.search(command) is not None or any(
         a.piped and a.name not in _FEEDS_NOTHING and b.name not in _READS_ON for a, b in pairwise(commands))
+
+
+# "[y/N]", "? (default: no)", and those without a default: "(y/n)". Not "[Y/n]", conda's "([y]/n)" or
+# poetry's "(yes/no) [yes]".
+_ENTER_IS_NO = re.compile(
+    r"\by(?:es)?\s?[/|]\s?N[oO]?\b|\bN[oO]?\s?[/|]\s?y(?:es)?\b"
+    r"|[\[(](?:y/n|yes/no|Y/N|YES/NO|Yes/No|n/y|no/yes)[\])]"
+    r"(?!\s?[\[(](?:default\W{0,2}(?:is )?)?[yY])|\?\W{0,3}default(?:s to| is|\s?[:=])\s?[nN]o?\b")
+
+
+def enter_is_no(text: str) -> bool:
+    """Whether this has a yes-or-no question that Enter doesn't say yes to."""
+    return _ENTER_IS_NO.search(text) is not None
 
 
 def open_question(output: list[str], line_end: bool) -> bool:

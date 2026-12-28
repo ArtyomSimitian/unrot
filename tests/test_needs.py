@@ -9,9 +9,9 @@ from tests.test_checkout import _make_repo
 from tests.timing import cpu_limit
 from unrot import report
 from unrot.cli import EXIT_FAIL, EXIT_PASS, main
-from unrot.needs import (by_hand, doesnt_answer, file_not_found, lacks_program, made_above, missing_need,
-                         needs_first_shell, not_set_up, readers_file, refuses_key, stays, unset_setting,
-                         waits_for)
+from unrot.needs import (by_hand, doesnt_answer, enter_is_no, file_not_found, lacks_program, made_above,
+                         missing_need, needs_first_shell, not_set_up, readers_file, refuses_key, stays,
+                         unset_setting, waits_for)
 from unrot.parser import parse
 from unrot.planner import prepare_all
 from unrot.runner import BlockResult
@@ -57,6 +57,8 @@ def _need(output: str) -> str | None:
     ("display", 'qt.qpa.plugin: Could not load the Qt platform plugin "xcb" in "" even though it was found.'),
     ("prompt", "Name: " + TRACE + "EOFError: EOF when reading a line"),
     ("prompt", TRACE + "termios.error: (25, 'Inappropriate ioctl for device')"),
+    ("prompt", TRACE + "_curses.error: nocbreak() returned ERR"),
+    (None, TRACE + "_curses.error: addwstr() returned ERR"),
     ("prompt", "(Y/n)\n\nError [ERR_USE_AFTER_CLOSE]: readline was closed"),
     ("prompt", "Choose --client a or b in non-interactive sessions"),
     ("GPU", "ops.h:6:10: fatal error: vector_types.h: No such file or directory"),
@@ -964,6 +966,7 @@ def test_who_says_how_to_stop_it() -> None:
     ("function ask {\n demo\n}", "ask"), ("source env.sh", "demo"), (". ./.env", "demo"),
     ('eval "$(demo hook)"', "demo"), ("python3 -m venv v\nsource v/bin/activate", "deactivate"),
     ("demo &", "kill $!"), ("demo &", "kill %1"), ("", "cd -"), ("", "fg"),
+    ('make\nexec "$SHELL"', "demo"), ("a && exec bash -l", "demo"),
 ])
 def test_what_a_new_shell_does_not_have(before: str, script: str) -> None:
     assert needs_first_shell(script, before)
@@ -973,7 +976,7 @@ def test_what_a_new_shell_does_not_have(before: str, script: str) -> None:
     ("export VERSION=2", "curl x/$VERSION"), ("A=1\nexport A", "echo $A"), ("A=1 demo", "echo $A"),
     ("VERSION=2", "curl $HOME/VERSION"), ("source v/bin/activate", "demo list"),
     ('. "$HOME/.cargo/env"', "cargo run"), ("for x in demo; do echo; done", "demo list"),
-    ("alias d=demo", "demo d"), ("demo &", "# wait\nkill 12"),
+    ("alias d=demo", "demo d"), ("demo &", "# wait\nkill 12"), ("exec 3>&1\nbash a.sh", "demo"),
 ])
 def test_what_a_new_shell_has_too(before: str, script: str) -> None:
     assert not needs_first_shell(script, before)
@@ -1126,3 +1129,15 @@ def test_only_for_another_machine() -> None:
 ])
 def test_a_link_in_an_error_is_not_the_server_that_failed(output: str) -> None:
     assert _need(output) is None
+
+
+@pytest.mark.parametrize(("question", "no"), [
+    ("Install it? [y/N] ", True), ("Go on (y/n)?", True), ("Go on [yes/No]:", True), ("Go on? [N/y]", True),
+    ("Go on? (default: no)", True), ("Go on? [Y/N]", True), ("Go on? [y/N/q]", True),
+    ("Go on? [Y/n] ", False), ("Proceed ([y]/n)? ", False), ("Go on? [Yes/no]", False), ("Name: ", False),
+    ("  --color  Use colors (default: no)", False), ("any/none", False), ("Go on? (default: yes)", False),
+    ("Go on? (yes/no) [yes] ", False), ("Go on? (yes/no) [no]:", True), ("Go on (y/n) [default=y]", False),
+    ("Go on [yes/no] (default: yes)", False), ("Go on [y/n] (default: no)", True),
+])
+def test_questions_that_enter_says_no_to(question: str, no: bool) -> None:
+    assert enter_is_no(f"Hello\n{question}\n") is no
