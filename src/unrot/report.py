@@ -1899,11 +1899,27 @@ def all_notes(report: RunReport) -> list[str]:
     keys = [b for b in aside if b.only_sets]
     ours = [b for b in aside if not b.only_sets]
     return [about(report.readme, text) for text in (
-        *_broken_notes(report), *report.notes,
+        *_broken_notes(report), *_blank_notes(report), *report.notes,
         *([f"left for the reader to check: {_with_reasons(left)}"] if left else []),
         *([f"not verified, but only for contributors: {_lines(ours)}"] if ours else []),
         *([f"not verified, but only sets a value of the reader's own: {_lines(keys)}"] if keys else []),
         *([note] if note else []))]
+
+
+def _blank_notes(report: RunReport) -> list[str]:
+    """Which steps wait for a blank: for the README's owner, who can fill it in."""
+    if report.target is not None and report.target.kind != "local":
+        return []
+    notes = []
+    for b in report.blocks:
+        waiting = [w for w in report.blocks if b.reason == PLACEHOLDER and w.index > b.index
+                   and w.status == COULDNT_VERIFY and not w.for_contributors
+                   and w.waits_for in (b.line, b.start_line)]
+        if waiting:
+            notes.append(f"the blank in line {b.line} also keeps {_lines(waiting)} from being checked. If "
+                         "an example that works for everyone fits there (never a key or a password), unrot "
+                         "can check that, too")
+    return notes
 
 
 def _broken_notes(report: RunReport) -> list[str]:
