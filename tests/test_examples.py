@@ -274,13 +274,17 @@ def test_an_editable_install(tmp_path: Path) -> None:
     assert _misfits(tmp_path, "from plain import a, b", **pth) == ["Demo-X 1.2 has no `plain.b`"]
 
 
-def test_the_package_in_the_folders_own_environment(tmp_path: Path) -> None:
-    assert _misfits(tmp_path / ".venv", "from demo import a") == ["Demo-X 1.2 has no `demo.a`"]
+@pytest.mark.parametrize("left", [False, True])
+def test_the_package_in_the_folders_own_environment(left: bool, tmp_path: Path) -> None:
+    folder = tmp_path / "my-project"
+    assert _misfits(folder / ".venv", "from demo import a") == ["Demo-X 1.2 has no `demo.a`"]
     (tmp_path / "bin").mkdir()
     (tmp_path / "bin/python").symlink_to(Path(sys.executable).resolve())
     command = examples_command({"demo-x"}, python_examples(parse("```python\nfrom demo import a\n```\n")), 20)
-    out = subprocess.run(["bash", "-c", command], text=True, capture_output=True, check=False, cwd=tmp_path,
-                         env={"PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin"})
+    out = subprocess.run(["bash", "-c", command], text=True, capture_output=True, check=False,
+                         cwd="/" if left else folder,  # unrot leaves the folder that it makes for `uv add`
+                         env={"PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin",
+                              "HOME": str(tmp_path if left else "/")})
     assert out.stdout.endswith("Demo-X 1.2 has no `demo.a`\n")
 
 

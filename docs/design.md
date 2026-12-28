@@ -1372,7 +1372,7 @@ a blank, too many such lines aren't commands.
 **What the Python examples use** (`examples.py`). unrot runs only shell commands, so a README can pass whose Python
 example fails on its first line: `from demo import x`, where the released `demo` has no `x`. Whatever the verdict, if
 the package got installed, unrot compares its Python blocks, untagged ones and Python tagged as shell too, with the source of the
-project's own installed package, in the README's Python or else in the folder's `.venv` (uv). Nothing is imported or run: a script reads both as syntax trees, with the README's Python
+project's own installed package, in the README's Python or else in the `.venv` of the folder, or of the one that unrot makes for `uv add`. Nothing is imported or run: a script reads both as syntax trees, with the README's Python
 (3.9 or newer) in isolated mode. After 20 seconds it tells what it has found by then, and it reads only regular files of the package, no links, up to 1 MB each. Each thing that can't work
 gets a note, at most three, and never changes the verdict: "line 14: `run()` of demo 1.2 takes no `speed`". There are four: an import, or an
 attribute of a module, a class or an object, that isn't there; an argument by name that a function doesn't take; one that it

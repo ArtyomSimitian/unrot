@@ -28,7 +28,7 @@ from textwrap import dedent
 from unrot.check import is_installer, package_name
 from unrot.examples import MARK, stored
 from unrot.parser import Block, InlineCode
-from unrot.rules import Simple, commands_by_line
+from unrot.rules import READERS_FOLDER, Simple, commands_by_line
 from unrot.script import SHELL_LANGS, language, split_lines
 
 # They prepare or look around, and use nothing that was installed.
@@ -532,8 +532,8 @@ def examples_command(names: Collection[str], examples: Iterable[Example], timeou
         {"line": x.line, "code": x.code, "skip": x.skip} for x in examples]})
     script = (files("unrot") / "examples.py").read_text(encoding="utf-8")
     # `uv add` puts the package into the `.venv` of the folder, whose Python isn't the shell's.
-    limit = max(1, round(timeout / 2))
-    return (r'( for p in python "$PWD/.venv/bin/python"; do '
+    limit = max(1, round(timeout / 3))
+    return (rf'( for p in python "$PWD/.venv/bin/python" {READERS_FOLDER}/.venv/bin/python; do '
             rf"\builtin printf %s {quote(asked)} | \builtin command timeout -k 5 {limit} "
             rf'"$p" -I -c {quote(script)} 2>/dev/null && \builtin break; done )')
 
