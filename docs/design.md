@@ -475,6 +475,11 @@ How a block runs (accepted Dec 21, revised after the second audit):
    On gVisor, running out of memory ends the whole container and not only one
    process. unrot learns the cause from Docker's events, and the later blocks
    are `not reached`.
+   The shell stands for a reader's terminal, so it has a `TERM` and a `SHELL`, and it alone gets past the lines
+   with which Debian's and Ubuntu's `~/.bashrc` sends other shells away (only if they are exactly the usual ones): `source
+   ~/.bashrc` and `~/.profile` then set what an installer has put there, and whatever their last line returns,
+   the step doesn't fail for it. `exec $SHELL` and `exec bash`, which would end the shell, read these files again
+   instead (`_as_in_a_terminal`). Known gap: variables that aren't exported, functions and aliases survive that.
 2. Each block is written as root to `/tmp/unrot/block_<n>_<random>.sh`,
    mode 0444, in a root-owned directory, so a block can't replace a later
    block's file (a FIFO or a link to `/dev/null` would hang it or fake a
@@ -682,10 +687,20 @@ real answer; whole lines without a question count as neither), if the command fa
 "aborted" (Enter meant no). A program that exits 0 at its question doesn't run again: it may have taken the default
 already, or made some of its files before its menu, and a second time could undo that or find them there.
 A command that changes the shell itself (`cd`, `source`,
-`export`), or uses a variable that isn't exported, a function (other than conda's) or an alias, isn't tried.
+`export`), or uses a variable that isn't exported, a function (other than conda's) or an alias (other than for color), isn't tried.
 The block's own `read -p "Name: " NAME` prints nothing and exits 1. It runs again in the block's shell, with an
-empty line; if the rest then fails, that says nothing, and the block is `couldn't-verify: prompt`. Known gap: what the first try left behind can change
-the second one's course.
+empty line; if the rest then fails, that says nothing, and the block is `couldn't-verify: prompt`. A script
+of the project that asks with `read -p` says nothing of it either, as bash prints that question only at a
+terminal. If a script that has one exits with 1 and without an error, it gets Enter too, and if that doesn't
+help, the first result stands as it was. So it does if none of the script's questions came up, or if the script
+says itself that it ends there (`echo "Created .env, start this again"; exit 1`): its second run would pass only for
+what the first one left behind. Where Enter means no (`[y/N]`, or no default at all), what the reader says yes to
+may not have happened, so what fails later only `may depend` on that step (`said_no`). The same goes for a script
+that got no answer to such a question and went on (not `./install.sh -y`), and for one that ran again: what it does
+before its question happened twice. A script that goes round its question ("Please answer yes or no.")
+would do so for ever: once its last 64 KB are nothing but that, unrot stops it, `couldn't-verify: prompt`.
+Known gaps: what the first try left behind can change the second one's course before a question, and a
+`read -p "$question"` can't be recognized, so its script doesn't run again.
 
 **Background blocks** (week 2, minimal and port-based): a block whose
 *last* command is a dev server (`planner.SERVERS`: uvicorn, gunicorn,
@@ -758,7 +773,8 @@ and the run goes on in a new shell in the same place. What earlier blocks left r
 In a loop there may be no command at that moment whose environment can be read: the new shell then gets
 the exported variables as they were before the loop.
 Some are meant to go on, and only their user ends them: a full-screen program, which is one that switches
-the terminal to its second screen (unrot stops it after 30 s without any output), and a watcher
+the terminal to its second screen (unrot stops it after 30 s without any output, or after 60 s if it goes on
+drawing there and installs nothing), and a watcher
 (`demo watch`, `demo daemon`, `--watch`, `tail -f`, or a program that says "Press Ctrl+C to stop", if
 nothing before it in the block could have said that). If the output has no word of an error or of waiting for
 something, and nothing comes after the command in its block, those are `couldn't-verify: runs until

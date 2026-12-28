@@ -1093,7 +1093,11 @@ class FakeShell:
     def update_apt(self) -> None:
         self.calls.append(("update_apt",))
 
-    def answer(self, text: str, failed_line: int, timeout: float) -> BlockResult | None:
+    def script_of(self, text: str, at: int | None) -> str:
+        return ""
+
+    def answer(self, text: str, failed_line: int, timeout: float,
+               asked: Collection[str] = ()) -> BlockResult | None:
         self.calls.append(("answer", failed_line))
         return self.answers.pop(0) if self.answers else None
 

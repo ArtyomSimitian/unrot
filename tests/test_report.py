@@ -6,6 +6,7 @@ import json
 import os
 from collections.abc import Collection
 from contextlib import redirect_stdout
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -1747,3 +1748,31 @@ def test_the_python_that_the_readme_asks_for_could_not_be_installed() -> None:
         gone = BlockResult(127 if "just" in output else 1, output, 1, 0.1)
         md = use.replace("python3 app.py", command)
         assert _judged(md, GOOD, gone, strict=True, lacks_python=13).verdict == "fail", command
+
+
+def test_a_script_that_asks_the_same_for_ever() -> None:
+    loop = BlockResult(None, "Please answer yes or no.\n" * 9, None, 10.0, timed_out=True, went_on=True,
+                       at_line=1, asks_again=True)
+    b = _judged("# T\n\n```sh\n./install.sh\n```\n", loop).blocks[0]
+    assert (b.status, b.reason, b.line) == ("couldn't-verify", "prompt", 4), b
+
+
+def test_what_a_question_that_got_a_no_left_out() -> None:
+    dead = BlockResult(1, "ModuleNotFoundError: No module named 'cowsay'\n", 1, 0.1)
+    md = "# T\n\n```sh\n./setup.sh\n```\n\n```sh\npython3 app.py\n```\n"
+    for no, status in (True, "couldn't-verify"), (False, "fail"):
+        first, second = _judged(md, replace(GOOD, said_no=no), dead).blocks
+        assert (first.status, second.status) == ("pass", status), second
+        assert ("may depend on line 4" in second.detail) is no
+        # In the same block.
+        only = _judged("# T\n\n```sh\n./setup.sh\npython3 app.py\n```\n",
+                       replace(dead, failed_line=2, said_no=no)).blocks[0]
+        assert (only.status, "may depend on line 4" in only.detail) == (status, no), only
+
+
+def test_a_no_leaves_out_more_than_a_key() -> None:
+    gone = BlockResult(2, "python: can't open file '/w/x/a.py': [Errno 2] No such file\n", 1, 0.1)
+    md = (f"{FIRST}```sh\nexport DEMO_KEY=your-key\n```\n\n```sh\nbash install.sh\n```\n\n"
+          "```sh\npython x/a.py\n```\n")
+    for no, status in (True, "couldn't-verify"), (False, "fail"):
+        assert _judged(md, GOOD, replace(GOOD, said_no=no), gone, strict=True).blocks[3].status == status

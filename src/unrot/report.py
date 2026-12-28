@@ -472,6 +472,10 @@ def _block_report(step: Step, result: BlockResult | None, out_of_time: bool, tot
         return BlockReport(**base, **ran, status=COULDNT_VERIFY, reason=DISPLAY, line=still,
                            detail=f"{DISPLAY} ({f'line {still}, ' if still is not None else ''}"
                                   f"stopped after {result.duration:.0f}s)")
+    if result.timed_out and result.asks_again:
+        return BlockReport(**base, **ran, status=COULDNT_VERIFY, reason=PROMPT, line=still,
+                           detail=f"{PROMPT} ({f'line {still} ' if still is not None else ''}asks the same "
+                                  f"over and over, stopped after {result.duration:.0f}s)")
     if result.timed_out:
         listens = "" if step.server_line is None or result.at_line != step.server_line + 1 else (
             ", without opening a port")
@@ -679,6 +683,10 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
         went = last_cd("\n".join(above)) or folder
         if unverified_line is not None and _may_want_a_key(s, b, result):
             only_keys = False
+        if result is not None and result.said_no:  # so the rest of this block depends on it too
+            unverified_line = cause = b.start_line
+            only_keys = False
+            undone.append((_undone(s, replace(b, line=None, diff=None)), b.for_contributors, went))
         if b.status == COULDNT_VERIFY and b.reason != PRINTED_ERROR:  # its commands did run
             if b.reason != SHOWN_FIRST or not did_nothing(s, b):
                 unverified_line = b.line or b.start_line

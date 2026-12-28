@@ -2140,3 +2140,100 @@ def test_a_server_that_hangs_is_asked_only_for_a_short_time(shell: ShellSession,
     shell.apt_is_down()
     assert time.monotonic() - since < 15
     assert shell.run("echo still here\n").output == "still here\n"
+
+
+# -- as in a terminal ------------------------------------------------------------------
+
+
+def test_startup_files_count_as_in_a_terminal(shell: ShellSession) -> None:
+    r = shell.run("echo 'export A=1; [ -d /nope ] && B=1' >> ~/.bashrc\nset -eu\nsource ~/.bashrc\necho $A\n")
+    assert r.ok and r.output == "1\n", r
+    assert shell.run("echo 'export B=2' >> ~/.profile\n. ~/.profile && echo $B\n").output == "2\n"
+    # What a script gets of it is what the reader's gets: nothing.
+    assert shell.run("env -u A bash -c 'source ~/.bashrc; echo a$A'\n").output == "a\n"
+    # A file that isn't there is still an error, at its line.
+    r = shell.run("echo a\nsource ~/.bash_login\n")
+    assert (r.ok, r.failed_line) == (False, 2) and "No such file" in r.output, r
+    # And bash quotes a mistake as the README has it.
+    r = shell.run("source ~/.bashrc; )\n")
+    assert "source ~/.bashrc; )" in r.output and "builtin" not in r.output, r
+
+
+def test_a_new_shell_goes_on_as_in_a_terminal(shell: ShellSession) -> None:
+    r = shell.run("echo 'tool() { echo it works; }' >> ~/.bashrc\nexec \"$SHELL\"\n")
+    assert r.ok and shell.run("tool\n").output == "it works\n", r
+    assert shell.run("echo 'export L=1' >> ~/.profile\nexec bash -l\necho $L\n").output == "1\n"
+    r = shell.run("cat > start.sh <<'EOF'\nexec bash\nEOF\ncat start.sh\n")
+    assert r.output == "exec bash\n", r
+    r = shell.run("exec zsh\n")
+    assert r.shell_exited and r.exit_code == 127, r
+
+
+def test_the_terminal_has_a_type_and_a_shell(shell: ShellSession, quick: None) -> None:
+    r = shell.run("sh -c 'set -e; green=$(tput setaf 2); echo $TERM $SHELL'\n")
+    assert r.ok and r.output.split()[0] == "xterm-256color" and r.output.endswith("/bash\n"), r
+    # What the README sets stays, also in a second terminal.
+    r = shell.run("export TERM=xterm\npython3 -m http.server 8191\n", timeout=60)
+    assert r.kept_terminal and shell.run("sh -c 'echo $TERM'\n").output == "xterm\n", r
+
+
+def test_a_full_screen_program_that_goes_on_drawing_is_stopped(shell: ShellSession, quick: None,
+                                                               monkeypatch) -> None:
+    monkeypatch.setattr("unrot.runner.DRAWS", 3.0)
+    draw = "printf '\\e[?1049h'; for i in {1..%d}; do printf '\\e[2;%dH%%s' $i; sleep .2; done\n"
+    r = shell.run(draw % (400, 3), timeout=60)
+    assert (r.timed_out, r.went_on, r.full_screen, r.at_line) == (True, True, True, 1) and r.duration < 30, r
+    assert shell.run("echo on\n").output == "on\n"
+    # As ncurses does it: a few steps back, or to a column.
+    for move in "\\b", "\\e[8G":
+        r = shell.run(f"printf '\\e[?1049h'; for i in {{1..200}}; do printf '{move}%s' $i; sleep .2; done\n",
+                      timeout=60)
+        assert (r.timed_out, r.went_on, r.full_screen) == (True, True, True) and r.duration < 30, r
+    # Not one that is over soon, or installs something meanwhile.
+    assert shell.run((draw % (5, 3)).replace("done", "done; printf '\\e[?1049l'")).ok
+    monkeypatch.setattr(ShellSession, "_installing", lambda self, before: True)
+    r = shell.run(draw % (40, 3), timeout=60)
+    assert r.ok and r.duration > 7, r
+
+
+def test_a_script_that_goes_round_its_question_is_stopped(shell: ShellSession, quick: None) -> None:
+    loop = ("cat > ask.sh <<'EOF'\nwhile true; do\n  read -p 'Go on? [y/n] ' x\n"
+            "  case $x in\n    [YyNn]) exit;;\n    *) echo 'Please answer yes or no.';;\n  esac\ndone\nEOF\n")
+    assert shell.run(loop).ok
+    r = shell.run("export A=1\nbash ask.sh\n", timeout=60)
+    assert (r.timed_out, r.went_on, r.asks_again, r.at_line) == (True, True, True, 2) and r.duration < 30, r
+    assert shell.run("echo $A\n").output == "1\n"
+    # One that waits for something, and one that says so but doesn't ask.
+    r = shell.run("for i in {1..5}; do echo 'Please enter y'; sleep 1; done\n")
+    assert r.ok and not r.asks_again, r
+    r = shell.run("yes 'Please enter y' | head -c 900M\n", timeout=60)
+    assert r.ok and not r.asks_again, r
+
+
+def test_a_script_that_asks_can_be_told(shell: ShellSession) -> None:
+    script = "#!/bin/bash\nset -e\nread -p 'Extras? [Y/n] ' x\necho done"
+    assert shell.run(f"cat > ask.sh <<'EOF'\n{script}\nEOF\nchmod +x ask.sh\n").ok
+    r = shell.run("echo a\n./ask.sh\n")
+    assert (r.exit_code, r.failed_line, r.output) == (1, 2, "a\n"), r
+    assert shell.script_of("echo a\n./ask.sh\n", 2) == shell.script_of("echo a\n./ask.sh\n", None) == (
+        f"{script}\n")
+    assert shell.script_of("echo a\n./ask.sh\n", 1) == ""
+    done = shell.answer("echo a\n./ask.sh\n", 2, asked=["Extras? [Y/n] "])
+    assert done is not None and done.ok and "done" in done.output
+    assert shell.script_of("sh missing.sh\n", 1) == ""
+    # It asks nothing, and only goes another way the second time: what comes after it doesn't run.
+    script = "if [ ! -f .env ]; then touch .env; exit 1; fi\n[ $1 ] && read -p 'Sure? ' x\necho started"
+    assert shell.run(f"cat > start.sh <<'EOF'\n{script}\nEOF\n").ok
+    assert shell.run("bash start.sh\ntouch after\n").failed_line == 1
+    assert shell.answer("bash start.sh\ntouch after\n", 1, asked=["Sure? "]) is None
+    assert shell.run("ls\n").output.split() == ["ask.sh", "start.sh"]
+
+
+def test_enter_for_a_command_that_an_alias_only_colors(shell: ShellSession) -> None:
+    assert shell.run("source ~/.bashrc\n").ok
+    ask = "python3 -c 'input(\"Name? \")' ls grep\n"
+    assert "ls" in shell.run("alias\n").output
+    done = shell.answer(ask, 1)
+    assert done is not None and done.ok
+    assert shell.run("alias grep='grep -i --color=auto'\n").ok
+    assert shell.answer(ask, 1) is None
