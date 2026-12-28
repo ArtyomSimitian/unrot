@@ -50,8 +50,8 @@ from unrot.second_look import (DEFAULT_LIMIT, KEY, MODEL_NAME, NO_ANSWER, NOT_AS
                                connect, look, take_key)
 from unrot.shown import ShownFiles
 from unrot.verdict import PRINTED_ERROR, SHOWN_FIRST, UNCLEAR_ERROR, WORKS_SO_FAR, uses_repo
-from unrot.usage import (LACKING_TIMEOUT, START_TIMEOUT, Wanted, cant_start, lacking_note,
-                         old_release_note, picks_version, programs_not_run, wanted_imports)
+from unrot.usage import (READ_TIMEOUT, START_TIMEOUT, Example, cant_start, examples_notes,
+                         old_release_note, picks_version, programs_not_run, python_examples)
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
 _README_NAMES = ("readme.md", "readme.markdown")  # in order of preference
@@ -683,16 +683,16 @@ def _run(args: argparse.Namespace) -> int:
             if shell is not None and left() > 0 and r.steps_work and (
                     python is None or allows(_requires_python(checkout), python)):
                 names = (own | {_own_package(checkout)}) - {""}
-                wanted: list[Wanted] = []
-                with contextlib.suppress(UnrotError), _judging():  # only a note
-                    wanted = wanted_imports([s.block for s in steps if s.script is None
-                                             and not block_for_contributors(s.block)], markdown)
-                if wanted:
-                    print("unrot: checking what the README's Python examples import from it ...",
-                          file=sys.stderr)
-                    absent = shell.lacking_imports(names, wanted,
-                                                   min(LACKING_TIMEOUT, max(1.0, left())))
-                    r.notes += [lacking_note(absent)] if absent else []
+                examples: list[Example] = []
+                if not old_release:
+                    with contextlib.suppress(UnrotError), _judging():  # only a note
+                        examples = python_examples(s.block for s in steps if s.script is None
+                                                   and not block_for_contributors(s.block))
+                if examples:
+                    print("unrot: comparing the Python examples with its source ...", file=sys.stderr)
+                    told = shell.check_examples(names, examples, min(READ_TIMEOUT, max(1.0, left())))
+                    with contextlib.suppress(UnrotError), _judging():
+                        r.notes += examples_notes(told, examples, markdown)
                 programs: list[str] = []
                 if not old_release:
                     with contextlib.suppress(UnrotError), _judging():

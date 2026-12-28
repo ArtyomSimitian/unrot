@@ -21,7 +21,7 @@ from unrot.checkout import Checkout, from_local, top_folder
 from unrot.cli import EXIT_ERROR, EXIT_FAIL, EXIT_PASS, main
 from unrot.parser import parse
 from unrot.planner import prepare_all
-from unrot.usage import Import, Lacking, OldRelease, Release, Start, Wanted
+from unrot.usage import Example, Import, OldRelease, Release, Start
 from unrot.runner import BlockResult, SessionError, ShellSession
 from unrot.shown import ShownFile
 
@@ -1077,8 +1077,8 @@ class FakeShell:
     starts: list[Start] = []
     old: OldRelease | None = None
     asked: list[str] = []
-    lacking: list[Lacking] = []
-    lacking_limits: list[float] = []
+    misfits = ""
+    misfit_limits: list[float] = []
     answers: list[BlockResult] = []
     absent: set[str] = set()
     stops = False
@@ -1160,10 +1160,10 @@ class FakeShell:
         self.asked.append(name)
         return self.old
 
-    def lacking_imports(self, names: set[str], wanted: list[Wanted], timeout: float) -> list[Lacking]:
-        self.lacking_limits.append(timeout)
-        self.calls.append(("lacking_imports", sorted(names), [w.module for w in wanted]))
-        return self.lacking
+    def check_examples(self, names: set[str], examples: list[Example], timeout: float) -> str:
+        self.misfit_limits.append(timeout)
+        self.calls.append(("check_examples", sorted(names), [x.line for x in examples]))
+        return self.misfits
 
     def lacks(self, names: Collection[str]) -> set[str]:
         return self.absent & set(names)
@@ -2023,10 +2023,10 @@ def test_a_readme_that_only_installs_gets_an_import(
         assert not notes or said in data["notes"][0]
 
 
-def test_a_note_if_the_installed_package_lacks_what_an_example_imports(tmp_path, monkeypatch, capsys) -> None:
+def test_a_note_if_the_installed_package_lacks_what_an_example_uses(tmp_path, monkeypatch, capsys) -> None:
     monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
     monkeypatch.setattr(cli, "ShellSession", FakeShell)
-    monkeypatch.setattr(FakeShell, "lacking", [Lacking(Wanted(8, "demo.x", "a"), "demo", "1.2", "a release")])
+    monkeypatch.setattr(FakeShell, "misfits", "unrot-example\t7\t7\tdemo.x\ta\tdemo 1.2 has no `demo.x.a`\n")
     repo = _make_repo(tmp_path)
     example = "```python\nimport demo.x\n```\n"
     readme = (f"```sh\npip install demo\ndemo run\n```\n\n{example}\n"
@@ -2038,14 +2038,13 @@ def test_a_note_if_the_installed_package_lacks_what_an_example_imports(tmp_path,
         FakeShell.results, FakeShell.calls = [result], []
         main(["run", str(repo), "--json"])
         data = json.loads(capsys.readouterr().out)
-        return data["verdict"], data["notes"], ("lacking_imports", ["demo"], ["demo.x"]) in FakeShell.calls
+        return data["verdict"], data["notes"], ("check_examples", ["demo"], [7]) in FakeShell.calls
 
-    note = ("the Python example at line 8 imports `a` from demo.x, which the installed demo 1.2 "
-            "(from a release) doesn't have")
+    note = "line 7: demo 1.2 has no `demo.x.a`"
     assert run(OK, ">=3.9") == ("pass", [note], True)
     assert run(OK, ">=3.99") == ("pass", [], False)  # pip may have brought an old release
     with monkeypatch.context() as m:  # a README built to be slow: the run is done all the same
-        m.setattr(cli, "wanted_imports", lambda blocks, markdown: time.sleep(5))
+        m.setattr(cli, "python_examples", lambda blocks: time.sleep(5))
         m.setattr(cli, "PLAN_TIMEOUT", 1)
         assert run(OK, ">=3.9") == ("pass", [], False)
     verdict, notes, asked = run(BlockResult(1, "no", 1, 0.1), ">=3.9")
@@ -2055,14 +2054,14 @@ def test_a_note_if_the_installed_package_lacks_what_an_example_imports(tmp_path,
     assert main(["run", str(repo)]) == EXIT_PASS and not FakeShell.calls[1:]
     # In what is left of the README's time, and after the import of the package itself.
     readme = readme.replace("demo run\n", "")
-    monkeypatch.setattr(FakeShell, "lacking_limits", [])
+    monkeypatch.setattr(FakeShell, "misfit_limits", [])
     monkeypatch.setattr(FakeShell, "try_import", lambda self, names: self.calls.append(("try_import",)))
     capsys.readouterr()
     run(OK, ">=3.9")
-    assert [c[0] for c in FakeShell.calls][-2:] == ["try_import", "lacking_imports"]
+    assert [c[0] for c in FakeShell.calls][-2:] == ["try_import", "check_examples"]
     FakeShell.results = [OK]
     main(["run", str(repo), "--total-timeout", "20"])
-    assert FakeShell.lacking_limits[0] == 60 and 0 < FakeShell.lacking_limits[1] <= 20
+    assert FakeShell.misfit_limits[0] == 60 and 0 < FakeShell.misfit_limits[1] <= 20
 
 
 def test_a_program_that_no_step_ran_is_loaded(tmp_path, monkeypatch, capsys) -> None:
@@ -2092,7 +2091,7 @@ def test_a_program_that_no_step_ran_is_loaded(tmp_path, monkeypatch, capsys) -> 
     # As the last question about the package: one that hangs takes the shell with it.
     run("demo --token your-token\n```\n\n```python\nfrom demo import x")
     asked = [c[0] for c in FakeShell.calls]
-    assert asked.index("lacking_imports") < asked.index("try_start")
+    assert asked.index("check_examples") < asked.index("try_start")
     with monkeypatch.context() as m:  # another release of it is a note of its own
         m.setattr(FakeShell, "old", OldRelease(Release("demo", "1.0", "3.12.3"), "2.0", ">=3.13"))
         (repo / "pyproject.toml").write_text('[project]\nname = "demo"\nrequires-python = ">=3.13"\n')
