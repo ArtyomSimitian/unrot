@@ -563,7 +563,26 @@ Not touched: hooks and commit messages, which are the repo's own text, and a
 `.git/config` that is a symlink. Files that git ignores aren't copied (since Dec 27): a new user doesn't have
 them, a forgotten `npm install` or `.env` step passed because of them, and they may hold secrets. The user's own
 ignore file counts as well (their config names it, never the repo's), and so do those of the submodules, clones and
-worktrees inside the folder. If git can't read the repo, unrot stops with exit 2; an empty `.git` is no repo. unrot's own clone on the host ignores the
+worktrees inside the folder. If git can't read the repo, unrot stops with exit 2; an empty `.git` is no repo.
+
+
+For a folder that git tracks in a bigger repo (`packages/app`) that repo is copied, as a step may need `../core` or the workspace further up.
+Outside the folder only `.git` and what git tracks go along, in submodules too, but not a file whose changes git is told to ignore
+(`skip-worktree`, `assume-unchanged`), or that git-crypt or transcrypt encrypts, nor git-crypt's key: people keep secrets in those. Notes name what is new or hidden there. A line before the copy always
+says which repo goes along, and how much that is from 200 MB or 20,000 files on.
+The folder is copied alone if git at the top tracks nothing in it; if the top is a home folder (of any account, or with a
+`.ssh` in it) or above one, as some keep their settings in git; or if git in the folder doesn't use the same `.git` as at the top. A stranger's zip,
+unpacked in a private repo, can hold a `.git`, or be laid out as a bare repo without one, whose `core.worktree` names the folder above.
+With a file as the target (`unrot run docs/setup.md`) the reader starts at the top of the repo, but a folder in it that has a README and nothing
+that git tracks is a project of its own.
+
+A worktree's or submodule's `.git` is a file that names a folder elsewhere. The container gets a real one, put together from the files there: what
+all worktrees share, this one's own (`HEAD`, the index), and the config without `core.worktree` and `core.bare`.
+`extensions.relativeWorktrees` goes from every config, as the image's git refuses a repo with it. `git clone` would lose what is staged and the real `origin`, breaks a partial clone, and
+has had holes that let a crafted repo on the disk run a program. The folder there must name this one in turn, or `run` stops with
+exit 2: a stranger's `.git` file may name any repo of the user's. In a worktree, submodules have no `.git` until `git submodule update --init`.
+
+unrot's own clone on the host ignores the
 user's git config, credential helpers, hooks and SSH agent.
 
 **The git wrapper.** `/opt/unrot/bin/git`, first on `PATH`, turns a
@@ -607,6 +626,10 @@ the folder above, if the repo has nothing of that name, or only a folder (its pa
 any of the files that the block needs, while the repo itself has one: `cd demo`, then `pip install -e .`. What the block writes there isn't needed, and
 with a folder of that name it stays where it is if the block uses `../`, or an earlier one used what is in the repo's
 top folder: then the README does mean that folder.
+For the README of `packages/app` the shell starts in that folder. A block that begins with `cd packages/app`, `cd app` or `cd <repo>/packages/app` starts
+where that path begins, by the same rule, so a `packages/app` inside the folder wins. Only a folder on the way counts: `cd docs` with a `docs` only at the top
+fails, as the package may have lost its own. If the README clones the repo itself, it gets the copy, and a later block that needs a file goes to
+`packages/app` in the clone first. With `--file packages/app/README.md .` the reader starts at the top.
 A block that adds the repo's own package to a project (`uv add x`, `poetry
 add x`, `pdm add x`) is about the reader's project: it runs in a new one,
 `~/my-project` with a minimal `pyproject.toml`, and so do the blocks after it, up
@@ -618,7 +641,9 @@ the repo has.
 The same goes for `npm install x` (yarn, pnpm, bun), `go get x` and `cargo add x`, if x is
 what a `package.json`, `go.mod` or `Cargo.toml` of the repo publishes (`published.py`): in the
 repo npm would also install all that its `package.json` lists and make x fit with it, Go takes x for the module
-that the shell is in, and cargo can't tell which crate gets it. The project is made as its reader would
+that the shell is in, and cargo can't tell which crate gets it. In a workspace
+(top `package.json`) x can also be a neighbour of the README's package, as npm would link that, unbuilt; not in an example or a private app. The same goes for
+`cargo add demo` in a library of demo's Cargo workspace (`demo-derive`), as cargo would refuse the cycle. The project is made as its reader would
 (`npm init -y`, `go mod init`, `cargo init`). A block stays in the repo if another line of it needs that ("or from
 source": `npm run build`, `pip install -e .`, `maturin develop`), or if it adds to projects in two languages. A later step
 goes back to the repo unless it uses what is in `~/my-project`: a file that the README wrote there, a package
@@ -851,7 +876,7 @@ tests (how many pass changes all the time). After `pip install demo`, `demo run`
   holds one JSON object and nothing else (progress stays on stderr):
   `schema` (1; bumped only for a breaking change, new keys may appear any
   time), `unrot` (version), `target` (`kind` github/local, `slug`, `path`,
-  `ref`, `sha`), `readme`, `verdict` (fail, couldn't-verify, works-so-far, pass, or
+  `ref`, `sha`; for a folder of a bigger repo, `path` is the folder's, the others the repo's), `readme`, `verdict` (fail, couldn't-verify, works-so-far, pass, or
   none when nothing ran), `sure` (of a `fail`: true for "broken", false for "probably broken", section 4), `exit_code`, `duration`, `notes`, and `blocks`: one entry per code
   block with `index`, `start_line`, `end_line`, `lang`, `info`, `headings`,
   `in_prose`,

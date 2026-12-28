@@ -4,9 +4,11 @@ import dataclasses
 import os
 import subprocess
 import time
+from pathlib import Path
 
 import pytest
 
+from unrot.checkout import from_local
 from unrot.parser import parse
 from unrot.planner import prepare_all
 from unrot.retry import Budget, _enters_pipenv, run_step
@@ -1245,6 +1247,94 @@ def test_a_repo_with_a_folder_of_its_own_name(base_image: str, tmp_path) -> None
         assert where("gone.txt", "hello.txt") == "/home/ubuntu"
         assert shell.run("rm -r demo; ln -s /nowhere demo\n").ok and where() == inside
         assert shell.run("rm demo\n").ok and where() == "/home/ubuntu"
+
+
+def test_a_folder_of_a_repo_starts_in_that_repo(base_image: str, tmp_path) -> None:
+    repo = tmp_path / "demo"
+    _repo(tmp_path)
+    for name in ("packages/app/a.txt", "packages/core/c.txt", "packages/app/run.sh", "top.sh"):
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text("#!/bin/sh\necho hi\n")
+        (repo / name).chmod(0o755)
+    subprocess.run(["git", "-C", str(repo), "add", "packages", "top.sh"], check=True)
+    (repo / "packages" / "core" / ".env").write_text("x\n")
+    (repo / "packages" / "app" / "wip.txt").write_text("wip\n")
+    (repo / "packages" / "app" / "wip.txt").chmod(0o755)
+    app = from_local(repo / "packages" / "app")
+    start = "/home/ubuntu/demo/packages/app"
+    with ShellSession(base_image, checkout=app) as shell:
+        def where() -> str:
+            return shell.run(f"\\builtin pwd; cd {start}\n").output.strip()
+        r = shell.run("pwd; cat ../core/c.txt | wc -l; ls -A ../core ../..; git status --short\n"
+                      "git log --oneline | wc -l\n")
+        assert r.ok and r.output.split() == [
+            start, "2", "../..:", ".git", "hello.txt", "packages", "top.sh", "../core:", "c.txt",
+            "A", "a.txt", "A", "run.sh", "A", "../core/c.txt", "A", "../../top.sh", "??", "wip.txt",
+            "1"], r.output
+        shell.write_files([ShownFile("wip.txt", "mine\n", 1)])  # which git doesn't know
+        assert shell.run("cat wip.txt\n").output == "wip\n"
+        # `cd packages/app`, as from the top: but not if that is here, too.
+        shell.leave_for("packages", [], 2)
+        assert where() == "/home/ubuntu/demo"
+        shell.leave_for("packages", ["app/a.txt"], 2)
+        assert where() == "/home/ubuntu/demo"
+        assert shell.run("mkdir -p packages/app\n").ok
+        shell.leave_for("packages", [], 2)
+        assert where() == start
+        shell.leave_for("packages", ["app/gone.txt"], 2)
+        assert where() == start
+        shell.leave_for("packages", ["app/a.txt"], 2)
+        assert where() == "/home/ubuntu/demo"
+        assert shell.run("rm -r packages\n").ok
+        # A file of the repo's stays, wherever the shell is, and so does a program.
+        assert shell.run("cd ../..\n").ok
+        shell.write_files([ShownFile("top.sh", "echo mine\n", 1)])
+        assert shell.run("./top.sh\n").output == "hi\n" and not shell.reach("top.sh")
+        # cargo builds in the top folder of a workspace.
+        assert shell.run("mkdir -p target/debug; cp top.sh target/debug/built\n").ok
+        assert shell.run(f"cd {start}\n").ok and shell.reach("built")
+        assert shell.run("built\n").output == "hi\n"
+        # Also if the shell is elsewhere by now, and in the README's own folder first.
+        assert shell.run("cp a.txt ours; cp a.txt ../../ours; cp a.txt ../../theirs; cd /tmp\n").ok
+        assert shell.reach("ours") and shell.reach("theirs")
+        assert not shell.reach("top.sh") and not shell.reach("wip.txt")
+        assert shell.run("readlink $(type -p ours theirs)\n").output.split() == [
+            f"{start}/ours", "/home/ubuntu/demo/theirs"]
+        # The README's own clone doesn't go where a folder of its name is.
+        assert shell.run(f"cd {start}; mkdir demo\n").ok
+        shell.leave_repo("demo")
+        assert where().startswith("/tmp/")
+    with ShellSession(base_image, checkout=app, start_in_repo=False) as shell:
+        assert shell.run("git clone https://github.com/example/demo\n").ok
+        shell.enter_clone("demo", ["c.txt"], "packages/app")
+        assert shell.run("pwd\n").output == "/home/ubuntu\n"
+        shell.enter_clone("demo", ["packages"], "packages/app")
+        assert shell.run("pwd; cd ..\n").output == "/home/ubuntu/demo\n"
+        shell.enter_clone("demo", ["a.txt"], "packages/app")
+        assert shell.run("pwd\n").output == f"{start}\n"
+
+
+def test_a_worktree_with_a_submodule(base_image: str, tmp_path) -> None:
+    def git(folder: Path, *args: str) -> None:
+        subprocess.run(["git", "-C", str(folder), "-c", "user.name=t", "-c", "user.email=t@x.invalid", "-c",
+                        "protocol.file.allow=always", *args], check=True, capture_output=True)
+    (tmp_path / "up").mkdir()
+    repo, lib = _repo(tmp_path).path, _repo(tmp_path / "up").path
+    git(repo, "submodule", "add", "-q", str(lib), "lib")
+    git(repo, "commit", "-qm", "lib")
+    git(repo, "worktree", "add", "-q", "-b", "feature", str(tmp_path / "wt"))
+    git(tmp_path / "wt", "submodule", "update", "-q", "--init")
+    (tmp_path / "wt" / "hello.txt").write_text("changed\n")
+    for checkout in (from_local(tmp_path / "wt"), from_local(tmp_path / "wt" / "lib")):
+        with ShellSession(base_image, checkout=checkout) as shell:
+            r = shell.run("pwd; git status --short --branch; cat hello.txt; git remote get-url origin; ls\n")
+            assert r.ok and r.output == (
+                f"/home/ubuntu/lib\n## HEAD (no branch)\nhello\n{lib}\nhello.txt\n"
+                if checkout.name == "lib" else
+                "/home/ubuntu/demo\n## feature\n M hello.txt\nchanged\nhttps://github.com/Example/Demo.git\n"
+                "hello.txt\nlib\n"), r.output
+            r = shell.run("git submodule update --init; cat lib/hello.txt; git status --short\n")
+            assert checkout.name == "lib" or r.ok and r.output.endswith("hello\n M hello.txt\n"), r.output
 
 
 def test_leaving_the_repo_with_a_dead_shell(base_image: str) -> None:

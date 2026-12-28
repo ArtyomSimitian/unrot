@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from unrot.published import Published, published, read_settings
+from unrot.published import Published, _in_workspace, published, read_settings, with_neighbours
 
 
 def _write(root: Path, files: dict[str, str]) -> None:
@@ -80,3 +80,53 @@ def test_a_repo_with_huge_settings_takes_no_time(tmp_path, monkeypatch) -> None:
     assert [*published(tmp_path).go] == ["example.com/a", "example.com/b"]
     monkeypatch.setattr("unrot.published._MOST_FILES", 2)  # the first is Cargo.toml
     assert [*published(tmp_path).go] == ["example.com/a"]
+
+
+def test_what_the_neighbours_of_a_folder_publish(tmp_path) -> None:
+    _write(tmp_path, {
+        "package.json": '{"private": true, "workspaces": ["*", "!old"]}',
+        "app/package.json": '{"name": "@demo/app", "bin": {"app": "x.js"}}',
+        "old/package.json": '{"name": "old"}',
+        "site/package.json": '{"name": "site", "private": true}',
+        "demos/package.json": '{"name": "a-demo"}',
+        "core/package.json": '{"name": "@demo/core", "bin": {"core": "x.js"}}',
+        "go/go.mod": "module example.com/demo/go\n",
+        "rs/Cargo.toml": '[package]\nname = "demo-rs"\n'})
+
+    def around(folder: str) -> Published:
+        return with_neighbours(published(tmp_path / folder), tmp_path / folder, tmp_path)
+    ours = around("app")
+    assert set(ours.node) == {"@demo/app", "@demo/core", "old", "a-demo"} and set(ours.programs) == {"app"}
+    # `go get` and `cargo add` of a neighbour are for the folder's own go.mod or Cargo.toml.
+    assert not ours.go and not ours.rust
+    # So is `npm install`, for one that npm doesn't link, or that nobody installs.
+    for folder in ("old", "site", "demos", "go", "rs"):
+        assert around(folder) == published(tmp_path / folder)
+
+
+def test_the_crates_beside_a_library(tmp_path) -> None:
+    _write(tmp_path, {
+        "Cargo.toml": '[package]\nname = "demo"\n[workspace]\nmembers = ["*"]\n', "src/lib.rs": "",
+        "derive/Cargo.toml": '[package]\nname = "demo-derive"\n', "derive/src/lib.rs": "",
+        "cli/Cargo.toml": '[package]\nname = "demo-cli"\n', "cli/src/main.rs": "",
+        "own/Cargo.toml": '[package]\nname = "own"\npublish = false\n', "own/src/lib.rs": "",
+        "examples/a/Cargo.toml": '[package]\nname = "a"\n', "examples/a/src/lib.rs": ""})
+
+    def around(folder: str) -> set[str]:
+        return {*with_neighbours(published(tmp_path / folder), tmp_path / folder, tmp_path).rust}
+    assert around("derive") == {"demo", "demo-derive", "demo-cli", "a"}
+    # There `cargo add demo` is for the folder's own program.
+    assert around("cli") == {"demo-cli"} and not around("own") and around("examples/a") == {"a"}
+    (tmp_path / "Cargo.toml").write_text('[package]\nname = "demo"\n')  # no workspace: from crates.io
+    assert around("derive") == {"demo-derive"}
+
+
+@pytest.mark.parametrize(("workspaces", "inside"), [
+    (["packages/*"], True), ({"packages": ["packages/*"]}, True), (["./packages/app/"], True), (["**"], True),
+    (["packages/**"], True), (["**/app"], True), (["packages/**/app/**"], True),
+    (["packages/*", "!**/app"], False),
+    (["*"], False), (["packages"], False), (["packages/app/*"], False), (["packages/a"], False), ([1], False),
+    ([], False), ("packages/*", False), (None, False), (["**/" * 5000 + "x"], False),
+])
+def test_which_folders_a_workspace_has(workspaces: object, inside: bool) -> None:
+    assert _in_workspace(Path("packages/app"), {"workspaces": workspaces}) is inside

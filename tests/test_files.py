@@ -231,6 +231,14 @@ def test_values_of_settings(tmp_path: Path) -> None:
     assert private_values(tmp_path) == ["correcthorsebatterystaple", "4929123412341234", "tab-secret-9"]
 
 
+def test_values_of_settings_beside_the_folder(tmp_path: Path) -> None:
+    (tmp_path / "app").mkdir()
+    for name in (".env", "dev.env", "notes.txt"):
+        (tmp_path / name).write_text(f"KEY=from-{name}-1\n")
+    beside = [tmp_path / name for name in (".", ".env", "notes.txt", "gone/.env")]
+    assert private_values(tmp_path / "app", beside) == ["from-.env-1"]
+
+
 @pytest.mark.parametrize("line", [
     "TOKENIZER=sentencepiece", "KEYCLOAK_REALM=companyname", "KEYBOARD=nordiclayout",
     "DB_PASSWORD=wordpress"])

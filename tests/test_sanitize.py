@@ -141,6 +141,12 @@ def test_a_submodule_with_an_unlucky_name(tmp_path: Path, path: str) -> None:
     assert log.read_text() == "0 1 A <a@b.c> 1 +0\tpull https://github.com/x main: Fast-forward\n"
 
 
+def test_a_setting_that_an_older_git_refuses(tmp_path: Path) -> None:
+    text = "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tworktreeConfig = true\n"
+    left = _config(tmp_path, f"{text}\trelativeWorktrees = true\n", os.environ["PATH"])
+    assert left == text
+
+
 def test_the_objects_of_a_submodule_called_logs_are_not_touched(tmp_path: Path, path: str) -> None:
     module = tmp_path / "repo" / ".git" / "modules" / "logs"
     (module / "objects" / "pack").mkdir(parents=True)
