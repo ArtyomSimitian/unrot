@@ -695,8 +695,17 @@ def _label(script: Candidate, cmds: list[_Command], c: int) -> str:
 _ALSO_SHOWN = re.compile(r"\b(?:pip3?|pipx|uvx?|conda|poetry|pdm|npm|npx|brew)\b.* \S", re.IGNORECASE)
 
 
+def _gets_the_project(o: _Option, other: _Option, programs: Collection[str]) -> bool:
+    """`pip install requests` and `python demo.py`, "Or install it from PyPI": `pipx install demo`."""
+    if o.install.tool != "pipx" and not (o.install.tool == "uv" and o.install.program):
+        return False  # `poetry add demo` is for a project of the reader's
+    return not o.install.origin and any(p.split("[")[0] in programs for p in o.install.packages) and (
+        other.install.tool == "pip" and not other.install.origin and not any(
+            _LOCAL.match(p) or p.split("[")[0] in programs for p in other.install.packages))
+
+
 def _said_or(scripts: list[Candidate | None], parsed: list[list[_Command]], options: list[_Option],
-             in_list: list[bool]) -> Iterator[tuple[_Option, _Option]]:
+             in_list: list[bool], programs: Collection[str]) -> Iterator[tuple[_Option, _Option]]:
     """Installs that the README joins with "or", whatever their packages are
     called: `pip install x`, "# Or from source", `uv pip install -e .`. Of
     two of them, the one whose tool isn't there, and the other. If both are there and get
@@ -719,7 +728,8 @@ def _said_or(scripts: list[Candidate | None], parsed: list[list[_Command]], opti
             if o.available and not before.available:
                 yield before, o
             elif last_available is not None and not o.available:
-                yield o, last_available
+                if not _gets_the_project(o, last_available, programs):
+                    yield o, last_available
             elif (last_available is not None and last_available.step == o.step
                     and last_available.install.way == o.install.way
                     and last_available.install.packages == o.install.packages
@@ -1105,8 +1115,9 @@ def alternatives(scripts: list[Candidate | None], all_headings: list[tuple[str, 
             else:
                 instead.setdefault(o, set()).add(chosen)
 
-    for o, chosen in [*_said_or(scripts, parsed, options, in_list), *_by_setuptools(scripts, options, kept),
-                      *_by_conda(scripts, parsed, in_list, options, kept)]:
+    for o, chosen in [*_said_or(scripts, parsed, options, in_list, programs),
+                      *_by_setuptools(scripts, options, kept), *_by_conda(
+                          scripts, parsed, in_list, options, kept)]:
         if o not in instead and not scripts[o.step].forced:  # type: ignore[union-attr]
             kept.discard(o)
             instead[o] = {chosen}
@@ -2389,13 +2400,42 @@ def gets_only_others(script: str, names: Collection[str]) -> bool:
         len(every) == len(parts) or any(i.origin == "git" for i in every))
 
 
-def install_in_blocks(blocks: list[Block], own: Collection[str] = (), stays: bool = False) -> bool:
+# Their `install` is for git hooks or a browser, not for a package.
+_SETS_UP = re.compile(r"(?:\S*/)?(?:pre-commit|playwright|lefthook) install\b|git lfs install\b")
+_RUN_BY = re.compile(r"(?:(?:uv|poetry|pdm|hatch|pipenv) run|npx|uvx) ")
+
+
+# `poetry install --with tests`, "Install test dependencies": `pip install -e '.[test]'`.
+_WITH_TESTS = re.compile(r"(?:poetry|pdm) install\b.* --?(?:with|G|group)[ =](?:dev|tests?|lint|docs)\b")
+
+
+def _gets_only_others(text: str, own: Collection[str]) -> bool:
+    """Whether a line installs other packages, all by name, and none that is
+    called anything like the project: `sudo apt install libdemo-dev` may be it."""
+    parts = _words(text)
+    installs = [(w, i) for w in parts if (i := parse_install(w)) or not _INSTALLS.isdisjoint(w)]
+    ours = [name.replace("-", "") for name in own]
+
+    def another(words: tuple[str, ...], install: Install | None) -> bool:
+        if _SETS_UP.match(_RUN_BY.sub("", " ".join(_unwrap(words)), count=1)):
+            return True
+        return (install is not None and bool(install.packages) and not install.origin
+                and install.tool not in ("docker", "script") and not any(
+                    _LOCAL.match(p) or name in (q := _name(p.split("[")[0]).replace("-", "")) or q in name
+                    for p in install.packages for name in ours))
+
+    return bool(installs) and all(another(w, i) for w, i in installs)
+
+
+def install_in_blocks(blocks: list[Block], own: Collection[str] = (), stays: bool = False,
+                      others: bool = True) -> bool:
     """Whether any code block for this OS shows how to install something,
     run or not. A file of its own (YAML, a Dockerfile) or a tree of files
     doesn't, and Python does only in a notebook's `!pip install`. With the
     names of the project: other than for those who work on it, what its own
     command installs (`demo install x`), and a container it starts. If it has
-    to stay, `uvx x` isn't one: no later command finds x."""
+    to stay, `uvx x` isn't one: no later command finds x. Without `others`, nor
+    is what surely gets something else: `apt install ffmpeg`, `pre-commit install`."""
     for block in blocks:
         lang = language(block.info)
         if lang in _FILES or for_other_os(block) or own and block_for_contributors(block):
@@ -2408,6 +2448,9 @@ def install_in_blocks(blocks: list[Block], own: Collection[str] = (), stays: boo
                 continue
             words = text.split(maxsplit=5)[:5]
             if own and _TO_WORK_ON_IT.search(text) and "install" not in " ".join(block.headings[-1:]).lower():
+                continue
+            if own and not others and (_gets_only_others(text, own) or _WITH_TESTS.match(text) or (
+                    _TO_WORK_ON_IT.search(text) and _NO_STEP.search(" ".join(block.headings[-1:])))):
                 continue
             if own and words and (_name(words[0]) in own or words[:2] == ["docker", "run"]):
                 continue
@@ -2449,12 +2492,73 @@ _NOT_FOR_US = re.compile(r"\b(?:not|never|instead of|coming soon|planned)\b|n't\
 _OTHER_WAYS = {"conda", "mamba", "micromamba", "pixi", "brew", "nix"}
 
 
+# The words that may stand before the command: "Install the latest version from PyPI with:", "pip:".
+_LABEL = {"pip", "pip3", "pipx", "uv", "pypi", "python", "with", "using", "via", "from", "by", "the",
+          "latest", "stable", "release", "released", "published", "version", "package"}
+_TELLING = _LABEL | {"to", "install", "installation", "it", "this", "library", "running", "run", "on"}
+# And after it: nothing, another sentence, or "or `pip install demo[y]`".
+_AND_THATS_IT = re.compile(r"[`*_]*(?:\s*(?:$|\|)|\.(?:\s|$)| or `| should work for\b)")
+# Around it: not published, not anymore, not this one, or not for users.
+_DOUBT = re.compile(
+    r"\bnot\b|n['\u2019]t\b|\b(?:never|no longer|cannot|unsupported|unpublished|deprecated|avoid|instead"
+    r"|soon|once [\w ]{0,30}(?:publish|releas|available)|until|will be|planned|used to|legacy|broken|"
+    r"fails?|(?:an)?other project|different (?:project|package)"
+    r"|develop(?:ers?|ment)|contribut\w*)\b", re.IGNORECASE)
+_NO_STEP = re.compile(
+    r"change ?log|release notes|history|\bnews\b|roadmap|to-?do\b|status|faq|question|trouble|problem|issue"
+    r"|develop|contribut|hacking|\btest|upgrad|updat|uninstall|legacy|\bold|previous|planned|future|\d\.\d",
+    re.IGNORECASE)
+_DEV_EXTRA = re.compile(r"\[[^\]]*\b(?:dev\w*|tests?|testing|docs?|lint)\b")
+
+
+_USUAL = {"-U", "--upgrade", "--user", "--break-system-packages", "-g", "--locked"}
+
+
+def _tells_to(before: str, names: Collection[str]) -> bool | None:
+    """Whether the text before a command is "Install it with" or the like. None if it says
+    more: a condition, a question, a date, an unticked box."""
+    words = re.findall(r"[^\W_]+", re.sub(r"\W*\w[.)]\s", "", before[:300], count=1).lower())
+    if len(before) > 300 or re.search(r"[]\[~?!'\u2019]", before):
+        return None
+    says = not {"install", "installation"}.isdisjoint(words[:2])
+    known = _TELLING.union(*(name.split("-") for name in names)) if says else _LABEL
+    return says if known.issuperset(words) else None
+
+
+def _is_exactly(code: InlineCode, install: Install, names: Collection[str], lines: list[str],
+                title: str) -> bool:
+    """Whether a sentence has every reader install the project by its own name: it says
+    "Install" at most, in a section on that, and nothing near it casts doubt on it.
+    With an extra only in "Install with `pip install demo[x]`"."""
+    package = next(iter(install.packages), "")
+    options = {w for w in code.text.split() if w.startswith("-") and w != "-m"}
+    before, _, after = code.prose.partition(code.text)
+    tells = _tells_to(before, names)
+    if (len(install.packages) != 1 or package.split("[", 1)[0] not in names or install.origin
+            or tells is None or "[" in package and not tells or _DEV_EXTRA.search(package)
+            or not _AND_THATS_IT.match(after) or not options <= _USUAL):
+        return False
+    sections = code.headings[code.headings[:1] == (title,):]
+    if any(map(_NO_STEP.search, sections)) or sections and not any(map(_INSTALLING.search, sections)):
+        return False
+    near: list[str] = [code.prose]
+    for beside in (lines[max(0, code.line - 21):code.line - 1][::-1], lines[code.line:code.line + 20]):
+        blank = 0  # up to the end of the paragraph next to it, or the heading
+        for i, line in enumerate(beside):
+            blank += not line.strip() and (i == 0 or bool(beside[i - 1].strip()))
+            if blank == 2 or re.match(r"\s*(?:#|```|~~~|=+\s*$|-{3,}\s*$)", line):
+                break
+            near.append(line[:1000])
+    return not any(map(_DOUBT.search, near))
+
+
 def install_in_prose(codes: list[InlineCode], markdown: str, only_own: bool = False,
-                     names: Collection[str] = ()) -> InlineCode | None:
+                     names: Collection[str] = (), exactly: bool = False) -> InlineCode | None:
     """The install command to run when no code block has one: a plain one
     for a package its paragraph is about. Of several, the project's own
     first: the one named in the title, or one of its `names`, else the name
-    the README uses most; and a tool the image has before one it lacks."""
+    the README uses most; and a tool the image has before one it lacks. `exactly`:
+    only what _is_exactly() takes."""
     found: list[tuple[bool, bool, int, int, InlineCode]] = []
     name = slug(first_heading(markdown))
     title = name.replace("-", "")
@@ -2466,13 +2570,15 @@ def install_in_prose(codes: list[InlineCode], markdown: str, only_own: bool = Fa
         parts = _words(code.text)
         install = parse_install(parts[0]) if len(parts) == 1 else None
         if (install is None or install.runs or install.tool in {"script", "docker", "apt"} | OTHER_OS_TOOLS
-                or any("[" in p or _LOCAL.match(p) for p in install.packages)):
+                or any("[" in p and not exactly or _LOCAL.match(p) for p in install.packages)):
+            continue
+        if exactly and not _is_exactly(code, install, names, lines, first_heading(markdown)):
             continue
         if _under_other_os(code.headings):
             continue
         packages = sorted(install.packages)[:20]  # each is looked for in the whole README
-        own = any(p in names or p.replace("-", "") in title for p in packages)
-        named = any(p in names or (name + "-").startswith(p + "-") or p.replace("-", "") == title
+        own = exactly or any(p in names or p.replace("-", "") in title for p in packages)
+        named = exactly or any(p in names or (name + "-").startswith(p + "-") or p.replace("-", "") == title
                     for p in packages)
         if only_own and (install.tool in _OTHER_WAYS or not named or _NOT_FOR_US.search(code.prose)
                 or _OTHER_OS.search(code.prose) and "linux" not in code.prose.lower()

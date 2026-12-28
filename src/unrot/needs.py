@@ -258,7 +258,8 @@ def readers_file(command: str, output: list[str], in_repo: bool = True, above: s
         return None
     for _, commands in commands_by_line(split_lines(command)):
         for c in commands:
-            for flag, word in pairwise(["", *c.args()]):
+            for flag, word in pairwise(["", *c.args(), *(value.text for _, value in c.assigns)]):
+                word = word.replace("$HOME/", "~/")
                 path = (word.rpartition("=")[2] if word.startswith("-") or "=~/" in word else word
                         ).removeprefix("./")
                 if upload := c.name == "curl" and errors and _CURL_CANT_READ in errors[-1] and (
@@ -295,6 +296,80 @@ def readers_file(command: str, output: list[str], in_repo: bool = True, above: s
                 if any(named.search(line) and _OF_A_FILE.search(line) for line in errors):
                     return path
     return None
+
+
+# Records and settings that a tool is given, by a name that a project wouldn't have: `demo lint jobs.yaml`.
+_ANY_RECORDS = re.compile(
+    r"(?!(?:[\w-]*[_.-])?(?:config\w*|conf|settings?|package|manifest|schema|\w*project|tsconfig|spec"
+    r"|requirements)\b)[A-Za-z][\w.-]*\.(?:json|ya?ml|toml|xml|sql|properties)", re.IGNORECASE)
+
+
+# Subcommands that may leave a file by a name that the README doesn't tell.
+_MAKES_SOME = {"init", "new", "create", "make", "export", "generate", "record", "dump", "save", "setup",
+               "scaffold", "build", "download"}
+
+
+def may_have_made(path: str, command: str, before: str) -> bool:
+    """Whether one of the commands `before` may have left the `path` that a failed command didn't
+    find, by another name: a `git clone`, a `mkdir`, or the same tool, if it makes something (`demo
+    init`, `demo scan -o x.yaml`). Then the README may have the wrong name. In the reader's home
+    folder a clone or a folder has to be there too, and a tool keeps folders, not `~/talk.md`."""
+    earlier = commands_in(re.sub(r"(?m)^[ \t]*[$%>] ", "", before))
+    home = path.startswith("~/")
+    here = not home or any(c.name == "cd" and c.args() in ([], ["~"], ["$HOME"]) for c in earlier)
+    tools = {starts(c)[:1] for c in commands_in(command)} if not home or "." not in path else set()
+    return any((c.name == "mkdir" or c.name == "git" and "clone" in c.args()) and (
+                   here or any(a.startswith(("~/", "$HOME/")) for a in c.args()))
+               or (words := starts(c))[:1] in tools and (
+                   not _MAKES_SOME.isdisjoint(words[1:3]) or bool(written_by(c)))
+               for c in earlier)
+
+
+def only_given(command: str, output: list[str], readme: str) -> str | None:
+    """The file or folder that a failed command didn't find, if all that the README does with it
+    is to give it to that tool (`demo lint jobs.yaml`, `demo scan ./photos`): nothing says where it
+    would come from, so it is the reader's. Not code, nor what a project has itself."""
+    errors = [line for ln in output[-_LAST_LINES:] if _ISNT_THERE.search(line := ln[:_LINE_CHARS])
+              and _OF_A_FILE.search(line)]
+    for c in commands_in(command) if errors else ():
+        for path in given_to_tool(c, generates=True):
+            name = path.removeprefix("./").rstrip("/")
+            base = name.rpartition("/")[2]
+            if _SAMPLE.search(base) or (_OF_THE_REPO.match(name) if "/" in path else "." not in name):
+                continue
+            if "." in base and not (_DATA.match(base) or _THEIRS.match(base) or _ANY_RECORDS.fullmatch(base)
+                                    and not _RUNS_IT.intersection(starts(c))):
+                continue
+            named = re.compile(rf"(?<![\w-]){re.escape(name)}(?![\w-])")
+            if any(map(named.search, errors)) and all(
+                    _only_gives(line, base, starts(c)[:2])
+                    for line in readme.replace("\\\n", " ").split("\n") if base in line):
+                return path
+    return None
+
+
+def _only_gives(line: str, base: str, called: tuple[str, ...]) -> bool:
+    """Whether a line of a README names a file only where a command gives it to the tool that was
+    `called`, by an option if by another subcommand (`demo make jobs.yaml`), and not in the text
+    around `code`."""
+    named = re.compile(rf"(?<![\w-]){re.escape(base)}(?![\w-]|\.\w)")
+    code = re.findall(r"`([^`\n]+)`", line)
+    for part in [*code, re.sub(r"`[^`\n]+`", "", line)] if code else [re.sub(r"^\s*[$%>] ", "", line)]:
+        if not named.search(part):
+            continue
+        times = 0
+        for c in commands_in(part):
+            given = [a.rstrip("/").rpartition("/")[2] for a in given_to_tool(c, generates=True)]
+            if base not in given or starts(c)[:1] != called[:1]:
+                continue
+            if starts(c)[:2] != called and not any(
+                    b.rstrip("/").endswith(base) and (a.startswith("-") or b.startswith("-"))
+                    for a, b in pairwise(["", *c.args()])):
+                return False
+            times += given.count(base)
+        if times != len(named.findall(part)):
+            return False
+    return True
 
 
 # What a file that the README shows leaves to fill in: `open("PATH_TO_FILE")`
@@ -517,17 +592,18 @@ def _would_leave(undone: str) -> tuple[list[tuple[str, ...]], set[str], str | No
             names.append(called)
         adds = next((i for i, word in enumerate(words[1:4], 2) if _ADDS.fullmatch(word)), len(words))
         named = {*words[adds:], *(b.text for a, b in pairwise(c.words) if _CALLED.fullmatch(a.text))}
-        made |= written_by(c) | {a for a in named if _NAMES.fullmatch(a) and not _OF_THE_REPO.match(a)}
+        made |= {a for a in named if _NAMES.fullmatch(a) and not _OF_THE_REPO.match(a)}
+        made |= {w for a in written_by(c) if (w := a.removeprefix("./").rstrip("/"))}
     servers = [" ".join(w.text for w in c.words) for c in missed if _starts_server(c) and _is_reached(c)]
     return names, made, "\n".join(servers) if servers else None
 
 
 def waits_for(undone: str, command: str, output: list[str], serving: bool) -> bool:
     """Whether a failed command's error says that it lacks what the commands `undone`, which
-    weren't run, would have left: it names one of them ("Run `demo init` first"), a file that they
-    write (`-o rules.csv`), or what they give a name to (`demo add night x.png`), or nothing
-    answers on this machine, where they start a server. `serving`: one of the README's runs, so
-    another may be the mistake."""
+    weren't run, would have left: it names one of them ("Run `demo init` first"), a file or folder
+    that they write (`-o rules.csv`) or something in it, or what they give a name to (`demo add
+    night x.png`), or nothing answers on this machine, where they start a server. `serving`: one of
+    the README's runs, so another may be the mistake."""
     lines = [line[:_LINE_CHARS] for line in output[-_LAST_LINES:] if not _NOTICE.match(line)]
     text = "\n".join(lines)
     names, made, servers = _would_leave(undone)
@@ -540,9 +616,14 @@ def waits_for(undone: str, command: str, output: list[str], serving: bool) -> bo
         m = re.search(rf"(?i:{_TELLS_TO}){name}|{name}[`'\"]? first\b", text, re.MULTILINE)
         if m and not _WENT_WRONG.search(text[m.end():].partition("\n")[2]):
             return True
-    given = {a.rpartition("=")[2].removeprefix("./") for c in failed for a in c.args() if c.name != "cd"}
-    given -= {a for c in failed for a in (c.name, *c.args()[:1]) if a.replace("_", "-") in starts(c)[:1]}
-    for name in given & made:
+        if words[:1] in {w[:1] for w in itself} and re.search(  # "run `reindex` first"
+                rf"\brun [`'\"]{re.escape(words[1])}[`'\"] first\b", text):
+            return True
+    given = {a.rpartition("=")[2].removeprefix("./").rstrip("/") for c in failed for a in c.args()
+             if c.name != "cd"}
+    given -= {a for c in failed for a in (c.name, *c.args()[:1])
+              if "/" not in a and a.replace("_", "-") in starts(c)[:1]}
+    for name in {a for a in given if a in made or "/" in a and a.partition("/")[0] in made}:
         asked = re.compile(rf"(?<![\w-]){re.escape(name)}(?![\w-])")
         if any(asked.search(ln) and _UNKNOWN.search(ln) and not _NOT_A_THING.search(ln) for ln in lines):
             return True
@@ -558,19 +639,39 @@ def waits_for(undone: str, command: str, output: list[str], serving: bool) -> bo
     return not ports or not asked_on.isdisjoint(ports)
 
 
+# `/path/to/scan.vcf`
+_STANDS_FOR = re.compile(r"(?:/|\./)?path/(?:\S*/)?([\w.-]+\.\w+)")
+
+
+def lacks_same_file(undone: str, command: str, output: list[str], stands_for: bool) -> bool:
+    """Whether a failed command didn't find a file that the commands `undone`, which lacked one of
+    the reader's, were given too: `scan.vcf`, or `stands_for`, the name in `/path/to/scan.vcf`.
+    Not code or settings."""
+    errors = [line[:_LINE_CHARS] for line in error_lines(output) if _ISNT_THERE.search(line[:_LINE_CHARS])]
+    missed, given = ({a.rpartition("=")[2].removeprefix("./") for c in commands_in(script) for a in c.args()}
+                     for script in (undone, command))
+    if stands_for:
+        missed = {m[1] for a in missed if (m := _STANDS_FOR.fullmatch(a))}
+    return any((_DATA.match(a) or _THEIRS.match(a) or _RECORDS.fullmatch(a))
+               and any(re.search(rf"(?<![\w-]){re.escape(a)}(?![\w-])", line) for line in errors)
+               for a in given & missed)
+
+
 # What a program keeps for itself, and its commands that make it.
 _KEEPS = {
     r"index(?!\.)": {"index", "reindex"}, "config(?:uration)?": {"init", "setup", "configure", "config"},
-    "(?:connection|session)s?": {"login", "connect", "init"}, "daemon": {"run", "start", "serve", "daemon"}}
+    "(?:connection|session)s?": {"login", "connect", "init"}, "daemon": {"run", "start", "serve", "daemon"},
+    "runs?": {"run", "start"}}
 # "No saved connection", "Main config file not found", "demo is not set up yet"
 _NOT_KEPT = [(makers, re.compile(
-    rf"\bno (?:\w+ ){{0,2}}{what}\b(?!:| (?:option|key|value|setting)\b)|\b{what}(?: file)? (?:is |was )?"
-    r"(?:not found|missing|does(?: not|n't) exist)\b"
+    rf"\bno (?:\w+ ){{0,2}}{what}\b(?!:| (?:option|key|value|setting|command)\b)"
+    rf"|\b{what}(?: file)? (?:is |was )?(?:not found|missing|does(?: not|n't) exist)\b"
     + (r"|^(?:error: )?(?:[\w-]+ is )?not (?:set up|configured)\b" if "setup" in makers else ""),
     re.IGNORECASE))
     for what, makers in _KEEPS.items()]
-_SAYS_RUN = re.compile(r"\brun\b:?\s+[`'\"]?(?:\$ )?([\w-]+(?: -{0,2}[a-z][\w-]*)?)|`([\w-]+ [a-z][\w-]*)",
-                       re.IGNORECASE)
+_SAYS_RUN = re.compile(
+    r"\brun\b:?\s+(?!is\b)[`'\"]?(?:\$ )?([\w-]+(?: -{0,2}[a-z][\w-]*)?)|`([\w-]+ [a-z][\w-]*)",
+    re.IGNORECASE)
 
 
 def not_set_up(undone: str, command: str, output: list[str]) -> bool:
@@ -929,6 +1030,8 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
         )),
         (PLACEHOLDER, (  # nobody can have a host by these names (RFC 2606, 6761)
             rf"{_NO_SUCH_HOST}[^\n]*{_EXAMPLE_HOST}|{_EXAMPLE_HOST}[^\n]*{_NO_SUCH_HOST}",
+            # "Failed to connect to Demo at demo.example.com:80", not "to the database, see docs.example.com"
+            rf"\b[Ff]ailed to connect to (?:[\w-]+ (?:at|on) )?(?:\w+://)?{_EXAMPLE_HOST}",
             # What a README, or a file that it shows, leaves for the reader to fill in.
             rf"^(?=[^\n]*(?i:{_ISNT_THERE.pattern}))[^\n]*(?:(?<![\w-])path/to|(?<![\w./-])your)/",
             r"\b0x[Yy]our[A-Z]\w*|==X\.Y\.Z")),
@@ -1331,17 +1434,38 @@ def refuses_key(lines: list[str], command: str, readme: str) -> bool:
 
 
 _ISNT_SET = re.compile(_UNSET)
+_SETTING = re.compile(r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b")
+# "set DEMO_URL and DEMO_KEY (or DEMO_FILE)", "  export DEMO_URL=x DEMO_KEY=y", but "set DEMO_URL to change
+# the server" is only a tip
+_TELLS_TO_SET = re.compile(r"^\s*(?:error: )?(?:please )?(?:set|export) (?-i:(?=[A-Z]))(?!.* to )",
+                           re.IGNORECASE)
+_NO_TOKEN = re.compile(rf"\W*(?:error\W+)?(?:\w+ ){{0,3}}token(?: for [\w ]{{1,40}})? (?:is )?{_UNSET}",
+                       re.IGNORECASE)
+_NO_IDENTITY = re.compile(r"fatal: unable to auto-detect email address\b")
 
 
 def unset_setting(undone: str, output: list[str], ran: str) -> bool:
-    """Whether a failed command says last that it lacks a variable ("DEMO_URL is not set") which
-    the commands `undone` would have set, and that none of those that `ran` speaks of."""
-    last = (error_lines(output) or [""])[-1][:_LINE_CHARS]
-    if not _ISNT_SET.search(last) or _NOT_IT.search(last):
+    """Whether a failed command says that it lacks a variable ("DEMO_URL is not set", "set DEMO_URL
+    and DEMO_KEY", "Demo token is required") which the commands `undone` would have set, and that
+    none of those that `ran` speaks of. Or that Git lacks the address that they would have given it."""
+    lines = [line[:_LINE_CHARS] for line in error_lines(output)]
+    last = (lines or [""])[-1]
+    if _NOT_IT.search(last):
         return False
-    name = re.search(r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b", last)
-    return name is not None and re.search(rf"\b{name[0]}\b", ran) is None and (
-        re.search(rf"^[^#\n]*?\bexport {name[0]}=", undone, re.MULTILINE) is not None)
+    if _NO_IDENTITY.match(last):
+        return re.search(r"\bgit config (?:--\w+ )?user\.email ", undone) is not None
+    sets = {name for m in re.finditer(r"^[^#\n]*?\bexport (.*)", undone, re.MULTILINE)
+            for name in re.findall(r"(?:^|\s)([A-Z]\w*)=", m[1]) if not re.search(rf"\b{name}\b", ran)}
+    unset = [names[0] for line in lines if _ISNT_SET.search(line) and (names := _SETTING.findall(line))]
+    if not sets.issuperset(unset):
+        return False  # what it lacks is another one, whatever else it tells about
+    lacks = [_SETTING.findall(re.split(r" \(| or ", line)[0]) for line in lines if _TELLS_TO_SET.match(line)]
+    if _ISNT_SET.search(last):
+        lacks.append(_SETTING.findall(last)[:1])
+    if any(names and sets.issuperset(names) for names in lacks):
+        return True
+    of = {name.partition("_")[0] for name in sets if name.endswith("_TOKEN")}  # "GitHub token": GITHUB_TOKEN
+    return _NO_TOKEN.match(last) is not None and not of.isdisjoint(re.findall(r"\w+", last.upper()))
 
 
 def error_lines(lines: list[str]) -> list[str]:

@@ -4,7 +4,7 @@ import pytest
 
 from tests.timing import cpu_limit
 from unrot.parser import parse
-from unrot.planner import prepare, prepare_all
+from unrot.planner import notes, prepare, prepare_all
 
 
 def _steps(md: str):
@@ -786,3 +786,42 @@ def test_what_may_be_a_command_runs(script: str) -> None:
 def test_a_prompt_below_a_comment() -> None:
     [a, b] = _plan("```sh\n# Build it\n> make build\n```\n\n```sh\n[demo]$ make run\nRunning it now\n```\n")
     assert a.script == "make build\n" and b.script == "make run\n"
+
+
+@pytest.mark.parametrize(("address", "gets"), [
+    ("https://github.com/yourusername/demo.git", "https://github.com/unrot-copy/demo.git"),
+    ("--depth 1 https://github.com/YOUR_USERNAME/Demo", "--depth 1 https://github.com/unrot-copy/Demo"),
+    ("https://github.com/<your-username>/demo", "https://github.com/unrot-copy/demo"),
+    ("https://github.com/your-org/demo.git src", "https://github.com/unrot-copy/demo.git src"),
+    ("https://github.com/your-org/demo.git  # x", "https://github.com/unrot-copy/demo.git  # x"),
+    ("https://github.com/your-org/demo && ls", "https://github.com/unrot-copy/demo && ls"),
+    # Another project, a real owner, a branch, or no https: git has to get those.
+    ("https://github.com/yourusername/other.git", None),
+    ("https://github.com/username/repository-name.git", None),
+    ("https://github.com/yourtool/demo.git", None),
+    ("-b dev https://github.com/yourusername/demo.git", None),
+    ("https://github.com/yourusername/demo.git -b dev", None),
+    ("https://github.com/yourusername/demo.git src --branch dev", None),
+    ("https://github.com/yourusername/demo.git \\\n  -b dev", None),
+    ("git@github.com:yourusername/demo.git", None),
+    ("https://gitlab.com/yourusername/demo.git", None),
+])
+def test_a_blank_in_the_address_of_the_project_itself(address: str, gets: str | None) -> None:
+    md = f"# My Tool\n\n## Install\n\n```sh\ngit clone {address}\ncd demo\npip install .\n```\n"
+    step = prepare_all(parse(md), md, own={"demo"})[0]
+    if gets is None:
+        assert step.blank_clone is None and "unrot-copy" not in (step.script or "")
+        return
+    assert step.script == f"git clone {gets}\ncd demo\npip install .\n" and step.unverified is None
+    assert step.blank_clone is not None and step.blank_clone[0] == 6 and "line 6" in notes([step])[0]
+    fork = md.replace("## Install", "## Contributing")
+    step = prepare_all(parse(fork), fork, own={"demo"})[0]
+    assert (step.script, step.unverified) == (None, "placeholder")
+
+
+def test_what_the_project_lacks_after_a_blank_clone() -> None:
+    clone = "git clone https://github.com/yourusername/demo.git\ncd demo\n"
+    md = f"# Demo\n\n```sh\n{clone}python my_script.py\n```\n"
+    for there, line in ((set(), 6), ({"my_script.py"}, None)):
+        step = prepare_all(parse(md), md, there.__contains__, own={"demo"})[0]
+        assert step.stop_line == line

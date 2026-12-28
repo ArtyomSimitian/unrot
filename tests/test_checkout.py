@@ -982,3 +982,7 @@ def test_ignored_by_the_user_or_a_submodule_stays_out_of_the_container(tmp_path:
     out = capsys.readouterr().out
     assert "has: .: .git README.md hello.txt new.txt sub sub: .git .gitignore hello.txt new.txt\n" in out
     assert "a new user doesn't have it: .env, sub/local.txt\n" in out
+def test_unrots_name_for_the_project_is_a_clone_of_it() -> None:
+    block = "git clone https://github.com/unrot-copy/demo.git\ncd demo\n"
+    assert clones_itself(block, "me/demo-python") and clones_into(block, "me/demo-python") == "demo"
+    assert not clones_itself(block, None)

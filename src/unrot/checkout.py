@@ -15,12 +15,13 @@ import re
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote
 
 from unrot.causes import NO_GIT
+from unrot.check import package_name
 
 
 class CheckoutError(Exception):
@@ -94,6 +95,27 @@ _GITHUB_URL = re.compile(
     r"(?P<owner>[a-z0-9][a-z0-9-]*)/(?P<repo>[a-z0-9._-]+?)(?:\.git)?/*(?P<extra>[?#][^\s]*)?",
     re.IGNORECASE,
 )
+
+
+# "your-username/demo" in the README of demo: the planner writes COPY for that owner, for which
+# the git wrapper has the project itself. Nobody can clone it from GitHub.
+COPY = "unrot-copy"
+_BLANK_CLONE = re.compile(
+    r"(?P<git>\s*git clone (?:--depth[ =]\d+ |--recurs(?:iv|e-submodul)es? )?[\"']?https?://github\.com/)"
+    r"(?P<owner>[<{\[]?(?:your[-_ ]?(?:github[-_ ]?)?(?:user[-_ ]?name|user|name|org(?:ani[sz]ation)?|repo"
+    r"|account|handle|id|fork)|user[-_]?name|user|owner)[>}\]]?)"
+    # Then a folder, a comment or another command, but no option: that is for the real git.
+    r"(?P<rest>/(?P<repo>[\w.-]+?)(?:\.git)?/?[\"']?"
+    r"(?:\s+(?!-)[\w./~-]+)?\s*(?:(?:\s#|&&).*)?)", re.IGNORECASE)
+
+
+def without_blank(line: str, names: Collection[str]) -> tuple[str, str] | None:
+    """A `git clone` of the project itself, by one of its `names`, whose address has a blank
+    for the owner: the same with COPY, and the blank."""
+    m = _BLANK_CLONE.fullmatch(line[:1000])
+    if m is None or package_name(m["repo"]) not in names:
+        return None
+    return f"{m['git']}{COPY}{m['rest']}", m["owner"]
 
 
 def github_slug(url: str, browser: bool = False) -> str | None:
@@ -743,7 +765,7 @@ def _is_clone_of(url: str, slug: str) -> bool:
     GitHub sends that one on (google-deepmind/alphafold's README clones
     deepmind/alphafold). A fork's README names the original the same way."""
     named = github_slug(url)
-    return named is not None and named.split("/")[1] == slug.split("/")[1]
+    return named is not None and (named.split("/")[0] == COPY or named.split("/")[1] == slug.split("/")[1])
 
 
 def clones_itself(block_text: str, slug: str | None) -> bool:

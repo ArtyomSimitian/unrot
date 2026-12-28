@@ -10,9 +10,9 @@ from tests.timing import cpu_limit
 from unrot import report
 from unrot.cli import EXIT_FAIL, EXIT_PASS, main
 from unrot.needs import (by_hand, doesnt_answer, enter_is_no, file_not_found, for_windows, lacks_config,
-                         lacks_program, made_above, missing_need, needs_first_shell, not_set_up,
-                         readers_file, refuses_key, stand_in, starts_own_project, stays, unset_setting,
-                         waits_for)
+                         lacks_program, lacks_same_file, made_above, may_have_made, missing_need,
+                         needs_first_shell, not_set_up, only_given, readers_file, refuses_key, stand_in,
+                         starts_own_project, stays, unset_setting, waits_for)
 from unrot.parser import parse
 from unrot.planner import prepare_all
 from unrot.runner import BlockResult
@@ -229,6 +229,8 @@ def _need(output: str) -> str | None:
     ("prompt", "Choose setup [local, cloud] (local): Setup cancelled."),
     ("prompt", "Choose setup [local/cloud] (local): aborted"),
     ("placeholder", "curl: (6) Could not resolve host: git.example.com"),
+    ("placeholder", "Failed to connect to Demo at demo.example.com:8080"),
+    ("placeholder", "failed to connect to https://demo.example.com"),
     ("placeholder", "curl: (6) Could not resolve host: demo.invalid"),
     ("placeholder", "ConnectError: could not reach https://demo.example"),
     ("placeholder", "Config error: folder does not exist: /path/to/your/videos"),
@@ -286,6 +288,7 @@ def test_an_error_that_names_the_need(need: str, output: str) -> None:
     "go: go.mod file not found in current directory or any parent directory; see 'go help modules'",
     "chmod: cannot access '/dev/null/x': Not a directory",
     "could not connect to 172.17.0.2:502",  # another container
+    "Failed to connect to database at localhost, see docs.example.com",
     "Error: no device found in demo.toml",
     "Error: no device named 'kitchen' found",
     # No question that nobody answered: another process ended.
@@ -470,11 +473,75 @@ def test_a_place_in_the_readers_home_folder(command: str, says: str, path: str |
     ("demo parse intent.py", False, True), ("demo parse intent.py", True, False),
     ("demo run script.sh", False, False), ("demo check src/intent.py", False, False),
     ("demo check test_intent.py", False, False), ("bash script.sh", False, False),
+    ("demo generate intent.py", False, False),
 ])
 def test_code_that_a_tool_is_to_work_on(command: str, in_repo: bool, found: bool) -> None:
     path = command.split()[-1]
     assert readers_file(command, [f"lstat {path}: no such file or directory"], in_repo) == (
         path if found else None)
+
+
+@pytest.mark.parametrize(("command", "path"), [
+    ('DEMO_HOME="$HOME/notes" uvx demo', "~/notes"), ("demo $HOME/notes", "~/notes"),
+    ("DEMO_HOME=notes demo", None), ("DEMO_HOME=$HOME/.demo demo", None),
+])
+def test_a_place_in_the_readers_home_folder_by_its_variable(command: str, path: str | None) -> None:
+    name = "notes" if path or "/" not in command else ".demo"
+    assert readers_file(command, [f"demo: not a directory: /home/ubuntu/{name}"]) == path
+
+
+@pytest.mark.parametrize(("command", "readme", "found"), [
+    ("demo lint jobs.yaml", "", True), ("demo lint jobs.yaml", "$ demo draw -f jobs.yaml -o a.md", True),
+    ("demo lint jobs.yaml", "Then `demo draw --in=jobs.yaml` shows it.", True),
+    ("demo lint jobs.yaml", "demo lint --strict jobs.yaml", True),
+    ("demo lint jobs.yaml", "demo draw \\\n  --file jobs.yaml", True),
+    ("demo generate jobs.yaml", "", True), ("demo generate talk.xyz", "`talk.xyz`:", False),
+    ("demo scan ./photos", "", True), ("demo scan photos/", "", True), ("demo diff @before.jwt", "", True),
+    # The README tells of it, has a step that makes it, or gives it to something else.
+    ("demo lint jobs.yaml", "See `jobs.yaml` for a start.", False),
+    ("demo lint jobs.yaml", "It has a jobs.yaml.", False),
+    ("demo lint jobs.yaml", "`demo draw x.yaml` reads jobs.yaml", False),
+    ("demo lint jobs.yaml", "demo make jobs.yaml", False),
+    ("demo lint jobs.yaml", "demo init jobs.yaml", False),
+    ("demo lint jobs.yaml", "demo x -o jobs.yaml", False),
+    ("demo lint jobs.yaml", "demo draw in.csv jobs.yaml", False),
+    ("demo lint jobs.yaml", "curl -O https://x.dev/jobs.yaml", False),
+    ("demo lint jobs.yaml", "demo draw jobs.yaml  # jobs.yaml has it all", False),
+    ("demo scan ./photos", "photos/  # some to start with", False),
+    # The project may have it.
+    ("demo run jobs.yaml", "", False), ("demo lint config.yaml", "", False),
+    ("demo lint ci-config.yaml", "", False),
+    ("demo lint pyproject.toml", "", False), ("demo lint sample_jobs.yaml", "", False),
+    ("demo lint examples/jobs.yaml", "", False), ("demo scan ./tests", "", False),
+    ("demo lint a/b/jobs.yaml", "", False), ("demo lint jobs.py", "", False), ("demo scan photos", "", False),
+    ("cat jobs.yaml", "", False), ("pip install -r jobs.txt", "", False),
+    ("python lint.py jobs.yaml", "", False), ("demo lint -o jobs.yaml", "", False),
+])
+def test_a_file_that_the_readme_only_gives_to_a_tool(command: str, readme: str, found: bool) -> None:
+    path = command.split()[-1].removeprefix("@")
+    text = f"# Demo\n\n```sh\n{command}\n```\n{readme}\n"
+    says = [f"Error: '{path}': No such file or directory"]
+    assert only_given(command, says, text) == (path if found else None)
+    assert only_given(command, [f"Error: {path} is odd"], text) is None
+
+
+@pytest.mark.parametrize(("before", "command", "may"), [
+    ("git clone https://x.dev/demo", "demo lint jobs.yaml", True), ("mkdir photos", "demo scan ./pics", True),
+    ("demo init", "demo lint flow.yaml", True), ("$ demo init shop", "demo lint shop.yaml", True),
+    ("demo db init", "uvx demo db show state.json", True), ("demo export -o a.yml", "demo lint b.yaml", True),
+    ("demo scan --out ./sites", "demo check ./site", True), ("demo scan > a.yml", "demo lint b.yaml", True),
+    ("", "demo lint jobs.yaml", False), ("pip install demo", "demo lint jobs.yaml", False),
+    ("demo draw a.yaml", "demo lint jobs.yaml", False), ("demo --version", "demo lint jobs.yaml", False),
+    ("other init", "demo lint jobs.yaml", False), ("git status", "demo lint jobs.yaml", False),
+    # A place in the home folder isn't in a clone that is somewhere else.
+    ("git clone https://x.dev/demo", "demo check ~/notes", False), ("mkdir x", "demo check ~/notes", False),
+    ("git clone https://x.dev/demo ~/demo-src", "demo check ~/demo_src", True),
+    ("git clone https://x.dev/demo $HOME/demo-src", "demo check ~/demo_src", True),
+    ("cd ~\ngit clone https://x.dev/demo", "demo check ~/demos", True),
+    ("demo init", "demo check ~/notes", True), ("demo init", "demo check ~/notes/talk.md", False),
+])
+def test_what_an_earlier_step_may_have_made_by_another_name(before: str, command: str, may: bool) -> None:
+    assert may_have_made(command.split()[-1], command, before) is may
 
 
 @pytest.mark.parametrize(("commands", "made"), [
@@ -672,6 +739,13 @@ REFUSED = "curl: (7) Failed to connect to localhost port 8000 after 0 ms: Couldn
     ("demo upload website --key <key>", "demo build website", "website: No such file or directory", False),
     ("demo create-app site <key>", "demo build site", "No such folder: site", True),
     ("docker run --name cache x", "demo clear cache", "Error: cache not found", True),
+    ("demo init --output ./app", "python app/x.py", "can't open file './app/x.py': No such file", True),
+    ("demo init --output ./app", "python application/x.py", "can't open file 'application/x.py'", False),
+    ("demo init --output ./", "python /srv/x.py", "can't open file '/srv/x.py': No such file", False),
+    ("demo build <x> -o ./site", "demo check site/", "Path 'site' does not exist.", True),
+    ("demo reindex <x>", "demo show", "no a.db: run `reindex` first, or name one", True),
+    ("demo reindex <x>", "other show", "no a.db: run `reindex` first, or name one", False),
+    ("demo reindex <x>", "demo show", "it failed; to run `reindex` again is no use", False),
     # The installer's own notice.
     ("pip install <x>", "demo run", "[notice] To update, run: pip install --upgrade pip\n3 failed", False),
     ("npm install <x>", "demo run", "npm notice To update run: npm install -g npm@11\n3 failed", False),
@@ -682,6 +756,33 @@ def test_what_a_step_left_undone_would_have_made(undone: str, command: str, outp
         assert not waits_for(undone, command, [output], True)
 
 
+@pytest.mark.parametrize(("undone", "command", "stands_for", "same"), [
+    ("demo show scan.vcf", "demo draw --in=./scan.vcf", False, True),
+    ("demo show scan.vcf", "demo draw scan.vcf", True, False),  # a step for another reason: see above
+    ("demo show /path/to/scan.vcf", "demo draw scan.vcf", True, True),
+    ("demo show path/to/your/app/meta.json", "demo draw meta.json", True, True),
+    ("demo show /path/to/scan.nii.gz", "demo draw scan.nii.gz", True, True),
+    ("demo show /path/to/scan.vcf", "demo draw scan.vcf", False, False),
+    ("demo show /path/to/other.vcf", "demo draw scan.vcf", True, False),
+    # The project may have them.
+    ("demo show main.py", "demo draw main.py", False, False),
+    ("demo show config.yaml", "demo draw config.yaml", False, False),
+])
+def test_a_file_that_a_step_left_undone_was_given_too(
+        undone: str, command: str, stands_for: bool, same: bool) -> None:
+    name = command.split()[-1].rpartition("=")[2].removeprefix("./")
+    assert lacks_same_file(undone, command, [f"Error: {name}: No such file"], stands_for) is same
+    assert not lacks_same_file(undone, command, [f"Error: {name} is odd"], stands_for)
+    assert not lacks_same_file(undone, command, ["Error: b.txt: No such file"], stands_for)
+
+
+@pytest.mark.parametrize("word", ["/path/to/" + "a-" * 20_000, "path/to" + "/path" * 20_000,
+                                  "/path/to/" + "a." * 20_000 + "-"])
+def test_a_long_word_stands_for_no_file(word: str) -> None:
+    with cpu_limit(0.5):
+        assert not lacks_same_file(f"demo x {word}", "demo y a.vcf", ["a.vcf not found"], True)
+
+
 @pytest.mark.parametrize(("undone", "command", "output", "waits"), [
     ("demo login <key>", "demo send", "Error: No saved connection. Log in first.", True),
     ("demo-connect <key>", "demo send", "No saved connection. Run: demo-connect <key>", True),
@@ -690,6 +791,9 @@ def test_what_a_step_left_undone_would_have_made(undone: str, command: str, outp
     ("demo index <file>", "demo send", "Error: No index found", True),
     ("demo run <key>", "demo stop", "No daemon PID file found", True),
     ("demo login <key>", "demo send", TRACE + "RuntimeError: session not found", True),
+    ("demo run --at 9:00", "demo stop", "No demo run is active.", True),
+    ("demo run --at 9:00", "demo stop", "Error: no run command given", False),
+    ("demo login <key>", "demo stop", "No demo run is active.", False),
     ("other login <key>", "demo send", "Error: No saved connection. Log in first.", False),
     # Another command would have made it, which the README may leave out.
     ("demo login <key>", "demo find cat", "Error: No index found", False),
@@ -720,7 +824,31 @@ def test_what_a_program_keeps_for_itself(undone: str, command: str, output: str,
     ("# export DEMO_URL=...\ndemo run <x>", "Error: DEMO_URL is not set", "demo run", False),
     ("demo login <key>", "Error: DEMO_URL is not set", "demo run", False),  # nothing sets it
     ("export DEMO_URL=<url>", "Error: OTHER_URL is not set", "demo run", False),
+    ("export DEMO_URL=<url> DEMO_ID=1", "Error: set DEMO_URL and DEMO_ID (or DEMO_FILE)", "demo run", True),
+    ("export DEMO_URL=<url> DEMO_ID=1", "No model:\n  export DEMO_URL=a DEMO_ID=b\nSee docs", "demo", True),
+    ("export DEMO_URL=<url>", "Error: set DEMO_URL and DEMO_ID", "demo run", False),
+    ("export DEMO_URL=<url> DEMO_ID=1", "Error: set DEMO_URL and DEMO_ID", "export DEMO_ID=1", False),
+    ("export DEMO_TOKEN=...", "Token for Demo portal is required", "demo run", True),
+    ("export DEMO_TOKEN=...", "Error: DEMO token missing", "demo run", True),
+    # Another token, or the README has the wrong name.
+    *(("export DEMO_TOKEN=...", says, "demo run", False) for says in (
+        "Error: token missing", "Error: CSRF token missing", "GitHub token not found",
+        "Error: end token not found")),
+    ("export GITHUB_TOKEN=...", "GitHub token not found", "demo run", True),
+    ("export DEMOO_TOKEN=...", "Error: demo token missing", "demo run", False),
+    ("export DEMO_TOKEN=...", "Token for Demo portal is required", "export DEMO_TOKEN=x", False),
+    ("export DEMO_URL=...", "Token for Demo portal is required", "demo run", False),
+    ("export DEMO_TOKEN=...", "Error: unexpected token, a name is required", "demo run", False),
+    ('git config user.email "you@x.org"', "fatal: unable to auto-detect email address (got 'x@y.(none)')",
+     "git init", True),
+    ('git config --global user.name "Your Name"',
+     "fatal: unable to auto-detect email address (got 'x@y.(none)')", "git init", False),
+    ("git config user.name", "fatal: not a git repository", "git init", False),
+    ("git init", "fatal: unable to auto-detect email address (got 'x@y.(none)')", "git init", False),
     ("export DEMO_URL=<url>", "Error: DEMO_HOST is not set (DEMO_URL was renamed)", "demo run", False),
+    ("export DEMO_URL=<url>", "Error: DEMO_HOST is missing\n  export DEMO_URL=x\nSee docs", "demo", False),
+    ("export DEMO_URL=<url>", "Error: bad flag --x\nset DEMO_URL to change the server\nexit", "demo", False),
+    ("export DEMO_KEY=<key>", "Error: DEMO_API_KEY is not set", "demo run", False),
     # Set in another way, which didn't work.
     *(("export DEMO_URL=<url>", "Error: DEMO_URL is not set", ran, False) for ran in (
         "demo config set DEMO_URL x", "echo 'DEMO_URL = x' > .env", "DEMO_URL: x", "export DEMO_URL=x")),

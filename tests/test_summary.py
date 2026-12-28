@@ -60,6 +60,9 @@ def test_other_failures_are_named_too() -> None:
      "\u2705 Works as far as unrot can check"),
     ("```sh\ndocker ps\n```\n", [],
      "\u26a0\ufe0f Nothing failed for certain, but unrot couldn't verify 1 block"),
+    ("## Install\n\n```sh\npip install x\n```\n\n```sh\npip install git+git://github.com/a/x.git\n```\n",
+     [OK],
+     "\u26a0\ufe0f What ran here works, but something else that the README shows can't"),
     ("```python\nx\n```\n", [], "\u26a0\ufe0f Nothing was checked"),
 ])
 def test_the_headline_does_not_hide_what_was_not_checked(md, results, head) -> None:

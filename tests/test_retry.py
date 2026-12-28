@@ -1,11 +1,11 @@
 """Running a step again from the command that failed."""
 
-import time
 from collections.abc import Collection
 from dataclasses import replace
 
 import pytest
 
+from tests.timing import cpu_limit
 from unrot import report
 from unrot.parser import parse
 from unrot.planner import prepare_all
@@ -538,9 +538,8 @@ def test_pypi_can_not_explain_these(command: str, says: str) -> None:
 
 
 def test_many_empty_lines_are_read_fast() -> None:
-    since = time.monotonic()
-    _run("./a", BlockResult(1, "\n" * 65000 + "x", 1, 0.1))
-    assert time.monotonic() - since < 3
+    with cpu_limit(3):
+        _run("./a", BlockResult(1, "\n" * 65000 + "x", 1, 0.1))
 
 
 def test_pypi_among_other_indexes_is_asked() -> None:
