@@ -48,6 +48,7 @@ class Base(ABC):
 
 class Jobs:
     def stop(self, job): pass
+class Task: pass
 
 class Client(Base):
     def send(self, data): pass
@@ -90,7 +91,73 @@ class Vars:
     def __init__(self, **options): vars(self).update(options)
 """,
     "demo/typed.py": "a = 1\n", "demo/typed.pyi": "a: int\nb: int\n",
-    "demo/space/part.py": "",
+    "demo/space/part.py": "", "demo/shared/plug/__init__.py": "",
+    "demo/told.py": """
+from __future__ import annotations
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, ClassVar, Optional
+if TYPE_CHECKING:
+    from .core import Task
+
+class Hub:
+    def __init__(self, jobs):
+        self.jobs: Task = jobs
+        self.own = Conf("x")
+        self.any = jobs
+    def __enter__(self): return self
+    async def __aenter__(self): return self.any
+    @property
+    def busy(self) -> Optional[Task]: pass
+    def base(self) -> "Base": pass
+def make() -> Task | None: pass
+async def later() -> Hub: pass
+
+class Base: pass
+class Sub(Base):
+    more = 1
+@dataclass(frozen=True)
+class Conf:
+    url: str
+    port: int = 80
+    tags: list = field(default_factory=list)
+    kind: ClassVar[str] = "x"
+@dataclass
+class More(Conf):
+    name: str = ""
+@dataclass
+class Hidden:
+    x: int = field(init=False)
+""",
+    "demo/unsure.py": """
+from pydantic import dataclasses
+from pydantic.dataclasses import dataclass
+from .core import Task
+
+class Store: pass
+class Box: pass
+class Shelf: pass
+class Plain: pass
+Box2 = Box
+class Mine(Box2): pass
+class Kid(mix(int), Shelf): pass
+class Hub:
+    field = Task()
+    def __init__(self):
+        self.own = Task()
+        self.set = Task()
+def store() -> Store: pass
+def box() -> Box: pass
+def shelf() -> Shelf: pass
+def plain() -> Plain: pass
+def change(hub): hub.set = 1
+@dataclass
+class Conf:
+    url: str
+@dataclasses.dataclass
+class More:
+    url: str
+""",
+    "demo/renamed.py": "from .unsure import Store as _Store\nclass Kept(_Store): pass\n",
     "demo/star.py": "from .lazy import *\n",
     "demo/twin.py": "from .twins import *\n", "demo/twins/__init__.py": "from .twins import *\n",
     "demo/twins/twins.py": "class twins:\n    def go(self): pass\n",
@@ -114,7 +181,8 @@ def _misfits(folder: Path, code: str, **files: str) -> list[str]:
     readme = "\n".join(f"```python\n{part.strip()}\n```\n" for part in code.split("---"))
     examples = python_examples(parse(readme))
     out = subprocess.run(["bash", "-c", examples_command({"demo-x", "nothing"}, examples, 20)], text=True,
-                         capture_output=True, check=True, env={"PATH": f"{folder / 'bin'}:/usr/bin:/bin"})
+                         capture_output=True, check=False, cwd=folder,
+                         env={"PATH": f"{folder / 'bin'}:/usr/bin:/bin"})
     return [line.rpartition("\t")[2] for line in out.stdout.split("\n") if line]
 
 
@@ -130,11 +198,12 @@ def _misfits(folder: Path, code: str, **files: str) -> list[str]:
     ("class A: pass\n---\nfrom demo import A", []),  # the README has the code
     ("from demo.lazy import a\nfrom demo.loop import a", []),
     ("from demo.typed import b\nfrom demo.star import a", []),
-    ("import demo.plugins.x\nfrom demo.space import a", []),  # others can add to these
+    ("import demo.plugins.x\nfrom demo.shared import a", []),  # others can add to these
+    ("from demo.space import a, part", ["demo.space.a"]),  # but not to one with modules of its own
     # Attributes.
     ("import demo\ndemo.run\ndemo.core.no\ndemo.a = 1\ndemo.b", ["demo.core.no", "demo.b"]),
     ("from demo import Client\nc = Client('x')\nc.url, c.get, c.kind, c.state.x, c.stop", ["Client.stop"]),
-    ("from demo import Renamed\nRenamed('x').jobs.x\nRenamed('x').no", ["Client.no"]),
+    ("from demo import Renamed\nRenamed('x').jobs.x\nRenamed('x').no", ["Jobs.x", "Client.no"]),
     ("from demo import Open, Child, Two, Changed, Once\n"
      "Open('x').a, Child().a, Two('x').a, Changed().a, Once().a", []),
     ("from demo import Patched as P\nP().added, P().later, P().one, P().two, P().three, P().four, P().five",
@@ -142,6 +211,18 @@ def _misfits(folder: Path, code: str, **files: str) -> list[str]:
     ("from demo import Patched\nPatched().no, Patched().__doc__", ["Patched.no"]),
     ("from demo.open import Local, Vars\nLocal().a, Vars(a=1).a", []),
     ("from demo import Patched\nPatched.no = 1\nPatched().no", []),
+    # What annotations tell.
+    ("from demo.told import Hub, make\nh = Hub(1)\nh.jobs.a, h.own.b, h.any.c, h.busy.d, make().e",
+     ["Task.a", "Conf.b", "Task.d", "Task.e"]),
+    ("from demo.told import Hub\nHub(1).base().more", []),  # it may be a Sub
+    ("from demo.told import later\nlater().a\n(await later()).b", ["Hub.b"]),
+    ("from demo.told import Hub\nwith Hub(1) as h:\n    h.a", ["Hub.a"]),
+    ("from demo.told import Hub\nh = Hub(1)\nfor h in x: pass\n---\nh.a", []),
+    ("from demo.told import Hub\nh = Hub(1)\nh.jobs = 1\nh.jobs.a", []),
+    ("from demo.unsure import store, box, shelf, plain\nstore().a, box().a, shelf().a, plain().a",
+     ["Plain.a"]),  # the others have heirs
+    ("from demo.unsure import Hub\nh = Hub()\nh.field.a, h.set.a, h.own.a", ["Task.a"]),
+    ("from demo.unsure import Conf, More\nConf(base_url=''), More(base_url=''), Conf('').replace", []),
     ("from demo.twin import twins\ntwins().go()", []),  # a class, and a module of the same name
 ])
 def test_what_the_package_doesnt_have(code: str, want: list[str], tmp_path: Path) -> None:
@@ -173,6 +254,34 @@ def test_what_the_package_doesnt_have(code: str, want: list[str], tmp_path: Path
 def test_calls_that_dont_fit(call: str, want: str, tmp_path: Path) -> None:
     assert _misfits(tmp_path, f"from demo.core import *\nfrom demo.core import {_NAMES}\n{call}") == (
         [want] if want else [])
+
+
+@pytest.mark.parametrize(("call", "want"), [
+    ("Conf('x', port=1, tags=[])", ""), ("Conf()", "`Conf()` of Demo-X 1.2 needs `url`"),
+    ("Conf('x', kind='y')", "`Conf()` of Demo-X 1.2 takes no `kind`"),
+    ("More('x', 1, [], 'y')", ""), ("More('x', nam='y')", "`More()` of Demo-X 1.2 takes no `nam`"),
+    ("Hidden(1)", ""),
+])
+def test_calls_of_dataclasses(call: str, want: str, tmp_path: Path) -> None:
+    code = f"from demo.told import Conf, More, Hidden\n{call}"
+    assert _misfits(tmp_path, code) == ([want] if want else [])
+
+
+def test_an_editable_install(tmp_path: Path) -> None:
+    (tmp_path / "repo/plain").mkdir(parents=True)
+    (tmp_path / "repo/plain/__init__.py").write_text("a = 1\n")
+    pth = {"_demo.pth": f"{tmp_path / 'repo'}\n", "demo_x-1.2.dist-info/RECORD": "_demo.pth,,\n"}
+    assert _misfits(tmp_path, "from plain import a, b", **pth) == ["Demo-X 1.2 has no `plain.b`"]
+
+
+def test_the_package_in_the_folders_own_environment(tmp_path: Path) -> None:
+    assert _misfits(tmp_path / ".venv", "from demo import a") == ["Demo-X 1.2 has no `demo.a`"]
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/python").symlink_to(Path(sys.executable).resolve())
+    command = examples_command({"demo-x"}, python_examples(parse("```python\nfrom demo import a\n```\n")), 20)
+    out = subprocess.run(["bash", "-c", command], text=True, capture_output=True, check=False, cwd=tmp_path,
+                         env={"PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin"})
+    assert out.stdout.endswith("Demo-X 1.2 has no `demo.a`\n")
 
 
 _NAMES = "run, ask, loose, changed, Client, Child, Two, Changed, Once, Jobs, Only, Kind"

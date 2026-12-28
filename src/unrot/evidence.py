@@ -123,7 +123,8 @@ _A_CLASS = (r"(?!(?:Namespace|NoneType)')(?!\w{0,80}(?:Response|Result|Reply|Mes
 _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".join(patterns), re.MULTILINE))
                                                          for kind, patterns in (
     (NO_VENV, (r"^error: No virtual environment found",)),
-    (EXTRA, (r"^error: (?:Extra|Group|Default group) `[^`\n]+` (?:\([^)\n]*\) )?is not defined in ",)),
+    (EXTRA, (r"^error: (?:Extra|Group|Default group) `[^`\n]+` (?:\([^)\n]*\) )?is not defined in "
+             r"(?![^\n]* for `my-project`)",)),  # not in the project that unrot made for `uv add`
     (PACKAGE, (
         r"^ERROR: No matching distribution found for ",
         r"^E: Unable to locate package |^E: Package '[^'\n]+' has no installation candidate$",

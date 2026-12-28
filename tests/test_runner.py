@@ -14,6 +14,7 @@ from unrot.planner import prepare_all
 from unrot.retry import Budget, _enters_pipenv, run_step
 from unrot.runner import _ASK_INDEX, MAX_OUTPUT, Limits, SessionError, ShellSession
 from unrot.shown import ShownFile
+from unrot.usage import Extras
 
 pytestmark = pytest.mark.docker
 
@@ -1980,6 +1981,17 @@ def test_an_extra_that_the_newest_release_lacks(monkeypatch, told: str, lacks: b
     session.container_id = "none"
     monkeypatch.setattr(session, "_docker", lambda *args, **_: told)
     assert session.lacks_extra("demo", "1.0", "foo") is lacks
+
+
+@pytest.mark.parametrize("mine, told, newest", [
+    ("1.0", "version 1.0\n", True), ("0.9", "version 1.0\n", False), ("1.0", "", False),
+    (None, "version 1.0\n", False),
+])
+def test_the_newest_release(monkeypatch, mine: str | None, told: str, newest: bool) -> None:
+    session = ShellSession("none")
+    monkeypatch.setattr(session, "extras_of", lambda name: mine and Extras(mine, (), ()))
+    monkeypatch.setattr(session, "_docker", lambda *args, **_: told)
+    assert session.is_newest("demo") is newest
 
 
 def test_git_knows_who_the_reader_is(shell: ShellSession) -> None:

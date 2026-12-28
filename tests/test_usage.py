@@ -16,10 +16,11 @@ from unrot.parser import inline_code, parse
 from unrot.planner import prepare_all
 from unrot.runner import BlockResult, SessionError, ShellSession, _ShellGone
 from unrot.usage import (Example, Extras, Import, OldRelease, Release, Start, cant_start,
-                         commands_command, examples_notes, extras_command, import_command,
+                         commands_command, example_imports, examples_notes, extras_command, import_command,
                          invalid_examples, only_installs, picks_version, programs_not_run, python_examples,
                          read_commands, read_extras, read_import, read_packages, read_release, read_starts,
-                         release_command, start_command, undefined_names)
+                         release_command, runs_apart, start_command, undefined_names,
+                         what_it_needs)
 
 MD = "```sh\npip install x\n```\n"
 
@@ -137,7 +138,7 @@ def test_a_shell_that_is_gone_by_then(gone: type[Exception], monkeypatch: pytest
     shell._dead = False
     assert shell.try_import({"demo"}) is None and shell._dead
     shell._dead = False
-    assert shell.try_start({"demo"}, ["demo"], 5) == [] and shell._dead
+    assert shell.try_start({"demo"}, ["demo"], [], 5) == [] and shell._dead
     shell._dead = False
     assert shell.old_release("demo") is None and shell._dead
 
@@ -456,44 +457,102 @@ def test_names_in_a_block_that_no_example_shows() -> None:
     assert undefined_names(python_examples(parse(readme)), readme)
 
 
+@pytest.mark.parametrize(("lang", "code", "found"), [
+    ("sh", "uvx demo", {"demo": (2, "demo")}),
+    ("sh", "$ claude mcp add demo -- uvx --from 'demo[x]' demo-srv --port 80", {"demo-srv": (2, "demo[x]")}),
+    ("sh", "pipx run demo@latest", {"demo": (2, "demo")}),
+    ("json", '{"command": "/bin/uvx",\n "args": ["demo"]}', {"demo": (3, "demo")}),
+    ("json", '{"command": "uvx", "args": ["--from", "demo", "demo-srv"]}', {"demo-srv": (2, "demo")}),
+    ("toml", 'command = "uvx"\nargs = ["demo"]', {"demo": (3, "demo")}),
+    ("json", '{"command": "uvx", "args": ["--from", "demo==0.9", "demo"]}', {}),
+    ("sh", "uvx demo@1.2", {}),
+    ("sh", "uvx --from git+https://github.com/a/demo demo", {}),
+    ("sh", "uvx --with x demo", {}),
+    ("sh", "uvx other", {}),
+    ("sh", "uv run demo\npipx install demo", {}),
+    ("python", "uvx demo", {}),
+])
+def test_what_runs_in_an_environment_of_its_own(
+        lang: str, code: str, found: dict[str, tuple[int, str]]) -> None:
+    assert runs_apart(parse(f"```{lang}\n{code}\n```\n"), {"demo"}) == found
+
+
+def test_which_modules_the_examples_import() -> None:
+    readme = ("```python\nimport demo, os\n\nfrom demo.x import y\nfrom . import z\n"
+              "try:\n    import a\nexcept ImportError:\n    pass\ndef f():\n    import b\n```\n\n"
+              "In 2.x, no longer:\n\n```python\nimport demo.old\n```\n")
+    assert example_imports(python_examples(parse(readme))) == {"demo": 2, "os": 2, "demo.x": 4}
+
+
 JSON_ARGS = '```json\n{"mcpServers": {"x": {"command": "uvx", "args": ["demo-srv"]}}}\n```\n'
 
 
 @pytest.mark.parametrize(("readme", "ran", "found"), [
     ("```sh\ndemo-srv --token your-token\n```\n", ["pip install demo-srv"], True),
-    ("```sh\n$ KEY=x uvx --python 3.12 demo-srv\n```\n", [], True),
+    ("```sh\n$ KEY=x uv run --python 3.12 demo-srv\n```\n", [], True),
+    ("```sh\nuvx demo-srv\n```\n", [], False),  # for runs_apart()
     ("```sh\ndemo-srv x.csv\n```\n", ["demo-srv --help"], False),
     ("```sh\ndemo-srv x.csv\n```\n", ["uv run demo-srv"], False),
     ("```sh\ndemo-srvx x.csv\n```\n", [], False),
-    (JSON_ARGS, [], True),
+    (JSON_ARGS, [], False),
+    ('```json\n{"command": "/x/bin/demo-srv"}\n```\n', [], True),
+    ('```json\n{"command": ["demo_srv", "--port", "80"]}\n```\n', [], True),
+    ('```toml\ncommand = "demo-srv"\n```\n', [], True),
+    ('```toml\ndependencies = ["demo-srv"]\n```\n', [], False),
+    ('```json\n{"command": "docker", "args": ["run", "-i", "demo-srv"]}\n```\n', [], False),
+    ("```yaml\ncommand: demo-srv\n```\n", [], False),  # in a container, mostly
     ('```json\n{"mcpServers": {"demo-srv": {"command": "x"}}}\n```\n', [], False),
     ('```python\nx = "demo-srv"\n```\n', [], False),
     ("`demo-srv` is a library.\n", [], False),  # the package has that name, too
     ("Then run the `demo-srv` command.\n", [], True),
     ("Start it: `demo-srv --port 80`.\n", [], True),
     ("Install it with `pip install demo-srv`.\n", [], False),
+    # These don't run it.
+    ("`demo-srv --port 80`\n", ["cd demo-srv"], True),
+    ("`demo-srv --port 80`\n", ["claude mcp add demo-srv -- uvx demo-srv"], True),
 ])
 def test_which_programs_the_readme_names_and_nothing_ran(readme: str, ran: list[str], found: bool) -> None:
-    assert programs_not_run(["demo-srv"], ran, parse(readme), inline_code(readme), {"demo-srv"}) == (
-        ["demo-srv"] * found)
-    assert programs_not_run(["demo-other"], ran, parse(readme), inline_code(readme), {"demo-srv"}) == []
+    asked = ran, parse(readme), inline_code(readme), {"demo-srv"}
+    assert bool(programs_not_run(["demo-srv"], *asked)) is found
+    assert not programs_not_run(["demo-other"], *asked)
+
+
+def test_where_a_program_is_run_and_how_it_is_spelled() -> None:
+    blocks = parse('```sh\npip install demo_srv\n```\n\n```json\n{\n"command": "demo_srv"}\n```\n')
+    assert programs_not_run(["demo-srv", "demo"], [], blocks, [], {"demo-srv"}) == {"demo_srv": 7}
+    with cpu_limit(2):
+        for slow in f"```sh\nuv run{' --a' * 5000}\n```\n", f"```json\ncommand={' ' * 50_000}x\n```\n":
+            assert not programs_not_run(["demo"], [], parse(slow), [], {"demo"})
 
 
 def test_a_program_with_a_name_of_its_own_needs_no_more_than_that() -> None:
     readme = "`demo-serve` works if it is on your PATH.\n"
-    assert programs_not_run(["demo-serve"], [], [], inline_code(readme), {"demo"}) == ["demo-serve"]
+    assert programs_not_run(["demo-serve"], [], [], inline_code(readme), {"demo"}) == {"demo-serve": None}
 
 
 @pytest.mark.parametrize(("error", "readme", "never"), [
     ("ModuleNotFoundError: No module named 'x_y'", "", True),
-    ("ModuleNotFoundError: No module named 'x.y.z'", "It is an x server, with extras.", True),
-    ("ImportError: cannot import name 'a' from 'x' (/x.py)", "", True),
-    ("AttributeError: 'Server' object has no attribute 'list_tools'", "", True),
-    ("AttributeError: module 'x' has no attribute 'main'", "", True),
+    ("ModuleNotFoundError: No module named 'x.y.z'", "It is an x server.", False),
+    # Of a folder that packages share, or an object that nobody knows.
+    ("ImportError: cannot import name 'a' from 'x' (unknown location)", "", False),
+    ("AttributeError: 'Server' object has no attribute 'list_tools'", "", False),
+    ("ModuleNotFoundError: No module named 'xyzw_core'", "For your XYZW app.", False),
+    ("ModuleNotFoundError: No module named 'xy_core'", "For your XY app.", True),
+    ("ModuleNotFoundError: No module named 'google.genai'", "Uses Google's models.", False),
+    ("ModuleNotFoundError: No module named 'demo.schema'", "", False),  # for a step to write
     # The README may say how to get it.
     ("ModuleNotFoundError: No module named 'x_y'", "Also needs X-Y.", False),
     ("ModuleNotFoundError: No module named 'x_y'", "pip install 'demo[server]'", False),
     ("ModuleNotFoundError: No module named 'x_y'", "The server is an extra.", False),
+    ("ModuleNotFoundError: No module named 'x_y'", "pip install '.[viz]'", False),
+    ("ModuleNotFoundError: No module named 'x_y'", "pip install -e '.[dev,viz]'", False),
+    ("ModuleNotFoundError: No module named 'x_y'", "pip install -e '.[dev, tests]'", True),
+    ("ModuleNotFoundError: No module named 'x_y'", "poetry install --with viz", False),
+    ("ModuleNotFoundError: No module named 'x_y'", "poetry install --with dev", True),
+    ("ModuleNotFoundError: No module named 'x_y'", "First install `requirements-viz.txt`.", False),
+    ("ModuleNotFoundError: No module named 'x_y'", "pip install -r requirements_dev.txt", True),
+    ("ModuleNotFoundError: No module named 'x_y'", "Plots need the optional dependencies.", False),
+    ("ModuleNotFoundError: No module named 'x_y'", "Optional dependencies for plots:\n\n- z", True),
     # It may be the machine, or a setting.
     ("ModuleNotFoundError: No module named 'winreg'", "", False),
     ("ModuleNotFoundError: No module named '_tkinter'", "", False),
@@ -501,6 +560,9 @@ def test_a_program_with_a_name_of_its_own_needs_no_more_than_that() -> None:
     ("ModuleNotFoundError: No module named 'pkg_resources'", "", False),
     ("ModuleNotFoundError: No module named 'win32api'", "", False),
     ("ModuleNotFoundError: No module named 'AppKit'", "", False),
+    ("ModuleNotFoundError: No module named 'audioop'", "", False),
+    ("ModuleNotFoundError: No module named 'rospy'", "", False),
+    ("ModuleNotFoundError: No module named 'sensor_msgs.msg'", "", False),
     ("AttributeError: module 'ctypes' has no attribute 'windll'", "", False),
     ("ImportError: cannot import name 'Mapping' from 'collections' (/x.py)", "", False),
     ("ModuleNotFoundError: No module named 'demo_settings'", "", False),
@@ -514,11 +576,36 @@ def test_a_program_with_a_name_of_its_own_needs_no_more_than_that() -> None:
     ("ModuleNotFoundError: No module named 'bs4'", "Uses Beautiful Soup.", False),
     ("ModuleNotFoundError: No module named 'sklearn'", "Uses scikit-learn.", False),
     ("ModuleNotFoundError: No module named 'gi'", "Uses PyGObject.", False),
+    ("ModuleNotFoundError: No module named 'bs4'", "Uses beautifulsoup4.", False),
+    ("ModuleNotFoundError: No module named 'skimage'", "Uses scikit image.", False),
+    ("ModuleNotFoundError: No module named 'Bio'", "Uses Biopython.", False),
+    ("ModuleNotFoundError: No module named 'dns.resolver'", "Uses dnspython.", False),
+    ("ModuleNotFoundError: No module named 'huggingface_hub'", "Uses Hugging Face.", False),
     ("ModuleNotFoundError: No module named 'cv2'", "Uses Pillow.", True),
     ("ImportError: libGL.so.1: cannot open shared object file: No such file or directory", "", False),
 ])
 def test_what_keeps_everyone_from_starting_a_program(error: str, readme: str, never: bool) -> None:
     assert cant_start(Start("demo", "demo.cli", error), readme, {"demo"}) is never
+
+
+@pytest.mark.parametrize(("error", "readme", "never", "needs"), [
+    ("ModuleNotFoundError: No module named 'x.y'", "An x server, extras. Needs `lib-x>=1`.", True, "x.y"),
+    ("ImportError: cannot import name 'a' from 'x.y' (/x.py)", "", True, "x.y.a"),
+    ("AttributeError: 'Server' object has no attribute 'run'", "", True, "Server.run"),
+    ("AttributeError: module 'x' has no attribute 'main'", "", True, "x.main"),
+    ("ModuleNotFoundError: No module named 'x.y'", "Get x.y first.", False, "x.y"),
+    ("ModuleNotFoundError: No module named 'x.y'", 'Install `"lib_x<2"` beside it.', False, "x.y"),
+    ("ModuleNotFoundError: No module named 'x.y'", "pip install lib-x[cli]==1.4", False, "x.y"),
+    ("ModuleNotFoundError: No module named 'x.y'", 'pip install "lib-x>=1.2,<2"', False, "x.y"),
+    ("ModuleNotFoundError: No module named 'x.y'", "Needs `lib-x` 1.x: 2 doesn't work.", False, "x.y"),
+    ("ImportError: cannot import name 'win_service_iter' from 'x' (/x.py)", "", False, "x.win_service_iter"),
+    ("ImportError: cannot import name 'a'", "", True, "a"),
+])
+def test_what_an_installed_package_no_longer_has(error: str, readme: str, never: bool, needs: str) -> None:
+    start = Start("demo", "demo.cli", error, "x", "lib-x", "2.1")
+    assert cant_start(start, readme, {"demo"}) is never
+    assert what_it_needs(start) == f"`{needs}`, which the installed lib-x 2.1 doesn't have"
+    assert what_it_needs(Start("demo", "demo", error)) == f"`{needs}`, which nothing here installs"
 
 
 def test_an_object_of_pythons_own_that_lacks_something() -> None:
@@ -531,10 +618,12 @@ def test_loading_a_program_as_its_command_does(tmp_path: Path, monkeypatch: pyte
     info = tmp_path / "demo-1.dist-info"
     info.mkdir()
     (info / "METADATA").write_text("Metadata-Version: 2.1\nName: demo\nVersion: 1\n")
+    (info / "top_level.txt").write_text("demo_a\ndemo_b\ndemo_c\ndemo_d\n")
     (info / "entry_points.txt").write_text(
         "[console_scripts]\n"
         "fine = demo_a:main\nkey = demo_b:main\nlost = demo_c.cli:main\nnone = demo_a:gone\n"
-        "name = demo_d:main\npart = demo_e:main\nattr = demo_f:main\nspace = demo_g:main\n")
+        "name = demo_d:main\npart = demo_e:main\nattr = demo_f:main\nspace = demo_g:main\n"
+        "late = demo_h:main\nlater = demo_h:other\n")
     (tmp_path / "Lib_X-2.dist-info").mkdir()
     (tmp_path / "Lib_X-2.dist-info" / "METADATA").write_text(
         "Metadata-Version: 2.1\nName: Lib_X\nVersion: 2\n")
@@ -545,6 +634,9 @@ def test_loading_a_program_as_its_command_does(tmp_path: Path, monkeypatch: pyte
     (tmp_path / "demo_d.py").write_text("from libx import gone\n")
     (tmp_path / "demo_e.py").write_text("import libx.gone\n")
     (tmp_path / "demo_f.py").write_text("from libx import Server\nServer().run\n")
+    (tmp_path / "demo_h.py").write_text(
+        "def main():\n    \"\"\"Start.\"\"\"\n    from demo_d import x\n    print(x)\n\n"
+        "def other():\n    if input():\n        pass\n    import demo_d\n")
     (tmp_path / "demo_g.py").write_text("import shared.gone\n")
     (tmp_path / "demo_a.py").write_text("def main(): raise SystemExit('it ran')\n")
     (tmp_path / "demo_b.py").write_text("import os\nos.environ['NO_SUCH_KEY']\n")
@@ -553,8 +645,8 @@ def test_loading_a_program_as_its_command_does(tmp_path: Path, monkeypatch: pyte
     monkeypatch.setenv("PYTHONPATH", str(tmp_path))
     monkeypatch.setenv("PATH", str(Path(sys.executable).parent), prepend=os.pathsep)
 
-    def loaded(*programs: str) -> list[Start]:
-        command = start_command({"demo", "other"}, programs)
+    def loaded(*programs: str, modules: tuple[str, ...] = ()) -> list[Start]:
+        command = start_command({"demo", "other"}, programs, modules)
         return read_starts(subprocess.run(["bash", "-c", command], text=True, capture_output=True,
                                           check=True).stdout)
     assert loaded("fine", "key", "unknown") == []
@@ -562,8 +654,29 @@ def test_loading_a_program_as_its_command_does(tmp_path: Path, monkeypatch: pyte
     none = Start("none", "demo_a", "AttributeError: module 'demo_a' has no attribute 'gone'", "demo_a")
     assert loaded("lost", "fine", "none") == [lost, none]
     # Whose part or name is missing. A folder that packages share says nothing about one of them.
-    assert [(s.program, s.lacking, s.package) for s in loaded("name", "part", "attr", "space")] == [
+    assert [(s.program, s.lacking, s.package) for s in loaded(
+        "name", "part", "attr", "space", "late", "later")] == [
         ("name", "libx", "Lib_X"), ("part", "libx", "Lib_X"), ("attr", "libx", "Lib_X"),
-        ("space", "shared", "")]
+        ("space", "shared", ""), ("late", "libx", "Lib_X")]
+    # Unless one of them has that very file.
+    for name in "one", "two":
+        (tmp_path / f"{name}-3.dist-info").mkdir()
+        (tmp_path / f"{name}-3.dist-info/METADATA").write_text(
+            f"Metadata-Version: 2.1\nName: {name}\nVersion: 3\n")
+        (tmp_path / f"{name}-3.dist-info/RECORD").write_text(f"shared/{name}/__init__.py,,\n")
+        (tmp_path / "shared" / name).mkdir()
+        (tmp_path / "shared" / name / "__init__.py").touch()
+    (tmp_path / "demo_g.py").write_text("from shared.two import gone\n")
+    assert [(s.lacking, s.package, s.version) for s in loaded("space")] == [("shared", "two", "3")]
+    # What the examples import, but not what the package itself doesn't have, nor another's.
+    assert [(s.program, s.module, s.package) for s in loaded(modules=(
+        "demo_a", "demo_b", "demo_c.cli", "demo_c.gone", "demo_d", "libx.gone", "no_such"))] == [
+        ("", "demo_c.cli", ""), ("", "demo_d", "Lib_X")]
     said = "unrot-start\tx\ty\t\t\tModuleNotFoundError: No module named 'z'. See https://x.dev for more\n"
     assert read_starts(said) == [Start("x", "y", "ModuleNotFoundError: No module named 'z'")]
+    assert [s.program for s in loaded("LOST")] == ["LOST"]  # as the README spells it
+    assert {s.version for s in loaded("name")} == {"2"}
+    # On another system it brings more.
+    (info / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: demo\nVersion: 1\nRequires-Dist: x; sys_platform == 'darwin'\n")
+    assert [s.program for s in loaded("lost", "name")] == ["name"]

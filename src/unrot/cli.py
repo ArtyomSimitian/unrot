@@ -50,9 +50,9 @@ from unrot.second_look import (DEFAULT_LIMIT, KEY, MODEL_NAME, NO_ANSWER, NOT_AS
                                connect, look, take_key)
 from unrot.shown import ShownFiles
 from unrot.verdict import PRINTED_ERROR, SHOWN_FIRST, UNCLEAR_ERROR, WORKS_SO_FAR, uses_repo
-from unrot.usage import (READ_TIMEOUT, START_TIMEOUT, Example, cant_start, examples_notes,
-                         invalid_examples, old_release_note, picks_version, programs_not_run, python_examples,
-                         undefined_names)
+from unrot.usage import (APART_TIMEOUT, READ_TIMEOUT, START_TIMEOUT, Example, Start, cant_start,
+                         example_imports, examples_notes, invalid_examples, names_called, old_release_note,
+                         picks_version, programs_not_run, python_examples, runs_apart, undefined_names)
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
 _README_NAMES = ("readme.md", "readme.markdown")  # in order of preference
@@ -601,10 +601,16 @@ def _metadata_open(shell: ShellSession | None) -> str | None:
             + shell.metadata_open)
 
 
-def _released(own: set[str], steps: list[Step]) -> str | None:
-    """What to know if a step fails after the README installed the project
+def _picks(name: str, script: str) -> set[bool]:
+    """For each line that installs this package from PyPI: whether it picks a version, as `demo==1.0` does."""
+    lines = split_lines(script.replace("\\\n", " "))
+    return {picks_version(name, line) for line in lines if pip_installs(name, line)}
+
+
+def _released(own: set[str], script: str) -> str | None:
+    """What to know if a step fails after one of these commands that ran installed the project
     from PyPI: the README may be about a version that isn't out yet."""
-    name = next((n for n in sorted(own) if any(pip_installs(n, s.script or "") for s in steps)), None)
+    name = next((n for n in sorted(own) if _picks(n, script) == {False}), None)
     return name and (f"the README installs {name} from PyPI, so its last release was tested, not your copy: "
                      "what is only in your copy works once you release it")
 
@@ -619,6 +625,50 @@ def _old_release(checkout: Checkout, steps: list[Step], python: int | None,
         return None
     old = shell.old_release(name)
     return old_release_note(old) if old else None
+
+
+def _try_starts(r: report.RunReport, steps: list[Step], shell: ShellSession, markdown: str,
+                names: set[str], examples: list[Example], ran: list[str], left: Callable[[], float]) -> None:
+    """Load what the README shows of the project's own package and no step ran: its programs, and the
+    modules that its Python examples import. It is the last question, as one that hangs takes the shell
+    with it."""
+    programs: dict[str, int | None] = {}
+    modules: dict[str, int] = {}
+    apart: dict[str, tuple[int, str]] = {}
+    has = shell.commands_of(names) if r.steps_work else ()
+    with contextlib.suppress(UnrotError), _judging():
+        blocks = [s.block for s in steps if not block_for_contributors(s.block)
+                  and not (s.skip_reason or "").endswith("not commands")]  # but a folder tree, say
+        inline = [c for c in inline_code(markdown) if not for_contributors(c.headings)]
+        programs = dict([*programs_not_run(has, ran, blocks, inline, names).items()][:MOST_PROGRAMS])
+        modules = example_imports(examples) if r.steps_work else {}
+        called = names_called(ran)
+        apart = {p: it for p, it in runs_apart(blocks, names).items() if p not in called}
+
+    def load(programs: Collection[str], modules: Collection[str], package: str = "") -> Start | None:
+        starts = shell.try_start(names, programs, modules, min(
+            APART_TIMEOUT if package else START_TIMEOUT, max(1.0, left())), package)
+        with contextlib.suppress(UnrotError), _judging():
+            return next((x for x in starts if missing_need([x.error]) is None
+                         and cant_start(x, markdown, names)), None)
+        return None
+
+    if (programs or modules or apart) and left() > 0:
+        print("unrot: checking that what the README installs can start ...", file=sys.stderr)
+    if (programs or modules) and left() > 0 and (start := load(programs, modules)):
+        changed = any(report.may_have_changed(n, steps, r.blocks) for n in {*names, start.package} - {""})
+        if changed:
+            # What is there may be a contributor's clone. Does the reader's release fail in the same way?
+            users = [s.script or "" for s in steps if not block_for_contributors(s.block)]
+            release = next((n for n in sorted(names) if any(pip_installs(n, s) for s in users)), "")
+            again = load([start.program], [start.module], release) if release and left() > 0 else None
+        if not changed or again and again.error.partition(" (")[0] == start.error.partition(" (")[0]:
+            report.wont_start(r, start, steps, programs.get(start.program) or modules.get(start.module))
+    if apart and not r.failed and left() > 0:
+        # `uvx` gives each program an environment of its own. One is enough.
+        program, (at, package) = next(iter(apart.items()))
+        if start := load([program], [], package):
+            report.wont_start(r, start, steps, at, alone=True)
 
 
 def _plan(args: argparse.Namespace) -> int:
@@ -681,39 +731,28 @@ def _run(args: argparse.Namespace) -> int:
                 if tried and (tried.error is None or missing_need([tried.error]) is None):
                     r.imported = tried
             # For another Python, pip may have brought an old release.
-            if shell is not None and left() > 0 and r.steps_work and (
+            if shell is not None and left() > 0 and (
                     python is None or allows(_requires_python(checkout), python)):
                 names = (own | {_own_package(checkout)}) - {""}
                 examples: list[Example] = []
-                if not old_release:
-                    with contextlib.suppress(UnrotError), _judging():  # only a note
-                        shown = [s.block for s in steps if s.script is None
-                                 and not block_for_contributors(s.block)]
-                        examples = python_examples(shown)
-                        r.notes += invalid_examples(shown) + undefined_names(examples, markdown)
+                script = "\n".join(s.script or "" for s in runnable)
+                with contextlib.suppress(UnrotError), _judging():
+                    shown = [s.block for s in steps if s.script is None
+                             and not block_for_contributors(s.block)]
+                    examples = python_examples(shown)
+                    r.notes += invalid_examples(shown) + undefined_names(examples, markdown)
+                # The examples are for the newest release, not for `demo==1.0`, another way to install it.
+                if old_release or any(
+                        len(_picks(name, script)) == 2 and not shell.is_newest(name) for name in names):
+                    examples = []
                 if examples:
                     print("unrot: comparing the Python examples with its source ...", file=sys.stderr)
                     told = shell.check_examples(names, examples, min(READ_TIMEOUT, max(1.0, left())))
                     with contextlib.suppress(UnrotError), _judging():
                         r.notes += examples_notes(told, examples, markdown)
-                programs: list[str] = []
-                if not old_release:
-                    with contextlib.suppress(UnrotError), _judging():
-                        programs = programs_not_run(
-                            shell.commands_of(names),
-                            [s.script or "" for s in steps if s.block.index in results],
-                            [s.block for s in steps if not block_for_contributors(s.block)],
-                            [c for c in inline_code(markdown) if not for_contributors(c.headings)],
-                            names)[:MOST_PROGRAMS]
-                if programs and left() > 0:  # last, as one that hangs takes the shell with it
-                    print(f"unrot: checking that {', '.join(map(_clean, programs))} can start ...",
-                          file=sys.stderr)
-                    starts = shell.try_start(names, programs, min(START_TIMEOUT, max(1.0, left())))
-                    with contextlib.suppress(UnrotError), _judging():
-                        start = next((x for x in starts if missing_need([x.error]) is None
-                                      and cant_start(x, markdown, names)), None)
-                        if start:
-                            report.wont_start(r, start, steps)
+                if not old_release and not r.failed:
+                    _try_starts(r, steps, shell, markdown, names, examples,
+                                [s.script or "" for s in steps if s.block.index in results], left)
             if python is not None and python != IMAGE_PYTHON:
                 r.notes.append(f"ran with Python 3.{python}, which the README asks for")
             if lacks_python is not None:
@@ -728,7 +767,9 @@ def _run(args: argparse.Namespace) -> int:
                     _shown_on_github(checkout, args.file), inside, _left_behind(checkout),
                     _not_copied(checkout, runnable), _metadata_open(shell)) if note]
             if r.failed and target.kind == "local" and not old_release and (
-                    released := _released(own, runnable)):
+                    released := _released(own, "\n".join(
+                        s.script or "" for s, b in zip(steps, r.blocks, strict=True)
+                        if b.status not in ("skipped", "not reached")))):
                 r.notes.append(released)
             if target.kind == "local" and not (checkout.slug or checkout.inside) and any(
                     b.status == "fail" and b.evidence_reason == NO_REPO.what for b in r.blocks):

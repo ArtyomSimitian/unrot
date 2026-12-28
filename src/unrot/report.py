@@ -51,7 +51,8 @@ from unrot.second_look import (MODEL, MODEL_NAME, NOT_ASKED, NO_ANSWER, NO_OUTPU
                                Look)
 from unrot.shown import ShownFile
 from unrot.supply import install_command
-from unrot.usage import Import, Start, does_something, installs as installs_something, only_installs
+from unrot.usage import (Import, Start, does_something, installs as installs_something, only_installs,
+                         what_it_needs)
 from unrot.verdict import (ASSUMES_TOOL, COMMON_TOOLS, COULDNT_VERIFY, DOWNLOAD, MAY_DEPEND, PORT_TAKEN,
                            PRINTED_ERROR, SHOWN_FIRST, SSH_KEY, UNCLEAR_ERROR, WORKS_SO_FAR, before_tool,
                            command_at, downloads, installs, installs_repo, missing_tool, readme_verdict,
@@ -1138,7 +1139,7 @@ def without_tools(report: RunReport, tools: Mapping[int, str], absent: Collectio
     report.only_installs = report.only_installs and report.steps_work
 
 
-def _may_have_changed(package: str, steps: list[Step], blocks: list[BlockReport]) -> bool:
+def may_have_changed(package: str, steps: list[Step], blocks: list[BlockReport]) -> bool:
     """Whether a step for contributors may have put another version of this package there."""
     name = "[-_.]+".join(map(re.escape, package_name(package).split("-")))
     # "Successfully installed demo-1.0", uv's " + demo==1.0"
@@ -1155,24 +1156,32 @@ def _may_have_changed(package: str, steps: list[Step], blocks: list[BlockReport]
     return False
 
 
-def wont_start(report: RunReport, start: Start, steps: list[Step]) -> None:
-    """Take in that a program of the project can't be loaded. Usually that is only a note: a missing
-    module may be one that readers have. But if a package that the README did install lacks a name or
-    a part, a step for users that was held back for their key or file can't work with that either."""
-    sure = start.package and not _may_have_changed(start.package, steps, report.blocks)
-    for i, (s, b) in enumerate(zip(steps, report.blocks, strict=True)):
-        if sure and b.status == COULDNT_VERIFY and b.line == s.stop_line and not b.for_contributors and any(
-                at == b.line and words[0].rpartition("/")[2] == start.program
-                for at, _, words in _commands_of(s.block)):
-            line, why = _readme_line(s, b), f"importing {start.module} fails"
-            shown = prompt(line)
-            report.blocks[i] = replace(
-                b, status="fail", reason=CANT_START, evidence=CLEAR, evidence_reason=IMPORT.what,
-                detail=f"{start.program} {CANT_START} (line {b.line}, not run): {why}",
-                command=" ".join((line if shown is None else shown["cmd"]).split()),
-                output=f"{b.output or ''}{start.error}\n")
-            return
-    report.wont_start = start
+def wont_start(report: RunReport, start: Start, steps: list[Step], line: int | None,
+               alone: bool = False) -> None:
+    """Take in that a program or a module of the project can't be loaded. It is a failure of the README
+    `line` that has its reader run or import it, as that can't work for anyone. But a step that didn't
+    work may have been to install what is missing, if this wasn't tried `alone`."""
+    users = [(i, s, b) for i, (s, b) in enumerate(zip(steps, report.blocks, strict=True))
+             if b.status != "pass" and not b.for_contributors]
+    sure = alone or not any(
+        installs_something(text.strip().lstrip("#!% ")) for _, s, b in users
+        if not (b.skip_reason or "").startswith((OTHER_WAY, OTHER_OS))
+        for text in split_lines(s.block.text)[b.line - s.block.start_line if b.line else 0:])
+    for i, s, b in users if sure and line else []:
+        if not s.block.start_line <= (line or 0) <= s.block.end_line:
+            continue
+        text = _readme_line(s, replace(b, line=line))
+        shown = prompt(text)
+        report.blocks[i] = replace(
+            b, status="fail", line=line, reason=CANT_START, evidence=CLEAR, evidence_reason=IMPORT.what,
+            detail=f"line {line} can't work: `{start.program or start.module}` needs {what_it_needs(start)} "
+                   "(only the import was tried)",
+            command=" ".join((text if shown is None else shown["cmd"]).split()),
+            output=f"{b.output or ''}{start.error}\n", skip_reason=None)
+        report.only_installs, report.wont_start = False, None
+        return
+    if start.program:
+        report.wont_start = start
 
 
 # "Building from source", "Source checkout" as a heading or a line above the block.
@@ -1824,7 +1833,7 @@ def _broken_notes(report: RunReport) -> list[str]:
              for line, why in report.broken_ways if why]
     if it := report.wont_start:
         notes.append(f"the README names the program `{it.program}`, which no step ran, and it can't start: "
-                     f"importing {it.module} fails with {short(it.error, 200)}")
+                     f"it needs {what_it_needs(it)}")
     return notes
 
 
