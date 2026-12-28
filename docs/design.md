@@ -1371,6 +1371,14 @@ a compiled module, or one with a `.pyi` beside it; a call shortened with `...` o
 heading, sentence above or comments speak of a later version, an old one, a migration, a plan or what doesn't work; what the README has the code of,
 or a name like `MyTool` or `some_function`, which the reader writes; a module that an extra or another package in the README may
 bring; or a package whose `requires-python` isn't for this Python, as pip then takes an older release.
+Two more notes come from the text of the examples alone, each at most once: the first line, and how many more there are.
+One is for a block tagged as Python that isn't valid Python. It needs a line that looks like code and one of a few of Python's messages, such
+as a bracket that is never closed, a comma missing at a line's end or an unexpected indent; a bare "invalid syntax" counts only on an import, as it is
+mostly a signature, a sketch, output or a newer Python's syntax. Nothing is said about a prompt (`>>>`), a diff, an example of what is wrong, code cut out
+of an indented place, a line with an f-string (its rules changed in Python 3.12), or a blank to fill in (`...`, `<name>`, `{{ }}`) on those lines or beside them.
+The other is for a name that nothing gives: `true`, `false` or `null`, or a well-known module (`np.`, `os.`) that nothing above imports, in an example
+or in words; a star import may give any. It needs a block with imports of its own, without `...` or any other unknown name; else that is a piece of something,
+as is what goes into a file such as `settings.py`. Blocks with a line of over 2,000 characters are left out, as Python itself can take long for them.
 
 Decided (Dec 25): a block that exits 0 but shows that one of its commands failed (`evidence.bad_line`)
 is `couldn't-verify: printed an error`, also with `--strict`, as the cause isn't always the README (but see below for extras). Bash only reports the last command of a pipe or a
