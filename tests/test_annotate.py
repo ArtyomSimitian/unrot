@@ -21,9 +21,9 @@ from unrot.planner import Step, prepare
 
 def _annotations(file: str, steps: list[Step], results: dict[int, BlockResult],
                  out_of_time: int | None = None, total_timeout: float = 0,
-                 mismatches: dict[int, Mismatch] | None = None) -> list[str]:
+                 mismatches: dict[int, Mismatch] | None = None, strict: bool = True) -> list[str]:
     return cli._github_annotations(file, report.build(file, steps, results, out_of_time, total_timeout,
-                                                      mismatches, strict=True))
+                                                      mismatches, strict=strict))
 
 
 def test_escaping_follows_githubs_rules() -> None:
@@ -109,6 +109,67 @@ def test_couldnt_verify_gets_none() -> None:
     results = {0: BlockResult(128, output, 1, 0.1)}
     assert report.build("README.md", steps, results).blocks[0].status == "couldn't-verify"
     assert _annotations("README.md", steps, results, None, 60) == []
+
+
+def test_an_unclear_failure_is_a_warning_without_strict() -> None:
+    steps = _steps("```sh\nls \\\n  nope\n```\n\n```sh\npip install gone\n```\n")
+    results = {0: BlockResult(2, "ls: cannot access 'nope'\n", 1, 0.1),
+               1: BlockResult(1, "ERROR: No matching distribution found for gone\n", 1, 0.1)}
+    unclear, clear = _annotations("README.md", steps, results, strict=False)
+    assert unclear == (
+        "::warning file=README.md,line=2,title=README step may fail (unrot)::"
+        "`ls nope` failed, but the cause isn't clear (exit 2 at line 2)%0Als: cannot access 'nope'%0A"
+        f"This can be the README's mistake or unrot's, so it doesn't fail the job.%0A{HINT}")
+    assert clear.startswith("::error file=README.md,line=7,title=README step fails (unrot)::"
+                            "`pip install gone` fails for a new user")
+    # The command is in the JSON too.
+    built = report.to_json(report.build("README.md", steps, results))
+    assert [b["command"] for b in built["blocks"]] == ["ls nope", "pip install gone"]
+
+
+@pytest.mark.parametrize(("md", "result", "said"), [
+    ("sleep 9", BlockResult(None, "", None, 9.0, timed_out=True), "This step timed out after 9s"),
+    ("frobnicate x", BlockResult(127, "bash: line 1: frobnicate: command not found\n", 1, 0.1),
+     "`frobnicate x` assumes a tool the README doesn't install: frobnicate"),
+    ("pip install 'x[dev]'", BlockResult(0, "WARNING: x 1.0 does not provide the extra 'dev'\n", None, 0.1),
+     "This step printed an error: WARNING: x 1.0 does not provide the extra 'dev'"),
+])
+def test_other_steps_that_went_wrong_are_warnings_too(md: str, result: BlockResult, said: str) -> None:
+    [line] = _annotations("README.md", _steps(f"```sh\n{md}\n```\n"), {0: result}, strict=False)
+    assert line.startswith(f"::warning file=README.md,line=2,title=README step may fail (unrot)::{said}")
+
+
+def test_a_contributors_step_says_so() -> None:
+    steps = _steps("```sh\npip install demo\n```\n\n## Contributing\n\n```sh\nnpm run nosuch\n```\n")
+    results = {0: BlockResult(0, "", None, 0.1),
+               1: BlockResult(1, 'npm error Missing script: "nosuch"\n', 1, 0.1)}
+    r = report.build("README.md", steps, results)
+    assert (r.verdict, r.blocks[1].reason) == ("pass", "exit code")
+    [line] = cli._github_annotations("README.md", r)
+    assert line.startswith("::warning file=README.md,line=8,title=README step may fail (unrot)::"
+                           "`npm run nosuch` failed: exit 1 at line 8")
+    assert " (a step for contributors)%0A" in line
+
+
+def test_a_tool_that_a_step_for_your_own_file_lacks_is_a_warning() -> None:
+    block = report.BlockReport(index=0, start_line=2, end_line=2, lang="sh", info="sh", headings=(),
+                               in_prose=False, status="couldn't-verify", reason="needs your file",
+                               detail="needs a file", line=2)
+    r = report.RunReport("README.md", [block])
+    assert cli._github_annotations("README.md", r) == []
+    report.without_tools(r, {0: "frob"}, {"frob"})
+    [line] = cli._github_annotations("README.md", r)
+    assert line.startswith("::warning ") and "doesn't install: frob" in line
+
+
+def test_what_may_come_from_an_earlier_step_gets_no_warning() -> None:
+    steps = _steps("```sh\n./setup.sh\n```\n\n```sh\ncat made/x\n```\n")
+    results = {0: BlockResult(2, "no luck\n", 1, 0.1),
+               1: BlockResult(1, "cat: made/x: No such file or directory\n", 1, 0.1)}
+    r = report.build("README.md", steps, results)
+    assert r.blocks[1].reason == "may depend on an earlier step"
+    [line] = cli._github_annotations("README.md", r)
+    assert ",line=2," in line
 
 
 def test_output_differs_shows_the_diff_not_the_tail() -> None:

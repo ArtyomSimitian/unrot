@@ -167,21 +167,25 @@ jobs:
         #   file: docs/INSTALL.md  # relative to path; default README.md. For two files, use the step twice
         #   block-timeout: 600  # seconds per block, installs included; default 600, longer while it installs
         #   total-timeout: 1800 # seconds per README
+        #   strict: true        # also fail the job for errors that don't show whose mistake it is
         #   ai: true            # a second look by AI, see above
         #   anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
         #   ai-limit: 0.50      # dollars per run
 ```
 
-The action uses `--strict`. The job fails when a README step fails, or when unrot can't run. The action's
-`exit-code` output (1 or 2) says which. A step that unrot couldn't verify doesn't fail the job: the report on the
-run's page lists it. Getting the image adds about a minute to each run.
+The job fails when the README is `broken` or `probably broken`, or when unrot can't run. The action's
+`exit-code` output (1 or 2) says which. A step whose error doesn't show whose mistake it is only gets a warning on its
+line, and the job stays green. Some of these are real problems, so read them. `strict: true` makes most of them failures,
+as `--strict` does on your own machine: it finds more, but also blames more READMEs that are fine. A step that needs an
+account, or that may have failed only because of an earlier one, gets no warning: the report on the run's page lists it.
+Getting the image adds about a minute to each run.
 
 If your README clones your repo, it gets the code of the pull request. If it installs your project from PyPI
 (`pip install your-project`), that is what is tested: your last release, not the code in the pull request. A step that needs an unreleased version fails until you release it.
 
 For `ai`, add your API key as a repository secret (Settings, then Secrets and variables, then Actions). What
-the AI finds is a warning on the README line and doesn't fail the job. As the action uses `--strict`, unrot
-nearly always has an answer of its own, and then Claude isn't asked. Pull requests from forks and from
+the AI finds is a warning on the README line and doesn't fail the job. Claude is asked, and paid for, in every run in
+which unrot couldn't verify the README. With `strict: true` that is rare. Pull requests from forks and from
 Dependabot don't get your secrets, so the AI check is skipped there. Don't use `pull_request_target` to get around that:
 it would run a stranger's commands next to your secrets.
 
