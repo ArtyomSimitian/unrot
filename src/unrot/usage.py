@@ -6,6 +6,8 @@ tries to import it. Never a verdict: the README didn't promise anything about it
 
 And what the README's Python examples import from the project's own package, if
 the installed one doesn't have it: unrot doesn't run them, but they can't work.
+
+And whether pip took an older release of that package, as the newest needs another Python.
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ from dataclasses import dataclass
 from shlex import quote
 from textwrap import dedent
 
-from unrot.check import is_installer
+from unrot.check import is_installer, package_name
 from unrot.parser import Block
 from unrot.rules import Simple, commands_by_line
 from unrot.script import SHELL_LANGS, language, split_lines
@@ -130,9 +132,13 @@ for name in sys.argv[1:]:
 '''
 
 
+# The README goes on in the same shell after these questions, so it mustn't wait for a `python` that hangs.
+_BRIEFLY = r"\builtin command -p timeout -k 1"
+
+
 def commands_command(names: Collection[str]) -> str:
     """For the README's shell: which commands these packages have."""
-    return (r"\builtin command python -c "
+    return (f"{_BRIEFLY} 10 python -c "
             f"{quote(_COMMANDS_SCRIPT)} {' '.join(map(quote, sorted(names)))} </dev/null 2>/dev/null")
 
 
@@ -394,3 +400,132 @@ def lacking_note(lacking: list[Lacking]) -> str:
         said += f" and {more} more" if more > 0 else ""
     source = f" (from {first.source})" if first.source else ""
     return f"{said}, which the installed {first.package} {first.version}{source} doesn't have"
+
+
+@dataclass(frozen=True)
+class Release:
+    """The project's own package, as pip or uv got it from a package index."""
+    package: str
+    version: str
+    python: str
+    """The version of the Python that has it: "3.12.3"."""
+
+
+@dataclass(frozen=True)
+class OldRelease:
+    got: Release
+    newest: str
+    """The newest version on PyPI."""
+    requires: str
+    """Its `requires-python`, which excludes that Python."""
+
+
+_RELEASE_SCRIPT = r'''
+import sys
+from importlib import metadata
+found = metadata.distribution(sys.argv[1])
+by, url = ((found.read_text(f) or "").strip() for f in ("INSTALLER", "direct_url.json"))
+if by in ("pip", "uv") and not url:
+    print("unrot-release", found.metadata["Name"], found.version, "%d.%d.%d" % sys.version_info[:3], sep="\t")
+'''
+
+
+def release_command(name: str) -> str:
+    """For the README's shell: which release of this package its Python has."""
+    return (r'( \builtin cd -- "$(\builtin command -p mktemp -d)" && \builtin command python -c '
+            f"{quote(_RELEASE_SCRIPT)} {quote(name)} </dev/null 2>/dev/null )")
+
+
+def read_release(output: str) -> Release | None:
+    """What release_command() printed."""
+    m = re.search(r"^unrot-release\t([^\t\n]+)\t([^\t\n]+)\t(3\.[\d.]+)$", output, re.MULTILINE)
+    return Release(m[1], m[2], m[3]) if m else None
+
+
+@dataclass(frozen=True)
+class Extras:
+    """What an installed package, or its newest release on PyPI, says of itself."""
+    version: str
+    named: Collection[str]
+    needs: Collection[str]
+    """What it always installs, not only with one of its extras."""
+    placed: bool = False
+    """It isn't from an index, but from a folder, a file or Git."""
+    in_repo: bool = False
+    """And that folder is one of the repo's own."""
+
+    def lacks(self, extra: str) -> bool:
+        """Not if it always installs what the extra is named after."""
+        plain = package_name(extra)
+        return plain not in map(package_name, self.named) and not any(
+            f"-{plain}-" in f"-{re.sub(r'[^a-z0-9]+', '-', need.lower())}-" for need in self.needs)
+
+
+# For pipx and `uv tool`, which have a Python for each program, and for `uv pip`, which takes the
+# `.venv` of its folder also if it isn't active.
+_EXTRAS_SCRIPT = r'''
+import json, os, sys
+from importlib import metadata
+from urllib.parse import unquote, urlsplit
+name, repo, original = sys.argv[1:]
+try: found = metadata.distribution(name)
+except metadata.PackageNotFoundError: sys.exit(1)
+url = json.loads(found.read_text("direct_url.json") or "{}").get("url", "")
+print("version", found.version)
+for extra in found.metadata.get_all("Provides-Extra") or []: print("extra", extra)
+for need in found.requires or []: print("needs", need)
+if url: print("placed", "yes")
+folder = os.path.relpath(unquote(urlsplit(url).path), repo) if url.startswith("file:") else ".."
+if any(os.path.isfile(os.path.join(original, folder, f)) for f in ("pyproject.toml", "setup.py", "setup.cfg")
+       if folder.split(os.sep)[0] != ".."): print("in_repo", "yes")
+'''
+
+
+def extras_command(name: str, repo: str, original: str) -> str:
+    """For the README's shell: which extras this package has, as it is installed there. `original`:
+    the repo as it came, to tell its folders from those that the README made."""
+    tools = " ".join(f'"$HOME/.local/share/{at}/{package_name(name)}/bin/python"'
+                     for at in ("pipx/venvs", "uv/tools"))
+    return (r'( here=$PWD; \builtin cd -- "$(\builtin command -p mktemp -d)" && '
+            rf'for p in python "$here/.venv/bin/python" {tools}; do {_BRIEFLY} 6 "$p" -c '
+            f"{quote(_EXTRAS_SCRIPT)} {quote(name)} {quote(repo)} {quote(original)} </dev/null 2>/dev/null "
+            r"&& \builtin break; done )")
+
+
+def read_extras(output: str) -> Extras | None:
+    """What extras_command() printed, or the runner's question to PyPI."""
+    lines = [(what, value) for what, _, value in (line.partition(" ") for line in output.splitlines())]
+    version = next((value for what, value in lines if what == "version"), None)
+    needs = [need.partition(";") for what, need in lines if what == "needs"]
+    return None if version is None else Extras(
+        version, {value for what, value in lines if what == "extra"},
+        {need.strip() for need, _, only_if in needs if not re.search(r"\bextra\s*==", only_if)},
+        ("placed", "yes") in lines, ("in_repo", "yes") in lines)
+
+
+_PICKS = re.compile(r"[<@]|[=~!]=")
+_FROM_FILE = re.compile(r"-[A-Za-z]{0,9}[rc]|--(?:requirement|constraint)")  # also `-qr x.txt`
+
+
+def picks_version(name: str, script: str) -> bool:
+    """Whether a script may ask for some version of this package, so that an
+    old one is no surprise: `demo==1.0`, `demo>=1,<2`, or a file of requirements
+    or constraints, whatever is in it."""
+    spelled = re.escape(package_name(name)).replace(r"\-", "[-_.]+")
+    # With what follows the name, up to a condition: "demo; python_version < '3.13'".
+    asked = re.compile(rf"(?<![\w.-]){spelled}(?![\w-]|\.\w)([^;\n]*)", re.IGNORECASE)
+    for _, line in commands_by_line(split_lines(script)):
+        for args in (c.args() for c in line):
+            if not {"install", "sync"}.isdisjoint(args) and any(map(_FROM_FILE.match, args)):
+                return True
+            if any(_PICKS.search(m[1]) for a in args for m in asked.finditer(a)):
+                return True
+    return False
+
+
+def old_release_note(old: OldRelease) -> str:
+    """For the report: the README's result is about an older release."""
+    python = ".".join(old.got.python.split(".")[:2])
+    return (f"the README installed {old.got.package} {old.got.version}, not the newest, {old.newest}: that "
+            f"one needs Python {old.requires}, and with Python {python}, as here, a reader gets the older "
+            "one without a warning")

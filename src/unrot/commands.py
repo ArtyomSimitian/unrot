@@ -23,7 +23,7 @@ KNOWN = frozenset("""
     huggingface-cli irm iwr jupyter jupyter-lab just kill kubectl ln ls make mamba micromamba minikube
     mkdir mv mvn mypy mysql nix nix-env nix-shell node npm npx nvm open pacman pdm pip pip2 pip3 pipenv pipx
     pixi pkg pkill pnpm podman poetry powershell pre-commit prek printf psql pushd popd
-    pwsh py.test pyenv pytest python
+    pwsh py.test pyenv pytest python deactivate easy_install
     python2 python3 rm rsync ruby ruff rustup rye scoop scp screen sed set sh snap source sqlite3 ssh
     streamlit systemctl tar tee tmux torchrun touch tox tree uname unset unzip uv uvicorn uvx
     vim virtualenv wandb wget which winget xbps-install xcode-select yarn yay yum zcat zsh zypper
@@ -54,10 +54,18 @@ _PROSE = frozenset("""
 """.split())
 
 
-def looks_like_commands(lines: Iterable[str], names: Collection[str] = ()) -> bool:
+# Known, but no proof on their own, unless a shell-tagged block runs them too.
+_NO_PROOF = {"deactivate", "easy_install"}
+# `demo --help`, `demo init -h  # all options`
+_ASKS_HELP = re.compile(r"([\w.-]+)(?: [a-z][\w-]*){0,2} (?:--help|--version|-h)(?:\s+#.*)?")
+
+
+def looks_like_commands(lines: Iterable[str], names: Collection[str] = (),
+                        programs: Collection[str] = ()) -> bool:
     """Whether every command in the block is one a shell user would type:
     it starts with a KNOWN command, one of `names` (see readme_commands),
-    or a path to a program. A block whose first command follows a `$ `
+    or a path to a program. One of the repo's own `programs` counts only when
+    asked for help. A block whose first command follows a `$ `
     prompt needs no more proof: the other lines are its output."""
     found = False
     scan: Scanner | None = None
@@ -78,9 +86,10 @@ def looks_like_commands(lines: Iterable[str], names: Collection[str] = ()) -> bo
         word = _command_word(text)
         if word is None:
             continue  # only assignments, as in a .env file: no proof either way
-        if not _is_command(text, names):
+        helps = _ASKS_HELP.fullmatch(text)
+        if not _is_command(text, names) and not (helps and helps[1] in programs):
             return False
-        found = True
+        found = found or word not in _NO_PROOF or word in names
     # Still open at the end: an apostrophe in prose, or Python's `for x in y:`.
     return found and not (scan is not None and scan.needs_more())
 
@@ -115,10 +124,18 @@ _NO_WORD = re.compile(r"[^\w$~\"'`/<\\]+$")
 _BRANCH = re.compile(r"[\s│|]*(?:[├└][─-]{1,3}|[|`]-{1,3}) ?[^\s─|+:-]")
 
 
+# "~/.config/demo/", alone on its line
+_FOLDER = re.compile(r"(?:~|\.{1,2}|\$\w+|\$\{\w+\}|[\w.-]+)?(?:/[\w.@<>{}-]+)*/\s*(?:#.*)?")
+
+
 def is_folder_tree(lines: Iterable[str]) -> bool:
     """Whether this is a drawing of folders: at most their root above the
-    first branch, and mostly branches."""
+    first branch, and mostly branches. Or without branches: only folders,
+    and indented below them what they hold."""
     lines = [ln for ln in lines if ln.strip() and not ln.lstrip().startswith("#")]
+    roots = [ln for ln in lines if not ln[0].isspace()]
+    if lines and lines[0] in roots and len(roots) < len(lines) and all(map(_FOLDER.fullmatch, roots)):
+        return True
     first = next((i for i, ln in enumerate(lines) if _BRANCH.match(ln)), len(lines))
     root = lines[:first]
     return len(root) < len(lines) and len(root) <= 1 and not any(
@@ -199,6 +216,26 @@ _HAS_ROWS = re.compile(r"(?:[A-Za-z]+ )?(?i:options|arguments|flags):$|[-=+|*_ ]
 _PROMPT_SIGNS = frozenset("➜❯▶►")
 
 
+_RULE = re.compile(r"[|\s]*[-=:]{3,}(?:[|+\s]+[-=:]{3,})+[|\s]*$")
+
+
+def _heads_table(text: str, after: str) -> bool:
+    """`Name | Result` above `-----+-------`: the titles of a table's columns."""
+    return "|" in text and _RULE.match(after) is not None and (
+        text.strip("| ").count("|") == len(re.findall(r"[|+]", after.strip("|+ "))))
+
+
+def is_table(lines: Iterable[str], commands: Collection[str] = ()) -> bool:
+    """Whether a block is nothing but rows of a table, three or more of them, each with the
+    same three or more columns, wide gaps between them, and another first word: no command."""
+    rows = [re.split(r"\t+| {2,}", ln.strip()) for ln in lines
+            if ln.strip() and not ln.lstrip().startswith("#")]
+    names = {row[0].split()[0] for row in rows}
+    return len(rows) > 2 and len(rows[0]) > 2 and len({len(row) for row in rows}) == 1 and (
+        len(names) == len(rows) and not any(_is_command(name, commands) or prompt(name) for name in names)
+        and not any(cell.startswith(("-", "#")) for row in rows for cell in row))
+
+
 def _is_symbol(char: str) -> bool:
     """`┏`, `✓`, `🎯`"""
     return unicodedata.category(char) == "So" and char not in _PROMPT_SIGNS
@@ -212,7 +249,7 @@ def _is_printed(text: str, names: Collection[str], below: bool, after: str) -> b
         return False
     if not below and (m := _BEFORE_COMMAND.match(text)) and _is_command(text[m.end():], names):
         return False  # "Then: demo init": the reader is to run that
-    if _is_symbol(word[0]) or _PRINTED.match(text) or (
+    if _is_symbol(word[0]) or _PRINTED.match(text) or _heads_table(text, after) or (
             below and word[0] not in _PROMPT_SIGNS and _NO_NAME.match(text)):
         return True
     prose = [w.rstrip(".,:").lower() in _PROSE for w in (word, *rest)]
@@ -266,12 +303,32 @@ def printed_lines(lines: list[str], names: Collection[str] = ()) -> set[int]:
 
 
 _SAYS_OUTPUT = re.compile(r"(?i)\boutput\b")
+_ONLY_OUTPUT = re.compile(r"\W*outputs?\W*", re.IGNORECASE)
 
 
-def is_shown_output(lines: Iterable[str], lead_in: str) -> bool:
+# `Rscript plot.R`, `java -jar x.jar`, `scripts/run.sh`
+_SCRIPT = re.compile(r"(?:[\w.-]+/)+[\w.-]+\.(?:sh|bash|py|pl|rb|R|js|ts)")
+_PLAIN_NAME = re.compile(r"[A-Za-z][\w.-]*")
+_A_FILE = re.compile(r"[\w./-]*\w\.[A-Za-z]\w*")
+
+
+def _is_call(text: str) -> bool:
+    """Whether a line calls a script, or something with an option or on a file."""
+    word, *args = text.split() or [""]
+    return _SCRIPT.fullmatch(word) is not None or _PLAIN_NAME.fullmatch(word) is not None and args != [] and (
+        _A_FILE.fullmatch(args[0]) is not None or any(re.match("--?[A-Za-z]", a) for a in args))
+
+
+def is_shown_output(lines: Iterable[str], lead_in: str, commands: Collection[str] = ()) -> bool:
     """Whether a shell-tagged block is what a command prints: the text above
     it speaks of output, and its first line starts like a sentence ("Starting
-    up server, ..."), not like a program ("Rscript run.R")."""
+    up server, ..."), not like a program ("Rscript run.R"). Or that text is
+    nothing but "Output:", and no line is a command that we know, one of
+    `commands`, or looks like a call of a program."""
+    lines = list(lines)
+    if _ONLY_OUTPUT.fullmatch(lead_in) and not any(
+            prompt(ln) or _is_command(ln.strip(), commands) or _is_call(ln) for ln in lines):
+        return True
     words = next((ln.split() for ln in lines if ln.strip()), [])
     return bool(_SAYS_OUTPUT.search(lead_in)) and len(words) > 2 and (
         re.fullmatch(r"[A-Z][a-z]+", words[0]) is not None

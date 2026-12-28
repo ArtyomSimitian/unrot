@@ -119,17 +119,20 @@ Rules run in order; the first match wins, and the match is the reason:
    program, or a name the README itself shows to be a command (its
    shell-tagged blocks run it, or it installs a package of that name), and
    its next words aren't those of a sentence, a version list or a config
-   line. A first line with a `$ ` prompt is proof enough. Otherwise they are
+   line. A command of the repo's own counts too when it's asked for help
+   (`demo --help`). A first line with a `$ ` prompt is proof enough. Otherwise they are
    skipped as `no language tag, not commands` (or `indented block`, `no
    prompts`). An output fence (3.4) right after a runnable block stays one
    unless its lead-in says otherwise (`Then run:`), the block above is an
    installer, or it uses a well-known command. Everything else is skipped as
    `not shell` (`other OS` for PowerShell and batch files, `other shell` for fish and the like), unless it is nothing but `pip install x` and the like, which no
-   other language has. A shell-tagged fence runs unless its first line can't be a
+   other language has, or starts with `$ pip install x`. A shell-tagged fence runs unless its first line can't be a
    command and no other line is a well-known one: a label or YAML key
-   (`Passed checks: 1`), a list of options, a file tree, a line with no
+   (`Passed checks: 1`), a list of options, a file tree (also one drawn by indents alone, below `~/.config/demo/`), a line with no
    letters, a citation, or an image name with its registry or owner on its own
-   (`ghcr.io/me/app:1.0`), a URL or JSON -> `tagged bash, not commands`. It is also skipped
+   (`ghcr.io/me/app:1.0`), a URL or JSON -> `tagged bash, not commands`. So is a block of
+   nothing but table rows (three or more, with the same columns and wide gaps: `commands.is_table`), and one
+   without a well-known command, one of the README's or a call (`java -jar x.jar`) below a text that only says "Output:". It is also skipped
    if from its first command on it only shows
    syntax -> `usage syntax`: a bracketed word that isn't an option (`tool
    [options] FILE`), a choice (`<s | m | l>`, `--size s|m|l`), or a blank for the command
@@ -144,7 +147,8 @@ Rules run in order; the first match wins, and the match is the reason:
    else -> `typed in an AI assistant`.
    What a command prints, below it in a shell-tagged fence without prompts, is left out
    (`not a command`), each line of it, up to what may be a command, a comment or a blank line: it
-   starts with a symbol (`┏━━`, `✅`), a label (`Options:`, `Query: x`), `[INFO]`, a rule of dashes, or
+   starts with a symbol (`┏━━`, `✅`), a label (`Options:`, `Query: x`), `[INFO]`, a rule of dashes or a table's
+   titles above one, or
    is a sentence (`Running init!`, `Then set it up`, but not `Rscript run.R`). What could be a command
    runs, also right below such a line: `config done`, `Task default`, `Pip install x`, and whatever starts
    with a program of the repo. If it isn't one, the block doesn't pass. The output isn't compared with
@@ -232,7 +236,7 @@ Rules run in order; the first match wins, and the match is the reason:
      folder"), or shows code above that imports the project's package, or code for such a script in the same
      section. After a clone, `init` or `cd` to a folder unrot can't
      look into, only for names like `my_script.py` or `input.mp4`. The same
-     goes for a bare file name given to an installed tool (`ludwig train
+     goes for `input.x`, whatever `x` is, and for a bare file name given to an installed tool (`ludwig train
      --dataset reviews.csv`, `x < notes.txt`), but not to `cat` alone, `cp`, `pip`
      and the like, not after a flag like `-o`, and only the first of several
      plain arguments, as the next may be what the tool writes (as any may
@@ -348,7 +352,11 @@ READMEs:
   or after the same `cd` in blocks of their own, npm's runs if the README
   doesn't install the other tool. So are `npx x`, `pnpm dlx x`, `yarn dlx x` and `bunx x`, and
   `npm create x` and the like. deno and mise give way to another tool: what they install isn't on the `PATH` yet. An SSH clone, or `gh repo clone x/y`, gives way to the same one over HTTPS
-  in its section.
+  in its section. `uv run x`, "# Or", `x` are one command: the second is left out. So is a block that starts
+  with "Or" and the same `git clone` and `cd` as the one before it, and only installs, unless later steps may
+  need it. "With pip:" `pip install x[y]` and "With conda:" `conda install x-y` are two ways as well (`y` is one of the
+  extras, `all`, `py` or `python`). If no
+  `conda install` is left, blocks that only set conda up for it (`conda config`, `conda search`) go too.
   **Installing the project with its own tool** (`uv sync`, `poetry install`,
   `pdm install`, `pipenv install`, `pixi install`, `rye sync`) is one more way
   to do the `pip install -e .` or `pip install -r requirements.txt` next to it, but only
@@ -1177,7 +1185,22 @@ More kinds of missing things are `couldn't-verify` (Dec 24):
   (`examples/`, `src/`, `prompts/`, ...), and no path or project after a `demo init`, which should have
   made it, nor `cd my-app` right after a `git clone`. Nor
   if a line below is cut off from the command, where a backslash is missing. A script or a
-  settings file may be a part of the project that is missing, so it stays unclear.
+  settings file may be a part of the project that is missing, so it stays unclear. But code that a tool is given
+  (`demo check intent.py`) is the reader's if they have no copy of the project, and `script.sh` or `snippet.cpp`
+  always is, unless a command above names it (`demo new intent`). What the README tells its reader to write
+  ("Save this as `talk.dat`:") and unrot didn't is theirs, too. If a program says only that it has no configuration
+  file, so are the settings that the README tells its reader to create, or that a program makes which it names in the
+  same paragraph and unrot didn't run ("run `demo-login`. It will generate a `demo.ini`"), but not "Demo creates a
+  `demo.ini` on its first run". `~/code` is theirs, too, unless the error is about a word that the program doesn't
+  take ("unexpected argument").
+- `placeholder`, also when only the error shows it: `demo list DATABASE`, if the error or the command says before it
+  what the word stands for ("file 'DATABASE' does not exist"), and `'PATH_TO_FILE'` in quotes. `demo quote AAPL` may
+  mean just that, and so may `TASK-ALPHA`, but `TASK-ID` is a task's.
+- `needs your project`, too: a `uv init` that ran in the project's copy and finds a `pyproject.toml` there already,
+  unless the README has its reader clone the project and go there, or runs it twice. The project's own `demo init`
+  should cope with it.
+- `other OS`, if the last thing that a command lacks is a module that only Windows has (`winreg`) and the README says
+  that it only works there, or if pip has no `pywin32` and the README says so on a line that names it.
 - `another Python version`: `python3.10 -m venv x` says itself what it needs. If the Python that the README asks for
   can't be installed, a note says so, and what may come from that isn't blamed: not a missing tool or a dead link.
 - `no network`: the address of a well-known host (PyPI, npm's registry, GitHub, Ubuntu's archive, ...) wasn't
@@ -1313,7 +1336,7 @@ a plan or what doesn't work; what the README has the code of, or a name like `My
 bring; or a package whose `requires-python` isn't for this Python, as pip then takes an older release.
 
 Decided (Dec 25): a block that exits 0 but shows that one of its commands failed (`evidence.bad_line`)
-is `couldn't-verify: printed an error`, also with `--strict`, as the cause isn't always the README. Bash only reports the last command of a pipe or a
+is `couldn't-verify: printed an error`, also with `--strict`, as the cause isn't always the README (but see below for extras). Bash only reports the last command of a pipe or a
 line, and some tools just warn. The list is short and literal: an extra of the block's own install that
 doesn't exist, output that ends in a Python traceback, `cat` or `find` on a missing
 file that the block names, git's `fatal:` after a `git clone`, a nox session skipped for want of
@@ -1321,11 +1344,23 @@ its Python, curl's HTTP errors, pnpm finding no project for a `--filter`, and cu
 address that the block names (not on this machine, where a server may need more time, nor with `--retry` or in a loop
 that tries again). A command that expects to fail
 (`cat x || touch x`) doesn't count, and what fails later isn't excused by it.
-One of these is a failure, a "probably broken" one: an extra that the newest release on PyPI
-doesn't have either. unrot asks PyPI from the container (`ShellSession.lacks_extra`), as pip
-may have taken an older release for its Python. It isn't one if the package now always installs what the
-extra is named after, or if the name is a sample (`[extra]`) or `all`. If a tool such as `pytest` is then missing, the
-detail names the extra, not only the tool.
+One of these is a failure, a "probably broken" one, also with `--strict`: an extra that no reader gets.
+That is so if the newest release on PyPI doesn't have it either: unrot asks PyPI from the container
+(`ShellSession.lacks_extra`), as pip may have taken an older release for its Python. And if the block installs the
+project's own copy (`.[gui]`, a path, a wheel, `demo[gui] @ git+...`): there the installed package's metadata tell
+(`ShellSession.extras_of`), if it has the project's name or its folder is one of the repo's, not one that the README
+made. Then unrot must stand in the right folder: not if the text above names another one, a `cd` before it didn't run,
+another project file in the repo has that extra, or the text or heading above names such a project's folder ("In `server`, run:").
+Nor if the README knows: it shows the installer's warning below the command, says beside it that this comes
+with the next release, or calls the name a sample ("Replace `gui` with ...").
+These questions run in the README's shell under `timeout`, as a `python` that hangs would keep the next step from running.
+It isn't a failure if the package always installs what the extra is named after, or if the name is `all`; a sample
+(`demo[extra]`, `demo[X]`) isn't even an error. Names are compared as pip does (`Dev_Tools` is `dev-tools`), of several extras the
+first that is really missing counts, and an extra that a dependency asks for never does (pip names who wants
+it, and uv shows a version, not an address). pipx doesn't show the warning, so there unrot looks at what it
+installed. For contributors, all this counts only with `--strict`. `uv sync --extra gui` fails by itself. It isn't `sure`: no local
+copy with a missing extra has been judged yet as a step for users, and some judges call it "only a warning".
+If a tool such as `pytest` is then missing, the detail names the extra, not only the tool.
 Decided (Dec 27): nor is a block a pass whose output ends with an error ("Error: API key not found.",
 `evidence.last_error`), unless the README shows it near that step, or with a question that nobody answered
 (`needs.open_question`: "Proceed? [Y/n]", a menu). The first is `secret`, `needs your file` or else `printed an
@@ -1396,7 +1431,7 @@ is in `~/.unrot/bin`, last on the PATH, out of the way of the README's own `sudo
 block itself is no pass: it couldn't be verified, unless it fails with the program too. For a tool that unrot
 installed, what the block came to then decides about later
 blocks, not about its own status, unless the README isn't to blame for the tool:
-it links to it, lists it as needed (under a heading or a line "**Prerequisites**", also below the block, or in a
+it links to it (a badge alone tells nothing), lists it as needed (under a heading or a line "**Prerequisites**", also below the block, or in a
 line such as "Requirements (Linux): Ubuntu 24.04, ffmpeg 6 or later"), says to "just install `uv`" or that it is
 needed ("Requires uv 0.5 or later", "Make sure uv is installed"; not "We use uv", or "For the docs, ..."),
 it has an "existing conda environment" in mind, its heading is
@@ -1449,6 +1484,14 @@ them from there, as the reader's would.
 ("Requires Python 3.13 or newer", or a badge with "python 3.13") and the `requires-python` in its `pyproject.toml`
 says the same, a reader gets that Python first. So does unrot, before the first
 block: the nearest version that both allow. A note in the report says so.
+If only the `requires-python` excludes the image's Python, unrot stays with that Python, as a reader would: the
+README doesn't warn them. pip then takes an older release of the project's own package and says nothing.
+The result is then about that one, so a note says so: "the README installed demo 1.0, not the newest, 2.0: that one
+needs Python >=3.13, and with Python 3.12, as here, a reader gets the older one without a warning". It is never a
+failure. unrot asks the README's own Python which release it has, and then PyPI, from the container, for the
+newest one and its `requires-python`: the repo's own version may not be out yet. Without an answer there is no note. Nor is
+there one if the README itself picks a version (`demo<2`) or installs from a file of requirements or constraints, or if
+the package is in an environment that the shell has left, as with `pipx` and `uv tool`.
 
 ## 5. The "brand-new user" environment
 

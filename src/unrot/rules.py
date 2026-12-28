@@ -887,6 +887,8 @@ _DATA = _BROUGHT | _CONFIGS | {
     "jsonl", "log", "m4a", "md", "ogg", "parquet", "plan", "pickle", "pkl", "ppt", "py", "rss", "rst",
     "rtf", "sql", "sqlite", "srt", "svg", "tex", "tf", "tif", "tiff", "tsv", "txt", "webm", "xls", "xml",
     "zip"}
+# `demo -i input.v`, whatever kind of file the tool is for
+_ANY_INPUT = re.compile(r"input\.[a-z][a-z0-9]{0,7}")
 # Not tools that work on a file of the reader's: they copy, show, edit or
 # unpack one, which is often the repo's, or install from it.
 _PLAIN = {
@@ -1429,7 +1431,7 @@ class Rules:
             flag, eq, value = a.partition("=")
             if _OUTPUT_FLAG.match(flag):
                 written += [value] if eq else args[i + 1:i + 2]
-        made = {name for w in written if _extension(name := posixpath.basename(w)) in _DATA}
+        made = {name for w in written if _is_data(name := posixpath.basename(w))}
         if stopped:
             self._change(self._unmade, made - self._known, add=True)
             return
@@ -1439,7 +1441,7 @@ class Rules:
         if c.name in _SHOWS:  # `cat input.html | tool` may well have failed
             args = [a for a in args if self._is_there(a) or not _INPUT.match(posixpath.basename(a))]
         names = {posixpath.basename(text) for text in [*args, *written]} - self._yours
-        self._change(self._known, {n for n in names if _extension(n) in _EXTENSIONS | _DATA}, add=True)
+        self._change(self._known, {n for n in names if _extension(n) in _EXTENSIONS or _is_data(n)}, add=True)
 
     # -- one block --------------------------------------------------------------
 
@@ -1773,6 +1775,11 @@ def is_tool(c: Simple) -> bool:
     return _installed_tool([w.text for w in c.words])[:1] == [c.name]
 
 
+def _is_data(name: str) -> bool:
+    """Whether a tool may be given a file of this name to work on."""
+    return _extension(name) in _DATA or _ANY_INPUT.fullmatch(name) is not None
+
+
 def _inputs(c: Simple) -> Iterator[str]:
     """The files in the current folder that an installed tool is given to work
     on: `labelme photo.jpg`, `ludwig train --dataset reviews.csv`."""
@@ -1781,13 +1788,19 @@ def _inputs(c: Simple) -> Iterator[str]:
     flag, first = "", True
     for w in words[1:]:
         name = w.removeprefix("./")
-        if _extension(name) in _DATA and _BARE.fullmatch(name) and not _OUTPUT_FLAG.match(flag):
+        if _is_data(name) and _BARE.fullmatch(name) and not _OUTPUT_FLAG.match(flag):
             if first or flag.startswith("-"):  # `x in.csv out.html` may make the second
                 yield name
             first = first and flag.startswith("-")
         elif "://" in w:  # `x get https://x.dev out.md`
             first = first and flag.startswith("-")
         flag = w
+
+
+def writes_to(flag: str, word: str) -> bool:
+    """Whether a command makes what `word` names, by the option it has or comes after."""
+    name, eq, _ = word.partition("=")
+    return _OUTPUT_FLAG.match(name if eq and word.startswith("-") else flag) is not None
 
 
 def given_to_tool(c: Simple) -> Iterator[str]:

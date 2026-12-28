@@ -28,8 +28,7 @@ from functools import lru_cache
 from itertools import pairwise
 from urllib.parse import unquote
 
-from unrot.check import CONDAS, not_installs
-from unrot.check import package_name as _plain
+from unrot.check import CONDAS, not_installs, package_name as _plain
 from unrot.needs import error_lines
 from unrot.rules import Simple, commands_by_line, names_ours
 from unrot.script import split_lines
@@ -297,6 +296,26 @@ _WHILE_HANDLING = re.compile(
     r"^During handling of the above exception, another exception occurred:$", re.MULTILINE)
 
 
+def in_other_folder(lead_in: str, above: str) -> bool:
+    """"In the `web` folder, run:", which unrot doesn't follow, right above a block. `above`: its
+    commands before the one in question."""
+    return _IN_FOLDER.search(lead_in) is not None and _GOES.search(above) is None
+
+
+_LEADS_TO = r"\b(?:in|inside|within|from|under|into|(?:go|change|switch|move) to) (?:the |your )?"
+_LED_TO = re.compile(_LEADS_TO + r"[`'\"*\[]*(?:\./)?([\w.-]*\w(?:/[\w.-]*\w)*)", re.IGNORECASE)
+
+
+def names_folder(text: str, heading: str, above: str, projects: Collection[str]) -> bool:
+    """Whether the text right above a block ("In `web`, run:") or its heading ("Web") names one of the
+    folders of the repo's `projects`: in any other, `tests` say, there is nothing to install. Not if the
+    block's commands `above` go somewhere."""
+    if _GOES.search(above):
+        return False
+    words = {name.lower() for name in (*_LED_TO.findall(text), *re.findall(r"\w[\w-]*", heading))}
+    return any(words & {f.lower(), f.lower().rpartition("/")[2]} for f in projects if f != ".")
+
+
 def clear_error(output: list[str], command: str, above: str = "", readme: str = "",
                 own: Collection[str] = (), lead_in: str = "", ran: str = "") -> Kind | None:
     """What went wrong, if the error of a failed command (as screen lines)
@@ -355,8 +374,7 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
             (at := list(_IN_MODULE.finditer(near))) and _INSTALLED.search(at[-1][1])
             and [f for f in _FRAME.findall(near) if not f.endswith(".pyx")][-1:] == [at[-1][1]]):
         return INSTALLED_IMPORT  # a module that only says why it can't be imported any more
-    # "In the `web` folder, run:", which unrot doesn't follow.
-    elsewhere = _IN_FOLDER.search(lead_in) and not _GOES.search(above)
+    elsewhere = in_other_folder(lead_in, above)
     if kind is None and (m := _RUN_MODULE.search(text)):
         name = re.escape(m[1])
         if not elsewhere and re.search(rf"(?<![\w./-])(?:\./)?{name}/bin/activate\b", readme) and not (
@@ -1183,7 +1201,8 @@ def left_to_reader(tool: str, readme: str) -> bool:
     text = _FENCED.sub("", readme)
     if tool in CONDAS and _HAS_CONDA.search(text) or _listed(name, tool in _ALSO_WORDS, text):
         return True
-    link = (rf"\[[^\]\n]{{0,200}}(?<![\w-]){name}(?![\w-])[^\]\n]{{0,200}}\]\(http"
+    # Not a badge, which is a picture that may link to it: "[![uv](https://...)](https://...)".
+    link = (rf"(?<!!)\[(?:(?!!\[)[^\]\n]){{0,200}}(?<![\w-]){name}(?![\w-])[^\]\n]{{0,200}}\]\(http"
             rf"|^ {{0,3}}\[`?{name}`?\]: *<?http")
     plain = r"(?<=[*`])" if tool == "just" else ""  # "You need just one command"
     said = (rf"{_YOU_NEED}[ *`]+(?:(?!uv pip|(?:pip3?|not?|neither|without)\b)[\w-]+[ *`]+){{0,2}}"
@@ -1570,7 +1589,7 @@ def _effects(c: Simple) -> set[str]:
     elif name in ("cp", "mv") and args and args[-1].rsplit("/", 1)[-1].startswith(".env"):
         pass  # settings
     elif (name in ("sh", "bash", "zsh", "make", "just", "eval") or name.endswith(".sh")
-          or _SETS_UP.search(c.name) or any(_SETS_UP.search(a) for a in args[:2])):
+          or _SETS_UP.search(c.name) or any(map(_SETS_UP.search, _without_env(args)[:2]))):
         found.add(_SETUP)
         # `python setup.py install`, `demo init` or `./start.sh` don't change where packages come from.
         shell = name in ("sh", "bash", "zsh")
@@ -1587,6 +1606,12 @@ def _effects(c: Simple) -> set[str]:
     if any(map(_WITH_ITS_REPO.search, args)):
         found.add(_SOURCES)
     return found
+
+
+def _without_env(args: list[str]) -> list[str]:
+    """Without `--env prod`, which only says where `demo --env prod deploy` is to work."""
+    return [a for before, a in zip(["", *args], args, strict=False)
+            if "--env" not in (before, a) and not a.startswith("--env=")]
 
 
 def _from_a_list(name: str, args: list[str]) -> bool:
@@ -1873,16 +1898,24 @@ _EXCEPTION = re.compile(r"[A-Za-z_][\w.]*(?:: .*)?$")
 # Messages that say a command of the block didn't do its work, though the block
 # exits 0. Short and literal on purpose: most lines with "error" in them are harmless.
 _NO_SESSION = re.compile(r"nox > Session \S+ skipped: Python interpreter \S+ not found")
-_NO_EXTRA = re.compile(r"\s*(?:WARNING: \S+ \S+ does not provide the extra '([^'\s]+)'"
-                       r"|warning: The package `[^`]+` does not have an extra named `([^`\s]+)`)")
+# pip's words and uv's, which says `demo @ file:///x` of one that isn't from an index. The one that
+# pipx hides says unrot in pip's words (retry.py).
 _WITHOUT_EXTRA = re.compile(
-    r"WARNING: (?P<name>[\w.-]+) (?P<version>\S+) does not provide the extra '(?P<extra>[\w.-]+)'"
-    r"|warning: The package `(?P<name2>[\w.-]+)==(?P<version2>[^`\s]+)` does not have an extra named "
-    r"`(?P<extra2>[\w.-]+)`")
+    r"\s*(?:(?:WARNING: )?(?P<name>[\w.-]+) (?P<version>\S+) does not provide the extra '(?P<extra>[\w.-]+)'"
+    r"|warning: The package `(?P<name2>[\w.-]+)(?:==(?P<version2>[^`\s]+)| @ [^`\n]+)` does not have an "
+    r"extra named `(?P<extra2>[\w.-]+)`)")
 # "pip install demo[extra]" stands for any of them, and "all" may have nothing left to add.
 _ANY_EXTRA = re.compile(r"x+|(?:your|my|some)[-_]\w+|(?:extra|name|option|feature|provider|backend)s?\d*"
-                        r"|plugins?|extra[-_]?names?|foo|bar|all|full", re.IGNORECASE)
-_NAMES_EXTRAS = re.compile(r"(?<![\w.-])([A-Za-z0-9][\w.-]*)\[([\w., -]+)\]")
+                        r"|plugins?|(?:extra|option)s?[-_]?(?:list|names?)|foo|bar|all|full", re.IGNORECASE)
+# Of these, the ones that are nothing but a sample: the package is there, and no more was meant.
+_SAMPLE_EXTRA = re.compile(r"x+|(?:your|my|some)[-_]\w+|extra\d*|(?:extra|option)s?[-_]?(?:list|names?)",
+                           re.IGNORECASE)
+# `demo[gui]`, `--with=demo[gui]`, `.[gui]`, `dist/demo-1.0.whl[gui]`, `"$PWD"[gui]`, `demo[gui] @ git+https://...`
+_ASKS_EXTRAS = re.compile(r"(?<![^\s'\"\[\]\\])([^\s'\"\[\]\\]+)['\"]?\\?\[([\w., -]+)\\?\](\s*@\s)?")
+_A_PLACE = re.compile(r"\.|\S*/|\$(?:\w+|\{\w+\})$|\S+\.(?:whl|zip|tar\.gz)$")
+# `Collecting typer[all] (from demo==1.0)`, not `(from -r requirements.txt (line 1))`
+_BY_ANOTHER = re.compile(
+    r"\s*(?:Collecting|Requirement already satisfied:) ([\w.-]+)\[([\w., -]+)\].* \(from (?!-[rc] )")
 _NO_FILE = re.compile(r"(?:cat|find): ['\u2018]?(.+?)['\u2019]?: No such file or directory$")
 _FATAL = re.compile(r"fatal: ")
 # With curl in the block: its own message, a page's title, GitHub's plain "404: Not Found".
@@ -1900,32 +1933,92 @@ _NO_PROJECTS = re.compile(r"No projects matched the filters in \"")
 _FILTERS = re.compile(r"\bpnpm\s(?:[^\n;&|]*\s)?(?:--filter|-F)[\s=]+['\"]?(?![^\s;&|]*\[)")
 
 
-def missing_extra(line: str, script: str) -> tuple[str, str, str] | None:
-    """The package, its version and the extra it lacks, if this bad line says
-    so and the script asks for that extra of that package, not of another
-    one that then asks for it (`demo[gui]`, which needs `demo-qt[gui]`)."""
-    if (m := _WITHOUT_EXTRA.match(line)) is None:
-        return None
-    name, version, extra = (m[key] or m[f"{key}2"] for key in ("name", "version", "extra"))
-    if _ANY_EXTRA.fullmatch(extra) or not any(asks_extra(text, name, extra) for text in script.split("\n")):
-        return None
-    return name, version, extra
+@dataclass(frozen=True)
+class MissingExtra:
+    package: str
+    version: str
+    """"" if uv doesn't say it."""
+    extra: str
+    by_name: bool
+    """The script asks for it as `demo[gui]`, which comes from PyPI, not as `.[gui]`."""
+
+
+def _lacking(output: list[str], script: str) -> Iterator[tuple[str, MissingExtra]]:
+    """The lines that say so of an extra that the script itself asks for, not of one that another
+    package asks for (`demo[gui]`, which needs `demo-qt[gui]`)."""
+    for line in output:
+        if (m := _WITHOUT_EXTRA.match(line)) is None:
+            continue
+        name, version, extra = (m[key] or m[f"{key}2"] or "" for key in ("name", "version", "extra"))
+        ways = {named for text in script.split("\n") for named in _asks(text, name, extra)}
+        if True not in ways and (m["name2"] and version or any(
+                _plain(by[1]) == _plain(name) and _plain(extra) in _extras(by[2])
+                for by in map(_BY_ANOTHER.match, output) if by)):
+            continue
+        if ways and not _SAMPLE_EXTRA.fullmatch(extra):
+            yield line.strip(), MissingExtra(name, version, extra, True in ways)
+
+
+def missing_extras(output: list[str], script: str) -> list[tuple[str, MissingExtra]]:
+    """Each extra that the script asks for and an installer says isn't there, with its line."""
+    return [(line, lack) for line, lack in _lacking(output, script) if not _ANY_EXTRA.fullmatch(lack.extra)]
 
 
 def no_such_extra(output: list[str], script: str) -> str | None:
     """The README's own `x[extra]` that an installer says isn't there, not one
     that a dependency asks for."""
-    for line in output:
-        if ((m := _NO_EXTRA.match(line)) and re.search(
-                rf"\[[^\]\n]*(?<![\w-]){re.escape(m[1] or m[2])}(?![\w-])", script)):
-            return m[1] or m[2]
-    return None
+    return next((lack.extra for _, lack in _lacking(output, script)), None)
 
 
-def asks_extra(text: str, name: str, extra: str) -> bool:
-    return any(_plain(asked[1]) == _plain(name)
-               and _plain(extra) in map(_plain, re.split(r"\s*,\s*", asked[2].strip()))
-               for asked in _NAMES_EXTRAS.finditer(text))
+def _extras(listed: str) -> set[str]:
+    return {_plain(extra.strip()) for extra in listed.split(",") if extra.strip()}
+
+
+def _asks(text: str, name: str, extra: str) -> Iterator[bool]:
+    """For each time that a line asks for this extra of this package, whether it does so by name:
+    of `.[gui]` it doesn't say what the package is called."""
+    for asked in _ASKS_EXTRAS.finditer("" if text.lstrip().startswith("#") else text):
+        if _plain(extra) not in _extras(asked[2]):
+            continue
+        what = asked[1].rpartition("=")[2].lstrip("(")  # `--with=x`, `...#egg=x`
+        if _A_PLACE.match(what):
+            yield False
+        elif _plain(what) == _plain(name):
+            yield asked[3] is None and _A_PLACE.match(asked[1]) is None
+
+
+_LACKS_EXTRA = re.compile(r"does not (?:provide the extra|have an extra named) ['\"`]?([\w.-]+)")
+_NOT_OUT_YET = re.compile(
+    r"\b(?:(?:next|upcoming|future|coming) (?:release|version)|coming soon|(?:is|are|still) unreleased)\b"
+    r"|(?:\bnot|n['\u2019]t) (?:(?:yet |been )*(?:released|published)|yet available)\b", re.IGNORECASE)
+
+
+def expects_no_extra(extra: str, beside: str, below: str, section: str) -> bool:
+    """Whether the README knows that this extra isn't there: `below` the command it shows what the
+    installer says of it, `beside` the command it speaks of the next release, or there or in the rest
+    of the `section` it calls the name a sample ("Replace `gui` with ...")."""
+    name = re.sub(r"[-_.]+", "[-_.]+", re.escape(_plain(extra)).replace(r"\-", "-"))
+    named = rf"[`'\"*\[\]<>]{{0,4}}{name}[`'\"*\[\]<>]{{0,4}}"
+    return (any(_plain(m[1]) == _plain(extra) for m in _LACKS_EXTRA.finditer(below))
+            or _NOT_OUT_YET.search(beside) is not None
+            or re.search(rf"\b(?:replac|substitut|swap|chang)(?:e|ing) (?:the )?{named} (?:with|by|for|to)\b"
+                         rf"|`{named} (?:stands for|is (?:only |just )?(?:an example|a placeholder))\b",
+                         f"{beside}\n{section}", re.IGNORECASE) is not None)
+
+
+def asks_extra(text: str, lack: MissingExtra) -> bool:
+    """Whether this line does."""
+    return next(_asks(text, lack.package, lack.extra), None) is not None
+
+
+def pipx_extras(script: str) -> list[tuple[str, str]]:
+    """The extras that `pipx install` is to bring, as it doesn't show pip's warning, each with its
+    package: "" for that of a folder."""
+    return [("" if _A_PLACE.match(asked[1]) or asked[3] else asked[1], extra.strip())
+            for _, line in commands_by_line(split_lines(script)) for c in line if c.words
+            for name, args in [program(c)] if name == "pipx" and args[:1] == ["install"]
+            for asked in map(_ASKS_EXTRAS.match, args) if asked
+            for extra in asked[2].split(",") if not _ANY_EXTRA.fullmatch(extra.strip())]
 
 
 def _dead_link(output: list[str], script: str) -> str | None:
@@ -1966,11 +2059,11 @@ def bad_line(output: list[str], script: str, whole: bool = True) -> str | None:
     commands that expect to fail (`cat x || touch x`), and `whole` if there
     are none: a traceback doesn't say whose it is."""
     curl, clone, filters = _CURL.search(script), _CLONE.search(script), _FILTERS.search(script)
+    lacks = {line for line, _ in _lacking(output, script)}
     for line in output:
-        if no_such_extra([line], script):
-            return line.strip()
-        if (_NO_SESSION.match(line) or curl and _HTTP_ERROR.match(line) or clone and _FATAL.match(line)
-                or filters and _NO_PROJECTS.match(line) or (m := _NO_FILE.match(line)) and m[1] in script):
+        if (line.strip() in lacks or _NO_SESSION.match(line) or curl and _HTTP_ERROR.match(line)
+                or clone and _FATAL.match(line) or filters and _NO_PROJECTS.match(line)
+                or (m := _NO_FILE.match(line)) and m[1] in script):
             return line.strip()
     if dead := _dead_link(output, script):
         return dead

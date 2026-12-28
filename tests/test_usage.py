@@ -1,8 +1,11 @@
 """What a pass of a README that only installs things says (usage.py)."""
 
+import json
 import os
+import re
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -12,9 +15,10 @@ from unrot import report
 from unrot.parser import parse
 from unrot.planner import prepare_all
 from unrot.runner import BlockResult, SessionError, ShellSession, _ShellGone
-from unrot.usage import (Import, Lacking, Wanted, commands_command, import_command, lacking_note,
-                         only_installs, read_commands, read_import, read_lacking, read_packages,
-                         wanted_command, wanted_imports)
+from unrot.usage import (Extras, Import, Lacking, OldRelease, Release, Wanted, commands_command,
+                         extras_command, import_command, lacking_note, only_installs, picks_version,
+                         read_commands, read_extras, read_import, read_lacking, read_packages, read_release,
+                         release_command, wanted_command, wanted_imports)
 
 MD = "```sh\npip install x\n```\n"
 
@@ -124,6 +128,130 @@ def test_a_shell_that_is_gone_by_then(gone: type[Exception], monkeypatch: pytest
     assert shell.lacking_imports({"demo"}, [Wanted(1, "demo", "a")], 5) == [] and shell._dead
     shell._dead = False
     assert shell.try_import({"demo"}) is None and shell._dead
+    shell._dead = False
+    assert shell.old_release("demo") is None and shell._dead
+
+
+def test_which_release_the_readmes_python_has(tmp_path: Path) -> None:
+    info = tmp_path / "demo_x-1.0.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text("Metadata-Version: 2.1\nName: Demo_X\nVersion: 1.0\n")
+
+    def got(name: str) -> Release | None:
+        env = {**os.environ, "PYTHONPATH": str(tmp_path)}
+        return read_release(subprocess.run(["bash", "-c", release_command(name)], env=env, check=False,
+                                           capture_output=True, text=True).stdout)
+
+    assert got("demo-x") is None  # who knows how it got there
+    (info / "INSTALLER").write_text("pip\n")
+    release = got("demo-x")
+    assert release is not None and (release.package, release.version) == ("Demo_X", "1.0")
+    assert got("no-such") is None
+    (info / "direct_url.json").write_text('{"url": "file:///x", "dir_info": {}}')
+    assert got("demo-x") is None  # the reader's own copy
+
+
+def test_no_question_waits_for_a_python_that_hangs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The README goes on in the same shell, which has to be free by then.
+    (tmp_path / "python").write_text("#!/bin/sh\nsleep 60\n")
+    (tmp_path / "python").chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+    for asks in commands_command({"demo"}), extras_command("demo", "/x", "/y"):
+        assert " timeout -k 1 " in asks
+        brief = re.sub(r"(?<=timeout -k 1 )\d+", "0.2", asks)
+        done = subprocess.run(["bash", "-c", f"{brief}\necho on"], cwd=tmp_path, check=True, timeout=20,
+                              capture_output=True, text=True)
+        assert done.stdout == "on\n"
+
+
+def test_which_extras_an_installed_package_has(tmp_path: Path) -> None:
+    repo, original = tmp_path / "demo", tmp_path / "original"
+    venv = repo / "app/.venv"
+    info = venv / "lib/demo_x-1.0.dist-info"
+    for folder in (venv / "bin", info, original / "app"):
+        folder.mkdir(parents=True)
+    (original / "app/pyproject.toml").touch()
+    (venv / "bin/python").write_text(f'#!/bin/sh\nPYTHONPATH="{venv}/lib" exec "{sys.executable}" "$@"\n')
+    (venv / "bin/python").chmod(0o755)
+    (info / "METADATA").write_text("Metadata-Version: 2.1\nName: Demo_X\nVersion: 1.0\n"
+                                   "Provides-Extra: Dev_Tools\n"
+                                   "Requires-Dist: x-gui>=1\nRequires-Dist: web; extra == 'Dev_Tools'\n")
+
+    def got(name: str) -> Extras | None:
+        asks = extras_command(name, str(repo), str(original))
+        return read_extras(subprocess.run(["bash", "-c", asks], cwd=repo / "app", check=False,
+                                          capture_output=True, text=True).stdout)
+
+    found = got("demo-x")
+    assert found == Extras("1.0", {"Dev_Tools"}, {"x-gui>=1"}) and got("no-such") is None
+    assert [found.lacks(extra) for extra in ("dev.tools", "gui", "web")] == [False, False, True]
+    for place, ours in ("app", True), ("made", False), ("../demo-2", False):
+        (info / "direct_url.json").write_text(json.dumps({"url": f"file://{repo}/{place}", "dir_info": {}}))
+        assert got("demo-x") == replace(found, placed=True, in_repo=ours), place
+
+
+def test_a_python_that_hangs_leaves_no_shell(monkeypatch: pytest.MonkeyPatch) -> None:
+    shell = ShellSession.__new__(ShellSession)
+    shell._dead = False
+    monkeypatch.setattr(ShellSession, "_control", lambda *_, **__: (None, b"", False, False))
+    assert shell.old_release("demo") is None and shell._dead
+
+
+@pytest.mark.parametrize(("newest", "requires", "releases", "newer"), [
+    ("2.0", ">=3.13", "1.0 2.0", True), ("2.0", ">=3.9,!=3.12.*", "1.0 2.0", True),
+    ("1.0", ">=3.13", "1.0", False),  # the repo's own version isn't out yet
+    ("0.9", ">=3.13", "0.9 1.0", False),  # with `pip install --pre`
+    ("2.0", ">=3.9", "1.0 2.0", False), ("2.0", None, "1.0 2.0", False),
+    ("2.0", "!=3.12", "1.0 2.0", False), ("2.0", "!=3.12.0", "1.0 2.0", False),  # neither is 3.12.3
+    ("2.0", ">=3.13", "2.0", False),  # from another index: maybe another project
+    ("2.0", ">=3.13" + ",>=3.13" * 40, "1.0 2.0", False), ("2.0", "some words", "1.0 2.0", False),
+])
+def test_an_older_release_than_the_newest(newest: str, requires: str | None, releases: str, newer: bool,
+                                          monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    told = {"info": {"version": newest, "requires_python": requires},
+            "releases": dict.fromkeys(releases.split(), [])}
+    (tmp_path / "answer").write_text(json.dumps(told))
+    # pip's own copy of `packaging` is only in the container for sure.
+    fake = ("import sys, urllib.request, packaging, packaging.specifiers, packaging.version\n"
+            "sys.modules.update({'pip': packaging, 'pip._vendor': packaging,\n"
+            "    'pip._vendor.packaging': packaging,\n"
+            "    'pip._vendor.packaging.version': packaging.version,\n"
+            "    'pip._vendor.packaging.specifiers': packaging.specifiers})\n"
+            f"urllib.request.urlopen = lambda *_, **__: open({str(tmp_path / 'answer')!r})\n")
+
+    def ask(self: ShellSession, *args: str, **_: object) -> str:
+        script, *rest = args[args.index("sh", 3) + 1:]
+        return subprocess.run([sys.executable, "-c", fake + script, *rest], capture_output=True, text=True,
+                              check=False).stdout
+
+    monkeypatch.setattr(ShellSession, "_docker", ask)
+    monkeypatch.setattr(ShellSession, "_control",
+                        lambda *_, **__: ("0", b"\nunrot-release\tDemo\t1.0\t3.12.3\n", False, False))
+    shell = ShellSession("none")
+    shell.container_id = "none"
+    want = OldRelease(Release("Demo", "1.0", "3.12.3"), newest, requires or "") if newer else None
+    assert shell.old_release("demo") == want
+    monkeypatch.setattr(ShellSession, "_docker", lambda *_, **__: "")  # no network
+    assert shell.old_release("demo") is None
+
+
+def test_a_readme_that_picks_a_version_wants_it() -> None:
+    for script in ("pip install demo-x==1.0", 'pip install "Demo_X[all]~=1.0"', "pip install 'demo-x <2'",
+                   "uv pip install demo-x@1.0", "pip install 'demo-x[a, b]==1.0'",
+                   "pip install 'demo-x (<2)'", "pip install 'demo-x>=1,<2'",
+                   "pip install 'demo-x>=1, !=2.0'", "uv add 'demo-x===1.0'",
+                   "pip install -r requirements.txt", "pip install demo-x -c constraints.txt",
+                   "python -m pip install -qr x.txt", "pip install --constraint=x.txt demo-x",
+                   "cd x && sudo pip3 install 'demo.x<2'", "pip install other \\\n  demo-x==1.0"):
+        assert picks_version("demo-x", script), script
+    for script in ("pip install demo-x", "pip install 'demo-x>=1.0'", "pip install my-demo-x==1.0",
+                   "pip install demo-x-cli==1.0", "pip install demo-x other==1.0",
+                   "pip install demo-x.y==1.0", "pip install demo-x\npython -c 'import demo_x'\ncp -r a b",
+                   "pip install --pre demo-x",
+                   "pip install 'demo-x; python_version < \"3.13\"'"):
+        assert not picks_version("demo-x", script), script
+    with cpu_limit(5):
+        picks_version("demo-x", "pip install '" + "demo-x[" * 20_000 + "'")
 
 
 def test_packages_and_their_commands() -> None:

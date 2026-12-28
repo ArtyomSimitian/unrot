@@ -242,7 +242,7 @@ def test_not_docker(command: str) -> None:
     "python optimize_toy.py", "uv run main.py", "uvicorn main:app", "streamlit run app.py",
     "x --config c.yaml",
     "x < data.json", "x video.mp4", "bash run.sh", "source .env", "memray run my_script.py",
-    "x export --config my.yaml",
+    "x export --config my.yaml", "x -t snl -i input.v -o output.snl", "x info input.maf",
 ])
 def test_files_the_repo_does_not_have(command: str) -> None:
     assert _why(command, files=set()) == "needs your file"
@@ -255,6 +255,11 @@ def test_files_the_repo_does_not_have(command: str) -> None:
     "git clone https://github.com/a/b\ncd b\npython main.py", "x --output video.mp4", "x -o out.json",
     "python here.py", "cd sub\npython there.py", "uvicorn here:app", "cp a.env .env\nsource .env",
     "x export a.json", "x data dump out.csv", "x screenshot a.png",
+    "echo 1 > input.v\nx -i input.v", "cp a.v input.v\nx input.v", "x make -o input.v\nx input.v",
+    "curl -O https://x.dev/input.v\nx input.v", "curl https://x.dev/a.v -o input.v\nx input.v",
+    "x make --output=input.v\nx input.v",
+    # Not files at all
+    "x -A my_app.tasks worker", "x my_db.duckdb", "x check my-site.com", "x serve my_app.main",
 ])
 def test_files_that_should_be_there(command: str) -> None:
     assert _why(command, files={"here.py", "sub", "sub/there.py"}) is None

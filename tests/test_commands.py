@@ -3,8 +3,8 @@
 import pytest
 
 from tests.timing import cpu_limit
-from unrot.commands import (cannot_be_commands, is_folder_tree, is_menu, looks_like_commands,
-                            readme_commands, usage_syntax)
+from unrot.commands import (cannot_be_commands, is_folder_tree, is_menu, is_table, looks_like_commands,
+                            printed_lines, readme_commands, usage_syntax)
 from unrot.parser import parse
 from unrot.planner import prepare_all
 
@@ -302,6 +302,63 @@ def test_real_commands_in_columns_are_no_menu(text: str) -> None:
     assert not is_menu(text.split("\n"))
 
 
+@pytest.mark.parametrize(("text", "commands"), [
+    ("pip install x-demo\ndemo --help", True), ("demo init -h  # all of it", True), ("demo --version", True),
+    ("demo run x", False), ("demo: a help text --help", False), ("other --help", False),
+])
+def test_a_program_of_the_repo_that_is_asked_for_help(text: str, commands: bool) -> None:
+    assert looks_like_commands(text.split("\n"), (), {"demo"}) is commands
+    md = f"```\n{text}\n```\n"
+    assert (prepare_all(parse(md), md, programs=["demo"])[0].script is not None) is commands
+
+
+@pytest.mark.parametrize("text", ["deactivate", "easy_install x", "deactivate\neasy_install x"])
+def test_words_that_prove_nothing_on_their_own(text: str) -> None:
+    assert not _looks(text) and _looks(f"{text}\nls")
+    assert _looks(text, "deactivate", "easy_install")
+
+
+@pytest.mark.parametrize("text", [
+    "python3 -m venv demo\n. demo/bin/activate\npip3 install demo\ndeactivate",
+    "# option 1\neasy_install demo\n\n# option 2\npip install demo",
+])
+def test_an_install_block_without_a_language(text: str) -> None:
+    assert _looks(text) and "pip" in (_steps(f"```\n{text}\n```\n")[0].script or "")
+
+
+ROWS = "name     id    tags\na:new    12ab  x, y\nb-c:1b   34cd  x"
+
+
+@pytest.mark.parametrize(("text", "table"), [
+    (ROWS, True), ("# name size n\nA1\t24\t5\nA2\t44\t4\nA3\t63\t3", True),
+    ("a  b  c\nd  e  f", False), (f"{ROWS}\ndemo run", False), (f"{ROWS}\nmake  all  now", False),
+    ("cp   a    b\ncp   c    d\ncp   e    f", False), ("one   a   -x\ntwo   b   -y\nsix   c   -z", False),
+    ("one a b\ntwo a b\nsix a b", False), ("one   a  # x\ntwo   b  # y\nsix   c  # z", False),
+    ("demo   a   b\ntwo    a   b\nsix    a   b", False),
+])
+def test_rows_of_a_table_are_no_commands(text: str, table: bool) -> None:
+    assert is_table(text.split("\n"), {"demo"}) is table
+
+
+@pytest.mark.parametrize(("lead_in", "text", "action"), [
+    ("Output", "# First\na | b | c\n 1 | 2 | 3", "skip"), ("**Output:**", "   x  y\n0  1  2", "skip"),
+    ("Output:", "a | b\nmake test", "run"), ("Output:", "$ tool run\nx | y", "run"),
+    ("Output:", "Rscript plot.R", "run"), ("Output:", "java -jar x.jar", "run"),
+    ("Output:", "scripts/run.sh", "run"), ("Output:", "out/a.csv\nout/b.csv", "skip"),
+    ("For more output:", "tool run -v", "run"), ("Generate outputs:", "tool make", "run"),
+    ("Run it:", "a | b | c", "run"),
+])
+def test_what_is_only_called_output_does_not_run(lead_in: str, text: str, action: str) -> None:
+    assert _steps(f"{lead_in}\n\n```bash\n{text}\n```\n")[0].action == action
+
+
+@pytest.mark.parametrize("text", ["my-tool hello", "my-tool  a   b\none  a   b\ntwo  a   b"])
+def test_a_package_that_the_readme_installs_is_no_output(text: str) -> None:
+    def action(install: str) -> str:
+        return str(_steps(f"```bash\n{install}\n```\n\n**Output:**\n\n```bash\n{text}\n```\n")[1].action)
+    assert action("pip install my-tool") == "run" and action("pip install other") == "skip"
+
+
 def test_many_names_are_fast() -> None:
     n = 20_000
     names = frozenset(f"tool{i}" for i in range(n))
@@ -321,6 +378,9 @@ def test_long_lines_are_fast() -> None:
             usage_syntax(text)
             is_menu(text.split("\n"))
             is_menu([f"demo {text}"] * 2)
+            is_table([text] * 3)
+            printed_lines(["demo", f"a|{text}", "-+-" * 50_000 + text])
+            looks_like_commands([f"demo {text}"], (), {"demo"})
             readme_commands([text], f"pip install {text}")
             # Each takes under 0.5 s, on a slow CI machine 1.
 
@@ -338,6 +398,10 @@ def test_a_command_that_cannot_run_is_not_output() -> None:
     ("# Layout\n├── a\n└── b\n", True), ("$ tree\n├── a\n└── b\n", False), ("tree .\n├── a\n└── b\n", False),
     ("root\n |- a\n |- b\n    |- c.yaml\n", True), ("./\n|-- a/  # x\n|   `-- b/\n`-- c\n", True),
     ("| a | b |\n|---|---|\n|:--|--:|\n", False), ("demo a \\\n  | sort\n", False),
+    ("~/.config/demo/\n  sets/      # built in\n  history/   # x-YYYYMMDD.json\n", True),
+    ("# Layout\n./.demo/\n    base.yaml\n    ~prod.yaml\n\n/etc/demo/  # for all\n    x\n", True),
+    ("~/.config/demo/\n", False), ("~/.config/demo/\nls\n", False), ("cd ~/demo/\n  ls\n", False),
+    ("  ~/demo/\n    x\n", False), ("~/demo/run \\\n  x/\n", False), ("$ ~/demo/\n  x\n", False),
     ("├────┤\n└────┘\n", False), ("demo a\ndemo b\n├── x\n", False), ("demo\n", False), ("", False),
 ])
 def test_is_folder_tree(text: str, tree: bool) -> None:

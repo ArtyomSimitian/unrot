@@ -24,21 +24,23 @@ from unrot.evidence import (AT_IMPORT, BUILD, CLEAR, COMMAND, CONFLICT, CRASH, C
                             INSTALLED_CLASH, INSTALLED_IMPORT, LINK, MISSPELT, NEEDS_ARGUMENT, NEEDS_OPTION,
                             NEVER_STARTS, NOT_ACTIVATED, NOT_IN_PACKAGE, NOT_ON_PYPI, NO_COMMAND, NO_FOLDER,
                             NO_OPTION, NO_REPO, NO_TARGET, OLD_PYTHON, PACKAGE, SCRIPT, TOOL, UNCLEAR,
-                            WRONG_FOLDER, WRONG_PYTHON, Kind, after_cd, asks_extra, bad_line, clear_error,
-                            comes_otherwise, last_cd, last_error, left_to_reader, may_be_elsewhere,
-                            may_come_from, misnames, missing_extra, misspells, names_program, needs_python,
-                            no_such_extra, not_activated, not_pythons, only_formats, only_tells, pip_beside,
+                            WRONG_FOLDER, WRONG_PYTHON, Kind, MissingExtra, after_cd, asks_extra, bad_line,
+                            clear_error, comes_otherwise, expects_no_extra, in_other_folder, last_cd,
+                            last_error, left_to_reader, may_be_elsewhere, may_come_from, misnames,
+                            missing_extras, misspells, names_program, needs_python, no_such_extra,
+                            not_activated, not_pythons, only_formats, only_tells, pip_beside,
                             pip_does_it_too, pip_installs, pip_works, runs_only, told_to_have,
                             wants_other_python)
 from unrot.installs import block_for_contributors, gets_only_others
 from unrot.needs import (DISPLAY, GIT_REPO, NETWORK, NO_BUILD, ONLY_THE_READER, PRODUCT, PROMPT,
                          PYTHON_VERSION, RATE_LIMIT, ROOT, STAYS, SYSTEMD, YOUR_ENV, YOUR_PROJECT,
                          assumed_product, by_hand, chooses_python, commands_in, doesnt_answer,
-                         file_not_found, gets_input, host_not_found, in_new_folder, lacks_mail_server,
-                         lacks_program, last_to_print, made_above, makes_environment, missing_need,
-                         needs_first_shell, no_answer_yet, not_set_up, only_reads, open_question,
-                         own_file_missing, readers_file, refuses_key, runs_server, shows_files, stays,
-                         unset_setting, waits_for, without_test_files)
+                         file_not_found, for_windows, gets_input, host_not_found, in_new_folder,
+                         lacks_config, lacks_mail_server, lacks_program, last_to_print, made_above,
+                         makes_environment, missing_need, needs_first_shell, no_answer_yet, not_set_up,
+                         only_reads, open_question, own_file_missing, readers_file, refuses_key,
+                         runs_server, shows_files, stand_in, starts_own_project, stays, unset_setting,
+                         waits_for, without_test_files)
 from unrot.runner import BLOCK_DIR, BlockResult, unhandled
 from unrot.planner import (BACKGROUND, BY_HAND, IN_PROSE, RUN, SKIP, UNKNOWN_COMMENT, USAGE, Step, in_a_row,
                            notes)
@@ -397,6 +399,8 @@ def _unless_needs(r: BlockReport, result: BlockResult, before: str, lines: list[
     if need is None and refuses_key(screen_lines(result.output), command_at(lines, result.failed_line)[1],
                                     "\n".join([before, *lines])):
         need = SECRET
+    if need is None and stand_in(command_at(lines, result.failed_line)[1], screen_lines(result.output)):
+        need = PLACEHOLDER
     if need is None:
         return r
     if need in (GIT_REPO, YOUR_PROJECT) and in_new_folder("\n".join([before, *lines])):
@@ -609,6 +613,8 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
             if kind in (IMPORT, INSTALLED_IMPORT, AT_IMPORT, NEVER_STARTS) and (
                     result.other_python or _in_empty_project(_failed_command(s, b), steps)):
                 kind = None
+            if for_windows(screen_lines(result.output), markdown):
+                b = replace(b, status=COULDNT_VERIFY, reason=OTHER_OS, detail=f"{OTHER_OS} ({b.detail})")
             here = python if result.python is None else result.python
             if result.python is not None and _other_python(kind, result) and chooses_python(
                     f"{_scripts_before(s, b, steps)}\n{_failed_command(s, b)}", result.python):
@@ -637,6 +643,15 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                 yours.add(path)
                 b = replace(b, status=COULDNT_VERIFY, reason=YOUR_FILE,
                             detail=f"{YOUR_FILE}: {path} ({b.detail})")
+            if b.status == "fail" and kind is None and b.missing_tool is None and (
+                    path := lacks_config(_failed_command(s, b), screen_lines(result.output), before,
+                                         _scripts_before(s, b, steps))):
+                b = replace(b, status=COULDNT_VERIFY, reason=YOUR_FILE,
+                            detail=f"{YOUR_FILE}: {path} ({b.detail})")
+            if b.status == "fail" and kind is None and b.missing_tool is None and starts_own_project(
+                    _failed_command(s, b), screen_lines(result.output), _scripts_before(s, b, steps)):
+                b = replace(b, status=COULDNT_VERIFY, reason=YOUR_PROJECT,
+                            detail=f"{YOUR_PROJECT}: unrot ran it in this one ({b.detail})")
             if b.status == "fail" and kind is None and b.missing_tool is None and (
                     program := lacks_program(screen_lines(result.output))) and (
                     not any(f"{package_name(program)}-".startswith(f"{o}-") for o in {*own, *programs})) and (
@@ -806,16 +821,15 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
         if serving is not None and result is not None and result.port is not None:
             serves_on = serving, result.port
         if b.status == "pass" and result is not None and (
-                bad := bad_line(screen_lines(result.output), *unhandled(s.script or ""))) is not None:
+                bad := result.extra_line or bad_line(
+                    screen_lines(result.output), *unhandled(s.script or ""))) is not None:
             # Last: its commands did run, so it excuses nothing that fails later.
             b = replace(b, status=COULDNT_VERIFY, reason=PRINTED_ERROR, bad_line=bad,
                         detail=f"{PRINTED_ERROR}: {shorten(bad, 200)}")
-            lines, lacks = (s.script or "").split("\n"), missing_extra(bad, s.script or "")
-            if result.lacks_extra and lacks and not b.for_contributors:
-                asks = next(n for n, text in enumerate(lines) if asks_extra(text, lacks[0], lacks[2]))
-                if not _under_dev_comment("\n".join(lines[:asks])):
-                    b = replace(b, status="fail", evidence=CLEAR, evidence_reason=EXTRA.what,
-                                line=s.readme_line(asks + 1))
+            if result.lacks_extra and (lacks := missing_extras([bad], s.script or "")) and (
+                    at := _asks_in_vain(s, b, lacks[0][1], [
+                        u for u, *_ in undone if not _goes_to_own(u, own)], strict, markdown)):
+                b = replace(b, status="fail", evidence=CLEAR, evidence_reason=EXTRA.what, line=at)
         if b.status == COULDNT_VERIFY and b.reason in (SECRET, PLACEHOLDER, YOUR_FILE) and (
                 not b.for_contributors and (at := _broken_off(s)) is not None):
             # Whatever the reader fills in, their shell runs the next line on its own.
@@ -906,6 +920,36 @@ _TELLS_THE_PATH = re.compile(
 _STARTS_APP = re.compile(r"\b(?:npm|yarn|pnpm|bun)\s+(?:run\s+)?(?:start|dev|serve)\b")
 # Any other way to start one. Not `npm run preview`, a look at what was built.
 _STARTS = re.compile(_STARTS_APP.pattern + r"|\b(?:node|npx|deno|python3?|docker|docker-compose|podman)\s+\S")
+
+
+def _goes_to_own(script: str, own: Collection[str]) -> bool:
+    """Whether commands only lead to the project itself: `git clone <your fork>`, `cd demo`."""
+    to = [args[0] for c in commands_in(script) if c.name in ("cd", "pushd") and (args := c.args())]
+    return bool(to) and all(package_name(folder.rstrip("/").rpartition("/")[2]) in own for folder in to)
+
+
+_HEADING = re.compile(r"^#{1,6}\s", re.MULTILINE)
+
+
+def _asks_in_vain(step: Step, b: BlockReport, lack: MissingExtra, undone: list[str],
+                  strict: bool, markdown: str) -> int | None:
+    """The README line that asks for an extra that isn't there, if that is
+    the README's mistake: for contributors only if `strict`, as with any
+    other failure, for `.[gui]` only if unrot stands in the right folder,
+    and not if the README says itself that it isn't there."""
+    lines = (step.script or "").split("\n")
+    at = next((n for n, text in enumerate(lines) if asks_extra(text, lack)), None)
+    if at is None or not strict and (b.for_contributors or _under_dev_comment("\n".join(lines[:at]))):
+        return None
+    lead_in = "\n".join([*b.headings[-1:], step.block.prose_before or ""])
+    if not lack.by_name and (in_other_folder(lead_in, "\n".join(lines[:at])) or may_come_from(EXTRA, undone)):
+        return None
+    line, readme = step.readme_line(at + 1), split_lines(markdown)
+    noted = next(n for n in range(at, -1, -1) if n == 0 or not lines[n - 1].lstrip().startswith("#"))
+    if expects_no_extra(lack.extra, "\n".join([lead_in, *lines[noted:at + 1]]),
+                        "\n".join(readme[line:]), _HEADING.split("\n".join(readme[step.block.end_line:]))[0]):
+        return None
+    return line
 
 
 def _may_be_own(tool: str, own: Collection[str]) -> bool:

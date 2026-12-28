@@ -41,6 +41,18 @@ def test_the_packages_of_each_language(tmp_path) -> None:
         maybe_more=True)
 
 
+def test_the_extras_of_each_python_project(tmp_path) -> None:
+    _write(tmp_path, {
+        "pyproject.toml": "[project.optional-dependencies]\ncli = []\n[dependency-groups]\ngui = []\n",
+        "a/pyproject.toml": "[tool.poetry.extras]\nGui_X = []\n",
+        "a/b/setup.cfg": "[options.extras_require]\nweb =\n    x>=1\n[tool]\ny = 1\n",
+        "c/setup.py": 'setup(extras_require={"dev": ["x"]})', "d/setup.py": 'setup(package_data={"x": []})',
+        "e/pyproject.toml": "[project]\noptional-dependencies = 1\n", "f/x.txt": ""})
+    (tmp_path / "sub").mkdir()  # git leaves it empty
+    assert published(tmp_path).python == {
+        ".": {"cli"}, "a": {"Gui_X"}, "a/b": {"web"}, "c": {"dev"}, "d": set(), "e": set(), "sub": set()}
+
+
 def test_files_that_are_not_what_they_should_be(tmp_path) -> None:
     _write(tmp_path, {
         "a/package.json": "[" * 100_000, "b/package.json": "[]", "c/package.json": '{"name": 1}',

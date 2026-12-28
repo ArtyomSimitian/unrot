@@ -36,6 +36,9 @@ class Published:
     """The crates, and the programs that they name."""
     programs: Collection[str] = frozenset()
     """The commands of all that is in the repo, published or not, Python's too."""
+    python: Mapping[str, Collection[str]] = field(default_factory=dict, compare=False)
+    """Its folders with a Python project ("." for itself), and the extras that each names. An empty one
+    is a submodule that isn't here."""
     maybe_more: bool = False
     """It has a file of a Python package, which may be published, or more files than were read."""
 
@@ -52,22 +55,27 @@ def published(root: Path) -> Published:
     go: dict[str, str] = {}
     rust: dict[str, Collection[str]] = {}
     programs: set[str] = set()
-    python = False
+    python: dict[str, set[str]] = {}
+    has_python = False
     folders = files = size = 0
     for folder, below, names in os.walk(root):  # follows no links
         below[:] = sorted(d for d in below if d not in _NOT_ITS_OWN and not d.startswith("."))
         folders += 1
+        here = Path(folder).relative_to(root).as_posix()
+        if not below and not names:
+            python[here] = set()
         for name in sorted({"package.json", "go.mod", "Cargo.toml", *_PYTHON} & {*names}):
             path = Path(folder, name)
             text = _text(path)
             files, size = files + 1, size + len(text)
             if files > _MOST_FILES or size > _MOST_BYTES:
-                return Published(node, go, rust, frozenset(programs), maybe_more=True)
+                return Published(node, go, rust, frozenset(programs), python, maybe_more=True)
             if name == "go.mod":
                 if m := _MODULE.search(text):
-                    go.setdefault(m[1], path.parent.relative_to(root).as_posix())
+                    go.setdefault(m[1], here)
             elif name in _PYTHON:
-                python = True
+                has_python = True
+                python.setdefault(here, set()).update(_extras(name, text))
                 programs |= _python_commands(name, text)
             elif name == "package.json":
                 it = _settings(name, text)
@@ -89,7 +97,8 @@ def published(root: Path) -> Published:
                         rust.setdefault(own.lower().replace("_", "-"), has)
         if folders >= _MOST_FOLDERS:
             break
-    return Published(node, go, rust, frozenset(programs), maybe_more=python or folders >= _MOST_FOLDERS)
+    return Published(node, go, rust, frozenset(programs), python,
+                     maybe_more=has_python or folders >= _MOST_FOLDERS)
 
 
 def with_neighbours(ours: Published, folder: Path, top: Path) -> Published:
@@ -151,6 +160,27 @@ def _python_commands(name: str, text: str) -> set[str]:
     tables = (project.get("scripts"), project.get("gui-scripts"),
               poetry.get("scripts") if isinstance(poetry, dict) else None)
     return {name for table in tables if isinstance(table, dict) for name in table}
+
+
+# "[options.extras_require]" of a setup.cfg, up to the next table
+_CFG_EXTRAS = re.compile(r"^\[options\.extras_require\][^\n]*\n((?:(?!\[)[^\n]*(?:\n|\Z))*)", re.MULTILINE)
+
+
+def _extras(name: str, text: str) -> set[str]:
+    """The extras that one of a Python package's files names; of a setup.py, any that it may."""
+    if name == "setup.py":
+        return {*re.findall(r"['\"]([\w.-]+)['\"]\s*(?::|\]\s*=)", text)} if "extras" in text else set()
+    if name == "setup.cfg":
+        m = _CFG_EXTRAS.search(text)
+        return {*re.findall(r"^([\w.-]+)[ \t]*=", m[1], re.MULTILINE)} if m else set()
+    it: Any = _settings(name, text)
+    found: set[str] = set()
+    for keys in ("project", "optional-dependencies"), ("tool", "poetry", "extras"):
+        table = it
+        for key in keys:
+            table = table.get(key) if isinstance(table, dict) else None
+        found |= {*table} if isinstance(table, dict) else set()
+    return found
 
 
 def _text(file: Path) -> str:

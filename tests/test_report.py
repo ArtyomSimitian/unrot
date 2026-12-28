@@ -764,10 +764,60 @@ def test_a_key_does_not_hide_that_the_install_went_wrong() -> None:
                    ).verdict != "fail"
     md = md.replace("pip install", "# For development\npip install")
     assert _judged(md, dataclasses.replace(warns, lacks_extra=True)).verdict != "fail"
+    # But a maintainer wants to know of those too.
+    for lacks, verdict in (True, "fail"), (False, "couldn't-verify"):
+        r = _judged(md, dataclasses.replace(warns, lacks_extra=lacks), strict=True)
+        assert (r.verdict, r.sure) == (verdict, False)
     # Nor that a command which did run wants one.
     asks = BlockResult(1, "KeyError: 'DEMO_API_KEY'\n", 1, 0.1)
     md = f"{FIRST}Needs an API key.\n\n```sh\nsource ~/.bashrc\n```\n"
     assert _judged(md, GOOD, asks).verdict == "works-so-far"
+
+
+def test_the_projects_own_copy_lacks_an_extra() -> None:
+    warns = dataclasses.replace(GOOD, lacks_extra=True,
+                                output="WARNING: demo 1.0 does not provide the extra 'gui'\n")
+    md = "# Demo\n\n{}```sh\npip install '.[cli,gui]'\ndemo --version\n```\n"
+    for strict in (False, True):
+        r = _judged(md.format(""), warns, strict=strict)
+        assert (r.verdict, r.sure, r.blocks[0].line) == ("fail", False, 4)
+        # unrot may not be where the reader is.
+        for text in "In the `app` folder:\n\n", "```sh\ncd <your folder>\n```\n\n":
+            r = _judged(md.format(text), warns, strict=strict)
+            assert r.verdict == "couldn't-verify", text
+        own = "```sh\ngit clone https://github.com/<you>/demo.git\ncd demo\n```\n\n"
+        assert _judged(md.format(own), warns, strict=strict).verdict == "fail"
+    # For contributors.
+    dev = md.format("## Development\n\n")
+    assert _judged(dev, warns).verdict == "couldn't-verify"
+    assert _judged(dev, warns, strict=True).verdict == "fail"
+    # pipx doesn't show it.
+    line = "demo 1.0 does not provide the extra 'gui' (pipx doesn't say so)"
+    [b] = _judged(md.format("").replace("pip ", "pipx "), dataclasses.replace(
+        GOOD, lacks_extra=True, extra_line=line)).blocks
+    assert (b.status, b.line, b.bad_line) == ("fail", 4, line)
+
+
+@pytest.mark.parametrize(("above", "install", "below", "status"), [
+    ("", "pip install demo[gui]", "", "fail"),
+    # It shows what pip says, or knows that there is no such extra.
+    ("", "pip install demo[gui]", "```\nWARNING: demo 1.0 does not provide the extra 'gui'\n```", ""),
+    ("", "pip install demo[gui]", "```\nWARNING: demo 1.0 does not provide the extra 'cli'\n```", "fail"),
+    ("The extra comes with the next release:", "pip install demo[gui]", "", ""),
+    ("", "pip install demo[gui]  # not released yet", "", ""),
+    ("", "# coming soon\npip install demo[gui]", "", ""),
+    ("Unreleased notes are in `news`.", "pip install demo[gui]", "", "fail"),
+    ("Replace `gui` with one of these:", "pip install demo[gui]", "", ""),
+    ("", "pip install demo[gui]", "`gui` is a placeholder.", ""),
+    ("", "pip install demo[gui]", "## Colors\n\nReplace `gui` with `cli` in the settings.", "fail"),
+    ("Integrations: `gui`", "pip install demo[gui]", "", "fail"),
+])
+def test_an_extra_that_the_readme_knows_is_missing(above: str, install: str, below: str, status: str) -> None:
+    warns = dataclasses.replace(GOOD, lacks_extra=True,
+                                output="WARNING: demo 1.0 does not provide the extra 'gui'\n")
+    for strict in (False, True):
+        r = _judged(f"# Demo\n\n{above}\n\n```sh\n{install}\n```\n\n{below}\n", warns, strict=strict)
+        assert r.blocks[0].status == (status or "couldn't-verify")
 
 
 def test_works_as_far_as_unrot_can_check(capsys) -> None:
@@ -800,9 +850,9 @@ def test_a_file_that_only_the_reader_has() -> None:
     for name in ("input.maf", "demo.tech"):  # any other file that the project's program is given
         assert ends(f"demo open {name}", f"Error: File not found: {name}\n") == "needs your file"
     # A backslash is missing below, too.
-    cut = "demo open input.maf \\\n  --fast\n  --all"
+    cut = "demo open talk.maf \\\n  --fast\n  --all"
     r = _judged(f"{FIRST}```sh\n{cut}\n```\n", GOOD,
-                BlockResult(1, "Error: File not found: input.maf\n", 1, 0.1))
+                BlockResult(1, "Error: File not found: talk.maf\n", 1, 0.1))
     assert r.blocks[-1].reason == "unclear error"
     # The README's own commands should have made it, the project should have it, or it's something else.
     for code, output in (("demo make scan.vcf\ndemo run scan.vcf", gone),
@@ -829,6 +879,29 @@ def test_a_go_program_that_only_the_reader_has(shown: str, reason: str) -> None:
     md = f"{FIRST}Your `cmd/app/main.go`:\n\n```go\n{shown}\n```\n\n```sh\ngo run ./cmd/app\n```\n"
     gone = BlockResult(1, "stat /home/ubuntu/demo/cmd/app: directory not found\n", 1, 0.1)
     assert _judged(md, GOOD, gone, strict=True).blocks[2].reason == reason
+def test_what_only_the_reader_has_is_no_failure_with_strict() -> None:
+    def ends(code: str, output: str, above: str = "") -> tuple[str, str | None]:
+        note = "\nThe `y` extra needs `pywin32` and only works on Windows.\n"
+        r = _judged(f"{FIRST}{above}```sh\n{code}\n```\n{note}", GOOD,
+                    BlockResult(1, output, code.count("\n") + 1, 0.1), strict=True)
+        return r.blocks[-1].status, r.blocks[-1].reason
+    for code, output, above, reason in (
+            ("demo --add ~/plugins", "demo: error: /home/ubuntu/plugins\n", "", "needs your file"),
+            ("demo -w script.sh", "lstat script.sh: no such file or directory\n", "", "needs your file"),
+            ("demo dump", "Could not find configuration file. Bye\n",
+             "`demo-login` will generate a `demo.ini`.\n\n", "needs your file"),
+            ("demo list DISK", "Invalid disk: DISK does not exist\n", "", "placeholder"),
+            ("uv init", "error: pyproject.toml already exists\n", "", "needs your project"),
+            ("pip install x[y]", "no matching distributions available for your environment:\n  pywin32\n", "",
+             "other OS")):
+        assert ends(code, output, above) == ("couldn't-verify", reason), code
+    # The project's or the README's own
+    for code, output in (("demo dump", "Could not find configuration file. Bye\n"),
+                         ("demo init", "error: demo.yaml already exists\n"),
+                         ("demo add intent\ndemo parse intent.go", "intent.go: no such file\n"),
+                         ("demo check conf/a.yaml", "conf/a.yaml: no such file or directory\n"),
+                         ("demo show NIGHT", "Unknown theme: NIGHT\n")):
+        assert ends(code, output)[0] == "fail", code
 
 
 def test_a_key_that_the_readme_never_mentions() -> None:

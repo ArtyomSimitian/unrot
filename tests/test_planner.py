@@ -740,6 +740,9 @@ def test_what_a_command_prints_below_it_does_not_run() -> None:
         "demo --help\n\n", [4, 5, 6])
     assert left("demo test\n-----+-----\n a.yml | ok\n\n✅ 2 of 2") == ("demo test\n\n", [3, 4, 6])
     assert left("demo build\n[INFO] done in 3s")[1] == [3]
+    assert left("demo test\n\nPlay  | Result\n------+-------\n a.yml | ok") == ("demo test\n\n", [4, 5, 6])
+    assert left("demo test\n| A | B |\n|---|:--|\n| `a` | b |")[1] == [3, 4, 5]
+    assert left("demo test\ntool a | other\n-----")[1] == [4]  # no titles of columns
     # After a blank line that ends it, an unknown word may be a command.
     assert left("demo run\nUploading x\n\nother go")[0] == "demo run\n\nother go\n"
 
@@ -752,6 +755,16 @@ def test_what_may_be_a_command_runs_below_what_is_none(above: str, below: str) -
     [s] = _plan(f"```sh\npip install .\n{above}\n{below}\ntool go\n```\n")
     assert s.script == f"pip install .\n{below}\ntool go\n"
     assert s.left_out == ((3, "not a command"),) and "line 3 left out" in s.reason
+
+
+@pytest.mark.parametrize(("tag", "text", "script"), [
+    ("session", "$ pip install demo", "pip install demo\n"),
+    ("log", "$ pip install demo\n$ demo run\nIt runs", "pip install demo\ndemo run\n"),
+    ("log", "$ demo run\nIt runs", None), ("log", "It runs\n$ pip install demo", None),
+    ("powershell", "$ pip install demo\n$ demo run", None), ("yaml", "$ pip install demo", None),
+])
+def test_a_prompt_with_an_install_in_another_language(tag: str, text: str, script: str | None) -> None:
+    assert _plan(f"```{tag}\n{text}\n```\n")[0].script == script
 
 
 def test_a_program_of_the_repo_is_no_output() -> None:
