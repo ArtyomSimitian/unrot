@@ -953,6 +953,10 @@ def test_a_tool_is_no_must_if_pip_installs_the_same(command: str, elsewhere: str
     ("git clone https://github.com/example-org/demo.git", None),
     ("git clone https://github.com/username_here/demo.git", None),
     ("git clone https://github.com/user-or-org/demo.git", None),
+    ("git clone https://github.com/tu-usuario/demo.git", None),
+    ("git clone https://github.com/utilisateur/demo.git", None),
+    ("git clone https://github.com/PLACEHOLDER/demo.git", None),
+    ("git clone https://github.com/tunome/demo.git", NO_REPO),  # a name of its own
 ])
 def test_a_repository_that_a_stranger_cannot_get(command: str, kind: Kind | None) -> None:
     error = ["Cloning into 'demo'...",
@@ -2199,3 +2203,67 @@ def test_settings_that_unrot_wrote_dont_make_two_packages_fit() -> None:
     assert run(gone, "uses: other").status == "couldn't-verify"
     assert run(gone, more=(ShownFile("demo_conf.py", "import a", 9),)).status == "couldn't-verify"
     assert run("ModuleNotFoundError: No module named 'other'").status == "couldn't-verify"
+
+
+@pytest.mark.parametrize("told", [
+    "Requires uv 0.5 or later.", "Requires Python 3.12 and uv 0.5 or later.", "This project needs uv >= 0.5.",
+    "uv 0.5+ is required.", "`uv` must be installed.", "Make sure uv is installed.",
+    "Assumes uv is installed.", "Make sure Python 3.12 and uv are installed.",
+    "Make sure you've installed uv.", "Install uv first.",
+    "Install uv if you haven't already.", "Prerequisites: uv 0.5+", "**Requirements:** uv, Git",
+    "Prerequisites: uv (0.5+). That's it.", "**Requires:** Git, uv 0.5+. Then run:",
+    "Requires Git 2 and uv 0.5. Python isn't needed.", "Requirements:\n\n- uv\n- Git",
+    "## Dependencies\n\n- uv\n", "## Before you start\n\n- Install uv\n",
+    "## Requirements\n\nPython 3.12 and uv.\n",
+])
+def test_a_sentence_that_tells_to_have_a_tool(told: str) -> None:
+    assert left_to_reader("uv", f"# Demo\n\n{told}\n\n```sh\nuv sync\n```\n")
+    # What people who work on it need, users don't have to know.
+    assert not left_to_reader("uv", f"# Demo\n\n## Development\n\n#{told}\n" if told.startswith("##")
+                              else f"# Demo\n\n## Development\n\n{told}\n")
+
+
+@pytest.mark.parametrize("said", [
+    "Install with uv:", "We use uv to manage dependencies.", "This project uses uv.", "uv is not required.",
+    "Neither pip nor uv is required.", "You don't need to install uv first.",
+    "uv is required only for development.", "If uv is required, it says so.", "Requires no uv.",
+    "Requires Python 3.12 but not uv.", "Once uv is installed, it is fast.",
+    "To contribute, make sure uv is installed.",
+    "## Dependencies\n\nWe use uv to manage dependencies.\n", "## Dependencies\n\n- managed by uv\n",
+    "Requirements: Python 3.12 (not uv)",
+    "Requirements are managed with uv.", "uv is installed by the script.",
+    "The uv-build backend is required.",
+])
+def test_a_sentence_that_only_speaks_of_a_tool(said: str) -> None:
+    assert not left_to_reader("uv", f"# Demo\n\n{said}\n\n```sh\nuv sync\n```\n")
+
+
+@pytest.mark.parametrize("said", ["This requires just one command.", "Prerequisites: just one thing",
+                                  "## Dependencies\n\n- just the standard library\n"])
+def test_a_tool_with_a_common_word_for_its_name(said: str) -> None:
+    assert not left_to_reader("just", said)
+    assert left_to_reader("just", "Requires `just`.")
+
+
+def test_an_index_that_turns_us_away_says_nothing_of_the_package() -> None:
+    gone = ("  \u00d7 No solution found when resolving dependencies:\n  \u2570\u2500\u25b6 Because x was not "
+            "found in the package registry and you require x, we can conclude that your requirements are "
+            "unsatisfiable.\n")
+    hint = "\nhint: An index (https://pip.demo.dev/simple) returned a 403 Forbidden error. Check the URL."
+    assert _what(gone) == "package not found"
+    assert _what(gone + hint) is None
+    # PyTorch's says 403 for a package or a folder that isn't there.
+    assert _what(gone + hint.replace("pip.demo.dev/simple", "download.pytorch.org/whl/cu999")) == (
+        "package not found")
+
+
+@pytest.mark.parametrize("said", [
+    "For the docs, make sure uv is installed.", "uv is needed for benchmarks.", "On Mac, uv is required.",
+    "uv is required to run the tests.", "For running the unit tests, uv must be installed.",
+    "For GPU support, uv is required.", "If you want the web UI, uv is required.",
+    "Optionally, uv is needed for plugins.", "The installer will ensure that uv is installed.",
+])
+def test_a_tool_that_only_something_else_needs(said: str) -> None:
+    assert not left_to_reader("uv", f"# Demo\n\n{said}\n\n## Install\n\n```sh\nuv sync\n```\n")
+    assert left_to_reader("uv", f"# Demo\n\n{said}\n\nuv is required to run the demo.\n")
+    assert left_to_reader("uv", "If you want to use it, uv is required. The GPU is optional.")

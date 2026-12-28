@@ -179,6 +179,45 @@ for extra in info.get("provides_extra") or []:
 for need in info.get("requires_dist") or []:
     print("needs", need.split(";")[0].strip())
 """
+# What PyPI has for a requirement: a file for this machine ("here"), only ones for others
+# ("elsewhere"), neither (""), or no answer to give ("down"). Any other trouble pip prints itself.
+_ASK_INDEX = """import json, platform, sys, urllib.error, urllib.request
+from pip._vendor.packaging import tags, utils
+from pip._vendor.packaging.requirements import Requirement
+need = Requirement(sys.argv[1])
+page = urllib.request.Request(f"https://pypi.org/simple/{utils.canonicalize_name(need.name)}/",
+                              headers={"Accept": "application/vnd.pypi.simple.v1+json"})
+try:
+    with urllib.request.urlopen(page, timeout=10) as answer:
+        files = json.load(answer)["files"]
+except urllib.error.HTTPError as e:
+    sys.exit(print("down" if e.code in (403, 429) or e.code >= 500 else ""))
+except OSError as e:
+    sys.exit(print("down" if isinstance(getattr(e, "reason", e), TimeoutError) else ""))
+here, runs, ours, others = platform.machine(), set(tags.sys_tags()), False, False
+for file in files:
+    name = file["filename"]
+    try:
+        if name.endswith(".whl"):
+            _, version, _, made_for = utils.parse_wheel_filename(name)
+        else:
+            (_, version), made_for = utils.parse_sdist_filename(name), runs
+    except ValueError:
+        continue
+    if file.get("yanked") or not need.specifier.contains(version, prereleases=True):
+        continue
+    if any(t.platform == "any" or "linux" in t.platform and t.platform.endswith(here) for t in made_for):
+        wants = Requirement("x" + (file.get("requires-python") or "")).specifier
+        if made_for & runs and wants.contains(platform.python_version()):
+            sys.exit(print("here"))
+        ours = True  # for another Python, such as an old release: a later file may do
+    others = True
+print("elsewhere", platform.system(), here) if others and not ours else None
+"""
+# Not a 404: a release that Ubuntu doesn't have (any more) is the README's mistake.
+_NOT_FETCHED = re.compile(r"^Err:\d+ https?://(?:[\w-]+\.)*(?:archive|security|ports)\.ubuntu\.com/"
+                          r".*\n(?!  404 )", re.MULTILINE)
+_ASK_TIME = 15  # seconds for PyPI or Ubuntu's servers to say how they are; no step asks both
 _PUBLIC = "https://github.com/git/git"
 # Where a cloud machine gives its credentials to any program that asks: AWS, Google
 # Cloud, Azure and others at 169.254.169.254, the first two over IPv6 as well.
@@ -515,6 +554,16 @@ class BlockResult:
     lacks_extra: bool = False
     """The newest release of what the block installs doesn't have an extra
     that the block asks for (ShellSession.lacks_extra)."""
+
+    index_down: bool = False
+    """pip or apt found no such package, and no wonder: PyPI or Ubuntu's servers
+    turn us away or have a bad day (ShellSession.on_pypi, apt_is_down)."""
+
+    on_index: bool = False
+    """pip found no such package, but PyPI does have it, for this machine too."""
+
+    no_build: str = ""
+    """What there is only for another processor or system than this machine's: "x on Linux aarch64"."""
 
     own_commands: tuple[str, ...] = ()
     """For a command that wasn't found: the ones that the README's own
@@ -1658,6 +1707,61 @@ class ShellSession:
             what == "extra" and package_name(value) == plain
             or what == "needs" and f"-{plain}-" in f"-{re.sub(r'[^a-z0-9]+', '-', value.lower())}-"
             for what, value in lines)
+
+    def on_pypi(self, requirement: str) -> tuple[str, ...]:
+        """What PyPI says of a package that pip found nowhere (_ASK_INDEX), as pip says the same if
+        PyPI is down, slows us down or turns us away. Empty if that tells nothing new."""
+        if self._dead:
+            return ()
+        # In the README's shell, with the Python that its pip is for: another one may get other files. An
+        # environment without a pip of its own (`uv venv`) leaves `pip` to the next Python on the PATH.
+        script, need = shlex.quote(_ASK_INDEX), shlex.quote(requirement)
+        ask = (r"""(\builtin type -aP python3 | while IFS= \builtin read -r py; do
+            \builtin command timeout -k 1 5 "$py" -I -c 'import pip' </dev/null || \builtin continue
+            """
+               rf"""\builtin command timeout -k 1 {_ASK_TIME} "$py" -I -c {script} {need} </dev/null ||
+                [[ $? != 124 && $? != 137 ]] || \builtin echo down
+            \builtin break; done) 2>/dev/null || \builtin :""")
+        try:
+            _, told = self._ask(ask, timeout=2 * _ASK_TIME)
+        except _ShellGone:
+            return ()
+        return tuple(_decode(told)[:100].split()[:3])  # `python3` may be any program
+
+    def apt_is_down(self) -> bool:
+        """Whether Ubuntu's own servers give no package lists now. `apt update` only warns then, and exits 0.
+        Asked in a folder of its own, so that nothing changes for later steps, and only for the small file
+        that each list of packages starts from."""
+        if self._dead or self.container_id is None:
+            raise RuntimeError("session is not running")
+        look = ('d=$(mktemp -d) && mkdir "$d/partial" && LC_ALL=C '
+                f'timeout -k 1 {_ASK_TIME} apt-get -o Dir::State::lists="$d" -o APT::Sandbox::User=root '
+                '-o Acquire::Retries=0 -o Acquire::http::Timeout=5 -o Acquire::https::Timeout=5 '
+                '-o Acquire::IndexTargets::deb::Packages::DefaultEnabled=false '
+                '-o Acquire::IndexTargets::deb::Translations::DefaultEnabled=false update 2>&1; '
+                'rm -rf "$d"')
+        try:
+            told = self._docker("exec", "-u", "root", self.container_id, "sh", "-c", look,
+                                timeout=2 * _ASK_TIME)
+        except SessionError:
+            return False
+        return _NOT_FETCHED.search(told) is not None
+
+    def for_another_processor(self, program: str) -> bool:
+        """Whether a file, as seen from where the shell is, is a Linux program for another processor. The
+        same error comes from a file that is no program at all, such as an archive."""
+        if self._dead:
+            return False
+        read = r"\builtin command od -An -tu1 -N20 --"
+        try:
+            _, out = self._ask(f'{read} {shlex.quote(program)} 2>/dev/null; {read} "$BASH"')
+        except _ShellGone:
+            return False
+        numbers = _decode(out).split()
+        theirs, ours = numbers[:-20], numbers[-20:]
+        # How each starts as an ELF file, then its word size and byte order, and its processor.
+        return (len(theirs) == 20 and theirs[:4] == ours[:4]
+                and theirs[4:6] + theirs[18:] != ours[4:6] + ours[18:])
 
     def answer(self, text: str, failed_line: int, timeout: float = ANSWER_TIME) -> BlockResult | None:
         """Run the command on this 1-based script line again, which wanted an

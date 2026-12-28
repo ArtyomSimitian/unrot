@@ -2307,3 +2307,22 @@ def test_which_readme_github_shows(tmp_path, capsys) -> None:
     (repo / ".github" / "README.md").unlink()
     (repo / ".github" / "README.md").symlink_to("../README.md")
     assert main(["plan", str(repo)]) == EXIT_PASS and said not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("works", [True, False])
+def test_the_python_that_the_readme_asks_for(tmp_path, monkeypatch, capsys, works: bool) -> None:
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    monkeypatch.setattr(FakeShell, "use_python", lambda self, minor: works, raising=False)
+    trace = "Traceback (most recent call last):\n  File \"<stdin>\", line 1, in <module>\n"
+    error = f"{trace}ImportError: cannot import name 'a' from 'warnings' (x)\n"
+    FakeShell.results = [BlockResult(1, error, 1, 0.1)]
+    repo = _make_repo(tmp_path)
+    (repo / "pyproject.toml").write_text('[project]\nname = "demo"\nrequires-python = ">=3.13"\n')
+    _write(repo, "# Demo\n\nRequires Python 3.13 or newer.\n\n```sh\npython3 -c 'import demo'\n```\n")
+    code = main(["run", "--strict", str(repo), "--json"])
+    data = json.loads(capsys.readouterr().out)
+    note = ("ran with Python 3.13, which the README asks for" if works else
+            "couldn't install Python 3.13, which the README asks for, so this ran with Python 3.12")
+    assert note in data["notes"] and len([n for n in data["notes"] if "Python" in n]) == 1
+    assert (code, data["verdict"]) == ((EXIT_FAIL, "fail") if works else (EXIT_PASS, "couldn't-verify"))

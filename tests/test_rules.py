@@ -105,6 +105,9 @@ def test_text_around_the_block(before: str, skipped: bool) -> None:
     "x -r age1pq167[...]", "x -r age1pq167[…]", "x -k sk-ab12…9f", "echo a > /path/to/dir/a.txt",
     "x --store /abs/path/x", "x --config CONFIG", "x --sheet-id=ID", "x show [RUN_ID]",
     'x "https://x.dev/USERNAME/"', "x https://x.dev/@CHANNEL/videos", "x https://x.dev/v/VIDEO_ID?a=1",
+    "git clone https://github.com/tu-usuario/x", "git clone https://github.com/seu_usuário/x",
+    "git clone https://github.com/votre-utilisateur/x", "git clone https://github.com/DEIN-BENUTZERNAME/x",
+    "x --user tuo-nome",
     "x show [PATH] [--all]", 'IP="the IP address of the other machine"', "export N='your name of the demo'",
 ])
 def test_placeholders(command: str) -> None:
@@ -127,6 +130,9 @@ def test_placeholders(command: str) -> None:
     'TITLE="The Lord of the Rings"', 'MSG="the best part of the show"',
     'MSG="the best of all"', 'TITLE="the state of affairs"',
     "x https://github.com/NVIDIA/x", "x https://x.dev/LICENSE", "x https://x.dev/USERNAME.md",
+    # Names that only begin like "your user" in another language.
+    "git clone https://github.com/tunome/x", "x --name sunome", "x tu-berlin",
+    "git clone https://github.com/usuarios/x",
     "x run --model SMALL", "x --lang EN", "x show [ab]", "[ALL]", "mkdir -p out/path",
     "mkdir /some\ntouch /some/file\ncat /some/file", "mkdir -p /some/dir/\ncd /some/dir",
     "ls a[.]*", "git log main...dev",

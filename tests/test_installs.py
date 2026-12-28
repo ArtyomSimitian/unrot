@@ -1572,3 +1572,85 @@ def test_the_commands_of_what_the_repo_publishes() -> None:
     for path, name in ("cmd/dmo", {"dmo"}), ("cmd/dmo/v3", {"dmo"}), ("", set()):
         assert own_programs(f"go install example.com/{'demo/v3/' if name else 'x/'}{path}@v1", _OURS) == name
     assert own_programs("npm i @demo/sdk\npip install demo-rs\ngo install ./cmd/dmo", _OURS) == set()
+
+
+@pytest.mark.parametrize(("title", "way"), [
+    ("Instalación", "O con uv:"), ("Instalação", "Ou com uv:"), ("Installation", "Ou avec uv :"),
+    ("Installation", "Oder mit uv:"), ("Installazione", "Oppure con uv:"), ("Установка", "Или через uv:"),
+    ("安装", "或者使用 uv:"), ("インストール", "または uv:"), ("설치", "또는 uv:"),
+])
+def test_another_way_in_another_language(title: str, way: str) -> None:
+    md = f"# Foo\n\n## {title}\n\n" + _sh("pip install -r requirements.txt") + f"{way}\n\n" + _sh("uv sync")
+    assert _runs(md) == [True, False]
+    # The next step, not another way.
+    assert _runs(md.replace(way, "2. uv:")) == [True, True]
+
+
+def test_contributors_in_another_language_need_both() -> None:
+    md = "# Foo\n\n## Instalación para desarrollo\n\n" + _sh("pip install -r requirements.txt", "uv sync")
+    assert _runs(md) == [True, True]
+
+
+@pytest.mark.parametrize("ways", [
+    ("npx cowsay hello", "pnpm dlx cowsay hello", "bunx cowsay hello", "yarn dlx cowsay hello"),
+    ("npx -y demo@latest init", "bunx --bun demo@latest init", "pnpm dlx demo init"),
+    ("npm create vite@latest my-app -- --template vanilla", "yarn create vite my-app --template vanilla",
+     "pnpm create vite my-app --template vanilla"),
+    ("npx create-foo@latest", "pnpm create foo@latest"),
+])
+def test_the_same_program_by_each_package_manager(ways: tuple[str, ...]) -> None:
+    assert _reasons(_INSTALL + _sh(*ways)) == ["run"] + ["alternative to line 6"] * (len(ways) - 1)
+
+
+@pytest.mark.parametrize("both", [
+    ("npx foo init", "pnpm dlx bar init"),  # two programs
+    ("npx foo init", "pnpm dlx foo build"),  # two steps
+    ("npm install", "pnpm exec foo init"),
+    ("npm create vite my-app", "npx vite my-app"),
+])
+def test_other_programs_by_another_package_manager(both: tuple[str, ...]) -> None:
+    assert _runs(_INSTALL + _sh(*both)) == [True, True]
+
+
+def test_a_clone_with_githubs_own_program() -> None:
+    clone = "gh repo clone me/foo\ncd foo"
+    assert _reasons(_INSTALL + _sh(f"{_HTTPS}\ncd foo", clone)) == ["run", "alternative to line 6"]
+    assert _runs(_INSTALL + _sh(clone)) == [True]  # the only way
+    assert _runs(_INSTALL + _sh(f"{_HTTPS}\ncd foo", clone.replace("me/foo", "me/other"))) == [True, True]
+
+
+@pytest.mark.parametrize(("first", "second"), [
+    ("npm install -g cowsay", "deno install -g npm:cowsay"),
+    ("npm install -g cowsay", "mise use -g npm:cowsay"),
+    ("npm install -g cowsay", "volta install cowsay"), ("cargo install hexyl", "cargo binstall hexyl"),
+    ("npm install @a/b", "deno add npm:@a/b@1"),
+])
+def test_other_tools_that_install_the_same(first: str, second: str) -> None:
+    assert _reasons(_INSTALL + _sh(first, second)) == ["run", "alternative to line 6"]
+    # Something else, which the README needs too.
+    other = second.replace("cowsay", "x").replace("hexyl", "x").replace("a/b", "a/x")
+    assert _runs(_INSTALL + _sh(first, other)) == [True, True]
+
+
+def test_steps_with_these_tools_that_are_no_other_way() -> None:
+    for both in (("npm install", "bower install"),
+                 ("curl https://mise.run | sh\nmise use node@20", "npm install"),
+                 ("cargo install cargo-binstall\ncargo binstall hexyl", "hexyl --version")):
+        assert _runs(_INSTALL + _sh(*both)) == [True, True]
+
+
+@pytest.mark.parametrize(("get", "use"), [
+    ("npm install -g @jdxcode/mise", "mise use -g npm:cowsay"),
+    ("npm install -g deno", "deno install -g npm:cowsay"),
+])
+def test_a_tool_whose_programs_are_not_on_the_path_gives_way(get: str, use: str) -> None:
+    both = _INSTALL + _sh(f"{get}\n{use}", "npm install -g cowsay")
+    first, second = _scripts(both)
+    assert use not in str(first) and second == "npm install -g cowsay\n"
+    assert _scripts(_INSTALL + _sh(f"{get}\n{use}")) == [f"{get}\n{use}\n"]  # the only way
+
+
+def test_mise_gives_way_to_a_tool_that_is_not_there_either() -> None:
+    both = "mise use -g pipx:pycowsay", "pipx install pycowsay"
+    assert _runs(_INSTALL + _sh(*both)) == [False, True]
+    assert _runs(_INSTALL + _sh(*reversed(both))) == [True, False]

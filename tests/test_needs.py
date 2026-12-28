@@ -1,6 +1,8 @@
 """What a failed command's error says it needs (docs/design.md, section 4)."""
 
+import re
 from functools import partial
+
 import pytest
 
 from tests.test_checkout import _make_repo
@@ -994,3 +996,112 @@ def test_a_program_that_goes_on_without_docker() -> None:
     for says in ("Docker is not running", "The Docker daemon is not reachable"):
         for goes_on in (", using local mode", ". Using local mode."):
             assert missing_need([f"{says}{goes_on}", "Error: odd"]) is None
+
+
+# What the real programs print when a well-known server is down, turns the machine away, never
+# answers, or has a certificate that isn't trusted. The last value is the block's command.
+_CERT = "certificate verify failed: unable to get local issuer certificate (_ssl.c:1010)"
+_FROM_PIP = f"ERROR: Could not find a version that satisfies the requirement x (from versions: none)\n{NO_X}"
+_NO_ANSWER = [
+    ("error: Request failed after 1 retry in 1.1s\n  Caused by: Failed to fetch: "
+     "`https://{pypi.org}/simple/x/`\n  Caused by: HTTP status server error (503 Service Unavailable) for "
+     "url (https://{pypi.org}/simple/x/)", ""),
+    ("fatal: unable to access 'https://{github.com}/a/b/': The requested URL returned error: 503", ""),
+    ("fatal: unable to access 'https://{github.com}/a/b/': Failed to connect to {github.com} port 443 after "
+     "0 ms: Couldn't connect to server", ""),
+    ("fatal: unable to access 'https://{github.com}/a/b/': server certificate verification failed. CAfile: "
+     "/etc/ssl/certs/ca-certificates.crt CRLfile: none", ""),
+    ("curl: (22) The requested URL returned error: 503", "curl -fsSL https://{github.com}/a.sh | sh"),
+    ("curl: (7) Failed to connect to {github.com} port 443 after 0 ms: Couldn't connect to server",
+     "curl -fsSL https://{github.com}/a.sh | sh"),
+    ("curl: (28) Connection timed out after 20002 milliseconds", "curl -fsSL https://{github.com}/a.sh | sh"),
+    ("curl: (60) SSL certificate problem: unable to get local issuer certificate\nMore details here: "
+     "https://curl.se/docs/sslcerts.html\n", "curl -fsSL https://{github.com}/a.sh | sh"),
+    ("2026-12-27 19:31:37 ERROR 503: Service Unavailable.\n", "wget https://{github.com}/a.sh"),
+    ("ERROR: cannot verify {github.com}'s certificate, issued by \u2018CN=x\u2019:\n  Unable to locally "
+     "verify the issuer's authority.", ""),
+    ("error: failed to get successful HTTP response from `https://{index.crates.io}/config.json` "
+     "(127.0.0.1), got 503\nbody:\n<html><body>Sorry</body></html>", ""),
+    ("go: a@latest: module a: reading https://{proxy.golang.org}/a/@v/list: 503 Service Unavailable", ""),
+    ('go: a@latest: module a: Get "https://{proxy.golang.org}/a/@v/list": dial tcp 127.0.0.1:443: connect: '
+     "connection refused", ""),
+    ('go: a@latest: module a: Get "https://{proxy.golang.org}/a/@v/list": net/http: TLS handshake timeout',
+     ""),
+    (f"{RETRY}SSLError(SSLCertVerificationError(1, '[SSL: CERTIFICATE_VERIFY_FAILED] {_CERT}'))': "
+     "/simple/x/\nCould not fetch URL https://{pypi.org}/simple/x/: There was a problem confirming the ssl "
+     "certificate: HTTPSConnectionPool(host='{pypi.org}', port=443): Max retries exceeded with url: "
+     f"/simple/x/ (Caused by SSLError(SSLCertVerificationError(1, '{_CERT}'))) - skipping\n{_FROM_PIP}", ""),
+    (f"{RETRY}NewConnectionError(\"HTTPSConnection(host='{{pypi.org}}', port=443): Failed to establish a new "
+     f"connection: [Errno 111] Connection refused\")': /simple/x/\n{_FROM_PIP}", ""),
+    (f"{RETRY}ReadTimeoutError(\"HTTPSConnectionPool(host='{{pypi.org}}', port=443): Read timed out. (read "
+     f"timeout=15.0)\")': /simple/x/\n{_FROM_PIP}", ""),
+    ("npm error code ECONNREFUSED\nnpm error FetchError: request to https://{registry.npmjs.org}/x failed, "
+     "reason: connect ECONNREFUSED 127.0.0.1:443\nnpm error A complete log of this run can be found in: x",
+     ""),
+    ("npm error code E503\nnpm error 503 Service Unavailable - GET https://{registry.npmjs.org}/x\nnpm error "
+     "A complete log of this run can be found in: x", ""),
+    ("npm error code UNABLE_TO_VERIFY_LEAF_SIGNATURE\nnpm error request to https://{registry.npmjs.org}/x "
+     "failed, reason: unable to verify the first certificate; if the root CA is installed locally, x", ""),
+    ("E: Failed to fetch http://{archive.ubuntu.com}/ubuntu/dists/noble/InRelease  403  Forbidden [IP: "
+     "1.2.3.4 80]\nE: The repository 'http://{archive.ubuntu.com}/ubuntu noble InRelease' is not signed.",
+     ""),
+]
+
+
+@pytest.mark.parametrize(("output", "script"), _NO_ANSWER)
+def test_a_well_known_server_that_gives_no_proper_answer(output: str, script: str) -> None:
+    def need(host: str) -> str | None:
+        output_, script_ = (re.sub(r"\{([\w.]+)\}", host, text) for text in (output, script))
+        return missing_need(report.screen_lines(output_ + "\n"), script_)
+    assert need(r"\1") == "no network"
+    assert need("downloads.demo.dev") is None  # the README's own server may be gone for good
+
+
+@pytest.mark.parametrize(("output", "script"), [
+    # The server did answer: the README's address is wrong, or the repository is private.
+    ("curl: (22) The requested URL returned error: 404", "curl -fsSL https://github.com/a.sh | sh"),
+    ("curl: (22) The requested URL returned error: 403", "curl -fsSL https://github.com/a.sh | sh"),
+    ("2026-12-27 19:31:37 ERROR 404: Not Found.", "wget https://github.com/a.sh"),
+    ("fatal: unable to access 'https://github.com/a/b/': The requested URL returned error: 403", ""),
+    ("E: Failed to fetch http://archive.ubuntu.com/ubuntu/x.deb  404  Not Found [IP: 1.2.3.4 80]", ""),
+    # Which of the two it was, curl doesn't say.
+    ("curl: (22) The requested URL returned error: 503",
+     "curl -fsSL https://github.com/a.sh | sh\ncurl -f https://demo.dev/b"),
+    # pip got it after all, and something else failed.
+    (f"{RETRY}ReadTimeoutError(\"HTTPSConnectionPool(host='pypi.org', port=443): Read timed out.\")': "
+     f"/simple/x/\nSuccessfully installed x-1.0\n{TRACE}KeyError: 'a'", ""),
+    # Its own server, and a program that only speaks of one.
+    ("curl: (7) Failed to connect to localhost port 8000 after 0 ms: Couldn't connect to server",
+     "curl http://localhost:8000"),
+    ("error: test 12 of https://github.com/a/b expected 503 Service Unavailable\nerror: 1 test failed", ""),
+])
+def test_an_answer_that_is_no_trouble_with_the_network(output: str, script: str) -> None:
+    assert missing_need(report.screen_lines(output + "\n"), script) is None
+
+
+def test_a_command_that_waits_for_a_server_until_its_time_is_up() -> None:
+    tries = (f"{RETRY}ReadTimeoutError(\"HTTPSConnectionPool(host='{{}}', port=443): Read timed out. (read "
+             "timeout=15.0)\")': /simple/x/\n")
+    for output, reason in ((tries.format("pypi.org"), "no network"),
+                           (tries.format("pypi.demo.dev"), "timed out"),
+                           (tries.format("pypi.org") + "Collecting x\nRunning ...\n", "timed out")):
+        late = BlockResult(None, output, None, 25.0, timed_out=True)
+        assert _block("```sh\npip install x\n```\n", late).reason == reason, output
+
+
+def test_only_for_another_machine() -> None:
+    mac = ("  \u00d7 No solution found when resolving dependencies:\n  \u2570\u2500\u25b6 Because all "
+           "versions of mlx-metal have no wheels with a matching platform tag (e.g.,\n      "
+           "`manylinux_2_39_x86_64`) and you require mlx-metal, we can conclude that\n      your "
+           "requirements are unsatisfiable.")
+    assert _need(mac) == "no build for this machine"
+    assert _need(mac.replace("platform tag", "Python ABI tag")) is None
+
+
+@pytest.mark.parametrize("output", [
+    "Error: could not connect to localhost:6379: Connection refused. See https://github.com/acme/demo#redis",
+    "Error: connection refused (more help: https://github.com/acme/demo/wiki)",
+    "Error (https://github.com/acme/demo/issues/1): could not connect to 127.0.0.1:6379: Connection refused",
+])
+def test_a_link_in_an_error_is_not_the_server_that_failed(output: str) -> None:
+    assert _need(output) is None

@@ -1608,3 +1608,42 @@ def test_a_readme_may_use_uv_or_pipx_without_saying_how_to_get_it(tool: str, com
     steps = prepare_all(parse(md), md)
     strict = report.build("README.md", steps, {0: GOOD}, markdown=md, lacking={0: [missing]}, strict=True)
     assert strict.verdict == "fail"
+
+
+@pytest.mark.parametrize("tool", ["uv", "poetry", "pnpm", "cmake", "conda"])
+def test_strict_takes_a_tool_for_granted_that_the_readme_lists(tool: str) -> None:
+    md = f"# Demo\n\n## Prerequisites\n\n- {tool}\n\n## Install\n\n```sh\n{tool} install\n```\n"
+    lacks = {0: [BlockResult(127, f"bash: line 1: {tool}: command not found\n", 1, 0.1)]}
+    assert _judged(md, GOOD, lacking=lacks, strict=True).verdict == "pass"
+    assert _judged(md, BAD, lacking=lacks, strict=True).verdict == "fail"  # the step itself went wrong
+    assert _judged(md.replace(f"- {tool}", "- Linux"), GOOD, lacking=lacks, strict=True).verdict == "fail"
+
+
+def test_strict_blames_the_tool_that_the_readme_says_nothing_about() -> None:
+    # Also in a step for contributors, which is only blamed with --strict.
+    md = "# Demo\n\n## Prerequisites\n\n- uv\n\n## Development\n\n```sh\nuv sync\njust build\n```\n"
+    lacks = [BlockResult(127, f"bash: line {n}: {tool}: command not found\n", n, 0.1)
+             for n, tool in ((1, "uv"), (2, "just"))]
+    for order in (lacks, lacks[::-1]):
+        [b] = _judged(md, GOOD, lacking={0: order}, strict=True).blocks
+        assert (b.status, b.missing_tool) == ("fail", "just")
+    assert _judged(md, GOOD, lacking={0: lacks}).blocks[0].status == "pass"
+
+
+def test_the_python_that_the_readme_asks_for_could_not_be_installed() -> None:
+    trace = "Traceback (most recent call last):\n  File \"<stdin>\", line 1, in <module>\n"
+    error = f"{trace}ImportError: cannot import name 'deprecated' from 'warnings' (/x.py)\n"
+    old = BlockResult(1, error, 1, 0.1)
+    use = f"{FIRST}Requires Python 3.13.\n\n```sh\npython3 app.py\n```\n"
+    assert _judged(use, GOOD, old, strict=True).verdict == "fail"
+    b = _judged(use, GOOD, old, strict=True, lacks_python=13).blocks[1]
+    assert (b.status, b.reason) == ("couldn't-verify", "another Python version")
+    assert "3.13 couldn't be installed" in b.detail
+    # These are wrong with any Python.
+    for command, output in (("curl -fsSL https://demo.dev/a.sh | sh",
+                             "curl: (22) The requested URL returned error: 404\n"),
+                            ("sudo apt install demo-x", "E: Unable to locate package demo-x\n"),
+                            ("just build", "bash: line 1: just: command not found\n")):
+        gone = BlockResult(127 if "just" in output else 1, output, 1, 0.1)
+        md = use.replace("python3 app.py", command)
+        assert _judged(md, GOOD, gone, strict=True, lacks_python=13).verdict == "fail", command

@@ -138,6 +138,8 @@ _VALUES: dict[str, set[str]] = {
     "cargo": {"--git", "--branch", "--tag", "--rev", "--path", "--version", "--vers", "-F", "--features",
               "--profile", "--root", "--target", "--registry", "-j", "--jobs", "--bin"},
     "go": {"-tags", "-ldflags", "-o"},
+    "deno": {"-n", "--name", "--root", "-c", "--config", "--import-map", "--lock"},
+    "mise": {"-e", "--env", "-p", "--path", "-j", "--jobs"},
     "apt": {"-t", "-o"},
     "docker": {"-v", "--volume", "-p", "--publish", "-e", "--env", "--name", "--gpus", "--network", "--net",
                "--shm-size", "--ipc", "-u", "--user", "-w", "--workdir", "--entrypoint", "--mount",
@@ -162,6 +164,11 @@ _VERBS: dict[str, tuple[tuple[str, ...], ...]] = {
     "pixi": (("global", "install"), ("add",)),
     "cargo": (("install",),),
     "go": (("install",), ("get",)),
+    "cargo-binstall": ((),),
+    "deno": (("install",), ("add",)),
+    "mise": (("use",),),
+    "volta": (("install",),),
+    "bower": (("install",),),
     "brew": (("install",),),
     "docker": (("run",), ("pull",)),
     "apt": (("install",),),
@@ -249,7 +256,9 @@ def parse_install(words: tuple[str, ...]) -> Install | None:
     tool = _tool(words)
     if tool == "uvx":
         tool, words = "uv", ("uv", "tool", "run", *words[1:])
-    values = _VALUES.get("conda" if tool == "mamba" else tool, set())
+    if words[:2] == ("cargo", "binstall"):  # a program of its own, which cargo doesn't bring
+        tool, words = "cargo-binstall", words[1:]
+    values = _VALUES.get({"mamba": "conda", "cargo-binstall": "cargo"}.get(tool, tool), set())
     args = list(words[1:])
     while args and args[0].startswith("-") and tool != "pacman":  # `apt-get -y install`
         del args[: 2 if args[0] in values else 1]
@@ -305,7 +314,12 @@ def _package(tool: str, word: str) -> str | None:
         return _requirement(word.split("@", 1)[0] if tool == "uv" and "://" not in word else word)
     if tool in ("conda", "mamba", "pixi"):
         return _requirement(word.rsplit("::", 1)[-1])
-    if tool in ("npm", "yarn", "pnpm", "bun"):
+    if tool in ("deno", "mise"):  # npm:x, jsr:@std/x, cargo:x, ubi:owner/x
+        index, _, name = word.rpartition(":")
+        if "/" in index or name.startswith("//"):
+            return None
+        word = name if name.startswith("@") else name.rsplit("/", 1)[-1]
+    if tool in ("npm", "yarn", "pnpm", "bun", "bower", "deno", "mise"):
         scope, slash, name = word.rpartition("/")
         return f"{scope}{slash}{name.split('@', 1)[0]}".lower() if name else None
     if tool == "docker":
@@ -529,7 +543,8 @@ class LeftOut:
 # Headings under which a README describes ways to install; "" is the text
 # above its first section.
 _INSTALLING = re.compile(r"install|set ?up|get(?:ting)?[ -]started|quick[ -]?start|requirements|docker|conda"
-                         r"|安装|快速开始", re.IGNORECASE)
+                         r"|安装|快速开始|安裝|instala|установк|インストール|セットアップ|설치|kurulum",
+                         re.IGNORECASE)
 # The same for a section inside one about something else ("Usage / Installation").
 _INSTALL_HEADING = re.compile(r"\binstall(?:ation|ing)?\b|安装", re.IGNORECASE)
 # "The project itself", in whatever folder the shell is in: only the same
@@ -539,6 +554,9 @@ _LOCAL = re.compile(r"[.]|-r ")
 # more way to install.
 _CONTRIBUTING = re.compile(r"contribut|\bdevelop(?:ment|ers?|ing)?\b(?! version| on )|\bhacking\b|开发|贡献",
                            re.IGNORECASE)
+# The same in other languages: "Instalación para desarrollo".
+_DEVELOPING = re.compile(r"desarroll|desenvolv|développe|entwickl|sviluppa|разработ|開発|開發|개발",
+                         re.IGNORECASE)
 
 
 # A README whose title is a logo may have only this one section with code.
@@ -591,9 +609,14 @@ class _Tools:
 
 
 # "Or with uv:", "Alternatively, ...", "Or:"; not "Or-tools" or "Otherwise you may see".
-_OR = re.compile(r"\W*(?:or\b(?!-)|alternatively\b)(?!.{0,200}\b(?:also|additionally)\b)", re.IGNORECASE)
+# In Spanish and Italian "or" is one letter, which is "the" in Portuguese: only with a word after it.
+_OR = re.compile(
+    r"\W*(?:(?:or|oder|ou|или|veya)\b(?!-)|o (?:bien|con|usando|mediante|tramite)\b|oppure\b"
+    r"|alternativ(?:ely|amente|ement|a)?\b|または|もしくは|或者|或(?=使用|用)|또는)"
+    r"(?!.{0,200}\b(?:also|additionally)\b)", re.IGNORECASE)
 _ANOTHER_ONE = re.compile(r"-g$|--global$|--pre$|-i$|--(?:extra-)?index-url|.*(?:[=<>~]=|://)")
 _STEP = re.compile(r"\W*(?:step\b|\d+[.):])", re.IGNORECASE)  # "2. Install", which comes after 1
+_WITH = r"con|com|usando|avec|mit|через|с"  # "with" and "using"
 _RUNS = {(tool, "run") for tool in ("uv", "poetry", "pdm", "pipenv")}  # use a tool, don't install it
 
 
@@ -779,7 +802,8 @@ def _is_other_way(scripts: list[Candidate | None], parsed: list[list[_Command]],
     # "#### pip" or "### With uv" below the other one.
     last, before, its = (heads, others, named) if project > pip else (others, heads, r"pip")
     if last and last[-1:] != before[-1:] and re.fullmatch(
-            rf"\W*(?:(?:install(?:ation|ing)? )?(?:with|using|via) )?(?:{its})\W*", last[-1], re.IGNORECASE):
+            rf"\W*(?:(?:install(?:ation|ing)? )?(?:with|using|via|{_WITH}) )?(?:{its})\W*", last[-1],
+            re.IGNORECASE):
         return True
     return len(own) <= 80 and not _STEP.match(own) and re.search(
         rf"^\W*(?:(?:if|when) you (?:use|have|prefer) |(?:install )?(?:with|using|via) )?{named}", own,
@@ -849,7 +873,8 @@ def alternatives(scripts: list[Candidate | None], all_headings: list[tuple[str, 
     # A title over everything isn't a section: "Robot Development Kit".
     titled = len({h[:1] for h in all_headings}) == 1 and not for_contributors(all_headings[0][:1])
     in_list = [s is not None and not parts[n] and not _CONTRIBUTING.search(
-        " / ".join([*s.headings[titled:], s.prose])) for n, s in enumerate(scripts)]
+        " / ".join([*s.headings[titled:], s.prose])) and not any(map(_DEVELOPING.search, s.headings[titled:]))
+        for n, s in enumerate(scripts)]
     here = [_here(s) for s in scripts]
     # Left out before anything else is chosen: what these blocks install doesn't count.
     shown_twice = _ssh_clones(scripts, parsed, here) | _environment_options(scripts, parsed, here)
@@ -952,7 +977,9 @@ def alternatives(scripts: list[Candidate | None], all_headings: list[tuple[str, 
         if len({o.install.way for o in group}) == 1 or not ours:
             kept.update(group)  # the only way, or all for another OS, which is why they don't run
             continue
-        chosen = next((o for o in ours if o.available), ours[0])
+        # What these install is only on the PATH once the reader has set that up.
+        others = [o for o in ours if o.install.tool not in ("deno", "mise")]
+        chosen = next((o for o in [*others, *ours] if o.available), (others or ours)[0])
         for o in group:
             forced = scripts[o.step].forced  # type: ignore[union-attr]
             if o.install.way == chosen.install.way or _two_languages(o, chosen) or forced:
@@ -1018,8 +1045,16 @@ _NPM_LIKE = {"npm", "yarn", "pnpm", "bun"}
 
 def _npm_script(words: tuple[str, ...]) -> tuple[str, tuple[str, ...]]:
     """`yarn dev` and `npm run dev` -> their tool and ("dev",); `npm ci` and
-    `yarn` -> ("install",); other commands as they are, with no tool."""
+    `yarn` -> ("install",); `npx x`, `pnpm dlx x` and `bunx x` -> ("\\0run", "x"),
+    where `yarn create x` runs create-x; other commands as they are, with no tool."""
     bare = _unwrap(words)
+    runs = next((n for n in (1, 2) if bare[:n] in _NODE_RUNS), 0)
+    if runs or bare[:2] in _NODE_MAKES:
+        package, *rest = [w for w in bare[runs or 2:] if w not in _FOR_THE_RUNNER] or ["-"]
+        if not package.startswith("-"):
+            scope, slash, name = package.removesuffix("@latest").rpartition("/")
+            made = f"{scope}{slash}{name if runs else f'create-{name}'}"
+            return _NODE_RUNS.get(bare[:runs], bare[0]), ("\0run", made, *rest)
     if bare[:1] and bare[0] in _NPM_LIKE:
         args = bare[2:] if bare[1:2] == ("run",) else bare[1:]
         if args in ((), ("i",), ("ci",)):
@@ -1110,8 +1145,10 @@ def installs_into_active(script: str) -> bool:
     return False
 
 
-_NODE_RUNS = {("npx",), ("bunx",), ("pnpx",), ("npm", "exec"), ("npm", "x"), ("pnpm", "dlx"), ("yarn", "dlx"),
-              ("bun", "x")}
+# What runs a package that isn't installed, and the tool that brings it.
+_NODE_RUNS = {("npx",): "npm", ("npm", "exec"): "npm", ("npm", "x"): "npm", ("pnpx",): "pnpm",
+              ("pnpm", "dlx"): "pnpm", ("yarn", "dlx"): "yarn", ("bunx",): "bun", ("bun", "x"): "bun"}
+_FOR_THE_RUNNER = {"-y", "--yes", "--bun", "--"}
 _TO_A_CRATE = {"--path", "-p", "--package", "--manifest-path"}
 _NODE_MAKES = {("npm", "create"), ("npm", "init"), ("npm", "innit"), ("yarn", "create"), ("pnpm", "create"),
                ("bun", "create")}
@@ -1700,8 +1737,8 @@ _REPO_URL = re.compile(r"(?:git\+)?(?:(https)://|(?:ssh://)?git@)([\w.-]+)[:/]([
 
 def _ssh_clones(scripts: list[Candidate | None], parsed: list[list[_Command]],
                 here: list[set[int]]) -> dict[int, dict[int, int]]:
-    """`git clone git@github.com:x/y`, "or" the same with https:// in the
-    same section, also for `pip install git+ssh://...`: a new user has no key.
+    """`git clone git@github.com:x/y` or `gh repo clone x/y`, "or" the same with https:// in
+    the same section, also for `pip install git+ssh://...`: a new user has no key and no login.
     A block goes only if the other one does all it does; in one block, the two
     are next to each other. As _environment_options()."""
     https: dict[object, list[tuple[int, int]]] = {}
@@ -1712,6 +1749,10 @@ def _ssh_clones(scripts: list[Candidate | None], parsed: list[list[_Command]],
         for c, command in enumerate(parsed[n]):
             words = command.parts[0] if len(command.parts) == 1 else ()
             bare = _unwrap(words)
+            if bare[:3] == ("gh", "repo", "clone") and re.fullmatch(r"[\w.-]+/[\w.-]+", "".join(bare[3:4])):
+                # The same clone, for those who have GitHub's own program and an account.
+                options = (w for w in bare[4:] if w != "--")
+                words = bare = ("git", "clone", f"git@github.com:{bare[3]}", *options)
             if command.first not in here[n] or not (bare[:2] == ("git", "clone") or (
                     _tool(bare) == "pip" and bare[1:2] == ("install",))):
                 continue

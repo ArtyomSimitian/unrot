@@ -221,7 +221,9 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".j
 _NETWORK = re.compile(
     r"Retrying \(Retry\(|Temporary failure in name resolution|Could not fetch URL|Read timed out"
     r"|\bConnectionResetError\b|\bETIMEDOUT\b|\bECONNRESET\b|\bEAI_AGAIN\b"
-    r"|\bCould not resolve (?:host: |'[\w.-]+'$)|\bFailed to download any of the following: \[", re.MULTILINE)
+    r"|\bCould not resolve (?:host: |'[\w.-]+'$)|\bFailed to download any of the following: \["
+    # PyTorch's hides nothing: it says 403 for a folder or a package that it doesn't have.
+    r"|\bAn index(?: URL)? \((?!https?://download\.pytorch\.org/)[^)\n]*\) returned a 40[13] ", re.MULTILINE)
 # A build that wants NVIDIA's compiler, or a clone inside pip that went wrong.
 _NOT_THE_PACKAGE = re.compile(r"\bCUDA_HOME\b|\bnvcc\b|\bnvidia-smi\b|\bhipcc\b|\bROCM_(?:HOME|PATH)\b"
                               r"|\bgit (?:clone|fetch|submodule)\b[^\n]* did not run")
@@ -799,7 +801,10 @@ _IN_YOUR_PRODUCT = re.compile(
 _SAMPLE_OWNER = re.compile(
     r"https://github\.com/(?:(?:your|my|some|the|git|github)?[-_]?"
     r"(?:user(?:[-_]?(?:name|id))?|name|org|organi[sz]ation|account|company|team|owner)|you|me|foo|acme|x+"
-    r"|(?:[\w.]+[-_])*(?:example|user[-_]?name|someone|owner|user[-_]or[-_]org)(?:[-_][\w.]+)*)/",
+    r"|(?:[\w.]+[-_])*(?:example|user[-_]?name|someone|owner|user[-_]or[-_]org)(?:[-_][\w.]+)*"
+    # "user" in Spanish and Portuguese, French, German and Italian, also with "your" (rules._YOURS)
+    r"|(?:(?:tu|su|seu|votre|ton|dein|ihr|tuo)[-_]?)?(?:usu[a\u00e1]rio|utilisateur|benutzer(?:name)?|utente)"
+    r"|(?:tu|su|seu|votre|ton|dein|ihr|tuo)[-_](?:nombre|nome|nom|name)|placeholder)/",
     re.IGNORECASE)
 # The README has its reader log in, so it says that not everyone can see everything.
 _LOGS_IN = re.compile(
@@ -1201,10 +1206,19 @@ def left_to_reader(tool: str, readme: str) -> bool:
             or re.search(said, text, re.IGNORECASE) is not None)
 
 
-_NOT_SO = re.compile(r"n['\u2019]t\b|\b(?:not?|never|without|unlike|than|instead of)\b", re.IGNORECASE)
+_NOT_SO = re.compile(r"n['\u2019]t\b|\b(?:not?|nor|never|without|unlike|than|instead of)\b", re.IGNORECASE)
 # "To work on demo, first install uv.", "On Windows, first install uv."
 _FOR_SOME = re.compile(r"contribut|develop|\bhack|\b(?:work on|maintainers?|CI|Windows|macOS)\b",
                        re.IGNORECASE)
+# "For the docs, make sure uv is installed.", "uv is needed to run the benchmarks.", "For GPU support, uv is
+# required."
+_FOR_MORE = re.compile(
+    r"\b(?:for (?:(?:runn|build)ing )?|to (?:run|build) )(?:the |our |your )?(?:unit |integration )?"
+    r"(?:docs|documentation|tests?|testing|benchmark(?:s|ing)?)\b|\bmac\b"
+    r"|^\W*(?:optional(?:ly)?\b|if you want (?!to )|for (?:[\w-]+ ){1,3}support\b)", re.IGNORECASE)
+# What may stand between "requires" and a tool ("Python 3.12 and"), and after the tool.
+_NEEDED_TOO = r"(?:(?!(?:no|not|only)\b)(?:[\w.+>=<~*`-]+,? ){1,5}(?:and|or|&|\+) [*`]*)?"
+_SINCE = r"(?: (?:version )?[>=~^]*(?: ?v?\d[\w.]*\+?)(?: or (?:later|newer|higher|above))?)?"
 _SENTENCE_END = re.compile(r"[.!?:;]\s|\n[ \t]*\n|\n(?=[ \t]*[-*+#>|])")
 
 
@@ -1228,8 +1242,8 @@ def _plain_needs(m: re.Match[str]) -> str:
 def _told_to_install(name: str, plain: str, text: str) -> bool:
     """Whether the text tells its users to get a tool: "The easiest way is to use
     [`uv tool`][uvtool]", with "[uvtool]: https://..." below, or "The best way is to just
-    install `uv` and run:", or that it is needed: "Make sure uv is installed.",
-    "Prerequisites: [git](https://...), tmux 3.3 or later"."""
+    install `uv` and run:". Or to have it: "Requires uv 0.5 or later", "Make sure uv is
+    installed", "uv is required", "Prerequisites: [git](https://...), tmux 3.3 or later"."""
     kept: list[str] = []  # what isn't for people who work on the project
     team, first = 0, True
     for line in text.split("\n"):
@@ -1245,20 +1259,34 @@ def _told_to_install(name: str, plain: str, text: str) -> bool:
     tells = re.compile(
         rf"\b(?:just|simply|first|please|you must|(?:need|have) to) install [*`]*{plain}{name}[*`]*"
         rf"(?=[.,:]?(?:\s+(?:and|then|first)\b|\s*$))"
-        rf"|\bmake sure (?:that )?[*`]*{plain}{name}[*`]* is installed\b(?! (?:by|with|via|using|along)\b)"
         # "Prerequisites: git, uv", "Requires conda or mamba"
-        r"|^[ \t>*_-]*(?:(?:requires|needs|you(?:'ll)? need)\b|(?:requirements?|prerequisites?)[*_]*:)"
+        r"|^[ \t>*_-]*(?:(?:requires|needs|you(?:'ll)? need)\b|(?:require(?:s|ments?)|prerequisites?)[*_]*:)"
         rf"(?![^\n]*{_NOT_FOR_ALL})"
         rf"(?:[^\n.:;()]|\.(?=\d)){{0,60}}?(?<![\w-]){plain}{name}(?![\w-])[*`]*(?: [\d.+>=]+)?"
-        rf"(?=\.?[ \t]*$|,(?! which\b)| and\b| or\b)"
+        rf"(?=\.?[ \t]*$|\. |,(?! which\b)| and\b| or\b)"
         rf"|(?:\b(?:to use|need) \[[*`]*|(?<!!)\[install [*`]*){plain}{name}(?![\w-])[^\]\n]{{0,200}}"
-        rf"\]\[(?P<label>[^\]\n]{{1,100}})\]", re.IGNORECASE | re.MULTILINE)
+        rf"\]\[(?P<label>[^\]\n]{{1,100}})\]"
+        rf"|(?P<have>\binstall [*`]*{plain}{name}[*`]* (?:first\b|if you (?:don|haven)['\u2019]t\b)"
+        rf"|(?:(?:^|(?<=[.!?] ))[*_]*|\bproject |\b(?:it|this|which) (?:also )?)(?:requires|needs) [*`]*"
+        rf"{_NEEDED_TOO}{plain}{name}[*`]*{_SINCE}(?=[*`]*(?:[.,;)]|\s*$|\s+(?:and|or|to|installed)\b))"
+        rf"|\b(?:make sure|be sure|ensure|assum(?:es|ing))(?: that)? "
+        rf"(?:(?:you(?:['\u2019]ve| have) )?installed [*`]*{plain}{name}(?![\w-])"
+        rf"|(?:you have )?{_NEEDED_TOO}[*`]*{plain}{name}[*`]*{_SINCE} (?:is |are )?installed\b"
+        rf"(?! (?:by|with|via|using|along)\b))"
+        rf"|(?<!if )(?<!when )(?<![\w`*-])[*`]*{plain}{name}[*`]*{_SINCE} "
+        rf"(?:is (?:also )?(?:required|needed)|(?:must|needs to|has to) be installed)\b)",
+        re.IGNORECASE | re.MULTILINE)
     for m in tells.finditer(text):
         item = re.match(r"[ \t]*[-*+>|]", m[0])  # which ends what the line above says
         start = m.start() + (item.end() if item else 0)
         said = _SENTENCE_END.split(text[max(0, m.start() - 300):start])[-1]
         # "You need no pip, just install uv."
         clause = said if m["label"] else said.rpartition(",")[2]
+        if m["have"]:  # "uv is required only for development"
+            clause, said = said, said + _SENTENCE_END.split(text[m.end():m.end() + 200])[0]
+            # "The installer will make sure uv is installed."
+            if _FOR_MORE.search(said) or re.search(r"\bwill (?:also )?$", clause):
+                continue
         if not (_NOT_SO.search(clause) or _FOR_SOME.search(said)) and (
                 m["label"] is None or m["label"].lower() in labels):
             return True
@@ -1321,6 +1349,14 @@ _STEPS_TITLE = re.compile(
 _NEEDS_LABEL = re.compile(
     rf"[ \t]*(?:\*\*|__)(?!No\b)(?=[^\n]*(?:{_NEEDS_TITLE.pattern}))[^*_\n]+(?:\*\*|__):?[ \t]*$",
     re.IGNORECASE)
+# The same as "Requirements:", with nothing behind it.
+_NEEDS_ABOVE = re.compile(
+    r"[ \t]*[*_]*(?:(?:system )?requirements|prerequisites|requires|dependencies|what you(?:'ll)? need)"
+    r"(?::[*_]*|[*_]+:)[ \t]*$", re.IGNORECASE)
+# Titles that are also about other things: only a list below them counts, by its first words.
+_MAYBE_NEEDS_TITLE = re.compile(r"[\W\d]*(?:dependencies|before (?:you )?(?:start|begin)(?:ning|ing)?)\W*",
+                                re.IGNORECASE)
+_FIRST_WORDS = re.compile(r"[ \t]*[-*+][ \t]+(?:install )?[*`]*[\w.+-]+", re.IGNORECASE)
 _IN_A_LIST = re.compile(r"[ \t]*(?:$|[-*+][ \t]|\d+[.)][ \t]|\|)|[ \t]{2}")
 
 
@@ -1330,7 +1366,7 @@ def _what_is_needed(text: str) -> Iterator[str]:
     titles: list[tuple[int, str]] = []  # the headings that a line is under
     first, listed = True, False
     for line in text.split("\n"):
-        if _NEEDS_LABEL.match(line):
+        if _NEEDS_ABOVE.match(line) or _NEEDS_LABEL.match(line):
             listed = not any(_FOR_THE_TEAM.search(title) for _, title in titles)
             continue
         listed = listed and _IN_A_LIST.match(line) is not None
@@ -1347,6 +1383,9 @@ def _what_is_needed(text: str) -> Iterator[str]:
         elif titles and _NEEDS_TITLE.search(titles[-1][1]) and not (
                 any(_FOR_THE_TEAM.search(title) for _, title in titles) or _FOR_THE_TEAM.search(line)):
             yield line
+        elif titles and _MAYBE_NEEDS_TITLE.fullmatch(titles[-1][1]) and (item := _FIRST_WORDS.match(line)):
+            if not any(_FOR_THE_TEAM.search(said) for said in (line, *(title for _, title in titles))):
+                yield item[0]
 
 
 # An item of a list or table up to where it explains itself: "`uv` (or pip)", "**uv**: runs it".
@@ -1359,14 +1398,18 @@ _STEP = re.compile(r"[*_`]*(?:(?:runs?|works?)\b|install\w*\b[^\n]*\b(?:with|via
 
 def _listed(name: str, backticks: bool, text: str) -> bool:
     """Whether a README's text (without its code blocks) names a tool in its
-    list of what is needed: "## Requirements", then "- `uv` (package manager)".
-    A step there only uses it: "- Install with uv:"."""
+    list of what is needed: "## Requirements", then "- `uv` (package manager)" or
+    "Python 3.12 and uv.". A step there only uses it: "- Install with uv:"."""
     named = re.compile(rf"{'(?<=[*`])' if backticks else ''}(?<![\w-]){name}(?![\w-])"
                        r"(?![*`]* (?:is |are )?(?:not|optional)\b)", re.IGNORECASE)
     for line in _what_is_needed(text):
         if re.search(r"\|[ \t*]*(?:optional|no)\b", line, re.IGNORECASE):
             continue
         line = re.sub(r"`[^`]*\s[^`]*`", "``", line)  # `uv sync` only uses it
+        parts = re.split(r",| and | or | & ", line.strip().rstrip("."))
+        if any(re.fullmatch(rf"\W*{name}[*`]*{_SINCE}", part.strip(), re.IGNORECASE)
+               and (not backticks or "`" in part) for part in parts):
+            return True
         item = _ITEM.match(line) or _NEED.search(line)
         if item and any(_COMPARES.search(item[1][max(0, m.start() - 40):m.start()]) is None
                         and not _STEP.match(item[1][:m.start()]) for m in named.finditer(item[1])):

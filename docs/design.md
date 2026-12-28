@@ -340,7 +340,8 @@ READMEs:
   `npm run dev`, "or", `yarn dev` are the same script with another tool: in
   one section (or the sections about installing), with no `cd` between them
   or after the same `cd` in blocks of their own, npm's runs if the README
-  doesn't install the other tool. An SSH clone gives way to the same one over HTTPS
+  doesn't install the other tool. So are `npx x`, `pnpm dlx x`, `yarn dlx x` and `bunx x`, and
+  `npm create x` and the like. deno and mise give way to another tool: what they install isn't on the `PATH` yet. An SSH clone, or `gh repo clone x/y`, gives way to the same one over HTTPS
   in its section.
   **Installing the project with its own tool** (`uv sync`, `poetry install`,
   `pdm install`, `pipenv install`, `pixi install`, `rye sync`) is one more way
@@ -350,7 +351,8 @@ READMEs:
   knows, and for the tool's name in the commands before. Without such words it may be a step of
   its own (`conda env create`, then `pip install -e .`), and with the tool, later
   commands need it (`poetry run`): then it runs. The same goes for one after a clone of
-  the package that the README also installs by name.
+  the package that the README also installs by name. "Or", "with" and the headings about installing count in ten
+  other languages, too ("O con uv:").
   `pip install -e .` in two folders is two installs, unless the second
   needs a tool that isn't there and has no `cd` to a folder of the repo. `plan` shows each line left out (`left_out`
   in the JSON).
@@ -448,7 +450,8 @@ get right is not a number for the launch post.
 
 One Docker container per README, one `bash` process inside it that lives for
 the whole run, so `cd`, `export`, `source .venv/bin/activate` and `alias`
-carry over between blocks, as they do for a human in one terminal.
+carry over between blocks, as they do for a human in one terminal. `pipenv shell` would open a second
+shell, so this one takes over its environment and the settings of its `.env` instead.
 
 How a block runs (accepted Dec 21, revised after the second audit):
 
@@ -992,7 +995,7 @@ Decided: three verdicts, always with a reason.
 |---|---|
 | `pass` | exit 0, shown output matched |
 | `fail` | exit 1 at README line 42; output differs; timed out; shell exited; assumes a tool the README doesn't install |
-| `couldn't-verify` | placeholder, secret, GPU, needs Docker, needs your file, opens an editor, other OS, SSH key, display, prompt, needs your device, needs your Git repository, needs your project, needs your conda environment, rate limit, root, systemd, folder already there, another product, another Python version, no network, out of memory, out of disk space, install by download, installed further down, port taken, runs until stopped, noted by hand, unclear error, printed an error, may depend on an earlier step |
+| `couldn't-verify` | placeholder, secret, GPU, needs Docker, needs your file, opens an editor, other OS, SSH key, display, prompt, needs your device, needs your Git repository, needs your project, needs your conda environment, rate limit, root, systemd, folder already there, another product, another Python version, no network, no build for this machine, out of memory, out of disk space, install by download, installed further down, port taken, runs until stopped, noted by hand, unclear error, printed an error, may depend on an earlier step |
 
 `SSH key`: a `git clone git@github.com:...` is never intercepted, so real git
 runs and fails, as it would for a new user. The block is `couldn't-verify:
@@ -1046,7 +1049,7 @@ samples && ls`, no such folder): that line is then the one reported. A
 missing module, file, argument, option or system library stays a `fail`, and so
 do a repo that
 is gone (git asks for a password then), a password the reader makes up, a
-refused connection, a timeout and an `exit`. Known gap: output isn't tied to
+refused connection and a timeout (but see `no network`), and an `exit`. Known gap: output isn't tied to
 the line that printed it, so if `python chat.py || true` says that a key is
 missing and a later line fails for another reason, without an error from
 bash, the block is `couldn't-verify: secret`; and of other test runners
@@ -1117,10 +1120,18 @@ More kinds of missing things are `couldn't-verify` (Dec 24):
   made it, nor `cd my-app` right after a `git clone`. Nor
   if a line below is cut off from the command, where a backslash is missing. A script or a
   settings file may be a part of the project that is missing, so it stays unclear.
-- `another Python version`: `python3.10 -m venv x` says itself what it needs.
+- `another Python version`: `python3.10 -m venv x` says itself what it needs. If the Python that the README asks for
+  can't be installed, a note says so, and what may come from that isn't blamed: not a missing tool or a dead link.
 - `no network`: the address of a well-known host (PyPI, npm's registry, GitHub, Ubuntu's archive, ...) wasn't
-  found, also with `--strict`. It must be the host that the error itself names, and nothing else may have gone wrong
+  found, or that host answered with a server error (5xx), refused the connection, never answered or had a
+  certificate that isn't trusted, also with `--strict`. Not a 404 or, mostly, a 403: those are about the address. It must be the host that the error itself names, and nothing else may have gone wrong
   after it: a warning about an update check isn't why a command failed. Any other address may be mistyped in the README, so that stays a failure.
+  pip and apt only say that there is no such package when their server is down or turns the machine away
+  (`apt update` even exits 0), so unrot then asks PyPI or Ubuntu's servers itself, from the container, for 15 seconds at most, which
+  the README's time doesn't pay for. If PyPI does have the package, for the Python that pip is for, the failure is
+  unclear. It doesn't ask if something else failed after that. Known gap: of another index it says nothing.
+- `no build for this machine`: PyPI has the package only for another processor or system, or a program is for
+  another processor (`Exec format error`): right for some readers, and no mistake that this machine could show.
 - `installed further down`: the project's own command, in a README that shows what
   it does before `## Installation`. So is `python main.py` that misses a module, if
   the project is only set up below it (`uv sync`, `pip install -r ...`). For any
@@ -1322,11 +1333,13 @@ block itself is no pass: it couldn't be verified, unless it fails with the progr
 installed, what the block came to then decides about later
 blocks, not about its own status, unless the README isn't to blame for the tool:
 it links to it, lists it as needed (under a heading or a line "**Prerequisites**", also below the block, or in a
-line such as "Requirements (Linux): Ubuntu 24.04, ffmpeg 6 or later") or says
-to "just install `uv`", it has an "existing conda environment" in mind, its heading is
+line such as "Requirements (Linux): Ubuntu 24.04, ffmpeg 6 or later"), says to "just install `uv`" or that it is
+needed ("Requires uv 0.5 or later", "Make sure uv is installed"; not "We use uv", or "For the docs, ..."),
+it has an "existing conda environment" in mind, its heading is
 "pipx / pip", it shows a plain `pip install` of its own package (a note still names the tool), the step is for
 contributors, or the tool is uv or pipx (decided on Dec 27, 2026: most Python developers know them, so a note is
-enough; `--strict` still fails it). With the pip way a new user has the package, and what else needs uv or `just`
+enough). With `--strict` only the first of these counts, that the README tells its reader about the tool; uv and
+pipx that it says nothing about still fail there. With the pip way a new user has the package, and what else needs uv or `just`
 (a demo, a checkout, a web page to build) they can leave: that isn't what makes a README
 broken. It doesn't excuse a program that does part of the work, like ffmpeg or cmake. `jq` at the
 end of a pipe only makes the output nicer to read, so it is never to blame. A step for contributors is

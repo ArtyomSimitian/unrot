@@ -3,10 +3,14 @@
 import dataclasses
 import os
 import subprocess
+import time
 
 import pytest
 
-from unrot.runner import MAX_OUTPUT, Limits, SessionError, ShellSession
+from unrot.parser import parse
+from unrot.planner import prepare_all
+from unrot.retry import Budget, _enters_pipenv, run_step
+from unrot.runner import _ASK_INDEX, MAX_OUTPUT, Limits, SessionError, ShellSession
 from unrot.shown import ShownFile
 
 pytestmark = pytest.mark.docker
@@ -1885,3 +1889,122 @@ def test_a_game_that_draws_on_no_screen_is_stopped_soon(shell: ShellSession, qui
     r = shell.run('cp "$(readlink -f "$(command -v python3)")" /tmp/ffmpeg\n'
                   "home=$(python3 -c 'import sys; print(sys.base_prefix)')\n" + work, timeout=60)
     assert r.ok and not r.no_screen, r
+
+
+_PAGE = {"demo-1.0-cp312-cp312-manylinux_2_17_x86_64.whl": False,
+         "demo-1.0-cp312-cp312-macosx_11_0_arm64.whl": False}
+
+
+@pytest.mark.parametrize(("machine", "files", "need", "says"), [
+    ("x86_64", _PAGE, "demo", ["here"]),
+    ("aarch64", _PAGE, "demo", ["elsewhere", "Linux", "aarch64"]),
+    ("aarch64", {**_PAGE, "demo-1.0.tar.gz": False}, "demo", ["here"]),  # pip would build it
+    ("aarch64", {**_PAGE, "demo-1.0-py3-none-any.whl": False}, "demo", ["here"]),
+    ("aarch64", _PAGE, "demo==9", []),  # there is no such release for anyone
+    ("aarch64", {name: "a mistake" for name in _PAGE}, "demo", []),  # taken back
+    ("x86_64", {"demo-1.0-cp27-cp27m-manylinux_2_17_x86_64.whl": False}, "demo", []),  # for another Python
+    ("x86_64", {}, "demo", []),
+    ("x86_64", 404, "demo", []),
+    ("x86_64", 403, "demo", ["down"]), ("x86_64", 429, "demo", ["down"]), ("x86_64", 503, "demo", ["down"]),
+])
+def test_what_pypi_has_for_this_machine(shell: ShellSession, machine, files, need, says) -> None:
+    # PyPI, as `python3 -c` finds it: a stand-in, so that any machine can be tried.
+    page = files if isinstance(files, int) else {
+        "files": [{"filename": name, "yanked": yanked} for name, yanked in files.items()]}
+    stand_in = f"""
+import io, json, platform, urllib.error, urllib.request
+from pip._vendor.packaging import tags
+stand_in = {page!r}
+def urlopen(request, timeout):
+    if isinstance(stand_in, int):
+        raise urllib.error.HTTPError(request.full_url, stand_in, "", {{}}, None)
+    return io.BytesIO(json.dumps(stand_in).encode())
+urllib.request.urlopen = urlopen
+platform.machine = lambda: {machine!r}
+mine = [tags.Tag("cp312", "cp312", "manylinux_2_17_{machine}"), tags.Tag("py3", "none", "any")]
+tags.sys_tags = lambda: iter(mine)
+"""
+    assert shell.container_id is not None
+    ask = ["docker", "exec", shell.container_id, "python3", "-I", "-c", stand_in + _ASK_INDEX, need]
+    told = subprocess.run(ask, capture_output=True, text=True, timeout=60, check=False)
+    assert (told.stdout.split(), told.stderr) == (says, "")
+
+
+@pytest.mark.network
+def test_what_the_real_pypi_says(shell: ShellSession) -> None:
+    assert shell.on_pypi("tabulate>=0.9") == ("here",)
+    assert shell.on_pypi("tabulate-no-such-thing-xyz") == shell.on_pypi("tabulate==99") == ()
+    assert shell.on_pypi("mlx-metal")[:2] == ("elsewhere", "Linux")
+    # Its first files are for older releases of Python.
+    assert shell.on_pypi("onnxruntime") == ("here",)
+    assert shell.on_pypi("onnxruntime==1.0.0") == ()
+
+
+@pytest.mark.network
+def test_whether_ubuntus_servers_answer(shell: ShellSession) -> None:
+    before = shell.run("ls -A /var/lib/apt/lists\n").output
+    assert not shell.apt_is_down()
+    # An address that nothing listens on, in place of Ubuntu's.
+    names = "archive.ubuntu.com security.ubuntu.com ports.ubuntu.com"
+    assert shell.run(f"echo '127.0.0.1 {names}' | sudo tee -a /etc/hosts\n").ok
+    assert shell.apt_is_down()
+    assert shell.run("ls -A /var/lib/apt/lists\n").output == before
+
+
+def test_a_file_for_another_processor(shell: ShellSession) -> None:
+    # The start of a program for a processor that no machine here has (s390x), and an archive.
+    made = (r"printf '\177ELF\2\2\1\0\0\0\0\0\0\0\0\0\0\2\0\26' >other; head -c 200 /dev/zero >>other" "\n"
+            r"printf '\37\213\10\0junk\0\0\0\0\0\0\0\0\0\0\0\0' >archive; chmod +x other archive" "\n")
+    assert shell.run(made).ok
+    assert "Exec format error" in shell.run("./other\n").output
+    assert shell.for_another_processor("./other")
+    assert not any(map(shell.for_another_processor, ("./archive", "/bin/ls", "./gone")))
+
+
+@pytest.mark.network
+def test_after_pipenv_shell_the_environment_is_there(shell: ShellSession) -> None:
+    md = ("# T\n\n```sh\npip install pipenv\n```\n\n```sh\npipenv shell\n```\n\n```sh\n"
+          "test \"$MODE\" = \"very loud\"\npip --version | grep virtualenvs\ndeactivate\n```\n")
+    assert shell.run("mkdir app && cd app && printf 'MODE=\"very loud\"\\n' >.env && touch Pipfile\n").ok
+    steps = prepare_all(parse(md), md)
+    for step in steps:
+        step = dataclasses.replace(step, script=step.block.text)
+        ran = run_step(shell, step, steps, Budget(300, None), md, set())
+        assert ran.result.ok, ran.result.output
+
+
+def test_pipenv_shell_without_pipenv(shell: ShellSession) -> None:
+    r = shell.run(_enters_pipenv("echo a\npipenv shell\necho b\n"))
+    assert (r.exit_code, r.failed_line) == (127, 2)
+    assert "pipenv: command not found" in r.output and "\nb\n" not in r.output
+
+
+def test_pypi_is_asked_with_the_python_that_pip_is_for(shell: ShellSession, monkeypatch) -> None:
+    monkeypatch.setattr("unrot.runner._ASK_INDEX", "import sys; print(sys.prefix)")
+    assert shell.run("IFS=x\nset -u\npython3 -m venv ~/own\nsource ~/own/bin/activate\n").ok
+    assert shell.on_pypi("x")[0].endswith("/own")
+    # `pip` is that of the Python outside, then.
+    assert shell.run("python3 -m venv --without-pip ~/bare\nsource ~/bare/bin/activate\n").ok
+    assert "/bare" not in shell.on_pypi("x")[0]
+
+
+def test_a_python_that_never_ends_does_not_hold_up_the_shell(shell: ShellSession) -> None:
+    fake = "mkdir ~/b && printf '#!/bin/bash\\nsleep 60\\n' >~/b/python3 && chmod +x ~/b/python3"
+    assert shell.run(f"{fake}\nPATH=~/b:/bin\n").ok
+    shell.on_pypi("x")
+    assert shell.run("echo still here\n").output == "still here\n"
+
+
+def test_a_server_that_hangs_is_asked_only_for_a_short_time(shell: ShellSession, monkeypatch) -> None:
+    monkeypatch.setattr("unrot.runner._ASK_TIME", 3)
+    monkeypatch.setattr("unrot.runner._ASK_INDEX", "import time; time.sleep(60)")
+    since = time.monotonic()
+    assert shell.on_pypi("x") == ("down",)
+    # Something that takes connections and says nothing, in place of Ubuntu's servers.
+    names = "archive.ubuntu.com security.ubuntu.com ports.ubuntu.com"
+    hangs = "import socket, time; s = socket.create_server(('127.0.0.1', 80)); time.sleep(60)"
+    assert shell.run(f"echo '127.0.0.1 {names}' | sudo tee -a /etc/hosts\n"
+                     f'sudo python3 -c "{hangs}" >/dev/null 2>&1 &\nsleep 1\n').ok
+    shell.apt_is_down()
+    assert time.monotonic() - since < 15
+    assert shell.run("echo still here\n").output == "still here\n"

@@ -747,6 +747,9 @@ _YOURS = re.compile(
     r"|(?<![\w.])path\.to\.\w|://(?:user|username):\w+@(?:host|hostname)\b"
     r"|(?<![\w-])(?:user|username|me|root)@(?:host|hostname|server|remote|ip|your)\b"
     r"|(?<![\w-])(?:user|username|owner|org|organization)/(?:repo|repository|project|private-repo)\b"
+    # "your user", "your name" in Spanish, Portuguese, French, German and Italian
+    r"|(?<![a-z])(?:tu|su|seu|votre|ton|dein|ihr|tuo)[-_]?"
+    r"(?:usu[a\u00e1]rio|utilisateur|benutzer(?:name)?|utente|(?<=[-_])(?:nombre|nome|nom|name))(?![a-z])"
     r"|github\.com/(?:username|user|owner)/|(?<![\w.])@(?:some|scope|username|my-?org)/|你的|您的|替换|填入")
 # https://x.dev/USERNAME/, https://x.dev/v/VIDEO_ID, but not https://github.com/NVIDIA/x
 _IN_URL = re.compile(r"(?:-[\w-]+=)?https?://[^\s/]+/(?:[^\s?#]*/)?@?"

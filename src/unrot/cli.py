@@ -587,6 +587,7 @@ def _run(args: argparse.Namespace) -> int:
         own = _package_names(checkout)
         ours, has_go = published(checkout.path), _go_programs(checkout.path)
         python = IMAGE_PYTHON if args.image is None else None
+        lacks_python: int | None = None  # the one that the README asks for, if it couldn't be installed
         # In another repo's clone, a missing branch is the README's mistake.
         partial = checkout.partial and not any(
             clones_another(s.script or "", checkout.slug) for s in runnable)
@@ -601,7 +602,7 @@ def _run(args: argparse.Namespace) -> int:
                    left: Callable[[], float] = lambda: 0) -> int:
             with _judging():
                 r = report.build(rel, steps, results, out_of_time, args.total_timeout, mismatches, markdown,
-                                 own, python, args.strict, partial, lacking, ours.programs)
+                                 own, python, args.strict, partial, lacking, ours.programs, lacks_python)
             if shell is not None and (tools := report.tools_for_your_files(steps, markdown)):
                 report.without_tools(r, tools, shell.lacks(tools.values()))
             if shell is not None and r.only_installs:
@@ -625,6 +626,9 @@ def _run(args: argparse.Namespace) -> int:
                     r.notes += [lacking_note(absent)] if absent else []
             if python is not None and python != IMAGE_PYTHON:
                 r.notes.append(f"ran with Python 3.{python}, which the README asks for")
+            if lacks_python is not None:
+                r.notes.append(f"couldn't install Python 3.{lacks_python}, which the README asks for, so "
+                               f"this ran with Python 3.{python}")
             r.notes += ran_late
             if as_root:
                 r.notes.append(f"line{'s' * (len(as_root) > 1)} {', '.join(map(str, sorted(as_root)))} only "
@@ -675,7 +679,10 @@ def _run(args: argparse.Namespace) -> int:
             if python is not None and (
                     asks := python_for(markdown, _project(checkout, "requires-python"), python)) is not None:
                 print(f"unrot: installing Python 3.{asks}, which the README asks for ...", file=sys.stderr)
-                python = asks if shell.use_python(asks) else python
+                if shell.use_python(asks):
+                    python = asks
+                else:
+                    lacks_python = asks
             if apt_without_update(steps) is not None:
                 print("unrot: running apt update first ...", file=sys.stderr)
                 shell.update_apt()
@@ -690,7 +697,7 @@ def _run(args: argparse.Namespace) -> int:
                 with _judging():
                     r = report.build(rel, steps, results, mismatches=mismatches, markdown=markdown, own=own,
                                      python=python, strict=args.strict, partial=partial, lacking=lacking,
-                                     programs=ours.programs)
+                                     programs=ours.programs, lacks_python=lacks_python)
                 return {b.index: b for b in r.blocks}
 
             in_project: str | None = None  # the tool whose project of the reader's the shell went to
@@ -776,7 +783,7 @@ def _run(args: argparse.Namespace) -> int:
                     so_far = report.build(
                         rel, steps, results, mismatches=mismatches, markdown=markdown, own=own,
                         python=python, strict=args.strict, partial=partial, lacking=lacking,
-                        programs=ours.programs)
+                        programs=ours.programs, lacks_python=lacks_python)
                 b = next(b for b in so_far.blocks if b.index == step.block.index)
                 b = b.supplied or b
                 if (b.status != COULDNT_VERIFY or result.shell_exited
