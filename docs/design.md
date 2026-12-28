@@ -1357,18 +1357,19 @@ a "probably broken" one: it was never run, but it can't work for anyone.
 A held-back step whose program isn't there at all is `couldn't-verify: assumes a tool` (`report.without_tools`), only for a file of the reader's: with
 a blank, too many such lines aren't commands.
 
-**What the Python examples import.** unrot runs only shell commands, so a README can pass whose Python example
-fails on its first line: `from demo import x`, where the released `demo` has no `x`. If the README passes (or
-works so far), unrot takes the `import` lines at the top level of its Python blocks, untagged ones and Python tagged as shell
-too, and runs those that are from the project's own installed package, in the README's shell and Python: one process,
-in an empty folder, for at most a minute, and no longer than the README's own time limit leaves. The rest of an example never runs. A name or a module that isn't there gets a note, with the version and
-whether it came from a release, conda, Git, a download or a folder, if its metadata tell: "the Python example at line 14 imports `x` from demo, which the installed demo 1.2 (from a
-release) doesn't have". It never changes the verdict. Only Python's own two messages for that count,
-about the very module or name in the README. Any other error may be for a GPU, a key or a package that the
-example needs besides. Nor does it say anything of a name that the package's code does set, in an `if`
-or a `try` say, or that may come from a star import, a `__getattr__`, an `extend_path`, `globals()`, `vars()` or a `setattr` on
-`sys.modules[...]` that unrot can't follow; a block for contributors, or one whose heading, sentence above or comments speak of an old version, a migration,
-a plan or what doesn't work; what the README has the code of, or a name like `MyTool`, which the reader writes; a module that an extra or another package in the README may
+**What the Python examples use** (`examples.py`). unrot runs only shell commands, so a README can pass whose Python
+example fails on its first line: `from demo import x`, where the released `demo` has no `x`. If the README passes (or
+works so far), unrot compares its Python blocks, untagged ones and Python tagged as shell too, with the source of the
+project's own installed package. Nothing is imported or run: a script reads both as syntax trees, with the README's Python
+(3.9 or newer) in isolated mode. After 20 seconds it tells what it has found by then, and it reads only regular files of the package, no links, up to 1 MB each. Each thing that can't work
+gets a note, at most three, and never changes the verdict: "line 14: `run()` of demo 1.2 takes no `speed`". There are four: an import, or an
+attribute of a module, a class or an object, that isn't there; an argument by name that a function doesn't take; one that it
+needs; and too many. An object is known only if the examples or the package make it by calling its class: what other functions return, or what is set on `self`, isn't followed.
+It must be right, so unrot says nothing about what the source doesn't tell for sure: a name bound in an `if` or a `try`, or to two things in the
+examples; what has a decorator, a metaclass or a `__new__`, or a class whose base is from another package; a name that code elsewhere in the package sets; `__getattr__`, `setattr`, `globals()`, `exec`, `extend_path`;
+a compiled module, or one with a `.pyi` beside it; a call shortened with `...` or a comment; a lambda or a comprehension. Nor about a block for contributors, an indented one without an import, which may be output, or one that shows an error, or whose
+heading, sentence above or comments speak of a later version, an old one, a migration, a plan or what doesn't work; what the README has the code of,
+or a name like `MyTool` or `some_function`, which the reader writes; a module that an extra or another package in the README may
 bring; or a package whose `requires-python` isn't for this Python, as pip then takes an older release.
 
 Decided (Dec 25): a block that exits 0 but shows that one of its commands failed (`evidence.bad_line`)
@@ -1789,7 +1790,8 @@ src/unrot/
   runner.py      # container + persistent shell
   check.py       # output matching (shown output vs real)
   evidence.py    # whether an error shows that the README is at fault
-  usage.py       # whether what the README installs can be imported, and has what its examples import
+  usage.py       # whether what the README installs can be imported, and its programs start
+  examples.py    # what the Python examples use that the installed package lacks: runs in the container
   answer.py      # presses Enter when a command asks something
   verdict.py     # why a block failed: SSH key, a tool never installed
   needs.py       # what a failed command's error says is missing: API key, GPU, ...

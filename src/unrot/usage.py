@@ -4,8 +4,8 @@ common, and some packages install but crash on import. So such a pass gets a
 note, and if the README installed the repo's own Python package, unrot also
 tries to import it. Never a verdict: the README didn't promise anything about it.
 
-And what the README's Python examples import from the project's own package, if
-the installed one doesn't have it: unrot doesn't run them, but they can't work.
+And what the README's Python examples use of the project's own package, if the installed one doesn't
+have it (examples.py): unrot doesn't run them, but they can't work.
 
 And whether pip took an older release of that package, as the newest needs another Python.
 """
@@ -13,15 +13,18 @@ And whether pip took an older release of that package, as the newest needs anoth
 from __future__ import annotations
 
 import ast
+import json
 import re
 import sys
 import warnings
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
+from importlib.resources import files
 from shlex import quote
 from textwrap import dedent
 
 from unrot.check import is_installer, package_name
+from unrot.examples import MARK
 from unrot.parser import Block, InlineCode
 from unrot.rules import Simple, commands_by_line
 from unrot.script import SHELL_LANGS, language, split_lines
@@ -78,7 +81,7 @@ class Import:
 
 START_TIMEOUT = 20  # for a program that no step ran
 IMPORT_TIMEOUT = 120  # seconds; torch alone can take 20 on a slow disk
-LACKING_TIMEOUT = 60  # for what the examples import, which matters less
+READ_TIMEOUT = 60  # for what the README only shows, which matters less
 _MARK = "unrot-import"
 
 # Run by the README's own Python, in an empty folder, so that only an
@@ -296,28 +299,8 @@ def cant_start(start: Start, readme: str, own: Collection[str]) -> bool:
                 or "." not in lacks[1] and re.search(extras, readme, re.IGNORECASE))
 
 
-@dataclass(frozen=True)
-class Wanted:
-    """`from module import name` in a Python example; `import module` without a name."""
-    line: int
-    """README line of the statement."""
-    module: str
-    name: str = ""
-
-
-@dataclass(frozen=True)
-class Lacking:
-    """What an example imports, and the project's installed package doesn't have."""
-    wanted: Wanted
-    package: str
-    version: str
-    source: str
-    """Where the README got the package from: "a release", "conda", "Git", "a download", "a folder", or
-    "" if that isn't known."""
-
-
 _PYTHON_LANGS = {"python", "py", "python3", "py3", "pycon", "ipython", "python-repl"}
-_MAX_BLOCK, _MAX_WANTED = 50_000, 200
+_MAX_BLOCK, _MAX_CODE = 50_000, 500_000
 # Code that isn't for the package as it is: of an old version, of one to come, or how not to do it.
 _NOT_NOW = re.compile(
     r"\b(?:migrat\w+|upgrading|change ?log|release notes|what's new|breaking changes?|deprecat\w+|legacy"
@@ -328,11 +311,21 @@ _NOT_NOW = re.compile(
     r"|(?:doesn['’]t|don['’]t|does not|do not|won['’]t|will not) (?:work|exist)|will fail)\b"
     r"|❌|[<≤]=? ?v?\d+\.\d",
     re.IGNORECASE)
-# `NewProvider`, `my_tool`: what a reader is to write.
-_READERS_OWN = re.compile(r"(?:New|My|Your)[A-Z]|(?:new|my|your)_")
+# "demo 1.2 has no `demo.NewProvider`", or `demo.some_function`: what a reader is to write.
+_READERS_OWN = re.compile(r"has no `[\w.]*\.(?:(?:New|My|Your|Some)[A-Z]|(?:new|my|your|some)_"
+                          r"|(?:Class|Function|Module)Name\b|(?:class|function|module)_name\b)")
 
 
-def _python(text: str, all_of_it: bool) -> ast.Module | None:
+# An example that shows an error on purpose, or looks first.
+_SHOWS_ERROR = re.compile(r"Traceback \(|\b(?:raises|suppress|hasattr)\(|^[\w.]*Error\b"
+                          r"|#[^#\n]*\b(?:Import|ModuleNotFound|Attribute|Type)Error\b", re.MULTILINE)
+
+
+# "New in 2.1", though 2.0 is installed.
+_VERSION = re.compile(r"\b(?:v|(?:version|since|in|from) v?)(\d{1,6}(?:\.\d{1,6}){1,3})\b", re.IGNORECASE)
+
+
+def _python(text: str, all_of_it: bool) -> str:
     """The Python code of a block, line by line where it was. What a prompt
     or a notebook adds is no code. If the block may be a sketch, what is
     above its first mistake will do."""
@@ -344,197 +337,90 @@ def _python(text: str, all_of_it: bool) -> ast.Module | None:
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                return ast.parse("\n".join(lines))
+                ast.parse("\n".join(lines))
+            return "\n".join(lines)
         except SyntaxError as e:
             if all_of_it or not e.lineno:
-                return None
+                return ""
             lines = lines[:e.lineno - 1]
         except (ValueError, RecursionError, MemoryError):
-            return None
-    return None
+            return ""
+    return ""
 
 
-def wanted_imports(blocks: Iterable[Block], readme: str) -> list[Wanted]:
-    """What the Python examples among these blocks import at their top level,
-    each once. Not from an example for another version, and nothing that the
-    README itself has the code of, or the reader."""
-    found: dict[tuple[str, str], Wanted] = {}
-    shown: set[str] = set()
+@dataclass(frozen=True)
+class Example:
+    """A Python example in the README."""
+    line: int
+    code: str
+    skip: bool
+    """It isn't for the package as it is now, or may be no code."""
+    about: str
+    """The headings and the sentence above it, and its comments."""
+
+
+def python_examples(blocks: Iterable[Block]) -> list[Example]:
+    """The Python examples among these blocks, if they import anything."""
+    found: list[Example] = []
+    size = 0
     for block in blocks:
         lang = language(block.info)
         if not (lang in _PYTHON_LANGS or not lang or lang in SHELL_LANGS) or len(block.text) > _MAX_BLOCK:
             continue
         # Untagged, or Python that is tagged as shell: only if all of it is Python.
-        if (tree := _python(block.text, lang not in _PYTHON_LANGS)) is None:
+        code = _python(block.text, lang not in _PYTHON_LANGS)
+        size += len(code)
+        if not code.strip() or size > _MAX_CODE:
             continue
-        shown |= {n.name for n in tree.body if isinstance(n, _DEFINES) and not _is_stub(n)}
-        comments = " ".join(re.findall(r"^[ \t]*#.*", block.text, re.MULTILINE))
-        if _NOT_NOW.search(" ".join((*block.headings, block.prose_before or "", *block.summary, comments))):
-            continue
-        lines = split_lines(block.text)
-        for node in tree.body:
-            line = block.start_line + getattr(node, "lineno", 1) - 1
-            new = ([Wanted(line, a.name) for a in node.names] if isinstance(node, ast.Import)
-                   else [Wanted(line, node.module, a.name if a.name != "*" else "") for a in node.names]
-                   if isinstance(node, ast.ImportFrom) and node.module and not node.level else [])
-            # An import has no strings, so a # begins a comment.
-            if new and any(_NOT_NOW.search(ln.partition("#")[2])
-                           for ln in lines[node.lineno - 1:node.end_lineno]):
-                continue
-            for w in new:
-                found.setdefault((w.module, w.name), w)
-    wanted = [w for w in found.values() if not (w.name in shown or _READERS_OWN.match(w.name))]
-    return [w for w in wanted[:_MAX_WANTED] if not _comes_otherwise(w, readme)]
+        comments = re.findall(r"^[ \t]*#.*", block.text, re.MULTILINE)
+        about = " ".join((*block.headings, block.prose_before or "", *block.summary, *comments))
+        skip = _NOT_NOW.search(about) or _SHOWS_ERROR.search(block.text)
+        # An indented block without an import may be output: `Client(name='x')`.
+        output = block.indented and "import" not in code
+        found.append(Example(block.start_line, code, output or skip is not None, about))
+    return found if any("import" in x.code for x in found) else []
 
 
-_DEFINES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+def examples_command(names: Collection[str], examples: Iterable[Example], timeout: float) -> str:
+    """For the README's shell: what the project's own package, by any of these names, doesn't have of what
+    the examples use. examples.py only reads files, but a stranger's: they may be made to take forever."""
+    asked = json.dumps({"names": sorted(names), "examples": [
+        {"line": x.line, "code": x.code, "skip": x.skip} for x in examples]})
+    script = (files("unrot") / "examples.py").read_text(encoding="utf-8")
+    return (rf"\builtin printf %s {quote(asked)} | \builtin command timeout -k 5 {max(1, round(timeout))} "
+            rf"python -I -c {quote(script)} 2>/dev/null")
 
 
-def _is_stub(node: ast.stmt) -> bool:
-    """`def f(x) -> int: ...`, as a reference shows what the package has."""
-    if isinstance(node, _DEFINES):
-        return all(map(_is_stub, node.body))
-    return (isinstance(node, ast.Pass) or isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
-            or isinstance(node, ast.AnnAssign) and node.value is None)
+def examples_notes(output: str, examples: Iterable[Example], readme: str) -> list[str]:
+    """For the report, from what examples_command() printed: a line for each finding, but not for what the
+    README says isn't there yet, or comes in another way."""
+    lines, said = split_lines(readme), []
+    about = {x.line: x.about for x in examples}
+    for first, last, module, name, what in re.findall(
+            rf"^{MARK}\t(\d{{1,9}})\t(\d{{1,9}})\t([\w.]*)\t(\w*)\t(.{{1,300}})$", output, re.MULTILINE):
+        above = about.get(max((n for n in about if n <= int(first)), default=0), "")
+        has = re.search(r" (\d\S*) (?:has|takes|needs) ", what)
+        newer = has and any(_number(v) > _number(has[1]) for v in _VERSION.findall(above))
+        comments = " ".join(ln.partition("#")[2] for ln in lines[int(first) - 1:int(last)])
+        if not (newer or _READERS_OWN.search(what) or _NOT_NOW.search(comments)
+                or module and _comes_otherwise(module, name, readme)):
+            said.append(f"line {first}: {what}")
+    more = len(said) - 3
+    return [*said[:2], f"{said[2]} (and {more} more like these)"] if more > 0 else said
 
 
-def _comes_otherwise(w: Wanted, readme: str) -> bool:
-    """Whether the README shows a file of that name, or names another package
-    or an extra that may bring it."""
-    top, _, sub = w.module.partition(".")
-    path = re.escape(w.module).replace(r"\.", "/")
+def _number(version: str) -> list[int]:
+    return [int(n) for n in re.findall(r"\d{1,9}", version)[:3]]
+
+
+def _comes_otherwise(module: str, name: str, readme: str) -> bool:
+    """Whether the README shows a file of that name, or another package or an extra that may bring it."""
+    top, _, sub = module.partition(".")
+    path = re.escape(module).replace(r"\.", "/")
     return (re.search(rf"\b{path}\.py\b", readme) is not None
             or any(re.search(rf"\b{re.escape(top).replace('_', '[-_]')}(?:-|\[(?:[\w-]+, ?)*)"
                              rf"{re.escape(part).replace('_', '[-_]')}\b", readme) is not None
-                   for part in (sub.partition(".")[0], "" if sub else w.name) if part))
-
-
-# Run like _SCRIPT. An import can fail for a GPU, a key or a package that the
-# example needs besides, so only two errors count: Python's own words that the
-# project's package has no such module, or no such name. A name that its code
-# does have, in an `if` or a `try` say, depends on something else. So may one
-# from a star import or a `__getattr__` that can't be followed.
-_WANTED_SCRIPT = r'''
-import ast, functools, importlib.util, json, os, re, sys
-from importlib import metadata
-def same(name): return re.sub(r"[-_.]+", "-", name).lower()
-def say(*what):
-    os.write(1, ("\n" + "\t".join(("unrot-lacks", *what)) + "\n").encode("utf-8", "replace"))
-@functools.lru_cache(None)
-def source(module):
-    file = getattr(sys.modules.get(module), "__file__", None) or ""
-    if not file.endswith(".py"): return None
-    with open(file, encoding="utf-8") as f: return f.read()
-@functools.lru_cache(None)
-def code(module):
-    text = source(module)
-    return [] if text is None else [*ast.walk(ast.parse(text))]
-def makes_names(module):
-    # `globals()[name] = x`, or `setattr(sys.modules[...], name, x)` from anywhere in the package.
-    top = module.split(".")[0]
-    for text in [source(m) or "" for m in [*sys.modules] if m.split(".")[0] == top]:
-        ways = ["sys.modules[", *(v + "," for v in re.findall(r"\b(\w+) ?= ?sys\.modules\[", text))]
-        if any("setattr(" + way in text for way in ways): return True
-    nodes = code(module)
-    # In these two it only keeps or lists what `__getattr__` gives.
-    inner = {id(n) for f in nodes if getattr(f, "name", "") in ("__getattr__", "__dir__")
-             for n in ast.walk(f)}
-    return any(isinstance(n, ast.Call) and not n.args and getattr(n.func, "id", "") in ("globals", "vars")
-               and id(n) not in inner for n in nodes)
-def has(module, name, seen):
-    if makes_names(module): return True
-    nodes = code(module)
-    names = {getattr(n, k, None) for n in nodes for k in ("name", "asname", "id")}
-    lazy = any(getattr(n, "name", "") == "__getattr__" for n in nodes if not isinstance(n, ast.alias))
-    if name in names or "__getattr__" in names and not lazy: return True
-    if lazy and any(getattr(n, "value", "") == name for n in nodes): return True
-    if any(isinstance(n, (ast.If, ast.Try)) and any(getattr(a, "name", "") == "*" for a in ast.walk(n))
-           for n in nodes): return True
-    seen.add(module)
-    for n in nodes:
-        if not isinstance(n, ast.ImportFrom) or n.names[0].name != "*": continue
-        star = importlib.util.resolve_name("." * n.level + (n.module or ""), sys.modules[module].__package__)
-        if star in seen: continue
-        if not code(star): return True
-        # What it has now, but doesn't give away, isn't there for anyone.
-        if name not in vars(sys.modules[star]) and has(star, name, seen): return True
-    return False
-def shared(module):
-    return re.search(r"\b(?:extend_path|declare_namespace)\b"
-                     r"|\b__path__(?:\s*\+?=[^=]|\.(?:append|extend|insert)\b)", source(module) or "")
-def origin(found):
-    by, url = ((found.read_text(f) or "").strip() for f in ("INSTALLER", "direct_url.json"))
-    if by == "conda": return by  # its direct_url.json is from where the package was built
-    if not url: return "a release" if by in ("pip", "uv") else ""
-    try: url = {**json.loads(url)}
-    except (ValueError, TypeError): return ""
-    return ("Git" if "vcs_info" in url else "a folder" if "dir_info" in url else
-            "a download" if str(url.get("url")).startswith(("http:", "https:")) else "")
-own = {}
-for name in sys.argv[1].split(","):
-    try: found = metadata.distribution(name)
-    except metadata.PackageNotFoundError: continue
-    tops = {f.parts[0].split(".")[0] for f in found.files or () if f.suffix in (".py", ".so")}
-    tops |= {*(found.read_text("top_level.txt") or "").split()}
-    tops = {t for t in tops if t.isidentifier() and t[0] != "_"}
-    named = same(name).replace("-", "_")
-    if not tops or not importlib.util.find_spec(named): tops.add(named)
-    for top in tops - {"tests", "test", "docs", "examples", "src"}:
-        own.setdefault(top, (found.metadata["Name"], found.version, origin(found)))
-for want in sys.argv[2:]:
-    module, _, name = want.partition(":")
-    top = module.split(".")[0]
-    if top not in own: continue
-    try: exec("from %s import %s" % (module, name) if name else "import " + module, {})
-    except BaseException as e:
-        said, lacks = str(e), getattr(e, "name", None) or ""
-        try:
-            if isinstance(e, ModuleNotFoundError): lacking = (module + ".").startswith(lacks + ".") and lacks
-            else: lacking = said.startswith("cannot import name %r from %r (" % (name, module))
-            lacking = lacking and not (name and has(module, name, set()))
-            # Other packages can add to a folder without an __init__.py, or with one that says so.
-            if top in sys.modules and not getattr(sys.modules[top], "__file__", None): lacking = False
-            parts = module.split(".")
-            if any(shared(".".join(parts[:i + 1])) for i in range(len(parts))): lacking = False
-        except Exception: lacking = False
-        if lacking: say(want, *own[top])
-sys.stdout.flush()
-os._exit(0)
-'''
-
-
-def wanted_command(names: Collection[str], wanted: Iterable[Wanted]) -> str:
-    """For the README's shell: which of these the project's own package, by
-    any of these names, doesn't have."""
-    argv = " ".join(map(quote, (",".join(sorted(names)), *(f"{w.module}:{w.name}" for w in wanted))))
-    return (r'( \builtin cd -- "$(\builtin command -p mktemp -d)" && \builtin command python -c '
-            f"{quote(_WANTED_SCRIPT)} {argv} </dev/null 2>/dev/null )")
-
-
-def read_lacking(output: str, wanted: Iterable[Wanted]) -> list[Lacking]:
-    """What wanted_command() printed."""
-    by_name = {f"{w.module}:{w.name}": w for w in wanted}
-    found: dict[str, Lacking] = {}
-    for line in output.split("\n"):
-        mark, *rest = line.split("\t")
-        if mark == "unrot-lacks" and len(rest) == 4 and rest[0] in by_name:
-            found[rest[0]] = Lacking(by_name[rest[0]], *rest[1:])
-    return [*found.values()]
-
-
-def lacking_note(lacking: list[Lacking]) -> str:
-    """For the report: what the examples import, and the installed package doesn't have."""
-    what = [f"`{x.wanted.name}` from {x.wanted.module}" if x.wanted.name else f"`{x.wanted.module}`"
-            for x in lacking]
-    first, more = lacking[0], len(lacking) - 3
-    if len(lacking) == 1:
-        said = f"the Python example at line {first.wanted.line} imports {what[0]}"
-    else:
-        said = "the Python examples import " + ", ".join(
-            f"{w} (line {x.wanted.line})" for w, x in zip(what[:3], lacking, strict=False))
-        said += f" and {more} more" if more > 0 else ""
-    source = f" (from {first.source})" if first.source else ""
-    return f"{said}, which the installed {first.package} {first.version}{source} doesn't have"
+                   for part in (sub.partition(".")[0], "" if sub else name) if part))
 
 
 @dataclass(frozen=True)

@@ -47,10 +47,10 @@ from unrot.needs import command_from, commands_in, enter_is_no
 from unrot.script import Scanner, statements
 from unrot.shown import ShownFile
 from unrot.supply import environment_command, install_command, python_command, shell_command
-from unrot.usage import (IMPORT_TIMEOUT, Extras, Import, Lacking, OldRelease, Start, Wanted,
-                         commands_command, extras_command, import_command, installs, read_commands,
-                         read_extras, read_import, read_lacking, read_packages, read_release, read_starts,
-                         release_command, start_command, wanted_command)
+from unrot.usage import (IMPORT_TIMEOUT, Example, Extras, Import, OldRelease, Start, commands_command,
+                         examples_command, extras_command, import_command, installs, read_commands,
+                         read_extras, read_import, read_packages, read_release, read_starts,
+                         release_command, start_command)
 
 BLOCK_DIR = "/tmp/unrot"
 TEMPLATE_DIR = "/opt/unrot/repo"  # clean copy of the repo under test; never modified
@@ -1491,18 +1491,20 @@ class ShellSession:
         self._dead = status is None  # it still runs
         return read_starts(_decode(out))
 
-    def lacking_imports(self, names: Collection[str], wanted: list[Wanted], timeout: float) -> list[Lacking]:
-        """What of this the repo's package, by one of these names, doesn't
-        have, if the README installed it for its Python."""
+    def check_examples(self, names: Collection[str], examples: list[Example], timeout: float) -> str:
+        """What the examples use that the repo's package, by one of these names, doesn't have, if the README
+        installed it for its Python: for usage.examples_notes()."""
         if self._dead:
-            return []
+            return ""
         try:
-            status, out, _, _ = self._control(wanted_command(names, wanted), timeout=timeout)
+            # The command ends itself first, so that the shell can go on.
+            command = examples_command(names, examples, timeout)
+            status, out, _, _ = self._control(command, timeout=timeout + 10)
         except (SessionError, _ShellGone):
             self._dead = True
-            return []
+            return ""
         self._dead = status is None  # it still runs
-        return read_lacking(_decode(out), wanted)
+        return _decode(out)
 
     def _project_folder(self) -> str:
         return f"{self.home.rstrip('/')}/my-project"
