@@ -97,7 +97,7 @@ FLAG = _kind(OPTION.what, *OPTION.causes)  # as Go's programs say it, docker's a
 WORDS = _kind("the command takes no such argument", *OPTION.causes)
 VALUE = _kind("the option takes no such value", *OPTION.causes)
 SCRIPT = _kind("the project has no such script", _FOLDER, _SETUP)
-# Readers disagree whether a README has to say how to get uv, so it isn't sure.
+# Only with --strict: readers disagree whether a README has to say how to get a usual tool.
 TOOL = _kind("the README doesn't install it", _SETUP, _LISTED, _TOOL)
 COMMAND = _sure("the installed package has no command of that name", _VENV, _PACKAGES, _NODE, _SETUP, _SYSTEM)
 NO_COMMAND = _kind(COMMAND.what, *COMMAND.causes)  # it has none at all
@@ -1040,15 +1040,6 @@ _NOT_PIP = re.compile(r"\b(?:not|never|than|instead of|unlike|without|no)\b[^.\n
                       r"|n['\u2019]t\b[^.\n]{0,60}?\bpip\b", re.IGNORECASE)
 
 
-def pip_beside(tool: str, title: str) -> bool:
-    """Whether a heading, or a comment above a command, names pip as just
-    another way beside a tool: "### pipx / pip (any distro)"."""
-    either = r"[*`]* *(?:/|,|\bor\b) *[*`]*"
-    return _NOT_PIP.search(title) is None and re.search(
-        rf"(?<![\w-])(?:{re.escape(tool)}{either}pip|(?<!uv )pip3?{either}{re.escape(tool)})(?![\w-])",
-        title, re.IGNORECASE) is not None
-
-
 def pip_does_it_too(line: str, lead_in: str) -> bool:
     """Whether the README says right at a command that pip does the same:
     "Install this via pip or pipx", `uv add x  # or: pip install x`."""
@@ -1172,17 +1163,6 @@ def _above(text: str, at: int) -> list[str]:
     """The last line of text before this place, past the start of its block."""
     lines = text[max(0, at - 400):at].split("\n")[:-1]
     return [ln for ln in lines if ln.strip() and not ln.startswith("```")][-1:]
-
-
-_TO_JQ = re.compile(r"(?<!\|)\|\s*jq\b[^|<>&;)`]*$")
-
-
-def only_formats(tool: str, command: str) -> bool:
-    """Whether the tool comes last in a pipe and only makes the output nicer
-    to read: `demo list --json | jq .`"""
-    if tool != "jq" or "$(" in command or "`" in command:
-        return False
-    return _TO_JQ.search(re.sub(r"'[^']*'|\"[^\"]*\"", "''", command)) is not None
 
 
 _LINK_LABEL = re.compile(r"^ {0,3}\[([^\]\n]{1,100})\]: *<?http", re.MULTILINE | re.IGNORECASE)

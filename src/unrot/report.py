@@ -28,9 +28,8 @@ from unrot.evidence import (AT_IMPORT, BUILD, CLEAR, COMMAND, CONFLICT, CRASH, C
                             clear_error, comes_otherwise, expects_no_extra, in_other_folder, last_cd,
                             last_error, left_to_reader, may_be_elsewhere, may_come_from, misnames,
                             missing_extras, misspells, names_program, needs_python, no_such_extra,
-                            not_activated, not_pythons, only_formats, only_tells, pip_beside,
-                            pip_does_it_too, pip_installs, pip_works, runs_only, told_to_have,
-                            wants_other_python)
+                            not_activated, not_pythons, only_tells, pip_does_it_too, pip_installs, pip_works,
+                            runs_only, told_to_have, wants_other_python)
 from unrot.installs import block_for_contributors, gets_only_others
 from unrot.needs import (DISPLAY, GIT_REPO, NETWORK, NO_BUILD, ONLY_THE_READER, PRODUCT, PROMPT,
                          PYTHON_VERSION, RATE_LIMIT, ROOT, STAYS, SYSTEMD, YOUR_ENV, YOUR_PROJECT,
@@ -572,7 +571,6 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
     unnamed: dict[str, list[str]] = {}  # tools that the README should name, though it isn't to blame
     lacking = lacking or {}
     readme_lines = re.split(r"\r\n?|\n", markdown)
-    supplied: set[str] = set()  # tools that unrot installed, where the README wasn't to blame
     ran: list[str] = []  # the commands that worked
     folder = ""  # the last `cd` that worked
     commands = "\n".join(s.block.text for s in steps)
@@ -581,7 +579,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
     for s in steps:
         without: BlockReport | None = None
         lacked = [lacking_report(s, steps, r, markdown, own) for r in lacking.get(s.block.index, ())]
-        for first in lacking.get(s.block.index) or _had_from_unrot(s, supplied):
+        for first in lacking.get(s.block.index, ()):
             without = lacking_report(s, steps, first, markdown, own)
             kind = _clear_kind(s, without, first, markdown, own)
             if unverified_line is not None and kind is not None and may_come_from(
@@ -592,11 +590,8 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                               sure=kind is not None and kind.sure)
             if kind is not None:
                 break  # one that the README should have told about
-            supplied.add(without.missing_tool or "")
             if strict and not left_to_reader(without.missing_tool or "", markdown):
                 break  # with --strict, a tool that it says nothing about counts, too
-        if without is not None and without.evidence == UNCLEAR and s.block.index not in lacking:
-            without = None
         result = results.get(s.block.index)
         failed = result is not None and not result.ok
         before = text_before(s, steps, markdown) if failed else ""
@@ -1274,14 +1269,6 @@ def _other_error_shown(step: Step, b: BlockReport, result: BlockResult) -> int |
     return shown[0]
 
 
-def _had_from_unrot(step: Step, supplied: Collection[str]) -> list[BlockResult]:
-    """How a block would have failed without a tool that unrot had to install
-    for an earlier one: `uv run x`, after "Install with uv or pip"."""
-    ours = {install_command(tool) for tool in supplied}
-    return next(([BlockResult(127, f"bash: line {at}: {name}: command not found", at, 0.0)]
-                 for name, at in _tools(step) if ours and (c := install_command(name)) and c in ours), [])
-
-
 def _script_before(step: Step, b: BlockReport, result: BlockResult | None) -> str:
     """The commands of a block that worked before the one that didn't, or
     that unrot didn't run: none if an earlier line went wrong, too."""
@@ -1419,10 +1406,8 @@ _DEV_COMMENT = re.compile(
     r"(?! (?:versions?|servers?|mode|builds?|on|previews?)\b)(?![^\n]*\brequired\b)", re.IGNORECASE)
 
 
-_RUNS_PACKAGE = re.compile(r"\s*(?:uvx|pipx run)\s")
 # `-e "demo/[dev]"`, `./demo`: their checkout.
 _A_FOLDER = re.compile(r"(?<!\S)(?:(?:-e|--editable)[ =]+|[\"']?\.{1,2}/)\S+")
-_REMOVES = re.compile(r"\s*(?:sudo )?(?:uv (?:tool|pip)|[\w.-]+) (?:uninstall|remove|rm)\b")
 
 
 def _more_commands(step: Step, at: int) -> bool:
@@ -1471,11 +1456,8 @@ def _clear_kind(step: Step, b: BlockReport, result: BlockResult, markdown: str,
     if (b.missing_tool is not None and not result.own_commands and package_name(b.missing_tool) in own
             and not_activated(b.missing_tool, markdown, f"{ran}\n{above}")):
         return NOT_ACTIVATED
-    if b.reason == "assumes a tool":
-        known = b.missing_tool in COMMON_TOOLS and not _reader_can_do_without(step, b, command, markdown, own)
-        return TOOL if known else None
     if b.missing_tool is not None:
-        return None
+        return None  # one that the README doesn't say how to get: a note is enough
     lead_in = "\n".join([*b.headings[-1:], step.block.prose_before or ""])
     kind = clear_error(screen_lines(result.output), command, above, markdown, own, lead_in, ran)
     if result.on_index and kind in (NOT_ON_PYPI, PACKAGE, BUILD):
@@ -1561,44 +1543,8 @@ _SHOWS_MISTAKE = re.compile(r"\b(?:wrong|incorrect|mistake|don't|do not|avoid|wo
 _TOOL_AS_MODULE = re.compile(r"^(?:\S*/)?python[\d.]*: No module named ([\w-]+)\r*$", re.MULTILINE)
 
 
-# Programs that do a part of the work themselves, whichever way the package is installed.
-_SYSTEM_TOOLS = {"cmake", "ninja", "ffmpeg", "git-lfs", "docker", "make"}
-
-
 # Whole systems for Python versions and packages, which the reader has or not.
 _BRINGS_ITS_OWN = {"conda", "mamba", "micromamba", "nix", "nix-shell", "pyenv", "brew"}
-
-
-# Ways to install a package that most Python developers know: a note says so where a README
-# never tells how to get them.
-_WELL_KNOWN = {"uv", "uvx", "pipx"}
-
-
-def _reader_can_do_without(step: Step, b: BlockReport, command: str, markdown: str,
-                           own: Collection[str]) -> bool:
-    """Whether the README tells the reader about the tool that a command
-    lacks, or shows another way, or everyone knows the tool."""
-    tool = b.missing_tool or ""
-    if tool in _WELL_KNOWN or left_to_reader(tool, markdown) or only_formats(tool, command):
-        return True
-    if re.search(r"\bfor example,? (?:with|by running):?\s*$", step.block.prose_before or "") and (
-            not _installs(step, b)):
-        return True  # one way to do it, with what the reader has
-    by_apt = r"\b(?:apt|apt-get) install [^\n]{0,200}\b"
-    if tool in _BRINGS_ITS_OWN and any(
-            re.search(rf"{by_apt}{re.escape(name)}(?![\w-])", markdown) for name in own):
-        return True  # conda is one way, and Ubuntu's own packages another
-    if _REMOVES.match(command):
-        return True  # `pipx uninstall x`: for who already has x, and pipx
-    if tool not in _SYSTEM_TOOLS and pip_works(markdown, own):
-        return True  # a new user has the package without it; what else it is for, they can leave
-    if not _installs(step, b) and not _RUNS_PACKAGE.match(command):
-        return False
-    lines = split_lines(step.block.text)
-    at = (b.line or b.start_line) - b.start_line
-    comment = lines[at - 1] if at and lines[at - 1].lstrip().startswith("#") else ""
-    return (pip_does_it_too(lines[at], step.block.prose_before or "")
-            or any(pip_beside(tool, title) for title in (*b.headings[-1:], comment)))
 
 
 def _other_python(kind: Kind | None, result: BlockResult) -> bool:

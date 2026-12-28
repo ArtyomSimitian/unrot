@@ -79,10 +79,9 @@ If the README is right, put <!-- unrot: skip "why" --> on a line of its own abov
 Exit code 2 means that unrot couldn't do its job, for example because Docker isn't running.
 
 unrot presses Enter when a program such as an installer asks something, and keeps a
-web server running for the steps after it. If the README uses a tool such as Poetry without
-saying how to get it or that it is needed, that is a failure (not in a section for contributors), but unrot
-installs the tool and runs the rest as well. For uv and pipx, which most Python developers
-know, it only leaves a note. `--json` prints everything for a script to read, and `unrot run --help`
+web server running for the steps after it. If the README uses a tool such as uv or Poetry without
+saying how to get it or that it is needed, unrot installs the tool, goes on and leaves a note
+(with `--strict`, that is a failure). `--json` prints everything for a script to read, and `unrot run --help`
 lists the limits: 10 minutes for a block (longer while it still installs
 something), 30 minutes in total and 8 GB of memory.
 
