@@ -121,6 +121,8 @@ _NOT_FOUND = re.compile(
     r"|(?P<sudo>sudo): (?P<c>[^\s:/]+): command not found"
     r"|(?:\S*/)?env: ['\u2018](?P<d>[^\s:/'\u2019]+)['\u2019]: No such file or directory)\r*$",
     re.MULTILINE)
+# "./demo: 1: ELF...: not found": `sh` was given a program for another kind of processor (processor.py).
+_PROGRAM_AS_SCRIPT = re.compile(r"\W{0,3}ELF(?!\w)")
 # git's own word for an extension that isn't there, maybe with a guess at what was meant.
 _NO_GIT_LFS = re.compile(
     r"^git: 'lfs' is not a git command\.[^\n]*"
@@ -159,6 +161,8 @@ def missing_tool(output: str, failed_line: int | None, exit_code: int | None) ->
         tool = m["a"] or m["b"] or m["c"] or m["d"]
         if tool.endswith("...") or tool.startswith("-"):
             continue  # "Redirecting...": a web page's text, piped into the shell. "--name": an option
+        if _PROGRAM_AS_SCRIPT.match(tool):
+            continue
         if m["file"] and m["file"].startswith(f"{BLOCK_DIR}/") and failed_line is not None:
             if int(m["line"]) == failed_line:
                 return tool

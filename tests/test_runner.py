@@ -10,6 +10,7 @@ import pytest
 
 from unrot.checkout import from_local
 from unrot.parser import parse
+from unrot import report
 from unrot.planner import prepare_all
 from unrot.retry import Budget, _enters_pipenv, run_step
 from unrot.runner import _ASK_INDEX, MAX_OUTPUT, Limits, SessionError, ShellSession
@@ -2218,8 +2219,59 @@ def test_a_file_for_another_processor(shell: ShellSession) -> None:
             r"printf '\37\213\10\0junk\0\0\0\0\0\0\0\0\0\0\0\0' >archive; chmod +x other archive" "\n")
     assert shell.run(made).ok
     assert "Exec format error" in shell.run("./other\n").output
-    assert shell.for_another_processor("./other")
-    assert not any(map(shell.for_another_processor, ("./archive", "/bin/ls", "./gone")))
+    assert shell.processor_of("./other") == "s390x"
+    ours = shell.processor_of()
+    assert ours in ("x86_64", "arm64") and shell.processor_of("/bin/ls") == shell.processor_of("ls") == ours
+    assert not any(map(shell.processor_of, ("./archive", "./gone", "gone")))
+    assert shell.run("sudo mv other /usr/local/bin/\n").ok and shell.processor_of("other") == "s390x"
+
+
+def _reported(shell: ShellSession, script: str) -> list[report.BlockReport]:
+    md = f"# T\n\n```sh\n{script}\n```\n"
+    [step] = steps = prepare_all(parse(md), md)
+    ran = run_step(shell, step, steps, Budget(300, None), md, set())
+    return report.build("README.md", steps, {0: ran.result}, markdown=md).blocks
+
+
+_AS_OTHER = (r"printf '\177ELF\2\2\1\0\0\0\0\0\0\0\0\0\0\2\0\26' >demo" "\n"
+             "head -c 200 /dev/zero >>demo\necho >>demo\necho 'a (b' >>demo\nchmod +x demo")
+
+
+@pytest.mark.parametrize("command", ["./demo", "sudo ./demo --version", "env ./demo", "sh -c ./demo",
+                                     "timeout 9 ./demo",
+                                     "python -c 'import subprocess; subprocess.run([\"./demo\"])'",
+                                     "x=$(./demo)"])
+def test_however_a_program_for_another_processor_is_started(shell: ShellSession, command: str) -> None:
+    [b] = _reported(shell, f"{_AS_OTHER}\n{command}")
+    assert (b.status, b.reason) == ("couldn't-verify", "no build for this machine"), b
+    assert "demo is for another kind of processor (s390x) than unrot's container (" in b.detail
+
+
+def test_packages_for_another_processor(shell: ShellSession) -> None:
+    make = ("mkdir -p d/DEBIAN && printf 'Package: demo\\nVersion: 1\\nArchitecture: s390x\\nMaintainer: x\\n"
+            "Description: x\\nDepends: libc6\\n' >d/DEBIAN/control && dpkg-deb -b d demo_s390x.deb")
+    [b] = _reported(shell, f"{make}\nsudo dpkg -i demo_s390x.deb")
+    assert "demo_s390x.deb is for another kind of processor (s390x) than unrot's container (" in b.detail
+    [b] = _reported(shell, "sudo apt-get install -y ./demo_s390x.deb")
+    assert "demo is for another kind of processor (s390x) than unrot's container (" in b.detail
+    wheel = "demo-1.0-cp312-cp312-manylinux_2_17_s390x.whl"
+    [b] = _reported(shell, "python -c 'import zipfile; z = zipfile.ZipFile(\"" + wheel + "\", \"w\"); "
+                    "z.writestr(\"demo-1.0.dist-info/METADATA\", \"\")'\npip install ./" + wheel)
+    assert f"{wheel} is for another kind of processor (s390x) than unrot's container (" in b.detail
+
+
+def test_a_name_from_the_output_cannot_stop_the_shell(shell: ShellSession) -> None:
+    script = "mkfifo /tmp/ff\necho '/tmp/ff: Exec format error'\nf() { return 3; }\nf"
+    [b] = _reported(shell, script)
+    assert (b.status, b.reason) == ("couldn't-verify", "unclear error")
+    assert shell.run("echo here\n").output == "here\n"
+
+
+def test_an_address_with_the_values_of_the_shell(shell: ShellSession) -> None:
+    assert shell.run("ARCH=$(uname -m); set -u\n").ok
+    machine = shell.run("uname -m\n").output.strip()
+    assert shell.expanded("https://x.dev/${ARCH}/$(uname -m)") == f"https://x.dev/{machine}/{machine}"
+    assert not shell.is_there("https://127.0.0.1:9/x")
 
 
 @pytest.mark.network
