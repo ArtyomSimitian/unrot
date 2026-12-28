@@ -2097,6 +2097,20 @@ def test_whether_ubuntus_servers_answer(shell: ShellSession) -> None:
     assert shell.run("ls -A /var/lib/apt/lists\n").output == before
 
 
+def test_a_later_install_is_used_from_the_next_block_on(shell: ShellSession) -> None:
+    """Though bash remembers the first one. ~/.cargo/bin comes before /usr/local/bin on the PATH."""
+    first = "printf '#!/bin/sh\\nexit 133\\n' >demo && chmod +x demo && sudo mv demo /usr/local/bin/\n"
+    second = "mkdir -p ~/.cargo/bin && printf '#!/bin/sh\\necho built\\n' >~/.cargo/bin/demo\n"
+    assert shell.run(first).ok
+    assert shell.run("demo\n").exit_code == 133
+    assert shell.run(f"{second}chmod +x ~/.cargo/bin/demo\n").ok
+    assert shell.run("demo\n").output == "built\n"
+    assert shell.run("set +h\n").ok
+    assert shell.run("demo\n").output == "built\n"  # `hash` says that it is off
+    assert shell.run("rm ~/.cargo/bin/demo\n").ok
+    assert shell.run("demo\n").exit_code == 133
+
+
 def test_a_file_for_another_processor(shell: ShellSession) -> None:
     # The start of a program for a processor that no machine here has (s390x), and an archive.
     made = (r"printf '\177ELF\2\2\1\0\0\0\0\0\0\0\0\0\0\2\0\26' >other; head -c 200 /dev/zero >>other" "\n"

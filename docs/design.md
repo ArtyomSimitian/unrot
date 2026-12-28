@@ -473,7 +473,9 @@ get right is not a number for the launch post.
 
 One Docker container per README, one `bash` process inside it that lives for
 the whole run, so `cd`, `export`, `source .venv/bin/activate` and `alias`
-carry over between blocks, as they do for a human in one terminal. `pipenv shell` would open a second
+carry over between blocks, as they do for a human in one terminal. One thing doesn't: where
+bash found each program. It looks again in every block, as in a new terminal, so that a program that the README
+builds is used from then on, also if an earlier download of the same name, further down the PATH, couldn't start here. `pipenv shell` would open a second
 shell, so this one takes over its environment and the settings of its `.env` instead.
 
 How a block runs (accepted Dec 21, revised after the second audit):

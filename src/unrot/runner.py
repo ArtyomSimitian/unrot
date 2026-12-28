@@ -344,6 +344,11 @@ swap $'\n[ -z "$PS1" ] && return\n' $'\n[ -z "$PS1${__unrot_terminal-}" ] && ret
 # `shopt` options (extglob, nullglob, ...) carry over, as in one terminal.
 # No pipefail: a new user's terminal doesn't have it either. {options} is for
 # the one exception, a block that only pipes a download into a shell.
+# bash remembers where it found each program, as every terminal does until the
+# next one is opened. `hash -r` makes it look again, so that a program which a
+# block installs is used from the next block on, also if an earlier one of
+# the same name further down the PATH has run: a download that can't start
+# here, say, and then the README's way to build it.
 # The saved options are re-run with \builtin in front of each line, so a
 # README's `set` or `shopt` function can't intercept the restore.
 _RUN_BLOCK = (
@@ -352,7 +357,7 @@ _RUN_BLOCK = (
     r"__unrot_opts=$(\builtin set +o; \builtin shopt -p extdebug); "
     r"__unrot_opts=\\builtin\ ${{__unrot_opts//$'\n'/$'\n'\\builtin }}; "
     r'if __unrot_syntax=$("$__unrot_bash" -O extglob -n {path} 2>&1); then '
-    r'  \builtin set -E {options}; \builtin trap -- "$__unrot_trap" ERR; '
+    r'  \builtin hash -r 2>/dev/null; \builtin set -E {options}; \builtin trap -- "$__unrot_trap" ERR; '
     rf"  \builtin source {{path}} </dev/null >&{OUT_FD} 2>&1; "
     r"  {{ __unrot_rc=$?; \unset -f builtin; \builtin set +xv; }} 2>/dev/null; "
     r'  \builtin trap - ERR DEBUG RETURN; \builtin unset BASH_XTRACEFD; \builtin eval "$__unrot_opts"; '
