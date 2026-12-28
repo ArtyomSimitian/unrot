@@ -1568,6 +1568,31 @@ def test_interrupted_while_the_second_container_starts_removes_both(tmp_path, mo
     assert removed == f"rm -f -v c0ffee unrot-network-{shell.session_id}"
 
 
+def test_interrupted_while_docker_is_being_started_removes_the_container(tmp_path, monkeypatch) -> None:
+    import signal
+
+    def interrupt(signum, frame) -> None:
+        raise KeyboardInterrupt
+
+    class Slow(subprocess.Popen[bytes]):
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__(*args, **kwargs)
+            os.kill(os.getpid(), signal.SIGALRM)
+            time.sleep(0.2)  # the interruption comes before anyone has this object
+
+    shell = _session(tmp_path / "docker", f"""echo "$*" >> {tmp_path / "log"}
+case "$*" in run*) sleep 0.5; echo c0ffee ;; esac""")
+    shell.container_id = None
+    before = signal.signal(signal.SIGALRM, interrupt)
+    try:
+        with monkeypatch.context() as patched, pytest.raises(KeyboardInterrupt):
+            patched.setattr(subprocess, "Popen", Slow)
+            shell._docker_run("run", "-d", "image")
+    finally:
+        signal.signal(signal.SIGALRM, before)
+    assert shell.container_id == "c0ffee"  # so close() removes it
+
+
 def test_the_second_container_has_the_limits_of_the_first(tmp_path) -> None:
     shell, log = _second_container(tmp_path, ":", memory="1g", runtime="runsc")
     with pytest.raises(SessionError):  # at what comes next

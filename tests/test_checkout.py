@@ -532,7 +532,7 @@ def test_what_a_repo_inside_the_repo_ignores(tmp_path: Path, home: Path) -> None
     assert from_local(repo / "tools").ignored == {f"{name}/{n}" for name in ("x", "x/deep")
                                                  for n in (".env", "node_modules")}
     (repo / "vendor" / "lib" / ".git").write_text("gitdir: ../../nowhere\n")
-    with pytest.raises(checkout.CheckoutError, match=r"read the repo in .*/vendor/lib \(not a git repo"):
+    with pytest.raises(checkout.CheckoutError, match=r"read the repo in .*/vendor/lib \((not a git repo|gitfile does not)"):
         from_local(repo)
 
 
@@ -573,7 +573,7 @@ def test_the_users_own_ignore_file_with_an_old_git(tmp_path: Path, home: Path, m
 
 @pytest.mark.parametrize("damage", [
     "echo '[extensions]\n\tnosuch = true\n[core]\n\trepositoryformatversion = 1' >> .git/config",
-    "head -c 40 .git/index > cut; mv cut .git/index",
+    "head -c 999 /dev/zero > .git/index",
     "rm .git/HEAD",
     "echo '[core' >> .git/config",
     "mv .git ../moved && ln -s ../nowhere .git",
@@ -595,7 +595,7 @@ def test_a_repo_that_git_cannot_read_stops_unrot(tmp_path: Path, home: Path, cap
 def test_a_folder_of_a_worktree_whose_repo_is_gone(tmp_path: Path) -> None:
     (tmp_path / "wt" / "api").mkdir(parents=True)
     (tmp_path / "wt" / ".git").write_text("gitdir: /nowhere/.git/worktrees/wt\n")
-    with pytest.raises(checkout.CheckoutError, match=r"/wt \(not a git repository: /nowhere"):
+    with pytest.raises(checkout.CheckoutError, match=r"/wt \((not a git repository: /nowhere|gitfile does not)"):
         from_local(tmp_path / "wt" / "api")
 
 

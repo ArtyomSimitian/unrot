@@ -23,7 +23,6 @@ is not caught; in practice the next line that needs `a` fails.
 
 from __future__ import annotations
 
-import contextlib
 import math
 import os
 import re
@@ -2083,26 +2082,41 @@ class ShellSession:
         """`docker run -d`, giving the container's id. Once asked, the daemon
         creates the container even if we are interrupted, and only its id
         lets close() remove it: so wait for that, a little, before giving
-        in. In a session of its own, or Ctrl-C would reach docker too.
+        in. In a thread, as an interruption goes to the main one and could come
+        before Popen has even returned; in a session of its own, or Ctrl-C would reach docker too.
         Without -d, for a second container that ends by itself: what that printed."""
-        p = subprocess.Popen([self.docker, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE, start_new_session=True)
-        try:
+        started: list[subprocess.Popen[bytes]] = []
+        said: list[tuple[int, bytes, bytes] | OSError] = []
+        over = threading.Event()
+
+        def ask() -> None:
             try:
-                out, err = p.communicate(timeout=timeout)
-            except BaseException:
-                with contextlib.suppress(subprocess.TimeoutExpired):
-                    out, err = p.communicate(timeout=_RUN_GRACE)
-                    self.container_id = self.container_id or _decode(out).strip() or None
-                raise
-        except subprocess.TimeoutExpired:
-            raise SessionError("docker run did not finish in time") from None
+                p = subprocess.Popen([self.docker, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, start_new_session=True)
+                started.append(p)
+                out, err = p.communicate()
+                self.container_id = self.container_id or _decode(out).strip() or None
+                said.append((p.returncode, out, err))
+            except OSError as e:
+                said.append(e)
+            finally:
+                over.set()
+
+        try:
+            threading.Thread(target=ask, daemon=True).start()
+            over.wait(timeout)
         finally:
-            if p.poll() is None:
-                p.kill()
-                p.communicate()
-        if p.returncode != 0:
-            raise SessionError(_docker_failed("run", p.returncode, err))
+            late = not over.wait(_RUN_GRACE)
+            if late and started:
+                started[0].kill()
+                over.wait(_RUN_GRACE)
+        if late or not said:
+            raise SessionError("docker run did not finish in time")
+        if isinstance(said[0], OSError):
+            raise said[0]
+        code, out, err = said[0]
+        if code != 0:
+            raise SessionError(_docker_failed("run", code, err))
         return _decode(out).strip()
 
     def _send(self, line: str) -> None:
