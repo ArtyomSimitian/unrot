@@ -12,6 +12,8 @@ import os
 import re
 import stat
 import time
+from collections.abc import Iterable
+from itertools import chain, islice
 from pathlib import Path, PurePosixPath
 
 from unrot.checkout import git_files
@@ -114,15 +116,14 @@ MAX_VALUES = 2000  # each is looked for in all output, which takes time
 MAX_SETTINGS = 5 * MAX_FILE  # characters of all `.env` files
 
 
-def private_values(root: Path) -> list[str] | None:
+def private_values(root: Path, beside: Iterable[Path] = ()) -> list[str] | None:
     """What the `.env` files of a folder set, tracked or not, longest first.
     A local folder is copied into the container as it is, so a command can
-    print them. None if there is too much to look for."""
+    print them. So are the files `beside` it. None if there is too much to look for."""
     found: set[str] = set()
     left = MAX_SETTINGS
-    for seen, (folder, folders, names) in enumerate(os.walk(root)):
-        if seen > 2000:
-            break
+    outside = ((str(f.parent), list[str](), [f.name]) for f in beside)
+    for folder, folders, names in chain(outside, islice(os.walk(root), 2001)):
         folders[:] = [f for f in folders if f not in _BIG_FOLDERS]
         for name in names:
             path = os.path.join(folder, name)

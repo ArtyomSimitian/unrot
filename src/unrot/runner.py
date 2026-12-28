@@ -41,7 +41,7 @@ from typing import IO, NamedTuple, Self, TypeVar
 from unrot import causes
 from unrot.answer import called_off, press_enter
 from unrot.check import CONDAS, package_name
-from unrot.checkout import Checkout
+from unrot.checkout import Checkout, git_parts, in_copy, write_config
 from unrot.image import IMAGE_PYTHON, check_name, default_tag
 from unrot.script import Scanner, statements
 from unrot.shown import ShownFile
@@ -487,6 +487,9 @@ while IFS= read -r cfg; do
     secret="$secret"'|core\.(askpass|sshcommand)|.*\.[^.]*(pass|token|secret)[^.]*)$'
     g --name-only --get-regexp "$secret" 2>/dev/null |
       sort -u | while IFS= read -r key; do g --unset-all "$key"; done
+    # Only about worktrees, which stay on the host. A git before 2.48, such
+    # as Ubuntu's, refuses a repo with it.
+    g --unset-all extensions.relativeWorktrees
   else
     # No git in the image, or a config it can't parse: by line, also for a
     # key on its section's own line.
@@ -739,8 +742,8 @@ class ShellSession:
     ) -> None:
         """With a checkout, the repo is copied in as a template. If
         start_in_repo, it is also copied to ~/<name> and the shell starts
-        there; otherwise the shell starts in ~ and the README's own
-        `git clone` creates it via the wrapper."""
+        there, or in the folder of it that the README is about; otherwise the
+        shell starts in ~ and the README's own `git clone` creates it via the wrapper."""
         self.image = default_tag() if image is None else check_name(image)
         self.home = ""
         """The image user's home directory, read from the container in
@@ -862,7 +865,7 @@ class ShellSession:
         workdir = self.home
         co = self.checkout
         if co is not None:
-            self._copy_in(co.path, TEMPLATE_DIR, without=co.ignored)
+            self._copy_repo(co)
             self._docker("exec", "-u", "root", cid, "sh", "-c", _SANITIZE_GIT_CONFIG, "sh", TEMPLATE_DIR)
             # It is root's so far; the user must own the copy so
             # that `cp -a` and later `pip install -e .` work without sudo.
@@ -870,14 +873,14 @@ class ShellSession:
             if co.slug:
                 self._install_wrapper(co.slug, co.also or "")
             if self.start_in_repo:
-                workdir = f"{self.home.rstrip('/')}/{co.name}"
+                workdir = self._repo_folder()
                 # Done here, synchronously and checked, so a failure is a
                 # setup error and its time isn't charged to the first block.
                 self._docker(
                     "exec", cid, "sh", "-c",
                     'if [ -e "$1" ] || [ -L "$1" ]; then echo "$1 already exists in the image" >&2; '
                     f'exit 1; fi; cp -a {TEMPLATE_DIR} "$1"',
-                    "sh", workdir, timeout=600,
+                    "sh", self._top_folder(), timeout=600,
                 )
 
         self._open_shell(["bash", "--noprofile", "--norc"], workdir)
@@ -1039,9 +1042,9 @@ class ShellSession:
         that comes last, so it isn't in the way when the README installs the program."""
         if self._dead or not re.fullmatch(r"[\w.-]+", tool):
             return False
-        home, repo = shlex.quote(self.home.rstrip("/")), self._repo_folder()
+        home, top = shlex.quote(self.home.rstrip("/")), self._top_folder()
         links = shlex.quote(f"{self.home.rstrip('/')}/{_LINKS}")
-        original = f"{TEMPLATE_DIR}/${{d:{len(repo)}}}/$f"  # git doesn't know every copy
+        original = f"{TEMPLATE_DIR}/${{d:{len(top)}}}/$f"  # git doesn't know every copy
         there = f"/usr/local/bin/{tool}"
         # The shell remembers where it found a program: not past a `mv` of what the link is to.
         hook = (rf'case ":$PATH:" in *:{links}:*) ;; *) \builtin export PATH="$PATH":{links} ;; esac; '
@@ -1051,11 +1054,11 @@ class ShellSession:
                 rf"( ! \builtin type -- {tool} && [[ ! -e {there} && ! -L {there} ]] "
                 r'|| \builtin exit; d=$PWD; dirs=("$d"); '
                 rf'while d=${{d%/*}}; [[ -n $d && $d != {home} ]]; do dirs+=("$d"); done; '
-                rf'for d in "${{dirs[@]}}" {shlex.quote(repo)}; do '
+                rf'for d in "${{dirs[@]}}" {shlex.quote(self._repo_folder())} {shlex.quote(top)}; do '
                 rf"for f in {' '.join(f'{p}{tool}' for p in _BUILT_IN)}; do "
                 r"if [[ -f $d/$f && -x $d/$f ]] && "
                 r'! \builtin command git -C "$d" ls-files --error-unmatch "$f" && '
-                rf"! [[ $d/ == {shlex.quote(repo)}/* && -e {original} ]]; then "
+                rf"! [[ $d/ == {shlex.quote(top)}/* && -e {original} ]]; then "
                 rf'\builtin command mkdir -p {links} && \builtin command ln -sfn "$d/$f" {links}/{tool} && '
                 r"\builtin printf 'found\n' >&3; \builtin exit; fi; done; done ) 3>&1 >/dev/null 2>&1")
         except _ShellGone:
@@ -1081,15 +1084,27 @@ class ShellSession:
         self._python = minor
         return True
 
-    def _copy_in(self, src: Path, dest: str, timeout: float = 600, without: Collection[str] = ()) -> None:
+    def _copy_repo(self, co: Checkout) -> None:
+        """Copy the repo in as the template, with a .git that is a folder."""
+        top = co.top or co.path
+        self._copy_in(top, TEMPLATE_DIR, wanted=in_copy(co))
+        if parts := git_parts(top):
+            for part, wanted in parts:
+                self._copy_in(part, f"{TEMPLATE_DIR}/.git", wanted=wanted)
+            with tempfile.TemporaryDirectory(prefix="unrot-") as tmp:
+                write_config(top, Path(tmp))
+                self._copy_in(Path(tmp), f"{TEMPLATE_DIR}/.git")
+
+    def _copy_in(self, src: Path, dest: str, timeout: float = 600,
+                 wanted: Callable[[str], bool] = lambda name: True) -> None:
         """Copy a folder's contents to `dest` in the container, as root's,
-        but for the files and folders in `without`, relative to it.
+        but for the files and folders that aren't `wanted`, by their path in it.
         Not with `docker cp`: it writes to the container's files from the
         outside, and gVisor keeps those inside the sandbox."""
         assert self.container_id is not None
 
-        def wanted(entry: tarfile.TarInfo) -> tarfile.TarInfo | None:
-            return None if entry.name.removeprefix("./") in without else _as_root(entry)
+        def chosen(entry: tarfile.TarInfo) -> tarfile.TarInfo | None:
+            return _as_root(entry) if wanted(entry.name.removeprefix("./")) else None
 
         with tempfile.TemporaryFile() as stderr:  # not a pipe, which could fill up while we write
             p = subprocess.Popen(
@@ -1112,7 +1127,7 @@ class ShellSession:
                 # and every tar reads it. "/.": src itself may be a symlink.
                 with p.stdin, tarfile.open(fileobj=p.stdin, mode="w|", format=tarfile.GNU_FORMAT,
                                            encoding="utf-8", errors="surrogateescape") as tar:
-                    tar.add(f"{src}/.", ".", filter=wanted)
+                    tar.add(f"{src}/.", ".", filter=chosen)
             except BrokenPipeError:
                 pass  # the other end gave up, and says why
             except OSError as e:
@@ -1187,16 +1202,17 @@ class ShellSession:
         assert self.container_id is not None
         if self._dead or not files:
             return
-        repo = self._repo_folder()
+        repo, top = self._repo_folder(), self._top_folder()
         if outside and not all(f.is_env for f in files):
             mine = shlex.quote(self._files_folder())
             others = {p for p in needs if p.removeprefix("./") not in {f.name for f in files}}
             alone = "".join(f" && ! -e {shlex.quote(p)}" for p in sorted(others)[:_MAX_NEEDS])
             # Node.js looks for what `npm install x` put into the repo from where the file is.
-            modules = shlex.quote(f"{repo}/node_modules")
-            link = (f" && {{ [[ ! -d {modules} || -e node_modules ]] || "
-                    rf"\builtin command ln -s {modules} .; }}"
-                    if any(_FOR_NODE.search(f.name) for f in files) else "")
+            # In a workspace that is the top folder's.
+            link = "".join(f" && {{ [[ ! -d {modules} || -e node_modules ]] || "
+                           rf"\builtin command ln -s {modules} .; }}"
+                           for modules in dict.fromkeys(shlex.quote(f"{f}/node_modules") for f in (repo, top))
+                           if any(_FOR_NODE.search(f.name) for f in files))
             self._go(rf"if [[ $PWD == {shlex.quote(repo)}{alone} ]]; then "
                      rf"\builtin command mkdir -p {mine} && \builtin cd -- {mine}{link}; fi 2>/dev/null")
         for f in files:
@@ -1217,8 +1233,8 @@ class ShellSession:
                 continue
             same, copy = r"\builtin command cmp -s", r"\builtin command cp -f"
             theirs = (rf"\builtin command git ls-files --error-unmatch -- {here} >/dev/null || "
-                      f"[[ $PWD/ == {shlex.quote(repo)}/* && "
-                      f"-e {TEMPLATE_DIR}/${{PWD:{len(repo)}}}/{shlex.quote(f.name)} ]]")
+                      f"[[ $PWD/ == {shlex.quote(top)}/* && "
+                      f"-e {TEMPLATE_DIR}/${{PWD:{len(top)}}}/{shlex.quote(f.name)} ]]")
             replaces = f" || ! {{ {same} {new} {last} || {theirs}; }}" if not f.guessed else ""
             self._go(f"{{ if [[ ! -e {here} ]] || {same} {here} {last}{replaces}; then "
                      f"{copy} {new} {here} && {copy} {new} {last}; fi; }} 2>/dev/null")
@@ -1247,36 +1263,44 @@ class ShellSession:
         return f"{self.home.rstrip('/')}/my-files"
 
     def leave_repo(self, name: str) -> None:
-        """Go to an empty folder if the shell is in a clone that has a
-        `name`, where git would refuse to make another. Plumbing: a README's
-        own `cd`, `mktemp` or PATH has no say in it. If the shell is gone,
-        the next block's result says so."""
-        self._go(rf"if [[ -e .git && ( -e {shlex.quote(name)} || -L {shlex.quote(name)} ) ]]; then "
+        """Go to an empty folder if the shell is in a clone (or in the folder of
+        one that it started in) that has a `name`, where git would refuse to make
+        another. Plumbing: a README's own `cd`, `mktemp` or PATH has no say in it.
+        If the shell is gone, the next block's result says so."""
+        repo = self._repo_folder()
+        started = f" || $PWD == {shlex.quote(repo)}" if repo != self._top_folder() else ""
+        there = shlex.quote(name)
+        self._go(rf"if [[ ( -e .git{started} ) && ( -e {there} || -L {there} ) ]]; then "
                  r'\builtin cd -- "$(\builtin command -p mktemp -d)"; fi 2>/dev/null')
 
-    def enter_clone(self, name: str, needs: Collection[str]) -> None:
+    def enter_clone(self, name: str, needs: Collection[str], within: str = "") -> None:
         """Go into the clone `name` that an earlier block made here and no
         `cd` followed, if one of the paths in `needs` is there and not here: a
-        reader who gets to "Setup: pip install -r requirements.txt" does."""
-        # `./algo` may be a script in a clone that is itself called algo.
-        tests = " || ".join(f"( -e {there} && ( ! -e {here} || ( -d {here} && -f {there} ) ) )"
-                            for here, there in ((shlex.quote(p), shlex.quote(f"{name}/{p}"))
-                                                for p in list(dict.fromkeys(needs))[:_MAX_NEEDS]))
-        if tests:
-            self._go(rf"if [[ -e {shlex.quote(f'{name}/.git')} && ( {tests} ) ]]; then "
-                     rf"\builtin cd -- {shlex.quote(name)}; fi 2>/dev/null")
+        reader who gets to "Setup: pip install -r requirements.txt" does. For the README
+        of a folder `within` the repo, first look in that folder of the clone."""
+        for folder in dict.fromkeys((f"{name}/{within}".rstrip("/"), name)):
+            # `./algo` may be a script in a clone that is itself called algo.
+            tests = " || ".join(f"( -e {there} && ( ! -e {here} || ( -d {here} && -f {there} ) ) )"
+                                for here, there in ((shlex.quote(p), shlex.quote(f"{folder}/{p}"))
+                                                    for p in list(dict.fromkeys(needs))[:_MAX_NEEDS]))
+            if tests:
+                self._go(rf"if [[ -e {shlex.quote(f'{name}/.git')} && ( {tests} ) ]]; then "
+                         rf"\builtin cd -- {shlex.quote(folder)}; fi 2>/dev/null")
 
-    def leave_for(self, name: str, needs: Collection[str]) -> None:
+    def leave_for(self, name: str, needs: Collection[str], up: int = 1) -> None:
         """Go to the folder above if the shell is in the repo and the next
         block begins with `cd <repo>`, as if from there: the repo has no
         `name`, or one (its package) without any of the paths in `needs`,
-        while the repo itself has one of them: `cd demo`, `pip install .`."""
+        while the repo itself has one of them: `cd demo`, `pip install .`.
+        `up`: so many folders above, where `name` is the way back to the repo
+        (`cd packages/app`), or to one around it."""
         paths = list(dict.fromkeys(needs))[:_MAX_NEEDS]
-        here = " || ".join(f"-e {shlex.quote(p)}" for p in paths) or "-n ''"
+        above = "../" * up
+        here = " || ".join(f"-e {shlex.quote(f'{above}{name}/{p}')}" for p in paths) or "-n ''"
         there = " || ".join(f"-e {shlex.quote(f'{name}/{p}')}" for p in paths) or "-n ''"
         self._go(rf"if [[ $PWD == {shlex.quote(self._repo_folder())} && ( ! -e {shlex.quote(name)} "
                  rf"&& ! -L {shlex.quote(name)} || ( {here} ) && ! ( {there} ) ) ]]; then "
-                 r"\builtin cd ..; fi 2>/dev/null")
+                 rf"\builtin cd {above}; fi 2>/dev/null")
 
     def enter_project(self) -> None:
         """Go to a new, empty Python project if the shell is in the repo, or
@@ -1398,8 +1422,14 @@ class ShellSession:
         return f"{self.home.rstrip('/')}/my-project"
 
     def _repo_folder(self) -> str:
-        home = self.home.rstrip("/")
-        return f"{home}/{self.checkout.name}" if self.checkout and self.start_in_repo else home
+        """Where the shell starts."""
+        within = self.checkout.within if self.checkout and self.start_in_repo else ""
+        return f"{self._top_folder()}/{within}".rstrip("/")
+
+    def _top_folder(self) -> str:
+        """The top of the repo that the shell starts in, or in a folder of."""
+        home, co = self.home.rstrip("/"), self.checkout
+        return f"{home}/{co.top_name or co.name}" if co and self.start_in_repo else home
 
     def _go(self, command: str, timeout: float = 30) -> None:
         """As in leave_repo(), whatever the README has done to the shell."""

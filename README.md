@@ -51,6 +51,8 @@ If the README is right, put <!-- unrot: skip "why" --> on a line of its own abov
 
 - **The first run takes a few minutes longer**, as it gets the image that READMEs
   run in: Ubuntu 24.04 with git, Python, Node, Go and Rust, about 2.8 GB on disk.
+- **For one package of a bigger repo**, give its folder: `unrot run --strict packages/app`. The
+  steps start there, with the rest of the repo around it, so `../core` works.
 - **For somebody else's README**, give `owner/repo` or a GitHub link, and leave out
   `--strict`. A step then only fails if its error shows that the README is wrong,
   such as a package that doesn't exist. Often the answer is `couldn't-verify`.
@@ -99,8 +101,11 @@ something), 30 minutes in total and 8 GB of memory.
 ## Is it safe?
 
 The commands run in a container that is deleted afterwards, as a user who can
-`sudo` inside it. They get a copy of the folder you point at, but not your other
-files or your environment variables. They can reach the internet, your local
+`sudo` inside it. They get a copy of the folder you point at. If that is a part of a
+bigger git repo, they get the rest of the repo too: `.git` and the files that git tracks.
+unrot then says so, and which repo it is. It copies the folder alone if git tracks nothing
+in it, or if the repo is your whole home folder. The commands don't get your other files or
+your environment variables. They can reach the internet, your local
 network and servers on your machine. For a README you don't trust, use a
 throwaway machine, and not one in the cloud that has a role or a service account.
 unrot blocks the address where such a machine gives its credentials to any program

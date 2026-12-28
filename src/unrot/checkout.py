@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote
@@ -29,14 +30,15 @@ class CheckoutError(Exception):
 @dataclass(frozen=True)
 class Checkout:
     path: Path
-    """The repo on the host."""
+    """The repo on the host, or a folder of one: where the README's reader starts."""
 
     name: str
-    """Directory name a `git clone` would create, e.g. "requests"."""
+    """Directory name a `git clone` would create, e.g. "requests"; for a folder of
+    a repo, its own name."""
 
     slug: str | None
-    """Lowercase "owner/repo" on GitHub, if known. None disables the
-    clone wrapper, so the shell starts inside the repo."""
+    """Lowercase "owner/repo" on GitHub, if known, of the repo that is copied. None
+    disables the clone wrapper, so the shell starts inside the repo."""
 
     sha: str | None
     """Commit that was checked out, if the folder is a git repo."""
@@ -46,7 +48,8 @@ class Checkout:
     `git checkout main` fails in it, but not in a reader's clone."""
 
     inside: str | None = None
-    """For a subfolder of a repo from GitHub: that repo's slug. Its own is None."""
+    """For a subfolder of a repo from GitHub that is copied without the rest of
+    it: that repo's slug. Its own is None."""
 
     ignored: frozenset[str] = frozenset()
     """Files and folders of a local folder that git ignores, relative to it: a
@@ -55,6 +58,24 @@ class Checkout:
     also: str | None = None
     """The same project under another owner, as its README clones it: a fork's
     README names the original. A clone of that is a copy of this one, too."""
+
+    top: Path | None = None
+    """For a folder that git tracks in a bigger repo: that repo's top folder. It is
+    copied too, as the folder's steps may use what is beside it: `../core`, or
+    the workspace that it is a part of."""
+
+    top_name: str = ""
+    """What `name` is for `top`."""
+
+    beside: frozenset[str] = frozenset()
+    """What goes along from outside the folder, relative to `top`: the files that git
+    tracks, and all folders on the way to them and to this one. Nobody pointed
+    unrot at the others, so they stay out: notes, keys, another project."""
+
+    @property
+    def within(self) -> str:
+        """Where the folder is in the bigger repo: "packages/app". Else ""."""
+        return self.path.relative_to(self.top).as_posix() if self.top else ""
 
 
 # Every way a README or a CLI argument might name a GitHub repo. Only the
@@ -118,12 +139,6 @@ def from_local(path: str | Path) -> Checkout:
     p = Path(path).resolve()
     if not p.is_dir():
         raise FileNotFoundError(p)
-    if (p / ".git").is_file():
-        # A worktree or submodule: .git is a file pointing at a path on this
-        # machine, which doesn't exist inside the container.
-        raise CheckoutError(
-            f"{p} is a git worktree or submodule; run unrot on the main checkout or a fresh clone"
-        )
     # Only trust git if the folder is the top of its own repo. Otherwise a
     # plain folder inside some other checkout would get that repo's slug
     # and commit, and its README's clone of that repo would be intercepted.
@@ -134,10 +149,258 @@ def from_local(path: str | Path) -> Checkout:
         return Checkout(path=p, name=p.name, slug=None, sha=None)
     origin = _git(p, "remote", "get-url", "origin")
     slug = github_slug(origin) if origin else None
-    if top != p:
+    sha = _git(p, "rev-parse", "HEAD")
+    if top == p:
+        return Checkout(path=p, name=_repo_name(p), slug=slug, sha=sha, partial=_partial(p),
+                        ignored=_ignored(p))
+    beside = frozenset[str]() if left_alone(p, top) else _beside(p, top)
+    if not beside:
         return Checkout(path=p, name=p.name, slug=None, sha=None, inside=slug, ignored=_ignored(p))
-    return Checkout(path=p, name=p.name, slug=slug, sha=_git(p, "rev-parse", "HEAD"), partial=_partial(p),
-                    ignored=_ignored(p))
+    return Checkout(path=p, name=p.name, slug=slug, sha=sha, partial=_partial(p), ignored=_ignored(p),
+                    top=top, top_name=_repo_name(top), beside=beside)
+
+
+def left_alone(folder: Path, top: Path) -> str | None:
+    """Why a folder is copied without the rest of the repo that git says it is in, if so."""
+    if (why := not_its_repo(folder, top)) is not None:
+        return why
+    # A plain folder that happens to be below a repo has nothing to do with that. An entry with
+    # just the folder's name is of a submodule that isn't there, or of a file that was.
+    here = folder.relative_to(top).as_posix()
+    listed = (_git_bytes(top, "--literal-pathspecs", "ls-files", "-z", "--", here) or b"").split(b"\0")
+    tracked = any(raw.startswith(os.fsencode(f"{here}/")) for raw in listed)
+    return None if tracked else "git tracks no file of this folder"
+
+
+def not_its_repo(folder: Path, top: Path) -> str | None:
+    """Why what git says is the top of a folder's repo is not to be copied with
+    it, if so: that may be all that somebody has."""
+    if not folder.is_relative_to(top):
+        return "git doesn't say where in it the folder is"
+    # core.worktree in a repo's own config can name any folder above it, and its
+    # index any file in there.
+    if next((d for d in (folder, *folder.parents) if os.path.lexists(d / ".git")), None) != top:
+        return "its .git is in another folder"
+    # A folder needs no .git for git to take it for a repo, if it is laid out as a bare one.
+    if (used := _git(folder, "rev-parse", "--absolute-git-dir")) is None or used != _git(
+            top, "rev-parse", "--absolute-git-dir"):
+        return "it, or a folder above it, is laid out as a git repo itself"
+    if _is_home(top):
+        return "that is a home folder, or has one in it"
+    return None
+
+
+def _is_home(folder: Path) -> bool:
+    """Whether a folder is somebody's home, or above one, as `/` is: some people keep
+    their settings in git there. Not only the home of who runs unrot, which may
+    be root with `sudo`. ~/.ssh tells one that this machine has no account for,
+    such as a mounted disk, or Windows' own seen from WSL."""
+    homes = [os.path.expanduser("~")]
+    try:
+        import pwd
+    except ImportError:  # Windows
+        pass
+    else:  # not of the accounts that services have, whose home may be /var/www
+        homes += [user.pw_dir for user in pwd.getpwall() if user.pw_uid == 0 or user.pw_uid >= 500]
+    # A home may be behind a link, and a path here never is.
+    known = [Path(path) for home in homes if os.path.isabs(home) for path in (home, os.path.realpath(home))]
+    return folder == Path("/") or (folder / ".ssh").is_dir() or any(h.is_relative_to(folder) for h in known)
+
+
+def _beside(folder: Path, top: Path) -> frozenset[str]:
+    """See Checkout.beside."""
+    here = folder.relative_to(top).as_posix()
+    names = set[str]()
+    for module in _with_submodules(top):
+        names |= {f"{module}{name}" for name, hidden in _tracked(top / module).items() if not hidden}
+        if module:
+            names.add(f"{module}.git")  # a file that names a folder in the repo's own .git
+    names = {name for name in names if not name.startswith(f"{here}/")}
+    above = {"."}
+    for name in (*names, here):
+        while (name := name.rpartition("/")[0]) and name not in above:
+            above.add(name)
+    return frozenset(names | above | {here})
+
+
+def _tracked(top: Path) -> dict[str, bool]:
+    """What git tracks in a repo, and whether that may be a secret on the disk: git is told to
+    ignore changes in it (`git update-index --skip-worktree`: S, or `--assume-unchanged`: lower
+    case), or has it encrypted, by git-crypt or transcrypt."""
+    listed = (_git_bytes(top, "ls-files", "-v", "-z") or b"").split(b"\0")
+    filters = _git(top, "config", "--name-only", "--get-regexp", r"^filter\..*crypt.*\.smudge$") or ""
+    crypt = [f":(top,attr:filter={f.split('.', 1)[1].removesuffix('.smudge')})" for f in filters.split()]
+    found = _git_bytes(top, "ls-files", "-z", "--", *crypt) if crypt else None
+    plain = {*(found or b"").split(b"\0")}
+    return {os.fsdecode(raw[2:]): raw[:1] == b"S" or raw[:1].islower() or raw[2:] in plain
+            for raw in listed if raw}
+
+
+def _with_submodules(top: Path, name: str = "") -> list[str]:
+    """The repo ("") and the submodules that are there, as "third_party/lib/". Not with git's
+    own --recurse-submodules, which lists nothing at all if one of them is damaged."""
+    found = [name]
+    for entry in (_git_bytes(top / name, "ls-files", "--stage", "-z") or b"").split(b"\0"):
+        if entry.startswith(b"160000 "):
+            below = name + os.fsdecode(entry.partition(b"\t")[2])
+            module = top / below
+            # Only if git asked there answers for that very folder, not for one that a link leads to.
+            # Nor for one of another project: a stranger's index can hold "/home/me/x".
+            if not os.path.isabs(below) and (module / ".git").is_file() and top_folder(module) == module:
+                found += _with_submodules(top, f"{below}/")
+    return found
+
+
+def new_beside(co: Checkout) -> list[str]:
+    """What is new in the repo around the folder, and so isn't copied, but for
+    what git ignores."""
+    if co.top is None:
+        return []
+    names = []
+    for module in _with_submodules(co.top):
+        repo = co.top / module
+        listed = _run_git(repo, "ls-files", "--others", "--exclude-standard", "--directory",
+                          "--no-empty-directory", "-z", excludes=_own_ignore_file(repo)).stdout
+        names += [module + os.fsdecode(raw).rstrip("/") for raw in listed.split(b"\0") if raw]
+    return [name for name in names if not f"{name}/".startswith(f"{co.within}/")]
+
+
+def hidden_beside(co: Checkout) -> list[str]:
+    """The tracked files around the folder that aren't copied, as they may hold
+    a secret (_tracked)."""
+    top = co.top
+    if top is None:
+        return []
+    names = [module + name for module in _with_submodules(top)
+             for name, hidden in _tracked(top / module).items() if hidden]
+    # A sparse checkout has the same mark on the files that aren't there.
+    return [name for name in names if not name.startswith(f"{co.within}/") and os.path.lexists(top / name)]
+
+
+def in_copy(co: Checkout) -> Callable[[str], bool]:
+    """Whether a file or folder goes into the container, by its path from the
+    top of what is copied, if the folder that it is in does."""
+    root, here = co.top or co.path, co.within
+    ignored = {f"{here}/{name}" for name in co.ignored} if here else co.ignored
+    # A worktree's or a submodule's own .git is made from its parts (git_parts), and those of
+    # submodules in it name a place there. Without them they are plain folders, as git sees it.
+    linked = (root / ".git").is_file()
+
+    def wanted(name: str) -> bool:
+        if linked and name.rpartition("/")[2] == ".git" and (root / name).is_file():
+            return False
+        ours = not here or name in co.beside or name == ".git" or name.startswith((".git/", f"{here}/"))
+        # The key to all that git-crypt encrypts, which stays out (_tracked).
+        return ours and name not in ignored and not (here and name == ".git/git-crypt")
+
+    return wanted
+
+
+def _git_folders(top: Path) -> tuple[Path, Path] | None:
+    """For a worktree or submodule, whose .git is a file that names a folder
+    elsewhere: that folder, and the one with what all worktrees of the repo share,
+    which is the same one for a submodule."""
+    if not (top / ".git").is_file():
+        return None
+    own, shared = _git(top, "rev-parse", "--absolute-git-dir"), _git(top, "rev-parse", "--git-common-dir")
+    if own is None or shared is None:
+        raise CheckoutError(f"git can't find the repo that {top / '.git'} names. Run unrot on a fresh clone.")
+    return Path(own).resolve(), (top / shared).resolve()
+
+
+def _repo_name(top: Path) -> str:
+    """The name of a repo's folder. A worktree's is of its branch, often: so that of
+    the main checkout, or of a bare repo (`demo.git`, `demo/.bare`)."""
+    folders = _git_folders(top)
+    if folders is None or folders[0] == folders[1]:
+        return top.name
+    shared = folders[1]
+    folder = shared.parent if shared.name in (".git", ".bare") else shared
+    return folder.name.removesuffix(".git") or top.name
+
+
+# What of a .git all worktrees share (gitrepository-layout). The rest is each one's
+# own: the branch it is on, what is staged, a merge that isn't done.
+_SHARED = {".", "branches", "config", "description", "hooks", "info", "lfs", "logs", "objects", "packed-refs",
+           "refs", "remotes", "shallow", "svn"}
+_POINTERS = {"commondir", "gitdir", "locked", "worktrees"}
+
+
+def git_parts(top: Path) -> list[tuple[Path, Callable[[str], bool]]]:
+    """For a worktree or submodule, the folders that make up a .git of its own if
+    they are laid over each other, and what to take of each; none if it has one.
+    Not a `git clone`: that loses what is staged and where `origin` is at, breaks
+    a partial clone, and a repo can be made so that cloning it from the disk runs
+    a program (CVE-2024-32004). This only copies files."""
+    folders = _git_folders(top)
+    if folders is None:
+        return []
+    own, shared = folders
+    if own == shared:
+        told = _git(top, "config", "core.worktree")
+    else:
+        told = _first_line(own / "gitdir") if own.parent == shared / "worktrees" else None
+    back = None if told is None else (own / told).resolve()
+    # The .git file may come from a stranger's zip, and name any repo of the user's.
+    if back != (top if own == shared else top / ".git"):
+        raise CheckoutError(
+            f"{top / '.git'} names {own}, which doesn't name this folder in turn: it may be another "
+            "project's, so unrot doesn't copy it. If you moved a git worktree, `git worktree repair` in it "
+            "helps. Else run unrot on the main checkout or a fresh clone.")
+    if (shared / "reftable").exists():
+        raise CheckoutError(f"{top} is a git worktree or submodule of a repo in git's new \"reftable\" "
+                            "format, which unrot can't copy yet. Run unrot on the main checkout or a "
+                            "fresh clone.")
+
+    def is_shared(name: str) -> bool:
+        return (name.partition("/")[0] in _SHARED and name != "info/sparse-checkout"
+                and not name.endswith(".lock"))
+
+    # A lock is of a git that runs right now, and would stop each one in the container.
+    mine = (own, lambda name: name not in _POINTERS and not name.endswith(".lock"))
+    return [mine] if own == shared else [(shared, is_shared), mine]
+
+
+def write_config(top: Path, to: Path) -> None:
+    """The config for the .git that git_parts() makes: without where the
+    files are, and that the repo has none of its own."""
+    folders = _git_folders(top)
+    assert folders is not None
+    for source in (folders[1] / "config", folders[0] / "config.worktree"):
+        if source.is_file() and not source.is_symlink():
+            shutil.copyfile(source, to / source.name)
+            _git_bytes(to, "config", "--file", source.name, "--unset-all", "core.worktree")
+            _git_bytes(to, "config", "--file", source.name, "--unset-all", "core.bare")
+
+
+def _first_line(file: Path) -> str | None:
+    try:
+        return os.fsdecode(file.read_bytes().partition(b"\n")[0])
+    except OSError:
+        return None
+
+
+def copy_size(co: Checkout) -> tuple[int, int]:
+    """The bytes that go into the container, about, and in how many files."""
+    top = co.top or co.path
+    size = files = 0
+    for root, wanted in ((top, in_copy(co)), *git_parts(top)):
+        folders = [""]
+        while folders:
+            above = folders.pop()
+            try:
+                with os.scandir(root / above) as entries:
+                    for entry in entries:
+                        if not wanted(name := above + entry.name):
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            folders.append(f"{name}/")
+                        elif entry.is_file(follow_symlinks=False):
+                            size += entry.stat(follow_symlinks=False).st_size
+                            files += 1
+            except OSError:
+                pass  # the copy itself says why
+    return size, files
 
 
 def _broken_repo(folder: Path) -> Path | None:
@@ -528,6 +791,20 @@ _WANTS_BRANCH = re.compile(r"\s*git\s+(?:pull|checkout|switch)\b")
 def wants_branch(command: str, output: str) -> bool:
     """Whether this git command failed for what a partial checkout lacks."""
     return bool(_WANTS_BRANCH.match(command) and _NO_BRANCH.search(output))
+
+
+def enters_from_above(block_text: str, co: Checkout) -> tuple[str, str, int] | None:
+    """If the block begins with a `cd` to where the shell starts, or to a folder
+    around or in that, as if from further up: what enters() takes and gives, and how
+    many folders up that is. For packages/app in demo that may be `cd app`,
+    `cd packages/app` or `cd demo/packages`."""
+    names = [co.top_name, *co.within.split("/")] if co.top else [co.name]
+    found = [(name, folder, len(names) - i) for i, name in enumerate(names)
+             if (folder := enters(block_text, name)) is not None]
+    for name, folder, up in reversed(found):  # one name may be there twice: demo/demo
+        if (co.path / ("../" * (up - 1)) / folder).is_dir():
+            return name, folder, up
+    return found[-1] if found else None
 
 
 def enters(block_text: str, name: str) -> str | None:

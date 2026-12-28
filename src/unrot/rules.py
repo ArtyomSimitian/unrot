@@ -1331,7 +1331,9 @@ class Rules:
         words = {w.rstrip(".") for w in _FOLDER.findall(text)}
         words |= {w.lower() for w in words}
         words = {w for w in words if _plain_name(w) not in self._own} | {*_AS_FOLDER.findall(text)}
-        return any(self._is_there(f"{w}/{name}") for w in words)
+        # Also of a bigger repo that the README's own folder is in, three folders up at most.
+        return any(self._is_there(f"{up}{w}/{name}") for w in words
+                   for up in ("", "../", "../../", "../../../"))
 
     def _imports_own(self, code: str) -> bool:
         for m in _IMPORTS.finditer(code):

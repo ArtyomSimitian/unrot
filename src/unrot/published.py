@@ -9,7 +9,8 @@ import os
 import re
 import tomllib
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,7 @@ _NOT_ITS_OWN = {"node_modules", "vendor", "third_party", "testdata", "fixtures",
 _PYTHON = {"pyproject.toml", "setup.cfg", "setup.py"}
 # "demo = demo.cli:main", in a string or on a line of its own
 _ENTRY_POINT = re.compile(r"(?:^[ \t]*|['\"])([\w.-]+)[ \t]*=[ \t]*[\w.]+:\w", re.MULTILINE)
+_EXAMPLES = re.compile(r"(?:examples?|demos?|samples?)", re.IGNORECASE)  # often without "private": true
 _MODULE = re.compile(r"^module[ \t]+\"?([^\s\"]+)", re.MULTILINE)
 
 
@@ -88,6 +90,48 @@ def published(root: Path) -> Published:
         if folders >= _MOST_FOLDERS:
             break
     return Published(node, go, rust, frozenset(programs), maybe_more=python or folders >= _MOST_FOLDERS)
+
+
+def with_neighbours(ours: Published, folder: Path, top: Path) -> Published:
+    """What a folder of a repo publishes, with the npm packages of the whole repo if npm would
+    link those in there, unbuilt as they are: in a workspace. Only for a package that is
+    published itself. In an example or an app, `npm install <neighbour>` is for the folder, as
+    `go get` is in any. So is `cargo add`, but in a library of a workspace, such as demo-derive:
+    there `cargo add demo` may make the two need each other, which cargo refuses. Not the
+    `programs` of the rest: they are other packages', which this README may well have to install."""
+    within = folder.relative_to(top)
+    if any(map(_EXAMPLES.fullmatch, within.parts)):
+        return ours
+    node = ours.node and _in_workspace(within, read_settings(top / "package.json"))
+    rust = (ours.rust and (folder / "src/lib.rs").is_file() and not (folder / "src/main.rs").exists()
+            and "workspace" in read_settings(top / "Cargo.toml"))
+    if not node and not rust:
+        return ours
+    around = published(top)
+    return replace(ours, node={**around.node, **ours.node} if node else ours.node,
+                   rust={**around.rust, **ours.rust} if rust else ours.rust)
+
+
+def _in_workspace(folder: Path, settings: Mapping[str, Any]) -> bool:
+    """Whether a folder of the repo is in the workspace of its top package.json, npm's or yarn's."""
+    globs = settings.get("workspaces")
+    globs = globs.get("packages") if isinstance(globs, dict) else globs
+    found = False
+    for glob in globs if isinstance(globs, list) else []:
+        if isinstance(glob, str) and _fits(folder.parts, glob.removeprefix("!")):
+            found = not glob.startswith("!")
+    return found
+
+
+def _fits(folder: tuple[str, ...], glob: str) -> bool:
+    """Whether a glob names a folder. `*` stays in one folder, `**` is any number of them."""
+    at = {0}  # how much of the path the glob can have used so far
+    for part in Path(glob).parts:
+        if part == "**":
+            at = {*range(min(at, default=len(folder) + 1), len(folder) + 1)}
+        else:
+            at = {i + 1 for i in at if i < len(folder) and fnmatchcase(folder[i], part)}
+    return len(folder) in at
 
 
 def _commands(name: str, bins: object) -> tuple[str, ...]:

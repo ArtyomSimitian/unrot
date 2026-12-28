@@ -17,7 +17,7 @@ import pytest
 from tests.test_checkout import _make_repo
 from tests.timing import cpu_limit
 from unrot import cli, report, runner
-from unrot.checkout import from_local, Checkout
+from unrot.checkout import Checkout, from_local, top_folder
 from unrot.cli import EXIT_ERROR, EXIT_FAIL, EXIT_PASS, main
 from unrot.parser import parse
 from unrot.planner import prepare_all
@@ -161,6 +161,7 @@ def test_a_file_of_a_repo_starts_in_its_top_folder(tmp_path, capsys) -> None:
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     (tmp_path / "my docs").mkdir()
     _write(tmp_path / "my docs", "```sh\nls setup.py\n```\n")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "."], check=True)
     assert main(["plan", str(tmp_path / "my docs" / "README.md")]) == EXIT_PASS
     out, err = capsys.readouterr()
     assert "my docs/README.md:2" in out
@@ -189,7 +190,7 @@ def test_file_outside_repo(tmp_path, capsys, name) -> None:
     repo = _make_repo(tmp_path)
     (tmp_path / "outside.md").write_text("# x\n")
     assert main(["run", "--strict", str(repo), "--file", name]) == EXIT_ERROR
-    assert "inside the repo" in capsys.readouterr().err
+    assert "inside the folder you give" in capsys.readouterr().err
 
 
 def test_non_utf8_readme(tmp_path, capsys) -> None:
@@ -484,7 +485,7 @@ def test_readme_link_outside_repo_is_refused(tmp_path, capsys) -> None:
     (repo / "README.md").symlink_to(secret)
     assert main(["run", "--strict", str(repo)]) == EXIT_ERROR
     err = capsys.readouterr().err
-    assert "inside the repo" in err and "token" not in err
+    assert "inside the folder you give" in err and "token" not in err
 
 
 def test_readme_link_inside_repo_is_fine(tmp_path, capsys) -> None:
@@ -690,14 +691,67 @@ def test_bad_owner_repo_targets(target, tmp_path, capsys, monkeypatch) -> None:
     assert "cloning" not in capsys.readouterr().err
 
 
-def test_worktree_target_is_a_clean_error(tmp_path, capsys) -> None:
-    import subprocess
+def test_a_worktree_is_a_target_unless_its_repo_does_not_know_it(tmp_path, capsys) -> None:
+    repo, tree = _make_repo(tmp_path), tmp_path / "wt"
+    _write(repo, "```python\nx\n```\n")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@x.invalid", "commit",
+                    "-qm", "x"], check=True)
+    subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", str(tree)], check=True,
+                   capture_output=True)
+    assert main(["plan", str(tree)]) == main(["run", str(tree)]) == EXIT_PASS
+    # A stranger's zip can have a .git file that names any repo on this machine.
+    zipped = tmp_path / "zip"
+    zipped.mkdir()
+    _write(zipped, "```sh\nls\n```\n")
+    for names in (repo / ".git", repo / ".git" / "worktrees" / "wt"):
+        (zipped / ".git").write_text(f"gitdir: {names}\n")
+        capsys.readouterr()
+        assert main(["plan", str(zipped)]) == EXIT_PASS
+        assert main(["run", str(zipped)]) == EXIT_ERROR
+        err = capsys.readouterr().err
+        assert "it may be another project's" in err and "git worktree repair" in err
+
+
+def test_a_file_of_a_project_that_was_unpacked_in_a_repo(tmp_path, capsys) -> None:
     repo = _make_repo(tmp_path)
-    subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", str(tmp_path / "wt")],
-                   check=True, capture_output=True)
-    assert main(["run", "--strict", str(tmp_path / "wt")]) == EXIT_ERROR
+    for folder in ("zip", "zip/docs", "docs"):
+        (repo / folder).mkdir()
+    _write(repo / "zip", "```sh\ncat ../hello.txt\n```\n")
+    for file in ("zip/docs/setup.md", "docs/setup.md"):
+        (repo / file).write_text("```sh\nls\n```\n")
+    for file, starts in (("zip/README.md", "zip"), ("zip/docs/setup.md", "zip"), ("docs/setup.md", "")):
+        assert main(["plan", str(repo / file), "--json"]) == EXIT_PASS
+        out, err = capsys.readouterr()
+        assert json.loads(out)["target"]["path"] == str(repo / starts)
+        assert ("so the repo around it is left out" in err) is bool(starts)
+    (repo / "zip" / "README.md").rename(repo / "zip" / "README.rst")  # one that unrot can't test
+    assert main(["plan", str(repo / "zip/docs/setup.md"), "--json"]) == EXIT_PASS
+    assert json.loads(capsys.readouterr().out)["target"]["path"] == str(repo / "zip")
+    (repo / "zip" / "README.rst").rename(repo / "zip" / "README.md")
+    # Laid out as a bare repo, it can say that its files are those of the repo around it.
+    subprocess.run(["git", "init", "-q", "--bare", str(repo / "zip")], check=True)
+    for name, value in (("core.bare", "false"), ("core.worktree", "../")):
+        subprocess.run(["git", "config", "-f", str(repo / "zip" / "config"), name, value], check=True)
+    assert top_folder(repo / "zip") == repo
+    assert main(["plan", str(repo / "zip" / "README.md"), "--json"]) == EXIT_PASS
+    assert json.loads(capsys.readouterr().out)["target"]["path"] == str(repo / "zip")
+
+
+def test_the_top_of_a_home_in_git_is_no_place_to_start(tmp_path, monkeypatch, capsys) -> None:
+    home = _make_repo(tmp_path, "home")
+    (home / "proj").mkdir()
+    _write(home / "proj", "```python\nx\n```\n")
+    subprocess.run(["git", "-C", str(home), "add", "."], check=True)
+    assert main(["run", str(home / "proj" / "README.md")]) == EXIT_PASS
+    assert "starting in the project's top folder" in capsys.readouterr().err
+    monkeypatch.setenv("HOME", str(home))
+    assert main(["run", str(home / "proj" / "README.md")]) == EXIT_PASS
     err = capsys.readouterr().err
-    assert "worktree" in err and "internal error" not in err
+    assert "top folder" not in err and f"{home / 'proj'}, README.md: 0 of 1" in err
+    (home / "proj" / "README.md").rename(home / "proj" / "setup.md")
+    assert main(["plan", str(home / "proj" / "setup.md")]) == EXIT_PASS
+    assert f"{home / 'proj'}, setup.md: 0 of 1" in capsys.readouterr().err
 
 
 def test_missing_git_is_not_blamed_on_docker(tmp_path, capsys, monkeypatch) -> None:
@@ -1046,11 +1100,11 @@ class FakeShell:
     def leave_repo(self, name: str) -> None:
         self.calls.append(("leave_repo", name))
 
-    def enter_clone(self, name: str, needs: list[str]) -> None:
+    def enter_clone(self, name: str, needs: list[str], within: str = "") -> None:
         self.calls.append(("enter_clone", name, *needs))
 
-    def leave_for(self, name: str, needs: list[str]) -> None:
-        self.calls.append(("leave_for", name, *needs))
+    def leave_for(self, name: str, needs: list[str], up: int = 1) -> None:
+        self.calls.append(("leave_for", name, *needs, *["up"] * (up - 1)))
 
     def enter_project(self) -> None:
         self.calls.append(("enter_project",))
@@ -2355,3 +2409,204 @@ def test_only_an_apps_missing_script_is_run(tmp_path, capsys, package: str, acti
     (tmp_path / "README.md").write_text("# Shop\n\n```sh\nnpm install\n```\n\n```sh\nnode index.js\n```\n")
     assert main(["plan", str(tmp_path), "--json"]) == EXIT_PASS
     assert json.loads(capsys.readouterr().out)["blocks"][1]["action"] == action
+
+
+# -- a folder of a bigger repo --------------------------------------------------
+
+def _monorepo(tmp_path: Path, readme: str = "", **files: str) -> Path:
+    """packages/app of demo, with packages/core beside it."""
+    repo = _make_repo(tmp_path)
+    app = repo / "packages" / "app"
+    app.mkdir(parents=True)
+    (repo / "packages" / "core").mkdir()
+    (repo / "packages" / "core" / "c.txt").write_text("core\n")
+    (app / "a.txt").write_text("app\n")
+    _write(app, readme)
+    for name, text in files.items():
+        (repo / name).write_text(text)
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    return app
+
+
+@pytest.fixture
+def run_app(tmp_path, monkeypatch, capsys):
+    """Run the README of _monorepo() on a FakeShell: the calls, stdout and stderr."""
+    def run(readme: str, *results: BlockResult, **files: str):
+        monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+        monkeypatch.setattr(cli, "ShellSession", FakeShell)
+        FakeShell.results, FakeShell.calls = list(results), []
+        shutil.rmtree(tmp_path / "demo", ignore_errors=True)
+        main(["run", "--strict", "--annotations", str(_monorepo(tmp_path, readme, **files))])
+        return FakeShell.calls, *capsys.readouterr()
+    return run
+
+
+def test_the_readme_of_a_folder_may_start_further_up(run_app) -> None:
+    calls, _, _ = run_app("```sh\ncd packages/app\ncat a.txt\n```\n\n```sh\ncd app\n```\n\n"
+                          "```sh\ncd demo/packages/core\n```\n\n```sh\ncd core\n```\n", OK, OK, OK, OK)
+    assert [c for c in calls if c[0] == "leave_for"] == [
+        ("leave_for", "packages", "app/a.txt", "up"), ("leave_for", "app"), ("leave_for", "demo", "up", "up")]
+
+
+_WORKSPACE = {"package.json": '{"private": true, "workspaces": ["packages/*"]}',
+              "packages/app/package.json": '{"name": "@demo/app"}',
+              "packages/core/package.json": '{"name": "@demo/core"}'}
+
+
+def test_a_neighbour_is_for_the_readers_project_too(run_app) -> None:
+    main_file = "`index.js`:\n\n```js\nrequire('@demo/core')\n```\n\n"
+    calls, _, _ = run_app(f"```sh\nnpm install @demo/core\n```\n\n{main_file}```sh\nnode .\n```\n",
+                          OK, OK, **_WORKSPACE)
+    assert ("enter_project_of", "npm") in calls
+    assert ("write_files", {"index.js": "require('@demo/core')\n"}, True) in calls
+    # Not a step that needs what is beside the folder.
+    calls, _, _ = run_app("```sh\nnpm install @demo/core\ncat ../core/c.txt\n```\n", OK, **_WORKSPACE)
+    assert ("enter_project_of", "npm") not in calls
+    calls, _, _ = run_app("```sh\nuv add app\n```\n\n```sh\npython ../gone.py\n```\n\n"
+                          "```sh\ncat ../core/c.txt\n```\n", OK, OK, OK)
+    assert [c[0] for c in calls] == ["enter_project", "run", "run", "leave_project", "run"]
+
+
+def test_the_readme_of_a_folder_clones_the_repo(run_app, monkeypatch) -> None:
+    monkeypatch.setenv("GITHUB_WORKSPACE", "")
+    calls, out, err = run_app("```sh\ngit clone https://github.com/example/demo\n```\n\n"
+                              "```sh\ncat ./a.txt\n```\n", OK, BlockResult(1, "no", 1, 0.1))
+    assert "it gets your copy, not GitHub's" in err and "(in your copy of example/demo)" in err
+    assert ("enter_clone", "demo", "./a.txt") in calls
+    assert "not your copy" not in out and "::error file=README.md,line=6" in out
+
+
+def test_a_fork_whose_folder_clones_the_original(tmp_path, monkeypatch) -> None:
+    app = _monorepo(tmp_path)
+    seen = []
+
+    def shares(path: Path, slug: str) -> bool:
+        seen.append((path, slug))
+        return True
+    monkeypatch.setattr(cli, "shares_history", shares)
+    steps = _steps("```sh\ngit clone https://github.com/org/demo\n```\n")
+    tested, other, _ = cli._as_cloned(from_local(app), steps)
+    assert (tested.slug, tested.also, tested.path, other) == ("example/demo", "org/demo", app, "org/demo")
+    assert seen == [(tmp_path / "demo", "org/demo")]
+
+
+def test_what_the_readme_of_a_folder_can_name(tmp_path) -> None:
+    app = _monorepo(tmp_path)
+    (tmp_path / "demo" / "notes.txt").write_text("x\n")
+    (tmp_path / "outside.txt").write_text("x\n")
+    exists = cli._copied_files(from_local(app))
+    assert all(map(exists, ["a.txt", "../core/c.txt", "../core", "../..", "../../hello.txt"]))
+    assert not any(map(exists, ["../../notes.txt", "../../../outside.txt", "../gone", "x" * 5000, "a\0b"]))
+    assert cli._package_names(from_local(app)) == {"app"}  # not the repo's
+
+
+_SETUP = "```sh\nnpm install\n```\n\n"
+
+
+@pytest.mark.parametrize(("around", "readme", "action"), [
+    ("private", "```sh\nnode seed.js\n```\n", "run"),  # an app's, which has lost it
+    ("public", "```sh\nnode seed.js\n```\n", "couldn't-verify"),  # an example of a package: the reader's own?
+    ("private", "In the `tools` folder:\n\n```sh\nnode seed.js\n```\n", "couldn't-verify"),
+])
+def test_a_script_that_a_folder_does_not_have(tmp_path, capsys, around: str, readme: str,
+                                              action: str) -> None:
+    package = {"private": '{"private": true}', "public": '{"name": "demo"}'}[around]
+    app = _monorepo(tmp_path, _SETUP + readme, **{
+        "package.json": package, "packages/app/package.json": '{"private": true}'})
+    (tmp_path / "demo" / "tools").mkdir()
+    (tmp_path / "demo" / "tools" / "seed.js").write_text("x\n")
+    subprocess.run(["git", "-C", str(tmp_path / "demo"), "add", "."], check=True)
+    assert main(["plan", str(app), "--json"]) == EXIT_PASS
+    assert json.loads(capsys.readouterr().out)["blocks"][1]["action"] == action
+
+
+def test_an_example_of_a_package_is_not_judged_as_an_app(run_app, monkeypatch) -> None:
+    seen, build = [], report.build
+
+    def spy(*args, **kwargs):
+        seen.append(args[-1])
+        return build(*args, **kwargs)
+    monkeypatch.setattr(report, "build", spy)
+    for package, publishes in (('{"private": true}', False), ('{"name": "demo"}', True)):
+        run_app("```sh\nls\n```\n", OK, **{"package.json": package})
+        assert seen.pop() is publishes
+
+
+def test_the_plan_knows_the_files_beside_the_folder(tmp_path, capsys) -> None:
+    app = _monorepo(tmp_path, "```sh\ncd ../core\npython run.py\n```\n\n"
+                              "```sh\ncd ../core\npython gone.py\n```\n")
+    (app.parent / "core" / "run.py").write_text("x\n")
+    subprocess.run(["git", "-C", str(app.parent), "add", "."], check=True)
+    assert main(["plan", str(app), "--json"]) == EXIT_PASS
+    assert [b["action"] for b in json.loads(capsys.readouterr().out)["blocks"]] == ["run", "couldn't-verify"]
+
+
+def test_what_was_not_copied_with_a_folder_is_said(tmp_path, capsys, monkeypatch) -> None:
+    app = _monorepo(tmp_path, "```sh\ncat ../new/x.txt\n```\n")
+    assert main(["plan", str(app)]) == EXIT_PASS and "Note" not in capsys.readouterr().out
+    new = tmp_path / "demo" / "packages" / "new"
+    new.mkdir()
+    (new / "x.txt").write_text("x\n")
+    (tmp_path / "demo" / ".DS_Store").write_text("x\n")
+    assert main(["plan", str(app)]) == EXIT_PASS
+    assert "not in git yet (if a step needs it, `git add` it): packages/new\n" in capsys.readouterr().out
+    # The new package itself has the same step.
+    _write(new, "```sh\ncat ../core/c.txt\n```\n")
+    assert main(["plan", str(new)]) == EXIT_PASS
+    assert "only this folder was copied" in (out := capsys.readouterr().out) and "tracks no file" in out
+    _write(new, "```sh\ncat x.txt\n```\n")
+    assert main(["plan", str(new)]) == EXIT_PASS and "only this" not in capsys.readouterr().out
+    monkeypatch.setenv("HOME", str(tmp_path / "demo"))
+    assert main(["plan", str(app)]) == EXIT_PASS and "that is a home folder" in capsys.readouterr().out
+
+
+def test_that_the_repo_goes_along_is_always_said(tmp_path, run_app, monkeypatch) -> None:
+    said = (f"unrot: copying the repo around packages/app into the container too: {tmp_path / 'demo'}, "
+            "what git tracks there and its history")
+    assert f"{said} ...\n" in run_app("```sh\nls\n```\n", OK)[2]
+    for size, much in (((1_240_000_000, 7), "1.2 GB, 7 files"), ((30_000, 20_000), "0.0 GB, 20,000 files")):
+        monkeypatch.setattr(cli, "copy_size", lambda checkout, size=size: size)
+        assert f"{said} ({much}) ...\n" in run_app("```sh\nls\n```\n", OK)[2]
+
+
+def test_a_big_copy_is_announced(tmp_path, monkeypatch) -> None:
+    co = from_local(_make_repo(tmp_path))
+    assert cli._copying(co) is None
+    monkeypatch.setattr(cli, "MANY_FILES", 10)
+    assert "copying the folder into the container (0.0 GB, " in (cli._copying(co) or "")
+
+
+def test_a_file_whose_changes_git_ignores_stays_out(tmp_path, capsys, monkeypatch) -> None:
+    app = _monorepo(tmp_path, "```sh\ncat ../../conf.yml\n```\n")
+    repo = tmp_path / "demo"
+    (repo / "conf.yml").write_text("key: changeme\n")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    assert main(["plan", str(app)]) == EXIT_PASS and "Note" not in capsys.readouterr().out
+    subprocess.run(["git", "-C", str(repo), "update-index", "--skip-worktree", "conf.yml"], check=True)
+    assert main(["plan", str(app)]) == EXIT_PASS
+    out = capsys.readouterr().out
+    assert "as they may hold secrets: conf.yml" in out and "git add" not in out
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    FakeShell.results, FakeShell.calls = [BlockResult(1, "no", 1, 0.1)], []
+    main(["run", str(app)])
+    assert "as they may hold secrets: conf.yml" in capsys.readouterr().out
+
+
+def test_claude_does_not_get_what_settings_beside_the_folder_hold(tmp_path, monkeypatch) -> None:
+    app = _monorepo(tmp_path, "```sh\ncat ../../.env\n```\n")
+    (tmp_path / "demo" / ".env").write_text("A_KEY=tracked-by-mistake-1\n")
+    subprocess.run(["git", "-C", str(tmp_path / "demo"), "add", "-f", ".env"], check=True)
+    seen = []
+
+    def look(*args, **kwargs):
+        seen.append(set(kwargs["beside"]))
+        raise cli.UnrotError("stop here")
+    monkeypatch.setattr(cli, "take_key", lambda wanted: "key")
+    monkeypatch.setattr(cli, "connect", lambda key: object())
+    monkeypatch.setattr(cli, "look", look)
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    FakeShell.results, FakeShell.calls = [BlockResult(1, "tracked-by-mistake-1\nodd\n", 1, 0.1)], []
+    assert main(["run", "--ai", str(app)]) == EXIT_ERROR
+    assert tmp_path / "demo" / ".env" in seen[0] and app / "a.txt" not in seen[0]

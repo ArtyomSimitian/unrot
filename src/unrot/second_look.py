@@ -14,7 +14,7 @@ import json
 import os
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -171,9 +171,10 @@ def connect(key: str) -> Anthropic:
 
 
 def look(client: Anthropic, limit: float, markdown: str, blocks: list[BlockReport], steps: list[Step],
-         root: Path, cloned: bool = False, linked: str | None = None) -> Look:
+         root: Path, cloned: bool = False, linked: str | None = None, beside: Iterable[Path] = ()) -> Look:
     """Ask Claude. `cloned`: the folder is a fresh clone, with nothing of the
-    user's own in it. `linked`: the file, if the README is a link to it. Never
+    user's own in it. `linked`: the file, if the README is a link to it.
+    `beside`: what the commands could read of the repo around the folder. Never
     raises for what goes wrong on the way: the rules' answer stands without
     this one."""
     import anthropic
@@ -192,7 +193,7 @@ def look(client: Anthropic, limit: float, markdown: str, blocks: list[BlockRepor
                 linked not in files.names if top_folder(root) else holds_secrets(linked)):
             raise _NoAnswer(f"the README is a link to {linked}, which git doesn't track, or which may hold "
                             "secrets, so nothing was sent")
-        private = [] if cloned else private_values(root)
+        private = [] if cloned else private_values(root, beside)
         # Too many private values to look for: better no output than one with them in it.
         outputs = ["" if private is None else _blank(text, private) for text in outputs]
         answer = talk.run(_question(markdown, blocks, outputs, private))
