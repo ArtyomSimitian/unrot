@@ -2342,3 +2342,56 @@ def test_a_tool_that_only_something_else_needs(said: str) -> None:
     assert not left_to_reader("uv", f"# Demo\n\n{said}\n\n## Install\n\n```sh\nuv sync\n```\n")
     assert left_to_reader("uv", f"# Demo\n\n{said}\n\nuv is required to run the demo.\n")
     assert left_to_reader("uv", "If you want to use it, uv is required. The GPU is optional.")
+
+
+HOME = "/home/ubuntu/demo/"
+
+
+def _traceback(error: str, *files: str) -> list[str]:
+    frames = [[f'  File "{file}", line {n}, in f', "    f()"] for n, file in enumerate(files, 1)]
+    return ["Traceback (most recent call last):", *sum(frames, []), error]
+
+
+def _raised(output: list[str]) -> evidence.Place | None:
+    return evidence.raised_in(output, lambda path: path.removeprefix(HOME) if path.startswith(HOME) else None,
+                              {"demo-tool"})
+
+
+PYTHON = "/opt/python/cpython-3.12.13-linux-aarch64-gnu/lib/python3.12/"
+
+
+def test_an_error_from_the_projects_own_code_says_where() -> None:
+    exists = "FileExistsError: [Errno 17] File exists: 'runs/1'"
+    own = HOME + "demo/run.py"
+    assert _raised(["ok", *_traceback(exists, "<frozen runpy>", own, own, PYTHON + "pathlib.py")]) == (
+        "demo/run.py", 3, False)
+    assert _raised(_traceback(exists, own, "<frozen os>")) == ("demo/run.py", 1, False)
+    installed = PYTHON + "site-packages/demo_tool/cli.py"
+    assert _raised(_traceback("AssertionError", installed)) == ("demo_tool/cli.py", 1, True)
+    assert _raised(_traceback("AssertionError", own, PYTHON + "site-packages/demo_tool.py")) == (
+        "demo_tool.py", 2, True)
+    assert _raised(_traceback("AssertionError", own, HOME + "lib/python3/x.py")) == (
+        "lib/python3/x.py", 2, False)
+    # Of two, the one that ended it.
+    chained = [*_traceback("KeyError: 'a'", own), "", "During handling of the above exception, another "
+               "exception occurred:", "", *_traceback("TypeError: x", own, HOME + "b.py")]
+    assert _raised(chained) == ("b.py", 2, False)
+
+
+@pytest.mark.parametrize("output", [
+    # About what the code was given, or where it ran.
+    _traceback("FileNotFoundError: [Errno 2] No such file or directory: 'data.csv'", HOME + "run.py"),
+    _traceback("ModuleNotFoundError: No module named 'pandas'", HOME + "run.py"),
+    _traceback("ValueError: unknown model 'x'", HOME + "run.py"),
+    _traceback("demo.TypeErrors: x", HOME + "run.py"),
+    # Somebody else's code.
+    _traceback("TypeError: x", "/home/ubuntu/other/run.py"),
+    _traceback("TypeError: x", HOME + "run.py", "<string>"),
+    _traceback("TypeError: x", PYTHON + "site-packages/other/cli.py"),
+    # Something else came last, or no Python wrote it.
+    [x.replace("line 1,", f"line {'9' * 5000},") for x in _traceback("TypeError: x", HOME + "run.py")],
+    [*_traceback("TypeError: x", HOME + "run.py"), "1 failed, 3 passed"],
+    [],
+])
+def test_no_place_for_an_error_that_may_be_right(output: list[str]) -> None:
+    assert _raised(output) is None

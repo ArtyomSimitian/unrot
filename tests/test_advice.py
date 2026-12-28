@@ -1,0 +1,118 @@
+"""Notes for the README's owner that no step can show (advice.py)."""
+
+import pytest
+
+from unrot import cli, report
+from unrot.advice import outside_blocks, python_or_python3
+from unrot.checkout import Checkout
+from unrot.parser import parse
+from unrot.planner import prepare_all
+
+COMBINE = "python -m demo.combine \\\n  --load data/raw/load.csv \\\n  --wind data/raw/wind.csv"
+
+
+def _outside(md: str) -> list[str]:
+    return outside_blocks(md, prepare_all(parse(md), md))
+
+
+def _python(md: str) -> list[str]:
+    return python_or_python3(md, prepare_all(parse(md), md))
+
+
+def test_a_command_that_lost_its_code_fence_is_noted() -> None:
+    assert _outside(f"# demo\n\nCombine them:\n\n{COMBINE}\n\n```sh\ndemo run\n```\n") == [
+        "lines 5-7 look like commands, but aren't in a code block, so unrot doesn't run them: is a line with "
+        "``` missing above and below?"]
+    [note] = _outside("pip install demo\n\nThen:\n\nnpm install\nnpm start\n")
+    assert note.startswith("line 1, lines 5-6 look like commands")
+    [note] = _outside("- Then\n\n  uv publish --token x\n")
+    assert note.startswith("line 3 looks like a command, but isn't")
+
+
+@pytest.mark.parametrize("md", [
+    f"```sh\n{COMBINE}\n```\n",
+    f"    {COMBINE}\n",  # an indented code block
+    f"<!--\n{COMBINE}\n-->\n",
+    "a\rb\rc\n\nUse:\n```sh\npip install -U demo\n```\n",
+    "Run `pip install demo`\n",
+    "`pip install demo`\n",
+    "pip install demo is all you need.\n",
+    "pip installs demo, and git clones it\n",
+    "make a wish\n",
+    "which produces\n",
+    "open settings\n",
+    "pre-commit config example:\n",
+    "git version 2.43.0\n",
+    "ssh config manager\n",
+    "docker compose support\n",
+    "## Requirements\n\ndocker\n\nuv\n\ngit\n",
+    "<!-- unrot: skip \"on purpose\" -->\n\npip install demo\n",
+    "pytest \u4f7f\u7528 Requests\n",
+])
+def test_ordinary_text_and_code_blocks_are_not(md: str) -> None:
+    assert _outside(md) == []
+
+
+def test_python_before_an_environment_is_noted() -> None:
+    md = "```sh\n# Create and activate it\npython -m venv .venv\nsource .venv/bin/activate\n```\n"
+    assert _python(md) == [
+        "line 3 runs `python`: Macs, Debian and Ubuntu only have `python3` until a virtual "
+        "environment is active, so it can fail there. unrot's container has both"]
+
+
+@pytest.mark.parametrize("md", [
+    "```sh\npython3 -m venv .venv\nsource .venv/bin/activate\npython -m demo\n```\n",
+    "On a Mac, use `python3`.\n\n```sh\npython -m venv .venv\n```\n",
+    "```sh\nconda activate demo\npython -m venv .venv\n```\n",
+    "Get [Miniconda](https://x.test) first.\n\n```sh\npython -m venv .venv\n```\n",
+    "```sh\nmise use python@3.12\npython -m venv .venv\n```\n",
+    "```sh\n. env/bin/activate\npython -m venv .venv\n```\n",
+    "```powershell\npython -m venv .venv\n```\n",
+    "```sh\nuv venv\nsource .venv/bin/activate\npython -m demo\n```\n",
+])
+def test_python_that_is_there_is_not(md: str) -> None:
+    assert _python(md) == []
+
+
+def test_the_plan_has_both_and_python_only_for_your_own(tmp_path, capsys) -> None:
+    md = f"```sh\npython -m venv .venv\n```\n\n{COMBINE}\n"
+    (tmp_path / "README.md").write_text(md)
+    assert cli.main(["plan", str(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert "Note: lines 5-7 look like commands" in out and "Note: line 2 runs `python`" in out
+    steps = prepare_all(parse(md), md)
+    theirs = report.Target("github", "a/b", None, None, None)
+    mine = report.Target("local", None, "/x", None, None)
+    assert cli._advice(theirs, md, steps) == outside_blocks(md, steps)
+    assert cli._advice(mine, md, steps, "alpine") == outside_blocks(md, steps)
+
+
+def test_a_readme_without_any_code_block_still_has_the_note(tmp_path, capsys) -> None:
+    (tmp_path / "README.md").write_text("# demo\n\npip install --upgrade demo\n")
+    for how in ("plan", "run"):
+        assert cli.main([how, str(tmp_path)]) == 0
+        out = capsys.readouterr().out
+        assert "has no code blocks" in out and "Note: line 3 looks like a command, but isn't" in out
+
+
+def test_only_the_first_of_many_are_named() -> None:
+    [note] = _outside("pip install demo\n\n" * 9)
+    assert note.startswith("line 1, line 3, line 5, line 7, line 9 and 4 more look like commands")
+
+
+def test_which_file_of_the_repo_a_path_in_the_container_is(tmp_path) -> None:
+    for name in ("core/lib.py", "app/run.py", "app/made.py"):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text("")
+    md = "```sh\npython made.py > app/log.txt\ncat > made.py <<X\nx\nX\n```\n"
+    steps = prepare_all(parse(md), md)
+    whole = cli._in_repo(Checkout(tmp_path, "Demo", None, None), steps)
+    assert whole("/home/ubuntu/demo/app/run.py") == "app/run.py"
+    assert whole("/home/ubuntu/demo/app/../core/lib.py") == "core/lib.py"
+    assert whole("/home/ubuntu/demo/app/made.py") is None  # the README's own
+    assert whole("/home/ubuntu/other/app/run.py") is None and whole("/home/ubuntu/demo/gone.py") is None
+    app = Checkout(tmp_path / "app", "app", None, None, top=tmp_path, top_name="Demo",
+                   beside=frozenset({"core", "core/lib.py", "app"}))
+    part = cli._in_repo(app, steps)
+    assert part("/home/ubuntu/Demo/core/lib.py") == "core/lib.py"
+    assert part("/home/ubuntu/Demo/app/run.py") == "app/run.py"

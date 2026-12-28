@@ -921,6 +921,18 @@ tests (how many pass changes all the time). After `pip install demo`, `demo run`
   A pass only says that the commands ended well. So when nothing went wrong, the table ends with the last line that
   each passing block printed (not pip's or npm's own notices), and so does the page of the Action's run.
   `--show-output` prints the last 20 lines of every passing block, whatever the result.
+  **Whose code failed.** If the output of a step with an unclear error ends in a Python traceback whose last frame
+  outside of libraries is a file of the repo, or a module of its installed package, the report names that file and line
+  (`raised_in` in the JSON), as the place to look first, and says that it can be a bug there, something that the
+  README leaves out, or unrot's container. Not for a file that a command of the README names as its output.
+  Only for errors that a mistake in code raises
+  (`TypeError`, `AttributeError`, `NameError`, `IndexError`, `AssertionError`, `FileExistsError` and the like):
+  most others, such as `FileNotFoundError` or a `ValueError`, are about what the code was given, and the README may
+  well have given it. The verdict stays the same.
+  **Notes for the owner** (`advice.py`), also in `unrot plan`, never a verdict: a paragraph of the text whose lines are
+  all commands, so that its code fence may be missing (in 4,382 READMEs from PyPI: 3, all of them right), and
+  `python -m venv` in a README that never says `python3`, only for a local folder: Macs, Debian and
+  Ubuntu have no `python` there, and unrot's container has both.
 - `unrot plan`: the planner's decisions, one line per block (README line,
   language, action, reason), without Docker. `--json` prints them as one
   object: `schema`, `unrot`, `target`, `readme`, `start_in_repo`, `notes`, and

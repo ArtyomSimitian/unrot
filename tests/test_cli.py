@@ -2966,3 +2966,14 @@ def test_claude_does_not_get_what_settings_beside_the_folder_hold(tmp_path, monk
     FakeShell.results, FakeShell.calls = [BlockResult(1, "tracked-by-mistake-1\nodd\n", 1, 0.1)], []
     assert main(["run", "--ai", str(app)]) == EXIT_ERROR
     assert tmp_path / "demo" / ".env" in seen[0] and app / "a.txt" not in seen[0]
+
+
+@pytest.mark.docker
+def test_an_error_out_of_the_projects_own_code_names_the_place(tmp_path, base_image, capsys) -> None:
+    repo = _make_repo(tmp_path)
+    (repo / "run.py").write_text("import os\n\nos.makedirs('runs/1')\n")
+    _write(repo, "```bash\npython3 run.py\n```\n\n```bash\npython3 run.py\n```\n")
+    assert main(["run", str(repo), "--image", base_image, "--json"]) == EXIT_PASS
+    [first, second] = json.loads(capsys.readouterr().out)["blocks"]
+    assert first["status"] == "pass" and first["raised_in"] is None
+    assert second["raised_in"] == {"file": "run.py", "line": 3, "installed": False}
