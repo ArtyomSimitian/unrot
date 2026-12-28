@@ -78,7 +78,7 @@ Exit code 2 means that unrot couldn't do its job, for example because Docker isn
 
 unrot presses Enter when a program such as an installer asks something, and keeps a
 web server running for the steps after it. If the README uses a tool such as Poetry without
-saying how to get it, that is a failure (not in a section for contributors), but unrot
+saying how to get it or that it is needed, that is a failure (not in a section for contributors), but unrot
 installs the tool and runs the rest as well. For uv and pipx, which most Python developers
 know, it only leaves a note. `--json` prints everything for a script to read, and `unrot run --help`
 lists the limits: 10 minutes for a block (longer while it still installs

@@ -17,7 +17,7 @@ from unrot.check import is_installer
 from unrot.evidence import bad_line, missing_extra, unknown_option, wants_login
 from unrot.installs import installs_into_active, own_programs
 from unrot.needs import (PROMPT, command_from, commands_in, missing_need, needs_first_shell, only_reads,
-                         prepares, starts)
+                         other_error, prepares, starts)
 from unrot.planner import Step
 from unrot.published import Published
 from unrot.rules import Simple, commands_by_line
@@ -164,6 +164,9 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
             and (url := wants_login(result.output, step.script or ""))):
         with budget.paused():
             result = replace(result, asks_login=shell.hides(url))
+    if not result.ok and not result.timed_out and not result.shell_exited:
+        with budget.paused():
+            result = _asked_why(shell, result, step.script or "")
     if result.ok and (bad := bad_line(report.screen_lines(result.output),
                                       *unhandled(step.script or ""))) and (lacks := missing_extra(
                 bad, step.script or "")):
@@ -192,6 +195,53 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
         got_to = statements(step.script or "")[-1][0] + 1  # bash names no line for its last command
     worked = tuple(step.readme_line(at + 1) for at, end in as_root if result.ok or got_to > end)
     return Ran(result, lacked, worked, since)
+
+
+# At the end of an install of its own (`pip install .`), too, whose output pip indents.
+_PIP_FINDS_NONE = re.compile(r"^[ \t]*ERROR: No matching distribution found for (\S.*?)\s*$", re.MULTILINE)
+# Another index would have to be asked in its own way, and test.pypi.org is one. In the other case
+# PyPI did answer: it has the package, for another Python.
+_NOT_FROM_PYPI = re.compile(r"^[ \t]*Looking in indexes: (?!.*//pypi\.org/)|^[ \t]*ERROR: Ignored the "
+                            r"following versions that require a different python version: ", re.MULTILINE)
+# `--no-index`, `--only-binary :all:`: pip may well find nothing of what PyPI has.
+_LOOKS_FOR_LESS = re.compile(r"\s--(?:no-index|only-binary|no-binary|platform|python-version|abi)\b")
+_APT_FINDS_NONE = re.compile(
+    r"^E: (?:Unable to locate package |Package '[^'\n]+' has no installation candidate)", re.MULTILINE)
+_NOT_OURS = re.compile(r"(?:^|: )([^\s:]+): cannot execute binary file: Exec format error\s*$", re.MULTILINE)
+# `pip install x || true`, `apt install x | tee log`: the block goes on if it fails.
+_LET_PASS = re.compile(r"\b(?:pip[\d.]*|apt(?:-get)?) [^\n|]*\|")
+_INSTALLER = re.compile(r"\b(?:pip[\d.]*|apt(?:-get)?) ")
+
+
+def _failed_later(output: str, script: str, failed_line: int | None) -> bool:
+    """Whether the block got past what pip, apt or bash said, and something else failed."""
+    ends = [m.end() for says in (_PIP_FINDS_NONE, _APT_FINDS_NONE, _NOT_OURS) for m in says.finditer(output)]
+    if not ends or other_error(output[max(ends):].split("\n")):
+        return bool(ends)
+    lines = script.split("\n")
+    first, command = command_at(lines, failed_line)
+    let_pass = len(_LET_PASS.findall("\n".join(lines[:first])))
+    return failed_line is not None and _INSTALLER.search(command) is None and 0 < len(ends) <= let_pass
+
+
+def _asked_why(shell: ShellSession, result: BlockResult, script: str) -> BlockResult:
+    """The failure, with what the errors of pip, apt and bash don't say: whether the package
+    is missing or its server, and whether there is only one for another machine."""
+    output = "\n".join(report.screen_lines(result.output))
+    if _failed_later(output, script, result.failed_line):
+        return result
+    if ((missing := _PIP_FINDS_NONE.findall(output)) and "(from versions: none)" in output
+            and not _NOT_FROM_PYPI.search(output)
+            and not _LOOKS_FOR_LESS.search(command_at(script.split("\n"), result.failed_line)[1])):
+        says = shell.on_pypi(missing[-1])
+        name = re.split(r"[^\w.-]", missing[-1], maxsplit=1)[0]
+        return replace(result, index_down=says == ("down",), on_index=says == ("here",),
+                       no_build=f"{name} on {' '.join(says[1:])}" if says[:1] == ("elsewhere",) else "")
+    if _APT_FINDS_NONE.search(output):
+        return replace(result, index_down=shell.apt_is_down())
+    if (program := _NOT_OURS.findall(output)[-1:]) and shell.for_another_processor(program[0]):
+        return replace(result, no_build=program[0])
+    return result
 
 
 # The last one counts, and not Python's own modules: after `import tomllib` fails, many try `tomli`.
@@ -306,7 +356,25 @@ def _again(shell: ShellSession, step: Step, rest: tuple[str, int], budget: Budge
 _BUILDS = re.compile(r"^[ \t]*(?:(?:go|cargo) build|make)(?=\s|$)", re.MULTILINE)
 
 
+# `pipenv shell` opens a shell of its own, which ends at once where nobody types, and what comes
+# next would run outside the environment. So the one shell there is takes over what that one would
+# have: the environment, which `pipenv run` makes if need be, and the settings of a `.env`.
+_PIPENV_SHELL = re.compile(r"(?<![\w./-])((?:python[\d.]* -m )?pipenv) shell(?=\s*(?:$|[;#&]))")
+_ENTERS_PIPENV = (
+    r"""{ __unrot_env=$(\1 run bash -c 'v=$VIRTUAL_ENV; unset VIRTUAL_ENV PATH PWD OLDPWD SHLVL; """
+    r"""export -p; printf "source %q\\n" "$v/bin/activate"'); eval "${__unrot_env:-(exit $?)}"; }""")
+
+
+def _enters_pipenv(script: str) -> str:
+    lines = script.split("\n")
+    for n, commands in commands_by_line(lines):
+        if any([w.text for w in c.words[-2:]] == ["pipenv", "shell"] and not c.subshell for c in commands):
+            lines[n] = _PIPENV_SHELL.sub(_ENTERS_PIPENV, lines[n])
+    return "\n".join(lines)
+
+
 def _run(shell: ShellSession, step: Step, script: str, budget: Budget) -> BlockResult:
+    script = _enters_pipenv(script)
     if installs_into_active(script):
         with budget.paused():
             shell.enter_environment()

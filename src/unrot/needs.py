@@ -35,6 +35,7 @@ ALREADY_THERE = "folder already there"
 # A watcher, a full-screen program: it started, and its user ends it.
 STAYS = "runs until stopped"
 NETWORK = "no network"
+NO_BUILD = "no build for this machine"  # it has one for another processor or system
 
 # What a README adds to but doesn't install: the reader has it already, or
 # wouldn't read on ("add this skill to Claude Code").
@@ -761,6 +762,10 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
             r"^error: cannot add `[^`\n]+` as a dependency to itself$",
         )),
         (YOUR_ENV, (_NO_SUCH_ENV,)),
+        (NO_BUILD, (  # uv's; pip says only that there is none (ShellSession.on_pypi)
+            r"\b(?:has|have)\s+no\s+wheels\s+with\s+a\s+matching\s+platform\s+tag\b",
+            r"^error: Distribution [^\n]+ can't be installed because it doesn't have a source distribution "
+            r"or wheel for the current platform$",)),
         (RATE_LIMIT, (
             r"(?i:\bAPI rate limit exceeded\b|\breached your (?:\w+ )?pull rate limit\b"
             r"|\b429\b.{0,20}Too Many Requests"
@@ -878,8 +883,9 @@ def left_a_menu(output: list[str]) -> bool:
     return hint is not None and any(map(_POINTS.match, lines)) and all(map(_ENTRY.match, lines[hint + 1:]))
 
 
-def missing_need(lines: list[str]) -> str | None:
-    """The need a failed command's output (as screen lines) names, if any."""
+def missing_need(lines: list[str], script: str = "") -> str | None:
+    """The need a failed command's output (as screen lines) names, if any.
+    `script`: the block's commands, for what an error leaves out."""
     failed_tests = [line for line in lines if _TEST_FAILED.match(line)]
     if failed_tests:
         # pytest's summary: every failure must be for the same need.
@@ -903,11 +909,11 @@ def missing_need(lines: list[str]) -> str | None:
     last = errors[errors.rfind("\n") + 1:]
     if _NO_INPUT.search(last) and not _NOT_IT.search(last):
         return PROMPT
-    return _named(errors) or (NETWORK if _no_network(lines) else None)
+    return _named(errors) or (NETWORK if _no_network(lines, script) else None)
 
 
-# Where packages, code and the toolchains come from. These addresses are right, so
-# if one isn't found, this machine's network is why.
+# Where packages, code and the toolchains come from. These addresses are right, so if one
+# isn't found or gives no proper answer, this machine's network or the server is why.
 _KNOWN_HOSTS = re.compile(
     r"pypi\.org|files\.pythonhosted\.org|download\.pytorch\.org"
     r"|registry\.(?:npmjs\.org|yarnpkg\.com)|nodejs\.org"
@@ -927,6 +933,30 @@ _FETCHED = re.compile(r"\b(?:fetch|request|url)\b[^/]*?https?://(?:[^@/\s]*@)?([
 # An older pip doesn't name the host, only the page: PyPI's, if it wasn't told of another index.
 _OLD_PIP = re.compile(r"'NewConnectionError\('<pip\._vendor\.[^\n]*\[Errno -3\] [^\n]*'\)': /simple/")
 _OTHER_INDEX = "Looking in indexes: "
+# A server that has a bad day (5xx), a connection that it, a proxy or a filter turns down, one
+# that never answers, and a certificate that this machine doesn't trust.
+_BAD_ANSWER = re.compile(
+    r"(?i:\b5\d\d (?:Server Error|Internal Server Error|Bad Gateway|Service (?:Temporarily )?Unavailable"
+    r"|Gateway Time-?out)\b|\breturned error: 5\d\d\b|\), got 5\d\d\b"
+    r"|\bconnection (?:was )?(?:refused|timed out|reset by peer)\b|\bcould(?:n't| not) connect to server\b"
+    r"|\b(?:operation|read) timed out\b|\b(?:i/o|TLS handshake) timeout\b"
+    r"|\bcertificate verif(?:y|ication) failed\b|\bSSL certificate problem: |\binvalid peer certificate: "
+    r"|\bunable to (?:verify the first|get local issuer) certificate\b|\bself[- ]signed certificate\b"
+    r"|\bfailed to verify certificate: |\bcannot verify [\w.-]+'s certificate\b)"
+    r"|\b(?:ECONNREFUSED|ECONNRESET|ETIMEDOUT)\b"
+    # uv then says that the package isn't there. PyPI and Ubuntu have nothing that they hide.
+    r"|\bAn index(?: URL)? \(https://pypi\.org/\S*\) returned a 403 "
+    r"|^[EW]: Failed to fetch https?://\S+ +403 ")
+_NAMES_HOST = re.compile(r"https?://(?:[^@/\s]*@)?([\w.-]+)|\bhost='([\w.-]+)'"
+                         r"|(?i:\bconnect(?:ing)? to )((?:[\w-]+\.)+[a-z]+|localhost|[\d.]+)"
+                         r"|\bcannot verify ([\w.-]+)'s ")
+# "Connection refused. See https://...", but not "503 Service Unavailable - GET https://..."
+_READ_MORE = re.compile(r"[.!?;]\s|\b(?:see|visit|check|read|more|help|docs?|documentation|guide|issues?"
+                        r"|troubleshoot\w*)\b", re.IGNORECASE)
+_CAUSED_BY = re.compile(r"\s*(?:cause|Caused by): ", re.IGNORECASE)
+# curl and wget name no host here, so it has to be in their command.
+_BAD_DOWNLOAD = re.compile(r"\s*curl: \((?:22\) .* 5\d\d$|(?:28|60)\) )|\S+ [\d:]+ ERROR 5\d\d: ")
+_TRIES_AGAIN = "Retrying ("  # pip, which may still get it
 # A remark, not the error; pip's tries come before its error.
 _ONLY_WARNS = re.compile(r"\W*(?:npm )?warn(?:ing)?\b(?!: Retrying \()", re.IGNORECASE)
 # What the same program, or the one that called it, says after it. Anything else that
@@ -935,24 +965,26 @@ _LATER_ERROR = re.compile(
     r"(?i:\b(?:error|fatal|missing|unknown|invalid|not found|no such)\b)|^E: |\w(?:Error|Exception)\b"
     r"|^Traceback |^Successfully installed ")
 _SAME_ERROR = re.compile(
-    r"^ERROR: (?:Could not (?:find a version|install packages|open requirements)|No matching distribution"
+    r"^\s*ERROR: (?:Could not (?:find a version|install packages|open requirements)|No matching distribution"
     r"|Failed to build |Exception)|^npm (?:ERR!|error)(?!.*\bMissing script\b)|^\s*(?:note|hint|cause|help): "
-    r"|^(?:[EW]|Err): ?(?:Unable to (?:locate|fetch)|Failed to fetch|Some index files|Package )"
+    r"|^(?:[EW]|Err): ?(?:Unable to (?:locate|fetch)|Failed to fetch|Some index files|Package "
+    r"|The repository )"
     r"|^\s*(?:\u00d7 |\u2570\u2500>|\u2502|error: (?:subprocess-exited|metadata-generation|failed-wheel))"
     r"|^\W*(?:fatal: clone of |Failed to clone )|^make\b|^curl: |\bexit(?:ed)? (?:code|status|with)\b"
     r"|\bcouldn't connect to 'https://huggingface\.co'")
 
 
 # After `curl ... | sh` got nothing: "uv: command not found".
-_DOWNLOADS = re.compile(r"\s*(?:curl: \(6\) |wget: )")
+_DOWNLOADS = re.compile(r"\s*(?:curl: \((?:6|7|22|28|60)\) |wget: )")
 _NOT_INSTALLED = re.compile(r"\bnot found\b|\bfailed to find\b|: No such file or directory$", re.IGNORECASE)
 
 
-def _no_network(lines: list[str]) -> bool:
+def _no_network(lines: list[str], script: str = "") -> bool:
     """Whether the command failed because the address of a well-known host
-    wasn't found. Another may be mistyped in the README, or gone."""
+    wasn't found, or because that host gave no proper answer. Another may be
+    mistyped in the README, or gone."""
     cut = [line[:_LINE_CHARS] for line in lines[-40:]]
-    lacks = False
+    lacks = gave_up = False
     for i in reversed(range(len(cut))):
         line = cut[i]
         if _ONLY_WARNS.match(line):
@@ -961,13 +993,17 @@ def _no_network(lines: list[str]) -> bool:
         if m := _NOT_RESOLVED.search(line):
             host = m[1] or m[2] or m[3] or m[4]
         elif _NO_ADDRESS.match(line):
-            host = next((m[1] for ln in reversed(cut[max(i - 6, 0):i]) if (m := _FETCHED.search(ln))), None)
+            host = _fetched_above(cut, i)
         elif _OLD_PIP.search(line) and not any(ln.startswith(_OTHER_INDEX) for ln in lines):
             host = "pypi.org"
+        elif gave_up or _TRIES_AGAIN not in line:
+            host = _unanswered(cut, i, script)
         if host is not None:
             return (_KNOWN_HOSTS.fullmatch(host.rstrip(".")) is not None
                     and (not lacks or _DOWNLOADS.match(line) is not None))
-        if _LATER_ERROR.search(line) and not _SAME_ERROR.search(line):
+        if _SAME_ERROR.search(line):
+            gave_up = True
+        elif _LATER_ERROR.search(line):
             if not _NOT_INSTALLED.search(line):
                 return False
             lacks = True
@@ -1005,6 +1041,45 @@ def own_file_missing(command: str, lines: list[str], undone: str) -> str | None:
                     return line.strip()
             return None
     return None
+
+
+# An install script's last words on what an installer in it said, and the inside of a traceback.
+_SUMS_UP = re.compile(r"(?i:\b(?:fail\w*|error|could(?:n't| not)|unable to)\b.{0,40}\b(?:install|installation"
+                      r"|dependencies)\b|\binstall(?:ation)? (?:has )?failed\b)|^Traceback |^    ")
+
+
+def other_error(lines: list[str]) -> bool:
+    """Whether something else went wrong in these lines, which come after an installer's error."""
+    return any(_LATER_ERROR.search(ln) and not any(
+        says.search(ln) for says in (_SAME_ERROR, _ONLY_WARNS, _SUMS_UP)) for ln in lines)
+
+
+def _fetched_above(lines: list[str], at: int) -> str | None:
+    return next((m[1] for ln in reversed(lines[max(at - 6, 0):at]) if (m := _FETCHED.search(ln))), None)
+
+
+def _unanswered(lines: list[str], at: int, script: str) -> str | None:
+    """The host that gave no proper answer, if this line says so; if it names several, the
+    first that isn't well known."""
+    line = lines[at]
+    if _BAD_DOWNLOAD.match(line):
+        hosts = [m[1] for _, found in commands_by_line(split_lines(script)) for c in found
+                 if c.name in ("curl", "wget") for a in c.args() if (m := _NAMES_HOST.match(a)) and m[1]]
+    elif said := _BAD_ANSWER.search(line):
+        hosts = [next(filter(None, m.groups())) for m in _NAMES_HOST.finditer(line)
+                 if not _READ_MORE.search(line, said.end(), max(m.start(), said.end()))]
+        if not hosts and _CAUSED_BY.match(line) and (host := _fetched_above(lines, at)):
+            hosts = [host]
+    else:
+        return None
+    return next((h for h in hosts if not _KNOWN_HOSTS.fullmatch(h.rstrip("."))), hosts[0] if hosts else None)
+
+
+def no_answer_yet(lines: list[str]) -> bool:
+    """Whether a command that was still running last said that a well-known host doesn't answer."""
+    host = _unanswered(said, len(said) - 1, "") if (
+        said := [ln[:_LINE_CHARS] for ln in lines if ln.strip()][-7:]) else None
+    return host is not None and _KNOWN_HOSTS.fullmatch(host.rstrip(".")) is not None
 
 
 def only_reads(command: str) -> bool:

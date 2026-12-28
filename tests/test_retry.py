@@ -1,10 +1,12 @@
 """Running a step again from the command that failed."""
 
+import time
 from collections.abc import Collection
 from dataclasses import replace
 
 import pytest
 
+from unrot import report
 from unrot.parser import parse
 from unrot.planner import prepare_all
 from unrot.retry import Budget, Ran, run_step
@@ -19,6 +21,7 @@ class FakeShell:
         self.ran: list[str] = []
         self.supplied: list[str] = []
         self.stopped: list[str] = []
+        self.asked: list[str] = []
 
     def run(self, text: str, timeout: float, install_timeout: float | None) -> BlockResult:
         self.ran.append(text)
@@ -50,6 +53,19 @@ class FakeShell:
     def answer(self, text: str, failed_line: int, timeout: float) -> BlockResult:
         self.ran.append(f"answer from {failed_line}")
         return self.results.pop(0)
+
+    on_index: tuple[str, ...] = ()
+    is_down = False
+
+    def on_pypi(self, requirement: str) -> tuple[str, ...]:
+        self.asked.append(requirement)
+        return self.on_index
+
+    def apt_is_down(self) -> bool:
+        return self.is_down
+
+    def for_another_processor(self, program: str) -> bool:
+        return program == "./arm"
 
 
 OK = BlockResult(0, "fine\n", None, 0.1)
@@ -340,3 +356,138 @@ def test_what_the_readme_built_runs_without_a_path() -> None:
     for script in "go build\nother", "ls\ndemo":  # not there, or not built by it
         shell, ran = _run(script, _missing(script.split("\n")[1], 2))
         assert len(shell.ran) == 1 and not ran.lacked
+
+
+_NONE = ("ERROR: Could not find a version that satisfies the requirement {0} (from versions: none)\n"
+         "ERROR: No matching distribution found for {0}\n")
+
+
+@pytest.mark.parametrize(("says", "strict", "status", "reason"), [
+    (("down",), True, "couldn't-verify", "no network"),
+    (("elsewhere", "Linux", "aarch64"), True, "couldn't-verify", "no build for this machine"),
+    (("here",), False, "couldn't-verify", "unclear error"),  # it was down only for a moment
+    ((), False, "fail", "exit code"),  # it isn't there, or PyPI can't be reached
+])
+def test_what_pypi_says_of_a_package_that_pip_cannot_find(monkeypatch, says, strict, status, reason) -> None:
+    monkeypatch.setattr(FakeShell, "on_index", says)
+    md = "# T\n\n```sh\npip install x>=2\n```\n"
+    steps = prepare_all(parse(md), md)
+    shell = FakeShell(BlockResult(1, _NONE.format("x>=2"), 1, 0.1))
+    ran = run_step(shell, steps[0], steps, Budget(100, None), md, set())  # type: ignore[arg-type]
+    assert shell.asked == ["x>=2"]
+    [b] = report.build("README.md", steps, {0: ran.result}, markdown=md, strict=strict).blocks
+    assert (b.status, b.reason) == (status, reason)
+    if says[1:]:
+        assert "no build for this machine: x on Linux aarch64" in b.detail
+
+
+@pytest.mark.parametrize("output", [
+    "Looking in indexes: https://pip.demo.dev/simple\n" + _NONE.format("x"),
+    _NONE.format("x").replace("none", "1.0, 1.1"),
+    "ERROR: Failed to build 'x'\n",
+])
+def test_pypi_is_not_asked_about_anything_else(output: str) -> None:
+    assert _run("pip install x", BlockResult(1, output, 1, 0.1))[0].asked == []
+
+
+def test_apt_finds_nothing_while_its_servers_are_down(monkeypatch) -> None:
+    md = "# T\n\n```sh\nsudo apt install x\n```\n"
+    steps = prepare_all(parse(md), md)
+    gone = BlockResult(100, "E: Unable to locate package x\n", 1, 0.1)
+    for down, status in ((True, "couldn't-verify"), (False, "fail")):
+        monkeypatch.setattr(FakeShell, "is_down", down)
+        ran = run_step(FakeShell(gone), steps[0], steps, Budget(100, None), md, set())  # type: ignore[arg-type]
+        [b] = report.build("README.md", steps, {0: ran.result}, markdown=md).blocks
+        assert b.status == status
+        assert (b.reason == "no network") is down
+
+
+def test_a_program_for_another_processor() -> None:
+    error = "bash: line 1: {}: cannot execute binary file: Exec format error\n"
+    for program, build in (("./arm", "./arm"), ("./archive", "")):
+        assert _run(program, BlockResult(126, error.format(program), 1, 0.1))[1].result.no_build == build
+
+
+@pytest.mark.parametrize("script", ["pipenv shell", "cd app && pipenv shell  # activates it",
+                                    "pipenv install; pipenv shell", "python -m pipenv shell"])
+def test_pipenv_shell_goes_on_in_the_same_shell(script: str) -> None:
+    [ran] = _run(f"{script}\npython main.py", OK)[0].ran
+    first, *rest = ran.split("\n")
+    assert "pipenv shell" not in first and "pipenv run bash" in first and rest == ["python main.py", ""]
+
+
+@pytest.mark.parametrize("script", ["cat >a.sh <<E\npipenv shell\nE", "echo 'run pipenv shell'",
+                                    "poetry shell", "pipenv shell python main.py", "pipenv shell --fancy"])
+def test_other_commands_stay_as_they_are(script: str) -> None:
+    assert _run(script, OK)[0].ran == [f"{script}\n"]
+
+
+_DOWN = _NONE.format("x")
+_APT_NONE = "E: Unable to locate package x\n"
+
+
+@pytest.mark.parametrize(("script", "output", "line"), [
+    # What stopped the block came after it, with an error of its own or without a word.
+    ("./setup.sh", _DOWN + "python3: can't open file '/r/a.py': [Errno 2] No such file or directory\n", 1),
+    ("./setup.sh", _APT_NONE + "Traceback (most recent call last):\nKeyError: 'a'\n", 1),
+    ("./setup.sh", "x.sh: line 1: ./arm: cannot execute binary file: Exec format error\nError: no a\n", 1),
+    ("pip install x || true\ntest -f a.txt", _DOWN, 2),
+    ("sudo apt install x | tee log\ntest -f a.txt", _APT_NONE, 2),
+])
+def test_an_install_that_failed_before_does_not_explain_it(monkeypatch, script, output, line) -> None:
+    monkeypatch.setattr(FakeShell, "on_index", ("down",))
+    monkeypatch.setattr(FakeShell, "is_down", True)
+    result = _run(script, BlockResult(1, output, line, 0.1))[1].result
+    assert not (result.index_down or result.no_build)
+
+
+@pytest.mark.parametrize(("script", "output", "line"), [
+    ("./setup.sh", _DOWN + "ERROR: failed to install the dependencies\n", 1),
+    ("make install", _DOWN + "make: *** [Makefile:2: install] Error 1\n", 1),
+    ("python3 setup_env.py", _DOWN + "Traceback (most recent call last):\n  File \"a.py\", line 1, in x\n"
+     "    raise CalledProcessError(retcode, process.args)\nsubprocess.CalledProcessError: Command '['pip']' "
+     "returned non-zero exit status 1.\n", 1),
+    ("pip install y || true\npip install x", _DOWN, 2),
+    ("pip install x || true\n./setup.sh", _DOWN * 2, 2),
+])
+def test_an_install_that_failed_still_explains_these(monkeypatch, script, output, line) -> None:
+    monkeypatch.setattr(FakeShell, "on_index", ("down",))
+    assert _run(script, BlockResult(1, output, line, 0.1))[1].result.index_down
+
+
+@pytest.mark.parametrize(("command", "says"), [
+    ("pip install x", "Looking in indexes: https://test.pypi.org/simple/\n"),
+    ("pip install --no-index --find-links wheels x", "Looking in links: wheels\n"),
+    ("pip install --only-binary :all: x", ""), ("pip install --platform=win32 -t lib x", ""),
+    ("pip install x", "ERROR: Ignored the following versions that require a different python version: "
+                      "1.0 Requires-Python >=3.10\n"),  # PyPI did answer
+])
+def test_pypi_can_not_explain_these(command: str, says: str) -> None:
+    assert _run(command, BlockResult(1, says + _DOWN, 1, 0.1))[0].asked == []
+
+
+def test_many_empty_lines_are_read_fast() -> None:
+    since = time.monotonic()
+    _run("./a", BlockResult(1, "\n" * 65000 + "x", 1, 0.1))
+    assert time.monotonic() - since < 3
+
+
+def test_pypi_among_other_indexes_is_asked() -> None:
+    says = "Looking in indexes: https://pypi.org/simple, https://pip.demo.dev/simple\n"
+    assert _run("pip install x", BlockResult(1, says + _DOWN, 1, 0.1))[0].asked == ["x"]
+
+
+def test_asking_why_does_not_cost_the_readme_its_time(monkeypatch) -> None:
+    md = "# T\n\n```sh\npip install x\n```\n"
+    steps = prepare_all(parse(md), md)
+    clock = [0.0]
+    monkeypatch.setattr("unrot.retry.time.monotonic", lambda: clock[0])
+    budget = Budget(100, None)
+
+    def slow(self: FakeShell, requirement: str) -> tuple[str, ...]:
+        clock[0] += 15
+        return ("down",)
+
+    monkeypatch.setattr(FakeShell, "on_pypi", slow)
+    run_step(FakeShell(BlockResult(1, _DOWN, 1, 0.1)), steps[0], steps, budget, md, set())  # type: ignore[arg-type]
+    assert budget.left() == 100
