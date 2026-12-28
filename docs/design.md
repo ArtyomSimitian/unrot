@@ -551,7 +551,9 @@ secret, and `user:token@` and `?private_token=...` in any URL. The reflog's
 URLs get the same, and `FETCH_HEAD` and `.git/credentials` files are deleted.
 Not touched: hooks and commit messages, which are the repo's own text, and a
 `.git/config` that is a symlink. Files that git ignores aren't copied (since Dec 27): a new user doesn't have
-them, a forgotten `npm install` or `.env` step passed because of them, and they may hold secrets. unrot's own clone on the host ignores the
+them, a forgotten `npm install` or `.env` step passed because of them, and they may hold secrets. The user's own
+ignore file counts as well (their config names it, never the repo's), and so do those of the submodules, clones and
+worktrees inside the folder. If git can't read the repo, unrot stops with exit 2; an empty `.git` is no repo. unrot's own clone on the host ignores the
 user's git config, credential helpers, hooks and SSH agent.
 
 **The git wrapper.** `/opt/unrot/bin/git`, first on `PATH`, turns a
@@ -1446,7 +1448,13 @@ Decided details, because they change the study's numbers:
   the README doesn't install", a category of its own rather than plain
   "broken". An install step that is only in prose is run (see 3.2).
 - **Network** is on (installs need it). No credentials of any kind are in the
-  image or the environment.
+  image or the environment. The container has no route to 169.254.0.0/16, where a cloud
+  machine hands out its credentials, nor to the IPv6 addresses for that of AWS and Google Cloud. A second
+  container with only the right to change the network sets that before the first block. It is of unrot's own image
+  if that is on the machine, else of the one from `--image`; none is fetched for it. unrot leaves the routes alone, with
+  a note, if that image has no `ip`, the container shares the machine's network, or the DNS server is in that range:
+  on Google Cloud it is that very address, so nothing is blocked there. It never fails a run.
+  It is against ordinary packages: with `sudo`, a raw socket doesn't ask the routes.
 
 ## 6. Overrides and config
 

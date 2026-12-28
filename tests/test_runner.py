@@ -765,6 +765,45 @@ def test_session_refuses_bad_image_names(image: str) -> None:
         ShellSession(image)
 
 
+# -- a cloud machine's metadata address: never asked here, only the routes ---
+
+
+def test_no_route_to_a_cloud_machines_credentials(shell: ShellSession) -> None:
+    assert shell.metadata_open is None
+    r = shell.run("ip route get 169.254.169.254 || true\nip route\n"
+                  "sudo ip route del unreachable 169.254.0.0/16 || true\n! ip -6 route get fd00:ec2::254\n")
+    assert "answers: No route to host\n" in r.output and "answers: Operation not permitted\n" in r.output
+    assert r.ok and "\nunreachable 169.254.0.0/16 \n" in r.output
+    r = shell.run("gateway=$(ip route | awk '/^default/ {print $3}')\nping -c1 -W5 127.0.0.1\n"
+                  "ping -c1 -W5 $gateway\n")
+    assert r.ok and r.output.count(" 0% packet loss") == 2
+
+
+@pytest.mark.parametrize(("options", "remove", "why"), [
+    (["--dns", "169.254.1.1"], "", "DNS server"), (["--dns", "10.169.254.1"], "", None),
+    ([], "/usr/sbin/ip /usr/bin/ip /sbin/ip /bin/ip", None),  # unrot's own image has it
+    ([], "/usr/sbin/ip /usr/bin/ip /sbin/ip /bin/ip", "install iproute2 in the image"),
+])
+def test_when_the_metadata_address_stays_open(base_image: str, tmp_path, monkeypatch, options: list[str],
+                                              remove: str, why: str | None) -> None:
+    import secrets
+    tag = f"unrot-test-metadata-{secrets.token_hex(4)}"
+    (tmp_path / "Dockerfile").write_text(f"FROM {base_image}\nUSER root\nRUN rm -f {remove or '/nothing'}\n")
+    subprocess.run(["docker", "build", "-q", "-t", tag, str(tmp_path)], check=True, capture_output=True)
+    cid = None
+    try:
+        cid = subprocess.run(["docker", "run", "-d", "--rm", *options, tag, "sleep", "60"], check=True,
+                             capture_output=True, text=True).stdout.strip()
+        if remove and why:  # unrot's own isn't on this machine, and isn't fetched for this
+            monkeypatch.setattr("unrot.runner.default_tag", lambda: "unrot-base:none")
+        told = ShellSession(tag)._close_metadata(cid)
+        assert told is None if why is None else told is not None and why in told
+    finally:
+        if cid:
+            subprocess.run(["docker", "rm", "-f", cid], capture_output=True, check=False)
+        subprocess.run(["docker", "rmi", "-f", tag], capture_output=True, check=False)
+
+
 # -- dev servers (week 2) ---------------------------------------------------
 
 def test_server_starts_in_background_and_later_blocks_reach_it(shell: ShellSession) -> None:

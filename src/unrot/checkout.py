@@ -129,6 +129,8 @@ def from_local(path: str | Path) -> Checkout:
     # and commit, and its README's clone of that repo would be intercepted.
     top = top_folder(p)
     if top is None:
+        if (broken := _broken_repo(p)) is not None:
+            raise _unreadable(broken, _run_git(p, "rev-parse", "--show-toplevel").stderr)
         return Checkout(path=p, name=p.name, slug=None, sha=None)
     origin = _git(p, "remote", "get-url", "origin")
     slug = github_slug(origin) if origin else None
@@ -138,13 +140,96 @@ def from_local(path: str | Path) -> Checkout:
                     ignored=_ignored(p))
 
 
-def _ignored(path: Path) -> frozenset[str]:
-    """What the repo's own .gitignore files leave out, a whole folder as one
-    name. A tracked file is never in it. None for a folder that is ignored
+def _broken_repo(folder: Path) -> Path | None:
+    """The first folder with a repo from here up, for one where git finds none
+    that it can use. Like git, only as far as this disk goes."""
+    disk = folder.stat().st_dev
+    for top in (folder, *folder.parents):
+        if top.stat().st_dev != disk:
+            return None
+        if _holds_repo(top / ".git"):
+            return top
+    return None
+
+
+def _holds_repo(git: Path) -> bool:
+    """Whether a .git is one, damaged or not: some sandboxes and mounts leave
+    an empty one behind, which says nothing about the files around it."""
+    try:
+        return not {"HEAD", "objects", "refs"}.isdisjoint(os.listdir(git))
+    except NotADirectoryError:  # a worktree's or a submodule's, which names the real one
+        return git.is_file() and git.stat().st_size > 0
+    except FileNotFoundError:
+        return git.is_symlink()
+    except OSError:  # not ours to read, or a link to itself
+        return True
+
+
+def _unreadable(repo: Path, error: bytes) -> CheckoutError:
+    said = " ".join(error.decode(errors="replace").split()).removeprefix("fatal: ")[:300]
+    return CheckoutError(f"git can't read the repo in {repo} ({said}), so unrot can't tell which files it "
+                         "ignores, and those may hold secrets. Repair it, or run unrot on a fresh clone.")
+
+
+def _ignored(folder: Path) -> frozenset[str]:
+    """What git ignores in a folder, a whole folder as one name: by the .gitignore
+    files of its repo and of the repos inside it, and by the user's own ignore
+    file. A tracked file is never in it. None for a folder that is ignored
     itself: whoever points unrot at it wants it as it is."""
-    listed = _git_bytes(path, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
-    names = {os.fsdecode(name).rstrip("/") for name in (listed or b"").split(b"\0") if name}
-    return frozenset() if "." in names else frozenset(names)
+    def names(excludes: str, *which: str) -> list[str]:
+        r = _run_git(folder, "ls-files", "-z", *which, "--exclude-standard", excludes=excludes)
+        if r.returncode:
+            raise _unreadable(folder, r.stderr)
+        return [os.fsdecode(name) for name in r.stdout.split(b"\0") if name]
+
+    for mine in (_own_ignore_file(folder), os.devnull):  # the second if the user's hides the folder itself
+        found = {n.rstrip("/") for n in names(mine, "--others", "--ignored", "--directory")}
+        if "." not in found:
+            break
+    else:
+        return frozenset()
+    # git doesn't look into another repo: a submodule, or a clone or a worktree that
+    # isn't tracked, whose name ends in "/" here (with --directory, any folder's does).
+    inner = {n.partition("\t")[2] for n in names(mine, "--stage") if n.startswith("160000 ")}
+    inner |= {n.rstrip("/") for n in names(mine, "--others") if n.endswith("/")}
+    for name in inner:
+        repo = folder / name
+        # Not through a link, which is copied as one.
+        if repo.resolve() != folder.resolve() / name or not _holds_repo(repo / ".git"):
+            continue
+        asked = _run_git(repo, "rev-parse", "--show-toplevel")
+        if asked.returncode:
+            raise _unreadable(repo, asked.stderr)
+        top = asked.stdout.removesuffix(b"\n")
+        # Git would answer for that one: the repo around it, or its core.worktree, which may be gone.
+        if not (os.path.exists(top) and os.path.samefile(top, repo)):
+            raise _unreadable(repo, b"git takes it for a part of " + top)
+        found |= {f"{name}/{n}" for n in _ignored(repo)}
+    return frozenset(found)
+
+
+def _own_ignore_file(folder: Path) -> str:
+    """The user's own ignore file, as their git finds it in this folder. What
+    the repo's config says is left out: it must not choose a file here."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k.startswith("GIT_CONFIG")}
+
+    def ask(where: str, *how: str) -> subprocess.CompletedProcess[bytes]:
+        return _run(["git", "-c", "safe.directory=*", "-C", where, "config", "-z", *how, "--includes",
+                     "--type=path", "--get-all", "core.excludesFile"], env, f"git config in {where}")
+    r = ask(str(folder), "--show-scope")
+    if old := r.returncode == 129:
+        # Git before 2.26 doesn't know that option. Then from a folder in no repo,
+        # which only loses what the user's config says for this one (includeIf).
+        env["GIT_CEILING_DIRECTORIES"] = os.path.dirname(_home())
+        r = ask(_home())
+    if r.returncode > 1:  # 1: nobody set it
+        raise _unreadable(folder, r.stderr)
+    told = r.stdout.split(b"\0")[:-1]
+    own = told if old else [file for scope, file in zip(told[::2], told[1::2], strict=True)
+                            if scope not in (b"local", b"worktree")]
+    if own:
+        return os.fsdecode(own[-1])
+    return os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "git", "ignore")
 
 
 def _partial(path: Path) -> bool:
@@ -547,21 +632,33 @@ def _git(path: Path, *args: str) -> str | None:
 
 
 def _git_bytes(path: Path, *args: str) -> bytes | None:
+    r = _run_git(path, *args)
+    return r.stdout if r.returncode == 0 else None
+
+
+def _run_git(path: Path, *args: str, excludes: str = os.devnull) -> subprocess.CompletedProcess[bytes]:
     """Only for commands that read: the folder may be another user's (a mounted
     one, or root's in a container), which git refuses unless told it's fine.
     Its own config must not start a program or a download either: git asks an
-    fsmonitor for changes, and fetches what a partial clone lacks."""
-    env = _git_env() | {"GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1"}
+    fsmonitor for changes, and fetches what a partial clone lacks. Nor may it
+    choose an ignore file: only `excludes` counts, next to the repo's .gitignore files."""
+    # In a file as well: git 2.35.2 to 2.37, and older ones with that fix, don't take it from `-c`.
+    mine = Path(_home()) / ".gitconfig"
+    mine.write_text("[safe]\n\tdirectory = *\n")
+    env = _git_env() | {"GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1", "GIT_CONFIG_GLOBAL": str(mine)}
+    return _run([*_ISOLATED_GIT, "-c", "safe.directory=*", "-c", "core.fsmonitor=false",
+                 "-c", f"core.excludesFile={excludes}", "-C", str(path), *args],
+                env, f"git {args[0]} in {path}")
+
+
+def _run(command: list[str], env: dict[str, str], what: str) -> subprocess.CompletedProcess[bytes]:
     try:
-        r = subprocess.run(
-            [*_ISOLATED_GIT, "-c", "safe.directory=*", "-c", "core.fsmonitor=false", "-C", str(path), *args],
-            capture_output=True, check=False, stdin=subprocess.DEVNULL, env=env, timeout=60,
-        )
+        return subprocess.run(command, capture_output=True, check=False, stdin=subprocess.DEVNULL, env=env,
+                              timeout=60)
     except FileNotFoundError:
         raise CheckoutError(NO_GIT) from None
     except subprocess.TimeoutExpired:
-        raise CheckoutError(f"git {args[0]} in {path} took longer than 60s") from None
-    return r.stdout if r.returncode == 0 else None
+        raise CheckoutError(f"{what} took longer than 60s") from None
 
 
 def git_files(path: Path) -> list[str]:

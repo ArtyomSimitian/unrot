@@ -1,11 +1,12 @@
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
 from unrot import checkout
-from unrot.cli import EXIT_FAIL, main
+from unrot.cli import EXIT_ERROR, EXIT_FAIL, main
 from unrot.checkout import (clone, clone_folder, cloned_slugs, clones_into, clones_itself, enters, from_local,
                             github_slug, has_remote, shares_history)
 
@@ -458,3 +459,180 @@ def test_shares_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
         raise subprocess.TimeoutExpired("git", timeout)
     monkeypatch.setattr(subprocess, "run", silent)
     assert shares("fork", "demo") is None
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """An empty one, so that nobody's own git settings count."""
+    home = tmp_path / "home"
+    (home / ".config" / "git").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    for name in ("XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL"):
+        monkeypatch.delenv(name, raising=False)
+    return home
+
+
+@pytest.mark.parametrize("config", [
+    None,  # git's own default place
+    "[core]\n\texcludesFile = ~/mine\n",
+    "[include]\n\tpath = ~/more\n",
+])
+def test_the_users_own_ignore_file_counts(tmp_path: Path, home: Path, config: str | None) -> None:
+    repo = _make_repo(tmp_path)
+    (home / ("mine" if config else ".config/git/ignore")).write_text(".env\nscratch/\nhello.txt\n")
+    (home / "more").write_text("[core]\n\texcludesFile = ~/mine\n")
+    if config:
+        (home / ".gitconfig").write_text(config)
+    (repo / ".gitignore").write_text("*.log\n")
+    (repo / "scratch").mkdir()
+    for name in (".env", "new.py", "scratch/a.log", "scratch/b.py"):
+        (repo / name).write_text("x\n")
+    assert from_local(repo).ignored == {".env", "scratch"}  # not hello.txt, which is tracked
+    assert from_local(repo / "scratch").ignored == {"a.log"}  # asked for by name
+
+
+def test_the_repos_config_chooses_no_ignore_file(tmp_path: Path, home: Path) -> None:
+    repo = _make_repo(tmp_path)
+    (tmp_path / "theirs").write_text("new.py\n")
+    (home / ".config" / "git" / "ignore").write_text(".env\n")
+    ran = tmp_path / "ran"
+    for key, value in (("excludesFile", str(tmp_path / "theirs")), ("fsmonitor", f"touch {ran}; false")):
+        subprocess.run(["git", "-C", str(repo), "config", f"core.{key}", value], check=True)
+    for name in (".env", "new.py"):
+        (repo / name).write_text("x\n")
+    assert from_local(repo).ignored == {".env"}
+    assert not ran.exists()
+
+
+def test_what_a_repo_inside_the_repo_ignores(tmp_path: Path, home: Path) -> None:
+    (tmp_path / "lib").mkdir()
+    lib, repo = _make_repo(tmp_path / "lib", "lib"), _make_repo(tmp_path)
+    (lib / ".gitignore").write_text(".env\nnode_modules/\n")
+
+    def git(where: Path, *args: str) -> None:
+        subprocess.run(["git", "-c", "protocol.file.allow=always", "-c", "user.name=t",
+                        "-c", "user.email=t@example.invalid", "-C", str(where), *args],
+                       check=True, capture_output=True)
+    git(lib, "add", ".")
+    git(lib, "commit", "-qm", "ignore")
+    git(repo, "submodule", "add", "-q", str(lib), "vendor/lib")
+    git(repo, "clone", "-q", str(lib), "tools/x")  # in a folder that isn't tracked
+    git(repo, "clone", "-q", str(lib), "tools/x/deep")
+    git(lib, "worktree", "add", "-q", "--detach", str(repo / "wt"))
+    git(repo, "clone", "-q", str(lib), str(tmp_path / "elsewhere"))
+    (repo / "link").symlink_to(tmp_path / "elsewhere")  # copied as a link
+    inside = ("vendor/lib", "tools/x", "tools/x/deep", "wt")
+    for name in (*inside, "link"):
+        (repo / name / "node_modules").mkdir()
+        (repo / name / "node_modules" / "a.js").write_text("x\n")
+        (repo / name / ".env").write_text("KEY=1\n")
+        (repo / name / "new.py").write_text("x\n")
+    (repo / ".env").write_text("x\n")  # which only the others ignore
+    assert from_local(repo).ignored == {f"{name}/{n}" for name in inside for n in (".env", "node_modules")}
+    assert from_local(repo / "tools").ignored == {f"{name}/{n}" for name in ("x", "x/deep")
+                                                 for n in (".env", "node_modules")}
+    (repo / "vendor" / "lib" / ".git").write_text("gitdir: ../../nowhere\n")
+    with pytest.raises(checkout.CheckoutError, match=r"the repo in .*/vendor/lib \((not a git|gitfile does)"):
+        from_local(repo)
+
+
+def test_a_repo_inside_whose_files_are_elsewhere(tmp_path: Path, home: Path) -> None:
+    repo = _make_repo(tmp_path)
+    subprocess.run(["git", "clone", "-q", str(repo), str(repo / "x")], check=True)
+    (repo / "x" / "hello.txt").write_text("changed\n")
+    assert from_local(repo).ignored == set()
+    (tmp_path / "there").mkdir()
+    for worktree in ("there", "gone"):
+        subprocess.run(["git", "--git-dir", str(repo / "x" / ".git"), "config", "core.worktree",
+                        str(tmp_path / worktree)], check=True)
+        with pytest.raises(checkout.CheckoutError, match=r"read the repo in .*/demo/x \(\w.*\), so unrot"):
+            from_local(repo)
+
+
+@pytest.mark.parametrize("config", [True, False])
+def test_the_users_own_ignore_file_with_an_old_git(tmp_path: Path, home: Path, monkeypatch,
+                                                   config: bool) -> None:
+    git = tmp_path / "bin" / "git"
+    git.parent.mkdir()
+    git.write_text('#!/bin/sh\ncase " $* " in *" --show-scope "*) echo "unknown option" >&2; exit 129; esac\n'
+                   f'exec {shutil.which("git")} "$@"\n')
+    git.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{git.parent}:{os.environ['PATH']}")
+    repo = _make_repo(tmp_path)
+    if config:
+        (home / ".gitconfig").write_text("[core]\n\texcludesFile = ~/mine\n")
+    (home / ("mine" if config else ".config/git/ignore")).write_text(".env\n")
+    (tmp_path / "theirs").write_text("new.py\n")
+    (repo / ".git" / "config").write_text(f"[core]\n\texcludesFile = {tmp_path / 'theirs'}\n")
+    for name in (".env", "new.py"):
+        (repo / name).write_text("x\n")
+    (repo / "tmp" / "empty").mkdir(parents=True)  # where TMPDIR may be
+    monkeypatch.setattr(checkout, "_empty_home", str(repo / "tmp" / "empty"))
+    assert from_local(repo).ignored == {".env"}
+
+
+@pytest.mark.parametrize("damage", [
+    "echo '[extensions]\n\tnosuch = true\n[core]\n\trepositoryformatversion = 1' >> .git/config",
+    "head -c 999 /dev/zero > .git/index",
+    "rm .git/HEAD",
+    "echo '[core' >> .git/config",
+    "mv .git ../moved && ln -s ../nowhere .git",
+    "mv .git ../moved && ln -s .git .git",
+])
+def test_a_repo_that_git_cannot_read_stops_unrot(tmp_path: Path, home: Path, capsys, damage: str) -> None:
+    repo = _make_repo(tmp_path)
+    (repo / ".gitignore").write_text(".env\n")
+    (repo / "api").mkdir()
+    for name in (".env", "README.md", "api/README.md"):
+        (repo / name).write_text("x\n")
+    assert from_local(repo).ignored == {".env"}
+    subprocess.run(damage, shell=True, cwd=repo, check=True)
+    for folder in (repo, repo / "api"):
+        assert main(["plan", str(folder)]) == EXIT_ERROR
+        assert "can't tell which files it ignores" in capsys.readouterr().err
+
+
+def test_a_folder_of_a_worktree_whose_repo_is_gone(tmp_path: Path) -> None:
+    (tmp_path / "wt" / "api").mkdir(parents=True)
+    (tmp_path / "wt" / ".git").write_text("gitdir: /nowhere/.git/worktrees/wt\n")
+    with pytest.raises(checkout.CheckoutError, match=r"/wt \((not a git repository: /no|gitfile does)"):
+        from_local(tmp_path / "wt" / "api")
+
+
+def test_an_old_git_and_another_users_folder(tmp_path: Path, home: Path, monkeypatch) -> None:
+    # Such a git takes safe.directory from a config file, not from -c.
+    repo = _make_repo(tmp_path)
+    (repo / ".gitignore").write_text(".env\n")
+    (repo / ".env").write_text("KEY=1\n")
+    old = tmp_path / "old" / "git"
+    old.parent.mkdir()
+    old.write_text('#!/bin/bash\nargs=()\nfor a; do\n'
+                   '  if [ "$a" = "safe.directory=*" ]; then unset "args[-1]"; else args+=("$a"); fi\ndone\n'
+                   f'GIT_TEST_ASSUME_DIFFERENT_OWNER=1 exec {shutil.which("git")} "${{args[@]}}"\n')
+    old.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{old.parent}:{os.environ['PATH']}")
+    assert from_local(repo).ignored == {".env"}
+
+
+@pytest.mark.parametrize("stray", ["mkdir .git", "mkdir -p .git/hooks", "touch .git", "ln -s /dev/null .git"])
+def test_an_empty_dot_git_is_no_repo(tmp_path: Path, stray: str) -> None:
+    (tmp_path / "plain").mkdir()
+    subprocess.run(stray, shell=True, cwd=tmp_path, check=True)
+    assert from_local(tmp_path / "plain").ignored == set()
+
+
+@pytest.mark.docker
+def test_ignored_by_the_user_or_a_submodule_stays_out_of_the_container(tmp_path: Path, home: Path,
+                                                                       base_image: str, capsys) -> None:
+    repo = _make_repo(tmp_path)
+    (home / ".config" / "git" / "ignore").write_text(".env\n")
+    (tmp_path / "lib").mkdir()
+    subprocess.run(["git", "clone", "-q", str(_make_repo(tmp_path / "lib")), str(repo / "sub")], check=True)
+    (repo / "sub" / ".gitignore").write_text("local.txt\n")
+    for name in (".env", "new.txt", "sub/local.txt", "sub/new.txt"):
+        (repo / name).write_text("KEY=1\n")
+    (repo / "README.md").write_text("# Demo\n\n```sh\necho has: $(ls -A . sub)\nfalse\n```\n")
+    assert main(["run", "--strict", str(repo), "--image", base_image]) == EXIT_FAIL
+    out = capsys.readouterr().out
+    assert "has: .: .git README.md hello.txt new.txt sub sub: .git .gitignore hello.txt new.txt\n" in out
+    assert "a new user doesn't have it: .env, sub/local.txt\n" in out

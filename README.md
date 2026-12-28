@@ -102,10 +102,16 @@ The commands run in a container that is deleted afterwards, as a user who can
 `sudo` inside it. They get a copy of the folder you point at, but not your other
 files or your environment variables. They can reach the internet, your local
 network and servers on your machine. For a README you don't trust, use a
-throwaway machine.
+throwaway machine, and not one in the cloud that has a role or a service account.
+unrot blocks the address where such a machine gives its credentials to any program
+that asks (169.254.169.254), or says in a note that it couldn't. On Google Cloud nothing
+is blocked, as that address is the DNS server there too. Elsewhere it stops ordinary
+packages, but a README that uses `sudo` and raw sockets could still get past it.
 
 The copy has your uncommitted changes, but not the files that git ignores, such as
-`.env` or `node_modules`: a new user doesn't have them either. In a folder that isn't
+`.env` or `node_modules`: a new user doesn't have them either. What your own global
+gitignore names is left out too. The copy includes `.git`, and so your stashes,
+your unpushed branches and commits that you have undone. In a folder that isn't
 a git repository, everything is copied.
 
 unrot doesn't limit how much disk space the commands use. If you set a proxy with a

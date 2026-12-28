@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import subprocess
+import tarfile
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -205,3 +207,21 @@ def test_a_note_in_front_of_each_command(tmp_path) -> None:
     assert [i for i, line in enumerate(noted.split("\n"), 1) if "3.loop" in line] == [4]
     # What goes into a file must stay as it is.
     assert _note_each("cat >x <<EOF\na\nEOF\nls", "/x") == "cat >x <<EOF\na\nEOF\nls"
+
+
+def test_nothing_is_waited_for_after_a_copy_is_interrupted(tmp_path, monkeypatch) -> None:
+    # A timer that isn't a daemon keeps Python alive until its ten minutes are over.
+    def interrupted(*args, **kwargs):
+        waited_for.extend(t for t in threading.enumerate() if isinstance(t, threading.Timer) and not t.daemon)
+        raise KeyboardInterrupt
+
+    waited_for: list[threading.Thread] = []
+    docker = tmp_path / "docker"
+    docker.write_text("#!/bin/sh\nexec cat\n")
+    docker.chmod(0o755)
+    session = ShellSession("image", docker=str(docker))
+    session.container_id = "c"
+    monkeypatch.setattr(tarfile.TarFile, "add", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        session._copy_in(tmp_path, "/there")
+    assert waited_for == []

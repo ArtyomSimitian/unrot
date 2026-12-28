@@ -1019,6 +1019,7 @@ class FakeShell:
     calls: list[tuple[object, ...]] = []
     limits: list[tuple[float, float | None]] = []
     imported: Import | None = None
+    metadata_open: str | None = None
     lacking: list[Lacking] = []
     lacking_limits: list[float] = []
     answers: list[BlockResult] = []
@@ -1521,6 +1522,93 @@ def _session(docker: Path, script: str) -> ShellSession:
     return shell
 
 
+@pytest.mark.parametrize("script", [
+    "exit 125",  # no right to change the network
+    '[ "$1" = run ] || echo "default via 172.17.0.1 dev eth0"',  # a runtime with routes of its own
+])
+def test_a_metadata_address_that_stays_open_is_only_a_note(tmp_path, script: str) -> None:
+    shell = _session(tmp_path / "docker", script)
+    assert cli._metadata_open(shell) is None and cli._metadata_open(None) is None
+    shell.metadata_open = shell._close_metadata("c0ffee")
+    assert (cli._metadata_open(shell) or "").endswith("(169.254.169.254): unrot couldn't block that address")
+
+
+def _second_container(tmp_path, does: str, network: str = "bridge", **more) -> tuple[ShellSession, Path]:
+    """A session on a `docker` whose second `run` does this, and its log."""
+    log = tmp_path / "log"
+    shell = _session(tmp_path / "docker", f"""echo "$*" >> {log}
+case "$1 $*" in
+  run*container:*) {does} ;;
+  run*) echo c0ffee ;;
+  inspect*) echo {network} ;;
+  exec*HOME*) printf '1:1 /home/me' ;;
+  exec*) exit 1 ;;
+esac""")
+    shell.container_id = None
+    shell.limits = runner.Limits(**more)
+    return shell, log
+
+
+@pytest.mark.parametrize("then", ["sleep 0.5; echo created >> $0.done", "exec sleep 60"])
+def test_interrupted_while_the_second_container_starts_removes_both(tmp_path, monkeypatch, then: str) -> None:
+    import signal
+
+    def interrupt(signum, frame) -> None:
+        raise KeyboardInterrupt
+    monkeypatch.setattr(runner, "_RUN_GRACE", 5.0 if "done" in then else 0.3)
+    shell, log = _second_container(tmp_path, f"kill -ALRM $PPID; {then}")
+    before = signal.signal(signal.SIGALRM, interrupt)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            shell.start()
+    finally:
+        signal.signal(signal.SIGALRM, before)
+    assert (tmp_path / "docker.done").exists() == ("done" in then)  # docker was left to finish
+    removed = log.read_text().splitlines()[-1]
+    assert removed == f"rm -f -v c0ffee unrot-network-{shell.session_id}"
+
+
+def test_interrupted_while_docker_is_being_started_removes_the_container(tmp_path, monkeypatch) -> None:
+    import signal
+
+    def interrupt(signum, frame) -> None:
+        raise KeyboardInterrupt
+
+    class Slow(subprocess.Popen[bytes]):
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__(*args, **kwargs)
+            os.kill(os.getpid(), signal.SIGALRM)
+            time.sleep(0.2)  # the interruption comes before anyone has this object
+
+    shell = _session(tmp_path / "docker", f"""echo "$*" >> {tmp_path / "log"}
+case "$*" in run*) sleep 0.5; echo c0ffee ;; esac""")
+    shell.container_id = None
+    before = signal.signal(signal.SIGALRM, interrupt)
+    try:
+        with monkeypatch.context() as patched, pytest.raises(KeyboardInterrupt):
+            patched.setattr(subprocess, "Popen", Slow)
+            shell._docker_run("run", "-d", "image")
+    finally:
+        signal.signal(signal.SIGALRM, before)
+    assert shell.container_id == "c0ffee"  # so close() removes it
+
+
+def test_the_second_container_has_the_limits_of_the_first(tmp_path) -> None:
+    shell, log = _second_container(tmp_path, ":", memory="1g", runtime="runsc")
+    with pytest.raises(SessionError):  # at what comes next
+        shell.start()
+    first, second = (line for line in log.read_text().splitlines() if line.startswith("run "))
+    for run in (first, second):
+        assert " --memory 1g --memory-swap 1g " in run and " --runtime runsc " in run
+    assert log.read_text().splitlines()[-1] == "rm -f -v c0ffee"  # that one ended by itself
+
+
+def test_the_machines_own_network_is_left_alone(tmp_path) -> None:
+    shell, log = _second_container(tmp_path, ":", network="host")
+    assert "shares this machine's network" in (shell._close_metadata("c0ffee") or "")
+    assert "run " not in log.read_text()
+
+
 def test_a_copy_that_fails_in_the_container_says_why(tmp_path) -> None:
     (tmp_path / "repo").mkdir()
     (tmp_path / "repo" / "big").write_bytes(bytes(5 << 20))  # more than a pipe holds
@@ -1580,6 +1668,7 @@ def test_nothing_runs_once_the_container_is_out_of_memory(tmp_path, monkeypatch,
     ran = []
 
     class Shell:
+        metadata_open = None
         def __init__(self, *args, **kwargs) -> None: ...
         def __enter__(self):
             return self
