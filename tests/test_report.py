@@ -525,9 +525,11 @@ def test_json_keeps_a_bash_pattern_as_it_is(capsys: pytest.CaptureFixture[str]) 
     assert json.loads(capsys.readouterr().out)["blocks"][0]["script"] == "v=${path##[a-z]*/}\n"
 
 
-def _build(md: str, *results: BlockResult, own: Collection[str] = ()) -> list[report.BlockReport]:
+def _build(md: str, *results: BlockResult, own: Collection[str] = (), strict: bool = True,
+           **more: Any) -> list[report.BlockReport]:
     steps = prepare_all(parse(md), md)
-    return _strict("README.md", steps, dict(enumerate(results)), markdown=md, own=own).blocks
+    return report.build("README.md", steps, dict(enumerate(results)), markdown=md, own=own, strict=strict,
+                        **more).blocks
 
 
 @pytest.mark.parametrize("output", [
@@ -565,6 +567,107 @@ def test_a_command_shown_before_its_install_leaves_the_rest_as_it_is() -> None:
     second = BlockResult(127, _not_found("demo", 2), 2, 0.1)
     [a, b] = _build(md.format("cd x\n"), second, failed, own={"demo"})
     assert (a.reason, b.reason) == ("installed further down", "may depend on an earlier step")
+
+
+SHOWN = "```console\n$ demo status\n```\n\n"
+
+
+def _no_systemd(line: int) -> BlockResult:
+    return BlockResult(1, "System has not been booted with systemd as init system (PID 1). Can't operate.\n"
+                          "make: *** [Makefile:9: install] Error 1\n", line, 0.1)
+
+
+def _with_builds(md: str, *results: BlockResult, tools: Collection[str] = ("demo",), other: int = 1000,
+                 **more: Any) -> list[report.BlockReport]:
+    return _build(md, *results, strict=False,
+                  builds=lambda tool, line: tool in tools and line < other, **more)
+
+
+NOT_THERE = BlockResult(127, _not_found("demo", 1), 1, 0.1)
+
+
+@pytest.mark.parametrize("install", [
+    "make\nsudo make install", "make\nsudo install -m755 build/demo /usr/local/bin/",
+    "make\nsudo ./install.sh", "make\nbash -e install.sh", "make\nsudo cp demo /usr/local/sbin/demo",
+    "make deb\nsudo apt-get install -y ./demo_1.0_all.deb", "make deb\nsudo dpkg -i ../*.deb",
+    "make\ncmake --install build", "cd demo\ncargo install --path cli", "cd demo\ngo install ./cmd/demo"])
+def test_a_command_of_the_projects_own_names_the_step_that_should_install_it(install: str) -> None:
+    md = f"{SHOWN}```sh\n{install}\n```\n"
+    first, second = _with_builds(md, NOT_THERE, _no_systemd(2))
+    assert (first.status, first.reason, first.missing_tool, first.evidence) == (
+        "couldn't-verify", "installed further down", "demo", None)
+    assert (first.line, first.waits_for) == (2, 7)
+    assert first.detail == "installed further down: demo, by line 7, which needs systemd (exit 127 at line 2)"
+    assert second.reason == "systemd"
+    # Where the install works, or was never tried, there is no step to name.
+    for later in ([BlockResult(0, "", None, 0.1)], []):
+        b = _with_builds(md, NOT_THERE, *later)[0]
+        assert (b.reason, b.waits_for) == ("unclear error", None)
+        assert b.detail.startswith("assumes a tool")
+
+
+def test_a_command_of_the_python_package_names_the_step_that_should_install_it() -> None:
+    b = _build(f"{SHOWN}```sh\npip install demo && demo setup\n```\n", NOT_THERE, _no_systemd(1),
+               own={"demo"})[0]
+    assert b.detail == "installed further down: demo, by line 6, which needs systemd (exit 127 at line 2)"
+    assert (b.reason, b.waits_for) == ("installed further down", 6)
+
+
+def test_only_the_words_change_so_a_missing_install_still_fails_with_strict() -> None:
+    md = f"{SHOWN}```sh\nsudo make install\n```\n"
+    b = _build(md, NOT_THERE, _no_systemd(1), builds=lambda *_: True)[0]
+    assert (b.status, b.reason) == ("fail", "assumes a tool")
+
+
+def test_the_install_that_waits_for_another_step_is_named_with_it() -> None:
+    md = f"{SHOWN}```sh\nmake deps\n```\n\n```sh\nsudo make install\n```\n\n```sh\ndemo status\n```\n"
+    bad = BlockResult(1, "demo.c:1: it went wrong\n", 1, 0.1)
+    first, _, _, last = _with_builds(md, NOT_THERE, bad, bad, NOT_THERE)
+    assert first.waits_for == last.waits_for == 6
+    assert first.detail == (
+        "installed further down: demo, by line 10, which may depend on line 6 (exit 127 at line 2)")
+    # Not "a tool the README doesn't install", if line 6 was to install it.
+    assert last.detail == ("may depend on line 6 (assumes a tool the README doesn't install: demo "
+                           "(exit 127 at line 14))")
+    *_, last = _with_builds(md.replace("make deps", "make all install"), NOT_THERE, bad, bad, NOT_THERE)
+    assert last.detail == "may depend on line 6 (exit 127 at line 14)"
+
+
+def test_a_step_never_waits_for_one_that_waits_for_it() -> None:
+    md = "```sh\ncd x\ndemo build\n```\n\n```sh\nsudo make install\n```\n"
+    missing = BlockResult(127, _not_found("demo", 2), 2, 0.1)
+    first, second = _with_builds(md, missing, BlockResult(1, "it went wrong\n", 1, 0.1))
+    assert (first.reason, first.waits_for, second.waits_for) == ("unclear error", None, 3)
+
+
+@pytest.mark.parametrize("other", [
+    "make", "make install-deps", "make uninstall", "make -n install", "cp demo.toml ~/bin/", "~/.fzf/install",
+    "cp demo ~/.config/", "cp build/bin/demo ~/backup/demo", "mv /usr/local/bin/demo /tmp/",
+    "pip install widget", "sudo apt install widget", "sudo install -d /usr/local/bin",
+    "sudo dpkg -i widget_1.0.deb"])
+def test_a_step_that_installs_something_else_is_not_named(other: str) -> None:
+    assert _with_builds(f"{SHOWN}```sh\n{other}\n```\n", NOT_THERE, _no_systemd(1))[0].waits_for is None
+
+
+def test_a_tool_of_somebody_else_is_still_missing_whatever_make_installs() -> None:
+    make = "```sh\nsudo make install\n```\n"
+
+    def names(md: str, tool: str = "demo", **more: Any) -> bool:
+        missing = BlockResult(127, _not_found(tool, 1), 1, 0.1)
+        return _with_builds(md, missing, _no_systemd(1), **more)[0].reason == "installed further down"
+    assert names(f"{SHOWN}{make}")
+    assert not names(f"{SHOWN}{make}", other=5)  # after a `git clone` of another project
+    assert not names(f"```sh\nwidget x\n```\n\n{make}", "widget")
+    # Common ones never are the project's, also if a file of it is called that.
+    assert not names(f"```sh\nuv sync\n```\n\n{make}", "uv", tools={"uv"})
+    assert not names(f"You need [widget](https://widget.dev) installed.\n\n```sh\nwidget x\n```\n\n{make}",
+                     "widget", tools={"widget"})
+    # Not if it was to be there already.
+    good = BlockResult(0, "", None, 0.1)
+    assert _with_builds(f"{make}\n{SHOWN}{make}", good, NOT_THERE, _no_systemd(1))[1].waits_for is None
+    third = BlockResult(127, _not_found("demo", 2), 2, 0.1)
+    assert _with_builds(f"```sh\nsudo make install\ndemo x\n```\n\n{make}", third,
+                        _no_systemd(1))[0].waits_for is None
 
 
 def test_the_repos_own_command_and_an_install_from_its_folder() -> None:

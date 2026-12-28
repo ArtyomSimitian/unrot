@@ -1525,6 +1525,38 @@ def only_tells(script: str) -> bool:
     return bool(commands)
 
 
+_INSTALL_TARGET = re.compile(r"(?:--)?install(?:[-_:](?:bin|local|user|strip|exec|all|system))?")
+_BIN = re.compile(r"(?:.*/)?s?bin/?")
+
+
+@lru_cache(maxsize=4096)
+def installs_build(script: str, tool: str) -> bool:
+    """Whether these commands put what was built, or a package file, in its place: `sudo make install`,
+    `sudo apt install ./demo_1.0_arm64.deb`, `cp build/demo ~/.local/bin/`."""
+    for _, line in commands_by_line(split_lines(_PROMPT.sub("", script))):
+        for c in line:
+            words = [w.text for w in c.words]
+            if words[:1] in (["sh"], ["bash"]):
+                words = [w for w in words[1:] if not w.startswith("-")]
+                words[:1] = [f"./{w.removeprefix('./')}" for w in words[:1]]
+            if not words:
+                continue
+            name, args = words[0], words[1:]
+            packages = [a.rsplit("/", 1)[-1] for a in args if a.endswith((".deb", ".rpm"))]
+            if (name in ("make", "gmake", "ninja", "just", "task", "meson", "cmake")
+                    and any(map(_INSTALL_TARGET.fullmatch, args)) and not {"-n", "--dry-run"} & {*args}
+                    or name in ("./install", "./install.sh")
+                    or name in ("cargo", "go") and "install" in args[:2] and any(
+                        a.startswith((".", "--path")) for a in args)
+                    or name in ("dpkg", "rpm", "apt", "apt-get", "dnf", "yum") and any(
+                        p.startswith((tool, "*")) for p in packages)
+                    or name in ("install", "cp", "mv", "ln") and len(args) > 1 and (
+                        _BIN.fullmatch(args[-1].removesuffix(f"/{tool}")) is not None)
+                    and any(a.rsplit("/", 1)[-1] == tool for a in args)):
+                return True
+    return False
+
+
 def _other_version(arg: str) -> bool:
     """`--python=3.10`, `python=3.8`; `--python=python3` is the one that is there."""
     return re.match(r"(?:--)?python=(?!python3?$)", arg) is not None or arg == "--python"
