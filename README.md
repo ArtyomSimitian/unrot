@@ -81,7 +81,7 @@ If the README is right, put <!-- unrot: skip "why" --> on a line of its own abov
 | `works as far as unrot can check` | The same, but for a list of steps that only you can check, such as one with an API key. | 0 |
 | `couldn't-verify` | Nothing failed for certain, but some steps went wrong or couldn't be checked, or what ran works, but another way to install or the program itself can't. | 0 |
 | `probably broken, please check` | A step failed, with an error that could also be unrot's own mistake. | 1 |
-| `broken` | A step failed with an error that unrot rarely gets wrong, such as a package that doesn't exist. | 1 |
+| `broken` | A step failed with an error that is usually the README's mistake, such as a package that doesn't exist. | 1 |
 
 Exit code 2 means that unrot couldn't do its job, for example because Docker isn't running.
 
@@ -99,7 +99,8 @@ something), 30 minutes in total and 8 GB of memory.
 - **A repo that isn't public yet**, except your own: if the README clones the repo that is the folder's
   `origin`, it gets your copy, with what you haven't pushed. A `git pull` leaves that as it is.
 - **Output that the README shows** for a block that installs something, in a comment, or as JSON.
-- **Code that isn't a shell command**, such as a Python example, and commands inside a sentence.
+- **Code that isn't a shell command**, such as a Python example, and commands inside a sentence,
+  except an install command if no code block has one.
 - **A `pip install` without a virtual environment.** It works in the container, but Ubuntu and Debian
   themselves refuse it.
 - **READMEs that aren't Markdown.** For another Markdown file, use `--file docs/INSTALL.md`.
