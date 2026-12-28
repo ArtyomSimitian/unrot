@@ -1780,8 +1780,38 @@ def test_a_program_that_was_built_but_is_not_on_the_path(prose: str, says: bool,
 def test_many_others_are_cut() -> None:
     md = "```sh\nls\n```\n\n" * 14
     steps = prepare_all(parse(md), md)
-    r = report.build("README.md", steps, dict.fromkeys(range(14), BlockResult(1, "no", 1, 0.1)), markdown=md)
+    r = report.build("README.md", steps, {
+        i: BlockResult(1, f"no {i}", 1, 0.1) for i in range(14)}, markdown=md)
     assert len(others := report.also_wrong(r)) == 11 and others[-1] == "and 3 more"
+    # Those that say the same are one line.
+    says = ["a", "b", "a", "c", "a", *"defghijbbk"]
+    r = report.build("README.md", steps, {
+        i: BlockResult(1, f"no {says[i]}", 1, 0.1) for i in range(14)}, markdown=md)
+    assert report.also_wrong(r)[:3] == ["lines 6, 50, 54: no b", "lines 10, 18: no a", "line 14: no c"]
+    assert report.also_wrong(r)[-1] == "line 46: no j"
+
+
+def test_steps_that_wait_for_the_same_one_share_a_row(capsys: pytest.CaptureFixture[str]) -> None:
+    run = "```sh\ndemo {}\n```\n\n"
+    md = FIRST + "".join(map(run.format, ["build", *"abc"])) + "```sh\nls\n```\n\n" + run.format("d")
+    r = _judged(md, GOOD, BAD, BAD, BAD, BlockResult(1, "bad\n", 1, 0.1), GOOD, BAD)
+    first, second, third, last = (b for b in r.blocks if b.waits_for is not None)
+    line = first.waits_for
+    report.print_table(r)
+    out = capsys.readouterr().out
+    assert (f"  may depend on line {line} (exit 1 at line {first.line}); the same for 3 more blocks, at "
+            f"lines {second.line}, {third.line}, {last.line}\n") in out
+    # The counts and the JSON have each of them.
+    assert "2 pass, 5 couldn't-verify" in out and out.count("\nREADME.md:") == 4
+    assert [b["detail"] for b in report.to_json(r)["blocks"][2:5]] == [
+        b.detail for b in (first, second, third)]
+    # Also with a tool that the README may not install.
+    lost = BlockResult(127, _not_found("zork", 1), 1, 0.1)
+    report.print_table(_judged(md, GOOD, BAD, lost, lost, lost))
+    assert "zork (exit 127 at line 14)); the same for 2 more blocks, at lines " in capsys.readouterr().out
+    # Two rows are short enough.
+    report.print_table(_judged(md, GOOD, BAD, BAD, BAD))
+    assert "the same for" not in capsys.readouterr().out
 
 
 def test_blocks_that_say_the_same_share_a_row(capsys) -> None:
@@ -1790,6 +1820,22 @@ def test_blocks_that_say_the_same_share_a_row(capsys) -> None:
     out = capsys.readouterr().out
     assert out.count("\nREADME.md:") == 6 and "9 skip" in out
     assert "not shell (just); the same for the next 5 blocks\n" in out
+
+
+def test_a_step_that_has_no_row_still_stands_between_two_that_are_skipped(capsys) -> None:
+    run, other = "```sh\ndemo x\n```\n\n", "```python\nx\n```\n\n"
+    for skipped, row in ((3, "not shell (python)\n"),
+                         (5, "not shell (python); the same for the next 4 blocks\n")):
+        report.print_table(_judged(run * 4 + other * skipped + run + other * skipped, *[BAD] * 5))
+        out = capsys.readouterr().out
+        assert out.count(row) == (6 if skipped == 3 else 2) and out.count("the same for 3 more blocks") == 1
+
+
+def test_only_so_many_lines_are_named(capsys) -> None:
+    r = _judged("```sh\ndemo x\n```\n\n" * 95, *[BAD] * 95)
+    report.print_table(r)
+    out = capsys.readouterr().out
+    assert "; the same for 93 more blocks, at lines 10, 14, " in out and ", 126 and 63 more\n" in out
 
 
 def test_a_long_language_name_does_not_pad_every_row(capsys: pytest.CaptureFixture[str]) -> None:

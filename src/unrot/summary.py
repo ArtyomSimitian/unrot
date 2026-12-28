@@ -14,8 +14,8 @@ from urllib.parse import quote
 
 from unrot.report import (BROKEN_BESIDE, PRINTED, SKIP_COMMENT, TAIL_LINES, BlockReport, RunReport, about,
                           ai_lines, all_notes, also_wrong, can_skip, clean, error_above, is_readme,
-                          last_printed, nothing_checked, path_missing, short, shown_output, table_detail,
-                          to_show, unsure_error, whose_error)
+                          last_printed, nothing_checked, path_missing, same_for, short, shown_output,
+                          table_detail, to_show, unsure_error, whose_error)
 from unrot.verdict import COULDNT_VERIFY, WORKS_SO_FAR
 
 ENV = "GITHUB_STEP_SUMMARY"  # the file that GitHub shows on the run's page
@@ -79,7 +79,9 @@ def markdown(file: str, r: RunReport) -> str:
         if others := also_wrong(r):
             out += ["Also went wrong, with one line of the output:", "", _fenced(others), ""]
     if r.blocks:
-        out += ["| | Block | Result |", "|-|-|-|", *(_row(file, b, r) for b in r.blocks), ""]
+        more = same_for(r)
+        out += ["| | Block | Result |", "|-|-|-|",
+                *(_row(file, b, r, more.get(b.index, "")) for b in r.blocks if more.get(b.index) != ""), ""]
     out += [f"- {_text(note)}" for note in all_notes(r)]
     if printed := last_printed(r):
         out += ["", f"{PRINTED}:", "", _fenced(printed)]
@@ -88,9 +90,9 @@ def markdown(file: str, r: RunReport) -> str:
     return "\n".join(out) + "\n"
 
 
-def _row(file: str, b: BlockReport, r: RunReport) -> str:
+def _row(file: str, b: BlockReport, r: RunReport, more: str) -> str:
     return (f"| {_ICONS.get(b.status, '')} | {_link(file, b.line or b.start_line, r)} "
-            f"| {b.status}: {_text(about(r.readme, table_detail(b)))} |")
+            f"| {b.status}: {_text(about(r.readme, table_detail(b)))}{more} |")
 
 
 # Whatever Markdown or HTML gives a meaning.
