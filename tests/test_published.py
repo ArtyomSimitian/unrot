@@ -4,7 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from unrot.published import Published, _in_workspace, published, read_settings, with_neighbours
+from tests.timing import cpu_limit
+from unrot.published import Published, _in_workspace, built_here, published, read_settings, with_neighbours
 
 
 def _write(root: Path, files: dict[str, str]) -> None:
@@ -142,3 +143,53 @@ def test_the_crates_beside_a_library(tmp_path) -> None:
 ])
 def test_which_folders_a_workspace_has(workspaces: object, inside: bool) -> None:
     assert _in_workspace(Path("packages/app"), {"workspaces": workspaces}) is inside
+
+
+@pytest.mark.parametrize(("name", "text"), [
+    ("demo", "#!/bin/sh\n"), ("bin/demo.sh", ""), ("src/demo.c", ""), ("cmd/demo/main.go", ""),
+    ("demo.in", ""), ("Makefile", "BIN = $(BUILD)/demo\n"), ("Makefile", "demo: main.c\n\t$(CC) -o $@ $<\n"),
+    ("Makefile", "CC ?= gcc\nTARGET := demo\n"), ("Makefile", "BIN=build/demo\r\n"),
+    ("Makefile", "install: all\n\tinstall -Dm755 build/demo $(DESTDIR)$(PREFIX)/bin/demo\n"),
+    ("Makefile", "install:\n\t@cp main.py $(BINDIR)/demo\n"),
+    ("Makefile", "install:\n\tmkdir -p $(BINDIR) && install main.sh $(BINDIR)/demo; echo done\n"),
+    ("Makefile", "all:\n\t$(CC) main.c -o demo\n"),
+    ("Makefile", "all:\n\tgo build -o $(OUT)/demo ./cmd\n"), ("Makefile.am", "bin_PROGRAMS = demo\n"),
+    ("src/CMakeLists.txt", "add_executable(demo main.cpp)\n"), ("meson.build", "executable('demo', 'x.c')\n"),
+    ("install.sh", "sudo ln -sf \"$PWD/main.sh\" /usr/local/bin/demo\n")])
+def test_a_program_that_the_repo_builds(tmp_path: Path, name: str, text: str) -> None:
+    file = tmp_path / name
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text)
+    built = built_here(tmp_path)
+    assert built("demo")
+    assert not built("dem") and not built("demo2") and not built("de.o")
+
+
+@pytest.mark.parametrize(("name", "text"), [
+    ("demo.toml", ""), ("demo.md", "TARGET = demo"), ("demo/x.c", ""),
+    ("vendor/demo.c", ""), (".github/demo", ""),
+    ("internal/demo.go", ""), ("scripts/demo.sh", ""), ("src/demo.py", ""),
+    ("Makefile", "install:\n\tcp x.conf /etc/demo/conf.d/\n"),
+    ("Makefile", "TOOLS = demo\nPACKAGES = demo\n"), ("Makefile", "all: demo\n"),
+    ("Makefile", "deps:\n\tcurl -L -o demo https://x.dev/demo\n"), ("Makefile", "demo: build\n\tdemo\n"),
+    ("Makefile", "run:\n\tdemo serve\n"), ("Makefile", "# demo needs gcc\n"),
+    ("Makefile", "install:\n\tcp demo.conf /etc/\n"), ("Makefile", "DEMO = other\nTARGET = demo-cli\n")])
+def test_a_name_alone_makes_no_program_of_the_repos(tmp_path: Path, name: str, text: str) -> None:
+    file = tmp_path / name
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text)
+    assert not built_here(tmp_path)("demo")
+
+
+def test_long_lines_in_a_makefile_take_no_time(tmp_path: Path) -> None:
+    for i, part in enumerate((" ", "\t@-", " -o a", "cp ", ";cp ", "&&cp a\n", "TARGET=a/", "project(")):
+        (tmp_path / str(i)).mkdir()
+        line = part.rstrip("\n") * (290 // len(part)) + "\n"
+        (tmp_path / str(i) / "Makefile").write_text(line * (120_000 // len(line)))
+    with cpu_limit(2):
+        assert not built_here(tmp_path)("demo")
+
+
+def test_no_link_is_followed_to_what_a_repo_builds(tmp_path: Path) -> None:
+    (tmp_path / "Makefile").symlink_to("/dev/zero")
+    assert not built_here(tmp_path)("demo")

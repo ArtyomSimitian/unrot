@@ -38,7 +38,7 @@ from unrot.image import IMAGE_PYTHON, ImageError, ensure_image, find_docker, sti
 from unrot.installs import (adds_to_project, block_for_contributors, for_a_project_of, for_contributors,
                             said_for_contributors)
 from unrot.parser import inline_code, parse
-from unrot.published import Published, published, read_settings, with_neighbours
+from unrot.published import Published, built_here, published, read_settings, with_neighbours
 from unrot.runner import (DEFAULT_LIFETIME, DEFAULT_MEMORY, DEFAULT_PIDS, BlockResult, Limits, SessionError,
                           ShellSession)
 from unrot import report, summary
@@ -721,7 +721,15 @@ def _run(args: argparse.Namespace) -> int:
         the_readme = report.about(rel, "the README")
         own = _package_names(checkout)
         ours, has_go = published(checkout.path), _go_programs(checkout.path)
-        around = _published_around(checkout)
+        around, built = _published_around(checkout), built_here(checkout.path)
+
+        # `make install` there may be for that one.
+        other = next((s.block.start_line for s in steps if clones_another(s.block.text, checkout.slug)
+                      or _UNPACKS.search(s.block.text)), None)
+
+        def builds(tool: str, line: int) -> bool:
+            return (other is None or line < other) and (tool in ours.programs or built(tool))
+
         python = IMAGE_PYTHON if args.image is None else None
         lacks_python: int | None = None  # the one that the README asks for, if it couldn't be installed
         # In another repo, a missing branch is the README's mistake.
@@ -741,7 +749,7 @@ def _run(args: argparse.Namespace) -> int:
             with _judging():
                 r = report.build(rel, steps, results, out_of_time, args.total_timeout, mismatches, markdown,
                                  own, python, args.strict, copy, lacking, ours.programs, lacks_python,
-                                 _publishes(checkout, ours))
+                                 _publishes(checkout, ours), builds=builds)
             if shell is not None and (tools := report.tools_for_your_files(steps, markdown)):
                 report.without_tools(r, tools, shell.lacks(tools.values()))
             with contextlib.suppress(UnrotError), _judging():
@@ -993,6 +1001,8 @@ def _run(args: argparse.Namespace) -> int:
 
             return finish(results, out_of_time, mismatches, shell, budget.left)
 
+
+_UNPACKS = re.compile(r"\b(?:tar\s+-?-?\w*x|unzip\s|git submodule\b)")  # the source of something else, maybe
 
 MOST_PROGRAMS = 5  # to load, of a project that has many
 

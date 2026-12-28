@@ -8,9 +8,10 @@ import json
 import os
 import re
 import tomllib
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -204,3 +205,59 @@ def _settings(name: str, text: str) -> dict[str, Any]:
     except (ValueError, RecursionError):
         return {}
     return value if isinstance(value, dict) else {}
+
+
+_BUILD_FILES = {"makefile", "gnumakefile", "makefile.am", "justfile", "cmakelists.txt", "meson.build",
+                "install.sh"}
+_LONGEST = 300  # line of one: the patterns below take quadratic time
+_COMPILED = (".c", ".cc", ".cpp", ".go", ".rs")
+_ANY = (".sh", ".py", ".pl", ".rb", ".in", *_COMPILED)
+# Not scripts/terraform.sh or src/redis.py: those are as often about another program.
+_SOURCES = {".": _ANY, "bin": _ANY, "cmd": _ANY, "src": _COMPILED, "scripts": ()}
+_BUILDS = (
+    # TARGET := demo, BIN = $(BUILD)/demo. Not TOOLS or PACKAGES: those are what it needs.
+    r"^[ \t]*(?:export[ \t]+)?(?:TARGET|BIN|PROG|PROGRAM|EXE|EXECUTABLE|CMD|bin_PROGRAMS"
+    r"|(?:APP|PROJECT|BINARY|PACKAGE)(?:_?NAME)?|NAME)[ \t]*[:?+]?="
+    r"[ \t]*[\"']?(?:[\w.$(){{}}/-]+/)?{}[\"']?\s*$",
+    # demo: main.c
+    r"^(?:[\w.$(){{}}/-]+/)?{}[ \t]*:[^=\n]*\.(?:c|cc|cpp|go|rs|o)\b",
+    # install -m 755 build/demo $(PREFIX)/bin/
+    r"(?:^|[;&])[ \t@-]*(?:sudo[ \t]+)?(?:install|cp|ln|mv)[ \t][^\n]*[/ \t\"']{}(?![\w./-])",
+    r"^(?![^\n]*\b(?:curl|wget)\b)[^\n]*[ \t]-o[ \t]*[\"']?(?:[\w.$(){{}}-]{{1,60}}/){{0,9}}{}(?![\w.-])",
+    r"^[ \t]*(?:add_executable|executable|project)[ \t]*\([ \t]*['\"]?{}(?![\w.-])",
+)
+
+
+def built_here(root: Path) -> Callable[[str], bool]:
+    """Whether a program seems to be the repo's own, by its name: a source file near the top or a folder
+    in cmd/ is called that, or what builds and installs the project names it. No proof: `published` has the
+    commands that a package says it has."""
+    @cache
+    def files() -> tuple[frozenset[str], str]:
+        names: set[str] = set()
+        texts: list[str] = []
+        size = 0
+        for n, (folder, below, here) in enumerate(os.walk(root)):  # follows no links
+            below[:] = sorted(d for d in below if d not in _NOT_ITS_OWN and not d.startswith("."))
+            if n >= _MOST_FOLDERS or size >= _MOST_BYTES:
+                break
+            within = Path(folder).relative_to(root).as_posix()
+            if within == "cmd":
+                names.update(below)
+            for name in here:
+                if within in _SOURCES:
+                    end = next((e for e in _SOURCES[within] if name.endswith(e)), "")
+                    names.add(name.removesuffix(end))
+                if name.lower() in _BUILD_FILES and size < _MOST_BYTES:
+                    text = _text(Path(folder, name))
+                    texts += [line for line in text.split("\n") if len(line) <= _LONGEST]
+                    size += len(text)
+        return frozenset(names), "\n".join(texts)
+
+    @cache
+    def built(program: str) -> bool:
+        names, text = files()
+        return program in names or any(
+            re.search(b.format(re.escape(program)), text, re.MULTILINE) for b in _BUILDS)
+
+    return built

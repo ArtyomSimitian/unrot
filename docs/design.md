@@ -1271,6 +1271,10 @@ More kinds of missing things are `couldn't-verify` (Dec 24):
   the project is only set up below it (`uv sync`, `pip install -r ...`). For any
   other tool, too late is a `fail`. If it
   was the block's first command, an install that fails later doesn't "depend" on it.
+  If a later step that was to install the command couldn't be verified, `detail` names it and why:
+  "installed further down: demo, by line 112, which needs systemd". That may also be `make install`,
+  `./install.sh` or `apt install ./demo.deb`, if a file's name or a build file of the repo says that the command is
+  the project's (`published.built_here`). That is no proof, so it changes the words, but no verdict.
   At the end, a block whose tool is there by then runs again, whatever installed it: all of it, or from
   the failed line on if what is above that worked.
 - `secret`, also when a service answers 401 and the README tells of a key
@@ -1845,7 +1849,7 @@ src/unrot/
   script.py      # a block's text -> bash script: fence language, prompts
   processor.py   # what an error says is for another kind of processor
   retry.py       # a step again, once a missing tool or taken port is dealt with
-  published.py   # what the repo publishes for Node.js, Go and Rust
+  published.py   # what the repo publishes for Node.js, Go and Rust, and which commands it builds
   supply.py      # tools that unrot can install
   runner.py      # container + persistent shell
   check.py       # output matching (shown output vs real)
