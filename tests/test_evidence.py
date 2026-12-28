@@ -508,8 +508,8 @@ def test_contributor_steps_and_time_limits_are_never_clear() -> None:
     ("# Everything", "fail"),
 ])
 def test_a_comment_that_says_a_step_is_for_contributors(comment: str, status: str) -> None:
-    md = f"## Install\n\n```sh\npip install demo\n\n{comment}\nexport A=1\nuv sync\n```\n"
-    missing = BlockResult(127, "/tmp/unrot/block_1.sh: line 5: uv: command not found\n", 5, 0.1)
+    md = f"## Install\n\n```sh\npip install demo\n\n{comment}\nexport A=1\npoetry install\n```\n"
+    missing = BlockResult(127, "/tmp/unrot/block_1.sh: line 5: poetry: command not found\n", 5, 0.1)
     steps = prepare_all(parse(md), md)
     assert report.build("README.md", steps, {0: missing}, markdown=md).blocks[0].status == status
 
@@ -613,8 +613,8 @@ def test_a_build_whose_needs_the_readme_names_too_late() -> None:
 
 
 def test_a_tool_in_an_example_is_not_the_only_way() -> None:
-    error = "/tmp/unrot/block_1.sh: line 1: uv: command not found\n"
-    md = "Install the group{}:\n\n```sh\nuv run --group x pytest\n```\n"
+    error = "/tmp/unrot/block_1.sh: line 1: poetry: command not found\n"
+    md = "Install the group{}:\n\n```sh\npoetry run --group x pytest\n```\n"
     assert _one(md.format(", for example with"), error, 127, 1).verdict == "couldn't-verify"
     assert _one(md.format(""), error, 127, 1).verdict == "fail"
 
@@ -878,11 +878,11 @@ def test_usage_shown_above_the_setup_of_the_repo(above: str, below: str, error: 
 
 
 @pytest.mark.parametrize(("command", "status"), [
-    ("pipx uninstall old && pipx install demo", "couldn't-verify"), ("pipx install demo", "fail"),
+    ("poetry remove old && poetry add demo", "couldn't-verify"), ("poetry add demo", "fail"),
 ])
 def test_uninstalling_is_for_who_has_the_tool(command: str, status: str) -> None:
     md = f"```sh\n{command}\n```\n"
-    missing = BlockResult(127, "/tmp/unrot/block_1.sh: line 1: pipx: command not found\n", 1, 0.1)
+    missing = BlockResult(127, "/tmp/unrot/block_1.sh: line 1: poetry: command not found\n", 1, 0.1)
     steps = prepare_all(parse(md), md)
     assert report.build("README.md", steps, {0: missing}, markdown=md).blocks[0].status == status
 
@@ -891,8 +891,8 @@ def test_uninstalling_is_for_who_has_the_tool(command: str, status: str) -> None
     ("pipx install demo", "Install this via pip or pipx (or your favourite package manager):", True),
     ("uv add demo  # or: pip install demo", "", True),
     ("uv pip install demo", "Install it with `uv pip`:", False),
-    ("uv tool install demo  # or: uv pip install demo", "", False),
-    ("uv add demo  # not pip", "Pip won't do. Use uv or poetry:", False),
+    ("poetry add demo  # or: uv pip install demo", "", False),
+    ("poetry add demo  # not pip", "Pip won't do. Use uv or poetry:", False),
 ])
 def test_a_readme_that_says_pip_does_it_too(line: str, above: str, expected: bool) -> None:
     assert pip_does_it_too(line, above) is expected
@@ -901,7 +901,7 @@ def test_a_readme_that_says_pip_does_it_too(line: str, above: str, expected: boo
     missing = BlockResult(127, f"/tmp/unrot/block_1.sh: line 1: {tool}: command not found\n", 1, 0.1)
     steps = prepare_all(parse(md), md)
     status = report.build("README.md", steps, {0: missing}, markdown=md).blocks[0].status
-    assert status == ("couldn't-verify" if expected else "fail")
+    assert status == ("fail" if not expected and tool == "poetry" else "couldn't-verify")
 
 
 def test_what_an_earlier_step_makes_is_no_missing_package() -> None:
@@ -916,9 +916,10 @@ def test_what_an_earlier_step_makes_is_no_missing_package() -> None:
 @pytest.mark.parametrize(("command", "elsewhere", "status"), [
     ("pipx install my-demo", "Or run `pip install my_demo`.", "couldn't-verify"),
     ('uv tool install "my-demo[all]"', "```sh\npip install -U 'my-demo[all]'\n```", "couldn't-verify"),
-    ("pipx install my-demo", "`uv pip install my-demo` works too.", "fail"),
-    ("pipx install my-demo", "Plugins: `pip install my-demo-extra`.", "fail"),
-    ("pipx install my-demo", "```sh\npipx install my-demo\n```", "fail"),
+    ("poetry add my-demo", "`uv pip install my-demo` works too.", "fail"),
+    ("poetry add my-demo", "Plugins: `pip install my-demo-extra`.", "fail"),
+    ("poetry add my-demo", "```sh\npoetry add my-demo\n```", "fail"),
+    ("pipx install my-demo", "```sh\npipx install my-demo\n```", "couldn't-verify"),
     # What else the tool is for isn't needed to have the package.
     ("uv run examples/chat.py", "`pip install my-demo`", "couldn't-verify"),
     ("just web", "`pip install my-demo`", "couldn't-verify"),

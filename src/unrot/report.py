@@ -1289,12 +1289,17 @@ _SYSTEM_TOOLS = {"cmake", "ninja", "ffmpeg", "git-lfs", "docker", "make"}
 _BRINGS_ITS_OWN = {"conda", "mamba", "micromamba", "nix", "nix-shell", "pyenv", "brew"}
 
 
+# Ways to install a package that most Python developers know: a note says so where a README
+# never tells how to get them.
+_WELL_KNOWN = {"uv", "uvx", "pipx"}
+
+
 def _reader_can_do_without(step: Step, b: BlockReport, command: str, markdown: str,
                            own: Collection[str]) -> bool:
     """Whether the README tells the reader about the tool that a command
-    lacks, or shows another way."""
+    lacks, or shows another way, or everyone knows the tool."""
     tool = b.missing_tool or ""
-    if left_to_reader(tool, markdown) or only_formats(tool, command):
+    if tool in _WELL_KNOWN or left_to_reader(tool, markdown) or only_formats(tool, command):
         return True
     if re.search(r"\bfor example,? (?:with|by running):?\s*$", step.block.prose_before or "") and (
             not _installs(step, b)):

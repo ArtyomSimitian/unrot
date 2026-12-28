@@ -18,6 +18,7 @@ from unrot.runner import BlockResult, ShellSession
 from unrot.supply import install_command, shell_command
 
 NO_UV = "/tmp/unrot/block_1.sh: line 1: uv: command not found"
+NO_POETRY = NO_UV.replace("uv:", "poetry:")
 
 
 def _result(code: int, output: str = "") -> BlockResult:
@@ -71,18 +72,18 @@ def test_an_install_ends_in_the_container_too(monkeypatch: pytest.MonkeyPatch) -
 
 
 def test_the_readme_still_fails_and_later_blocks_are_judged() -> None:
-    lacking = {0: [_result(127, NO_UV)]}
-    r = _build(["uv venv", "uv run x"], [_result(0), _result(0)], lacking)
+    lacking = {0: [_result(127, NO_POETRY)]}
+    r = _build(["poetry install", "poetry run x"], [_result(0), _result(0)], lacking)
     assert r.verdict == "fail" and [b.status for b in r.blocks] == ["fail", "pass"]
     first = r.blocks[0]
-    assert first.missing_tool == "uv" and first.supplied is not None and first.supplied.status == "pass"
+    assert first.missing_tool == "poetry" and first.supplied is not None and first.supplied.status == "pass"
     assert report.to_json(r)["blocks"][0]["supplied"]["status"] == "pass"
 
 
 def test_what_the_rest_of_the_block_came_to_decides_about_later_blocks() -> None:
-    lacking = {0: [_result(127, NO_UV)]}
-    results = [_result(1, "odd"), _result(1, "cat: made-by-uv: No such file")]
-    r = _build(["uv venv", "cat made-by-uv"], results, lacking)
+    lacking = {0: [_result(127, NO_POETRY)]}
+    results = [_result(1, "odd"), _result(1, "cat: made-by-it: No such file")]
+    r = _build(["poetry install", "cat made-by-it"], results, lacking)
     assert [b.status for b in r.blocks] == ["fail", "couldn't-verify"]
     assert r.blocks[1].reason == "may depend on an earlier step"
 
@@ -105,7 +106,7 @@ def test_an_earlier_step_that_did_not_happen_may_bring_the_tool() -> None:
 @pytest.mark.docker
 def test_the_rest_of_the_readme_runs(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     (tmp_path / "README.md").write_text(
-        "# T\n\n```sh\necho once >> log\nuv --version\n```\n\n```sh\nuv --version && cat log\n```\n")
+        "# T\n\n```sh\necho once >> log\njust --version\n```\n\n```sh\njust --version && cat log\n```\n")
     assert main(["run", str(tmp_path), "--json"]) == 1
     first, second = json.loads(capsys.readouterr().out)["blocks"]
     assert first["status"] == "fail" and first["reason"] == "assumes a tool"
@@ -216,7 +217,7 @@ def test_pipx_accepts_the_folders_that_unrot_made(tmp_path: Path, capsys: pytest
     (tmp_path / "README.md").write_text("# T\n\n```sh\npipx install pycowsay\n```\n")
     main(["run", str(tmp_path), "--json"])
     [block] = json.loads(capsys.readouterr().out)["blocks"]
-    assert block["supplied"]["status"] == "pass"
+    assert block["status"] == "pass" and "with pipx installed by unrot" in block["detail"]
 
 
 @pytest.mark.parametrize("script, found", [
