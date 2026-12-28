@@ -12,13 +12,14 @@ import pytest
 
 from tests.timing import cpu_limit
 from unrot import report
-from unrot.parser import parse
+from unrot.parser import inline_code, parse
 from unrot.planner import prepare_all
 from unrot.runner import BlockResult, SessionError, ShellSession, _ShellGone
-from unrot.usage import (Extras, Import, Lacking, OldRelease, Release, Wanted, commands_command,
-                         extras_command, import_command, lacking_note, only_installs, picks_version,
-                         read_commands, read_extras, read_import, read_lacking, read_packages, read_release,
-                         release_command, wanted_command, wanted_imports)
+from unrot.usage import (Extras, Import, Lacking, OldRelease, Release, Start, Wanted, cant_start,
+                         commands_command, extras_command, import_command, lacking_note, only_installs,
+                         picks_version, programs_not_run, read_commands, read_extras, read_import,
+                         read_lacking, read_packages, read_release, read_starts, release_command,
+                         start_command, wanted_command, wanted_imports)
 
 MD = "```sh\npip install x\n```\n"
 
@@ -128,6 +129,8 @@ def test_a_shell_that_is_gone_by_then(gone: type[Exception], monkeypatch: pytest
     assert shell.lacking_imports({"demo"}, [Wanted(1, "demo", "a")], 5) == [] and shell._dead
     shell._dead = False
     assert shell.try_import({"demo"}) is None and shell._dead
+    shell._dead = False
+    assert shell.try_start({"demo"}, ["demo"], 5) == [] and shell._dead
     shell._dead = False
     assert shell.old_release("demo") is None and shell._dead
 
@@ -389,3 +392,116 @@ def test_the_note_about_what_is_lacking() -> None:
         "the Python examples import `a` from demo (line 1), `demo.x` (line 2), `b` from demo (line 3) "
         "and 1 more, which the installed demo 1.2 (from a release) doesn't have")
     assert "demo 1.2 doesn't have" in lacking_note([Lacking(Wanted(1, "demo", "a"), "demo", "1.2", "")])
+
+
+JSON_ARGS = '```json\n{"mcpServers": {"x": {"command": "uvx", "args": ["demo-srv"]}}}\n```\n'
+
+
+@pytest.mark.parametrize(("readme", "ran", "found"), [
+    ("```sh\ndemo-srv --token your-token\n```\n", ["pip install demo-srv"], True),
+    ("```sh\n$ KEY=x uvx --python 3.12 demo-srv\n```\n", [], True),
+    ("```sh\ndemo-srv x.csv\n```\n", ["demo-srv --help"], False),
+    ("```sh\ndemo-srv x.csv\n```\n", ["uv run demo-srv"], False),
+    ("```sh\ndemo-srvx x.csv\n```\n", [], False),
+    (JSON_ARGS, [], True),
+    ('```json\n{"mcpServers": {"demo-srv": {"command": "x"}}}\n```\n', [], False),
+    ('```python\nx = "demo-srv"\n```\n', [], False),
+    ("`demo-srv` is a library.\n", [], False),  # the package has that name, too
+    ("Then run the `demo-srv` command.\n", [], True),
+    ("Start it: `demo-srv --port 80`.\n", [], True),
+    ("Install it with `pip install demo-srv`.\n", [], False),
+])
+def test_which_programs_the_readme_names_and_nothing_ran(readme: str, ran: list[str], found: bool) -> None:
+    assert programs_not_run(["demo-srv"], ran, parse(readme), inline_code(readme), {"demo-srv"}) == (
+        ["demo-srv"] * found)
+    assert programs_not_run(["demo-other"], ran, parse(readme), inline_code(readme), {"demo-srv"}) == []
+
+
+def test_a_program_with_a_name_of_its_own_needs_no_more_than_that() -> None:
+    readme = "`demo-serve` works if it is on your PATH.\n"
+    assert programs_not_run(["demo-serve"], [], [], inline_code(readme), {"demo"}) == ["demo-serve"]
+
+
+@pytest.mark.parametrize(("error", "readme", "never"), [
+    ("ModuleNotFoundError: No module named 'x_y'", "", True),
+    ("ModuleNotFoundError: No module named 'x.y.z'", "It is an x server, with extras.", True),
+    ("ImportError: cannot import name 'a' from 'x' (/x.py)", "", True),
+    ("AttributeError: 'Server' object has no attribute 'list_tools'", "", True),
+    ("AttributeError: module 'x' has no attribute 'main'", "", True),
+    # The README may say how to get it.
+    ("ModuleNotFoundError: No module named 'x_y'", "Also needs X-Y.", False),
+    ("ModuleNotFoundError: No module named 'x_y'", "pip install 'demo[server]'", False),
+    ("ModuleNotFoundError: No module named 'x_y'", "The server is an extra.", False),
+    # It may be the machine, or a setting.
+    ("ModuleNotFoundError: No module named 'winreg'", "", False),
+    ("ModuleNotFoundError: No module named '_tkinter'", "", False),
+    ("ModuleNotFoundError: No module named 'distutils'", "", False),
+    ("ModuleNotFoundError: No module named 'pkg_resources'", "", False),
+    ("ModuleNotFoundError: No module named 'win32api'", "", False),
+    ("ModuleNotFoundError: No module named 'AppKit'", "", False),
+    ("AttributeError: module 'ctypes' has no attribute 'windll'", "", False),
+    ("ImportError: cannot import name 'Mapping' from 'collections' (/x.py)", "", False),
+    ("ModuleNotFoundError: No module named 'demo_settings'", "", False),
+    ("AttributeError: 'NoneType' object has no attribute 'split'", "", False),
+    # It may go by another name there.
+    ("ModuleNotFoundError: No module named 'yaml'", "Needs PyYAML.", False),
+    ("ModuleNotFoundError: No module named 'torch'", "Install PyTorch first.", False),
+    ("ModuleNotFoundError: No module named 'dbus'", "sudo apt install python3-dbus", False),
+    ("ModuleNotFoundError: No module named 'cv2'", "Uses OpenCV.", False),
+    ("ModuleNotFoundError: No module named 'PIL'", "Uses Pillow.", False),
+    ("ModuleNotFoundError: No module named 'bs4'", "Uses Beautiful Soup.", False),
+    ("ModuleNotFoundError: No module named 'sklearn'", "Uses scikit-learn.", False),
+    ("ModuleNotFoundError: No module named 'gi'", "Uses PyGObject.", False),
+    ("ModuleNotFoundError: No module named 'cv2'", "Uses Pillow.", True),
+    ("ImportError: libGL.so.1: cannot open shared object file: No such file or directory", "", False),
+])
+def test_what_keeps_everyone_from_starting_a_program(error: str, readme: str, never: bool) -> None:
+    assert cant_start(Start("demo", "demo.cli", error), readme, {"demo"}) is never
+
+
+def test_an_object_of_pythons_own_that_lacks_something() -> None:
+    error = "AttributeError: type object 'Thread' has no attribute 'x'"
+    assert not cant_start(Start("demo", "demo.cli", error, "threading"), "", {"demo"})
+    assert cant_start(Start("demo", "demo.cli", error, "lib", "lib"), "", {"demo"})
+
+
+def test_loading_a_program_as_its_command_does(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    info = tmp_path / "demo-1.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text("Metadata-Version: 2.1\nName: demo\nVersion: 1\n")
+    (info / "entry_points.txt").write_text(
+        "[console_scripts]\n"
+        "fine = demo_a:main\nkey = demo_b:main\nlost = demo_c.cli:main\nnone = demo_a:gone\n"
+        "name = demo_d:main\npart = demo_e:main\nattr = demo_f:main\nspace = demo_g:main\n")
+    (tmp_path / "Lib_X-2.dist-info").mkdir()
+    (tmp_path / "Lib_X-2.dist-info" / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: Lib_X\nVersion: 2\n")
+    (tmp_path / "Lib_X-2.dist-info" / "top_level.txt").write_text("libx\n")
+    (tmp_path / "libx").mkdir()
+    (tmp_path / "libx" / "__init__.py").write_text("class Server: pass\n")
+    (tmp_path / "shared").mkdir()
+    (tmp_path / "demo_d.py").write_text("from libx import gone\n")
+    (tmp_path / "demo_e.py").write_text("import libx.gone\n")
+    (tmp_path / "demo_f.py").write_text("from libx import Server\nServer().run\n")
+    (tmp_path / "demo_g.py").write_text("import shared.gone\n")
+    (tmp_path / "demo_a.py").write_text("def main(): raise SystemExit('it ran')\n")
+    (tmp_path / "demo_b.py").write_text("import os\nos.environ['NO_SUCH_KEY']\n")
+    (tmp_path / "demo_c").mkdir()
+    (tmp_path / "demo_c" / "cli.py").write_text("print('hi')\nimport no_such_module\n")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    monkeypatch.setenv("PATH", str(Path(sys.executable).parent), prepend=os.pathsep)
+
+    def loaded(*programs: str) -> list[Start]:
+        command = start_command({"demo", "other"}, programs)
+        return read_starts(subprocess.run(["bash", "-c", command], text=True, capture_output=True,
+                                          check=True).stdout)
+    assert loaded("fine", "key", "unknown") == []
+    lost = Start("lost", "demo_c.cli", "ModuleNotFoundError: No module named 'no_such_module'")
+    none = Start("none", "demo_a", "AttributeError: module 'demo_a' has no attribute 'gone'", "demo_a")
+    assert loaded("lost", "fine", "none") == [lost, none]
+    # Whose part or name is missing. A folder that packages share says nothing about one of them.
+    assert [(s.program, s.lacking, s.package) for s in loaded("name", "part", "attr", "space")] == [
+        ("name", "libx", "Lib_X"), ("part", "libx", "Lib_X"), ("attr", "libx", "Lib_X"),
+        ("space", "shared", "")]
+    said = "unrot-start\tx\ty\t\t\tModuleNotFoundError: No module named 'z'. See https://x.dev for more\n"
+    assert read_starts(said) == [Start("x", "y", "ModuleNotFoundError: No module named 'z'")]

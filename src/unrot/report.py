@@ -19,7 +19,7 @@ from typing import Any
 
 from unrot.annotate import shorten
 from unrot.check import Mismatch, is_installer, package_name
-from unrot.checkout import wants_branch
+from unrot.checkout import COPY, clone_folder, wants_branch
 from unrot.evidence import (AT_IMPORT, BUILD, CLEAR, COMMAND, CONFLICT, CRASH, CUT, EXTRA, FLAG, IMPORT,
                             INSTALLED_CLASH, INSTALLED_IMPORT, LINK, MISSPELT, NEEDS_ARGUMENT, NEEDS_OPTION,
                             NEVER_STARTS, NOT_ACTIVATED, NOT_IN_PACKAGE, NOT_ON_PYPI, NO_COMMAND, NO_FOLDER,
@@ -36,14 +36,15 @@ from unrot.needs import (DISPLAY, GIT_REPO, NETWORK, NO_BUILD, ONLY_THE_READER, 
                          PYTHON_VERSION, RATE_LIMIT, ROOT, STAYS, SYSTEMD, YOUR_ENV, YOUR_PROJECT,
                          assumed_product, by_hand, chooses_python, commands_in, doesnt_answer,
                          file_not_found, for_windows, gets_input, host_not_found, in_new_folder,
-                         lacks_config, lacks_mail_server, lacks_program, last_to_print, made_above,
-                         makes_environment, missing_need, needs_first_shell, no_answer_yet, not_set_up,
-                         only_reads, open_question, own_file_missing, readers_file, refuses_key,
-                         runs_server, shows_files, stand_in, starts_own_project, stays, unset_setting,
-                         waits_for, without_test_files)
+                         lacks_config, lacks_mail_server, lacks_program, lacks_same_file, last_to_print,
+                         made_above, makes_environment, may_have_made, missing_need, needs_first_shell,
+                         no_answer_yet, not_set_up, only_given, only_reads, open_question, own_file_missing,
+                         readers_file, refuses_key, runs_server, shows_files, stand_in, starts_own_project,
+                         stays, unset_setting, waits_for, without_test_files)
 from unrot.runner import BLOCK_DIR, BlockResult, unhandled
-from unrot.planner import (BACKGROUND, BY_HAND, IN_PROSE, RUN, SKIP, UNKNOWN_COMMENT, USAGE, Step, in_a_row,
-                           notes)
+from unrot.planner import (BACKGROUND, BY_HAND, IN_PROSE, OTHER_WAY, RUN, SKIP, UNKNOWN_COMMENT, USAGE, Step,
+                           in_a_row, notes, outside_the_clone)
+from unrot.parser import Block
 from unrot.rules import (DOCKER, GPU, OTHER_OS, OTHER_SHELL, PLACEHOLDER, SECRET, YOUR_FILE,
                          commands_by_line, is_tool)
 from unrot.script import language, prompt, split_lines, statements
@@ -51,7 +52,7 @@ from unrot.second_look import (MODEL, MODEL_NAME, NOT_ASKED, NO_ANSWER, NO_OUTPU
                                Look)
 from unrot.shown import ShownFile
 from unrot.supply import install_command
-from unrot.usage import Import, does_something, only_installs
+from unrot.usage import Import, Start, does_something, installs as installs_something, only_installs
 from unrot.verdict import (ASSUMES_TOOL, COMMON_TOOLS, COULDNT_VERIFY, DOWNLOAD, MAY_DEPEND, PORT_TAKEN,
                            PRINTED_ERROR, SHOWN_FIRST, SSH_KEY, UNCLEAR_ERROR, WORKS_SO_FAR, before_tool,
                            command_at, downloads, installs, installs_repo, missing_tool, readme_verdict,
@@ -64,6 +65,7 @@ JSON_TAIL_CHARS = 8000
 MEMORY = "out of memory"  # the container's limit, not the README's fault
 # A server the plan didn't see coming, with more of its block to run or only a port to tell by.
 STILL_SERVING = "still serving"
+CANT_START = "can't start"  # a step that wasn't run, of a program that can't be loaded
 PARTIAL = "checkout without branches"  # git's error comes from how CI checked the repo out
 
 
@@ -184,6 +186,10 @@ class RunReport:
     not_on_path: str | None = None
     """What the README has its reader build and then call by its name, though it
     never says how to put it on the PATH."""
+    broken_ways: list[tuple[int, str]] = field(default_factory=list)
+    """Of the other ways to install that unrot left out, those that can't work, as (README line, why)."""
+    wont_start: Start | None = None
+    """A program of the project that the README names and no step ran, if its start fails."""
     ai: Look | None = None
     """What Claude found, if it was asked. It never changes the verdict."""
 
@@ -193,6 +199,18 @@ class RunReport:
 
     @property
     def verdict(self) -> str:
+        """That of the steps, but no README passes with something in it that
+        is broken for those who go another way than unrot did."""
+        broken = self.steps_work and (self.broken_ways or self.wont_start)
+        return COULDNT_VERIFY if broken else self._of_steps
+
+    @property
+    def steps_work(self) -> bool:
+        """Whether all that ran works, as far as unrot can check."""
+        return self._of_steps in ("pass", WORKS_SO_FAR)
+
+    @property
+    def _of_steps(self) -> str:
         """fail, else couldn't-verify, else pass (design doc, section 4);
         none if no block ran. Between the last two: works-so-far."""
         statuses = [b.status for b in self.blocks]
@@ -328,7 +346,7 @@ def _unless_unanswered(b: BlockReport, step: Step, result: BlockResult, steps: l
     path = readers_file(command, [said]) or file_not_found(command, said)
     need = PROMPT if result.answered else missing_need([said]) or (
         PRODUCT if lacks_mail_server(said, markdown) else None)
-    if need is None and path and (path in yours or not made_above(
+    if need is None and path and not _misspelt(path, step) and (path in yours or not made_above(
             path, _scripts_before(step, replace(b, line=at), steps), text_before(step, steps, markdown))):
         yours.add(path)
         need = YOUR_FILE
@@ -632,7 +650,9 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
             if b.status == "fail" and kind is None and not _cut_below(s, b) and (
                     path := readers_file(_failed_command(s, b), screen_lines(result.output),
                                          uses_repo(markdown), before)) and (
-                    path in yours or not made_above(path, _scripts_before(s, b, steps), before)):
+                    path in yours or not made_above(path, so_far := _scripts_before(s, b, steps), before)
+                    and not _misspelt(path, s) and not (
+                        path.startswith("~/") and may_have_made(path, _failed_command(s, b), so_far))):
                 yours.add(path)
                 b = replace(b, status=COULDNT_VERIFY, reason=YOUR_FILE,
                             detail=f"{YOUR_FILE}: {path} ({b.detail})")
@@ -640,6 +660,13 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                     _failed_command(s, b), screen_lines(result.output), "\n".join([
                         *b.headings[-1:], s.block.prose_before or "", *_COMMENT.findall(s.script or "")]),
                     so_far := _scripts_before(s, b, steps))) and path not in so_far:
+                yours.add(path)
+                b = replace(b, status=COULDNT_VERIFY, reason=YOUR_FILE,
+                            detail=f"{YOUR_FILE}: {path} ({b.detail})")
+            if b.status == "fail" and kind is None and b.missing_tool is None and not _cut_below(s, b) and (
+                    path := only_given(_failed_command(s, b), screen_lines(result.output), markdown)
+                    ) and not _misspelt(path, s) and not (
+                    may_have_made(path, _failed_command(s, b), _scripts_before(s, b, steps))):
                 yours.add(path)
                 b = replace(b, status=COULDNT_VERIFY, reason=YOUR_FILE,
                             detail=f"{YOUR_FILE}: {path} ({b.detail})")
@@ -686,6 +713,14 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                 b = replace(b, status=COULDNT_VERIFY, reason=UNCLEAR_ERROR, evidence=UNCLEAR,
                             detail=f"{UNCLEAR_ERROR}: may come from the new folder that unrot made for "
                                    f"{s.readers_folder[1]} ({b.detail})")
+            blank = next((t for t in steps if t.blank_clone and t.block.index <= s.block.index), None)
+            if b.status == "fail" and blank is not None and blank.blank_clone is not None and (
+                    kind in (None, WRONG_FOLDER) and _lacks_project_file(blank, result.output)):
+                # unrot's copy may have less in it than the repo that the reader is to name.
+                line, name = blank.blank_clone
+                b = replace(b, status=COULDNT_VERIFY, reason=UNCLEAR_ERROR, evidence=UNCLEAR,
+                            detail=f"{UNCLEAR_ERROR}: may be there in the repo that `{name}` in line {line} "
+                                   f"stands for ({b.detail})")
             if partial and wants_branch(_failed_command(s, b), result.output):
                 b = replace(b, status=COULDNT_VERIFY, reason=PARTIAL, detail=f"{PARTIAL} ({b.detail})")
         if b.status == "pass" and b.port is None and result is not None:
@@ -754,8 +789,12 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                     serves = serving is not None or runs_server(commands_in("\n".join(above)))
                     set_by = "\n".join([*ran, _script_before(s, b, result), command,
                                         *(f.text for f in (*env, *s.files))])
+                    did = "\n".join([*ran, _script_before(s, b, result)])
                     why = next(((reason, line) for script, reason, line in reversed(theirs)
                                 if waits_for(script, command, output, serves)
+                                or b.missing_tool is None and reason in (YOUR_FILE, PLACEHOLDER) and (
+                                    lacks_same_file(script, command, output, reason == PLACEHOLDER))
+                                and not (reason == YOUR_FILE and may_have_made("", command, did))
                                 or unset_setting(script, output, set_by)
                                 # Only if nothing else went undone, which may be why.
                                 or len(theirs) == len(undone) and not_set_up(script, command, output)), None)
@@ -892,6 +931,10 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
         folder = last_cd(did) or folder
         ran.append((s.script or "") if b.status == "pass" or sets
                    else did if partly and not b.for_contributors else "")
+    # Last: the steps after it had the project, so it excuses nothing.
+    blocks = [replace(b, status=COULDNT_VERIFY, reason=PLACEHOLDER, line=s.blank_clone[0], partly=True,
+                      detail=f"{PLACEHOLDER} at line {s.blank_clone[0]}, the rest ran with unrot's copy")
+              if s.blank_clone and b.status == "pass" else b for s, b in zip(steps, blocks, strict=True)]
     if any(b.status == "pass" and _installs_published(s, own) for s, b in zip(steps, blocks, strict=True)):
         blocks = [replace(b, from_source=True) if b.status == COULDNT_VERIFY and not b.runs_own
                   and _is_from_source(s, own) else b for s, b in zip(steps, blocks, strict=True)]
@@ -902,7 +945,8 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                   and b.evidence_reason == SCRIPT.what and _STARTS_APP.search(_failed_command(s, b))
                   else b for s, b in zip(steps, blocks, strict=True)]
     r = RunReport(readme=str(readme), blocks=blocks, notes=notes(steps))
-    r.only_installs = r.verdict in ("pass", WORKS_SO_FAR) and only_installs(ran)
+    r.only_installs = r.steps_work and only_installs(ran)
+    r.broken_ways = _broken_ways(steps, blocks, results)
     if not _TELLS_THE_PATH.search(markdown):
         r.not_on_path = next((b.missing_tool for b in blocks if b.status == COULDNT_VERIFY and b.missing_tool
                               and b.supplied is not None and not b.for_contributors
@@ -910,6 +954,71 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
     r.notes += [f"the README doesn't say how to get {tool}, which line{'s' * (len(lines) > 1)} "
                 f"{', '.join(lines)} need{'s' * (len(lines) == 1)}" for tool, lines in unnamed.items()]
     return r
+
+
+def _commands_of(block: Block) -> Iterator[tuple[int, str, tuple[str, ...]]]:
+    """The commands of a block, run or not: README line, last `cd` above it, and words, without what
+    makes no other command of it."""
+    lines = [m["cmd"] or "" if (m := prompt(ln)) else ln for ln in split_lines(block.text)]
+    folder = ""
+    for first, commands in commands_by_line(lines):
+        for c in commands:
+            words = [w for w in (c.name, *c.args()) if w not in ("-e", "--editable")] if c.words else []
+            if not words:
+                continue
+            if words[0] in ("python", "python3") and words[1:3] == ["-m", "pip"]:
+                words = words[2:]
+            if words[0] == "pip3":
+                words[0] = "pip"
+            if words[0] in ("cd", "pushd"):
+                folder = " ".join(words[1:]).rstrip("/")
+            else:
+                yield block.start_line + first, folder, tuple(words)
+
+
+# GitHub closed it in 2022: https://github.blog/2021-09-01-improving-git-protocol-security-github/
+_CLOSED = re.compile(r"(?:git\+)?git://github\.com/")
+
+
+_NOT_ANYWHERE = re.compile(
+    r"^ERROR: No matching distribution found for |\b(?:was|were) not found in the package registry\b",
+    re.MULTILINE)
+_FOR_OTHER_PYTHON = "Ignored the following versions that require a different python version"
+_OTHER_BRANCH = re.compile(r"\bgit (?:checkout|switch)\b|\bgit clone\b[^\n]*\s(?:-b|--branch)\b")
+
+
+def _broken_ways(steps: list[Step], blocks: list[BlockReport],
+                 results: Mapping[int, BlockResult]) -> list[tuple[int, str]]:
+    """The other ways to install that unrot left out, and that can't work for anyone: by their own
+    text, or as the same command asked for a package that isn't there in another step, for
+    contributors say. Any other error may be for what that step lacked, or for its branch."""
+    failed: dict[tuple[str, tuple[str, ...]], int] = {}
+    before = ""
+    for s, b in zip(steps, blocks, strict=True):
+        ran = results.get(b.index)
+        before += f"{s.script or ''}\n"
+        if ran is None or not ran.exit_code or ran.timed_out or ran.on_index or ran.index_down:
+            continue
+        said = "\n".join(screen_lines(ran.output))
+        if (_installs(s, b) and not _OTHER_BRANCH.search(before) and _NOT_ANYWHERE.search(said)
+                and _FOR_OTHER_PYTHON not in said and (b.reason == UNCLEAR_ERROR or b.evidence == CLEAR)):
+            failed |= {(folder, words): at for at, folder, words in _commands_of(s.block) if at == b.line}
+    found: dict[int, str] = {}
+    for s, b in zip(steps, blocks, strict=True):
+        whole = (s.skip_reason or "").startswith(OTHER_WAY)
+        part = {at for at, why in s.left_out if why.startswith(OTHER_WAY)}
+        if b.for_contributors or not (whole or part):
+            continue
+        for at, folder, words in _commands_of(s.block):
+            if not whole and at not in part:
+                continue
+            if words[0] in ("git", "pip", "uv") and any(map(_CLOSED.match, words)):
+                found.setdefault(at, "GitHub no longer answers `git://` addresses")
+            elif same := failed.get((folder, words)):
+                found.setdefault(at, f"the same command fails at line {same}")
+        if whole and (line := outside_the_clone(s)) is not None:
+            found.setdefault(line, "")  # planner.notes says why
+    return sorted(found.items())
 
 
 # What a README has to say about it: a variable, or a folder that is on it.
@@ -1031,7 +1140,44 @@ def without_tools(report: RunReport, tools: Mapping[int, str], absent: Collectio
                                        evidence=UNCLEAR)
         elif b.status not in ("pass", "skipped"):
             break  # it could have come from there
-    report.only_installs = report.only_installs and report.verdict in ("pass", WORKS_SO_FAR)
+    report.only_installs = report.only_installs and report.steps_work
+
+
+def _may_have_changed(package: str, steps: list[Step], blocks: list[BlockReport]) -> bool:
+    """Whether a step for contributors may have put another version of this package there."""
+    name = "[-_.]+".join(map(re.escape, package_name(package).split("-")))
+    # "Successfully installed demo-1.0", uv's " + demo==1.0"
+    done = re.compile(rf"(?<![\w.-]){name}(?:-\d|==\d)", re.IGNORECASE)
+    for s, b in zip(steps, blocks, strict=True):
+        if not b.for_contributors or b.output is None:
+            continue
+        lines = [" ".join([c.name, *c.args()]) for c in commands_in(s.script or "") if c.words]
+        lines = [line for line in lines if installs_something(line)]
+        if lines and done.search(b.output) or any(
+                re.search(rf"(?<![\w.-]){name}(?![\w-])|\s(?:-q+|--quiet)\b", line, re.IGNORECASE)
+                or not re.match(r"(?:python\S* -m )?pip3? |uv ", line) for line in lines):
+            return True
+    return False
+
+
+def wont_start(report: RunReport, start: Start, steps: list[Step]) -> None:
+    """Take in that a program of the project can't be loaded. Usually that is only a note: a missing
+    module may be one that readers have. But if a package that the README did install lacks a name or
+    a part, a step for users that was held back for their key or file can't work with that either."""
+    sure = start.package and not _may_have_changed(start.package, steps, report.blocks)
+    for i, (s, b) in enumerate(zip(steps, report.blocks, strict=True)):
+        if sure and b.status == COULDNT_VERIFY and b.line == s.stop_line and not b.for_contributors and any(
+                at == b.line and words[0].rpartition("/")[2] == start.program
+                for at, _, words in _commands_of(s.block)):
+            line, why = _readme_line(s, b), f"importing {start.module} fails"
+            shown = prompt(line)
+            report.blocks[i] = replace(
+                b, status="fail", reason=CANT_START, evidence=CLEAR, evidence_reason=IMPORT.what,
+                detail=f"{start.program} {CANT_START} (line {b.line}, not run): {why}",
+                command=" ".join((line if shown is None else shown["cmd"]).split()),
+                output=f"{b.output or ''}{start.error}\n")
+            return
+    report.wont_start = start
 
 
 # "Building from source", "Source checkout" as a heading or a line above the block.
@@ -1202,6 +1348,31 @@ def _not_from_files(step: Step, b: BlockReport, kind: Kind | None, result: Block
         return bool(needed) and not any(re.search(rf"(?i)(?<![^\W_]){w}(?![^\W_])", shown) for w in needed)
     return kind is NO_OPTION and any(
         option in command.replace("=", " ").split() for option in _ASKED.findall(text))
+
+
+# The last line that a command prints, if a file or folder that it was given isn't there. Not a program
+# that it calls, a header or a library: "FileNotFoundError: ... 'sox'", "libGL.so.1: cannot open ...".
+_NO_SUCH_FILE = re.compile(
+    r"\S*python[\d.]*: can't open file '(?P<script>[^']+)': \[Errno 2\] No such file or directory"
+    r"|ERROR: Could not open requirements file: \[Errno 2\] No such file or directory: '(?P<list>[^']+)'"
+    r"|ERROR: file or directory not found: (?P<test>\S+)"
+    r"|(?:\S+: line \d+|bash): (?:cd: )?(?P<bash>[\w.-]*/?[^\s:]+): No such file or directory"
+    r"|(?:cat|cp|mv|ls|chmod|head|tail|source): (?:cannot \w+ )?['\u2018]?(?P<tool>[^\s:'\u2019]+)['\u2019]?"
+    r": No such file or directory")
+
+
+def _lacks_project_file(clone: Step, output: str) -> bool:
+    """Whether a command ends with the error that a file of the project isn't there, after `clone`
+    got unrot's copy of it: a path below the shell's folder, or in that copy."""
+    lines = [line.strip() for line in screen_lines(output) if line.strip()
+             and not line.startswith(("[notice]", "HINT: "))]
+    if not lines or (m := _NO_SUCH_FILE.fullmatch(lines[-1])) is None:
+        return False
+    path = next(p for p in m.groups() if p is not None)
+    if path.startswith("/"):
+        folder = clone_folder(clone.script or "", f"{COPY}/x")
+        return folder is not None and f"/{folder.rstrip('/').rpartition('/')[2]}/" in path
+    return not path.startswith(("~", ".."))
 
 
 def in_readers_folder(step: Step, b: BlockReport, kind: Kind | None, result: BlockResult,
@@ -1455,7 +1626,7 @@ def _undone(step: Step, b: BlockReport) -> str:
     several lines bash names the last one, whichever part failed."""
     if b.diff is not None:
         return ""
-    lines = split_lines(step.block.text)
+    lines = split_lines(_PROMPT.sub("", step.block.text))
     at = max((b.line or b.start_line) - step.block.start_line, 0)
     return "\n".join(lines[command_at(lines, at + 1)[0]:])
 
@@ -1505,6 +1676,11 @@ def did_nothing(step: Step, b: BlockReport) -> bool:
     return b.line is not None and b.line <= step.readme_line(first + 1)
 
 
+def _misspelt(path: str, step: Step) -> bool:
+    """Whether the repo has a file whose name is one typo away from this one."""
+    return path.rpartition("/")[2] in step.misspelt
+
+
 def _scripts_before(step: Step, b: BlockReport, steps: list[Step]) -> str:
     """The README's commands above the one that failed."""
     lines = split_lines(step.block.text)
@@ -1544,7 +1720,7 @@ def _in_empty_project(command: str, steps: list[Step]) -> bool:
     fills = re.compile(rf"\b{m[1]} (?:add|install|sync)\b")
     if any(fills.search(s.script or "") for s in steps):
         return False
-    return any((s.skip_reason or "").startswith("alternative to line ") and fills.search(s.block.text)
+    return any((s.skip_reason or "").startswith(OTHER_WAY) and fills.search(s.block.text)
                or s.left_out and fills.search(s.block.text) for s in steps)
 
 
@@ -1686,14 +1862,27 @@ def print_plan(readme: Path | str, steps: list[Step], start_in_repo: bool, more:
 
 def all_notes(report: RunReport) -> list[str]:
     note = usage_note(report)
-    aside = report.set_aside if report.verdict in ("pass", WORKS_SO_FAR) else []
-    left = report.not_checked if report.verdict == WORKS_SO_FAR else []
+    aside = report.set_aside if report.steps_work else []
+    left = report.not_checked if report.steps_work else []
     keys = [b for b in aside if b.only_sets]
     ours = [b for b in aside if not b.only_sets]
-    return [*report.notes, *([f"left for the reader to check: {_with_reasons(left)}"] if left else []),
+    return [*_broken_notes(report), *report.notes,
+            *([f"left for the reader to check: {_with_reasons(left)}"] if left else []),
             *([f"not verified, but only for contributors: {_lines(ours)}"] if ours else []),
             *([f"not verified, but only sets a value of the reader's own: {_lines(keys)}"] if keys else []),
             *([note] if note else [])]
+
+
+def _broken_notes(report: RunReport) -> list[str]:
+    notes = [f"line {line} shows another way to install, which didn't run and can't work: {why}"
+             for line, why in report.broken_ways if why]
+    if it := report.wont_start:
+        notes.append(f"the README names the program `{it.program}`, which no step ran, and it can't start: "
+                     f"importing {it.module} fails with {short(it.error, 200)}")
+    return notes
+
+
+BROKEN_BESIDE = "What ran here works, but something else that the README shows can't"
 
 
 def _lines(blocks: list[BlockReport]) -> str:
@@ -1714,7 +1903,8 @@ def _with_reasons(blocks: list[BlockReport]) -> str:
 def why(b: BlockReport) -> str:
     """What went wrong in a block, in words."""
     # For these two, the detail says it already.
-    said = b.reason == "assumes a tool" or b.evidence_reason in (COMMAND.what, CUT.what)
+    said = b.reason == "assumes a tool" or b.reason == CANT_START or (
+        b.evidence_reason in (COMMAND.what, CUT.what))
     return in_words(b.detail) + (f": {b.evidence_reason}" if b.evidence == CLEAR and not said else "")
 
 
@@ -1853,6 +2043,8 @@ def print_table(report: RunReport) -> None:
         print("README: " + said.get(report.verdict, report.verdict))
         if unsure_error(report):
             print("An error like this can be the README's mistake or unrot's: read the output to tell.")
+        elif report.verdict == COULDNT_VERIFY and report.steps_work:
+            print(f"{BROKEN_BESIDE}: see the notes.")
         elif report.verdict == COULDNT_VERIFY:
             print("Nothing failed for certain, but "
                   + (f"{clean(path_missing(report))}, and " if report.not_on_path else "")
@@ -1956,6 +2148,9 @@ def to_json(report: RunReport) -> dict[str, Any]:
         "exit_code": report.exit_code,
         "duration": None if report.duration is None else round(report.duration, 3),
         "notes": [_plain(n) for n in all_notes(report)],
+        "broken_ways": [{"line": line, "why": _plain(why)} for line, why in report.broken_ways],
+        "wont_start": None if (it := report.wont_start) is None else {
+            "program": _plain(it.program), "module": _plain(it.module), "error": _plain(it.error)},
         "only_installs": report.only_installs,
         "import": None if report.imported is None else {
             "module": _plain(report.imported.module), "error": text(report.imported.error)},

@@ -70,8 +70,9 @@ def test_a_process_and_what_it_started() -> None:
 def test_long_command_lines_are_cut() -> None:
     p = subprocess.Popen(["sh", "-c", "sleep 30; :", "sh", "x" * 100_000])
     try:
+        # Another program's line may be cut in the middle of a letter.
         told = subprocess.run(["sh", "-c", runner._COMMANDS], capture_output=True, text=True,
-                              check=True).stdout
+                              errors="replace", check=True).stdout
         [line] = [line for line in told.splitlines() if line.startswith(f"{p.pid} (")]
         assert line.partition("\t")[2].startswith("sh -c sleep 30; : sh xxx") and len(line) < 5000
     finally:

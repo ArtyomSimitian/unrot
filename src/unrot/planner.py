@@ -13,10 +13,11 @@ from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass, replace
 
 from unrot.check import is_installer, package_name as _plain
+from unrot.checkout import without_blank
 from unrot.commands import (cannot_be_commands, is_folder_tree, is_menu, is_shown_output, is_table,
                             looks_like_commands, printed_lines, readme_commands, usage_syntax)
-from unrot.installs import (Candidate, LeftOut, alternatives, install_in_blocks, install_in_prose,
-                            only_pip_installs, prose_block, slug, without)
+from unrot.installs import (Candidate, LeftOut, alternatives, block_for_contributors, install_in_blocks,
+                            install_in_prose, only_pip_installs, prose_block, slug, without)
 from unrot.parser import Block, first_heading, inline_code
 from unrot.rules import (OTHER_OS, OTHER_SHELL, OTHER_SHELL_LANGS, WINDOWS_LANGS, Exists, Rules, Simple,
                          as_on_unix, commands_by_line, for_other_os, for_other_shell, for_this_os,
@@ -28,6 +29,7 @@ from unrot.verdict import sets_up_repo, uses_repo
 
 IN_PROSE = "install command in prose"
 USAGE = "usage syntax"
+OTHER_WAY = "alternative to line "
 CHAT = "typed in an AI assistant"
 PRINTED = "not a command"
 BY_HAND = "noted by hand"
@@ -89,6 +91,14 @@ class Step:
     readers_folder: tuple[int, str] | None = None
     """The README line of a `cd your-project`, and that name, where `script` has a folder
     of unrot's: what comes next starts something there (rules.READERS_FOLDER)."""
+
+    misspelt: frozenset[str] = frozenset()
+    """Files that the README's commands so far name and that aren't there, but one whose name is
+    a typo away is: they aren't the reader's own."""
+
+    blank_clone: tuple[int, str] | None = None
+    """The README line of a `git clone https://github.com/your-username/demo` in demo's own
+    README, and that blank, where `script` has checkout.COPY: it gets the project itself."""
 
     unix_venv: tuple[tuple[int, int], ...] = ()
     """README lines whose `.venv\\Scripts\\python` is `.venv/bin/python` in
@@ -153,6 +163,8 @@ class Step:
         if self.readers_folder:
             line, name = self.readers_folder
             why += f", in a new folder instead of {name} at line {line}"
+        if self.blank_clone:
+            why += f", with unrot's copy of the project for the blank address at line {self.blank_clone[0]}"
         why += "".join(f", {lines} left out ({instead})" for lines, instead in in_a_row(self.left_out))
         if self.server_line is not None:
             return f"{why}, starts a server at line {self.readme_line(self.server_line + 1)}"
@@ -254,7 +266,8 @@ def prepare_all(blocks: list[Block], markdown: str, exists: Exists | None = None
     steps = [_with_told_server(s, lines_md) for s in steps]  # server patterns are in prepare()
     rules = Rules(blocks, markdown, exists, uses_repo(markdown), own, has_go,
                   None if publishes else sets_up_repo)
-    steps = _not_after_another([_until_unverified(rules, s, stop_lines) for s in steps])
+    steps = _not_after_another(
+        [_until_unverified(rules, _with_own_copy(s, own), stop_lines) for s in steps])
     steps = _with_shown_output(steps, lines_md)
     if not not_for_us:
         steps = _with_prose_install(steps, markdown, own)
@@ -326,7 +339,7 @@ def _is_other_option(step: Step, nxt: Step, lead_in: str) -> bool:
     if _SHOWS_OUTPUT.search(lead_in):
         return False
     reason = nxt.skip_reason or ""
-    return (reason in (OTHER_OS, OTHER_SHELL, USAGE) or reason.startswith("alternative to line ")
+    return (reason in (OTHER_OS, OTHER_SHELL, USAGE) or reason.startswith(OTHER_WAY)
             or (for_other_os(nxt.block) and not for_other_os(step.block)))
 
 
@@ -386,11 +399,11 @@ def _leave_out(step: Step, left: list[LeftOut]) -> Step:
     if all(not ln.strip() or ln.lstrip().startswith("#") for ln in script.split("\n")):
         # A `brew install x` is no way to install x here, whatever comes later.
         here = for_this_os(split_lines(step.script))
-        return Step(step.block, None, (), f"alternative to line {left[0].instead}" if here else OTHER_OS)
+        return Step(step.block, None, (), f"{OTHER_WAY}{left[0].instead}" if here else OTHER_OS)
     gone = {i for p in left for i in range(p.first, p.last + 1)}
     rest = _only(step, [i for i in range(len(step.line_map)) if i not in gone])
     out = replace(rest, script=script, line_map=line_map, left_out=step.left_out + tuple(
-        (step.line_map[p.first], f"alternative to line {p.instead}" + (", which runs here" if p.run else ""))
+        (step.line_map[p.first], f"{OTHER_WAY}{p.instead}" + (", which runs here" if p.run else ""))
         for p in left))
     return _with_server(out)
 
@@ -408,6 +421,14 @@ def _with_prose_install(steps: list[Step], markdown: str, own: Collection[str]) 
         # Its own, though it is in a table, or beside a `docker run` of its image.
         code = (install_in_prose(inline_code(markdown), markdown, only_own=True, names=own)
                 or install_in_prose(inline_code(markdown, tables=True), markdown, only_own=True, names=own))
+    if code is None and own and not install_in_blocks(
+            [s.block for s in steps if not (s.skip_reason or "").endswith("not commands")],
+            {slug(first_heading(markdown)), *own} - {""}, stays=_calls_what_uvx_runs(steps), others=False):
+        # Its own by its exact name, beside an `apt install ffmpeg`.
+        code = (install_in_prose(inline_code(markdown, own=own), markdown, only_own=True, names=own,
+                                 exactly=True)
+                or install_in_prose(inline_code(markdown, tables=True), markdown, only_own=True, names=own,
+                                    exactly=True))
     if code is None:
         return steps
     block = prose_block(code, index=len(steps))
@@ -428,18 +449,35 @@ _UVX = re.compile(r"\buvx (?:(?:--from|--with|--python|-p) \S+ |(?!--from |--wit
                   r"([A-Za-z][\w.-]*(?:@\S+)?)")
 
 
-def _outside_the_clone(step: Step) -> int | None:
-    """README line of a `pip install .` right after a `git clone` in one block, with no `cd` in between."""
+_A_FOLDER = r"(?:folder|directory|dir|root|repo(?:sitory)?|clone|checkout|project)\b"
+# "Change into the new folder and install", "in the repository's root", "# cd demo"
+_SAYS_TO_ENTER = re.compile(
+    r"\b(?:chang(?:e|ing)|go(?:ing)?|switch(?:ing)?|mov(?:e|ing)|navigat(?:e|ing)|enter(?:ing)?)\b"
+    rf"[^.\n]{{0,60}}\b{_A_FOLDER}"
+    rf"|\b(?:in|inside|into|within)\b[^.\n]{{0,40}}\b{_A_FOLDER}"
+    r"|\bfrom\b[^.\n]{0,40}\b(?:folder|directory|root)\b"
+    r"|\bcd\b", re.IGNORECASE)
+
+
+def outside_the_clone(step: Step) -> int | None:
+    """README line of a `pip install .` right after a `git clone` in one block, with no `cd` in between.
+    Not if the text or a comment says to go there, or the prompt shows another folder by then."""
     cloned = False
-    lines = [m["cmd"] or "" if (m := prompt(ln)) else ln for ln in split_lines(step.block.text)]
+    prompts = [prompt(ln) for ln in split_lines(step.block.text)]
+    lines = [m["cmd"] or "" if m else ln for m, ln in zip(prompts, split_lines(step.block.text), strict=True)]
+    where = [m["who"] if m else None for m in prompts]
+    comments = [ln for ln in lines if ln.lstrip().startswith("#")]
+    if _SAYS_TO_ENTER.search("\n".join([step.block.prose_before or "", *comments])):
+        return None
+    at = 0
     for first, commands in commands_by_line(lines):
         for c in commands:
             args = [a for a in c.args() if not a.startswith("-")]
             if c.name == "git" and args[:1] == ["clone"]:
-                cloned = len(args) == 2  # not into a folder that it names, which may be this one
-            elif c.name in ("cd", "pushd") or not cloned:
+                cloned, at = len(args) == 2, first  # not into a folder that it names, which may be this one
+            elif c.name in ("cd", "pushd", "chdir", "Set-Location") or where[first] != where[at]:
                 cloned = False
-            elif c.name in ("pip", "pip3") and args[:1] == ["install"] and (
+            elif cloned and c.name in ("pip", "pip3") and args[:1] == ["install"] and (
                     len(args) == 2 and re.fullmatch(r"\.(?:\[[^\]]*\])?", args[1])):
                 return step.block.start_line + first
     return None
@@ -457,11 +495,15 @@ def notes(steps: list[Step]) -> list[str]:
               for i, line in enumerate(split_lines(s.block.text)) if _COMMENT_INSIDE.match(line)]
     found += [f"line {line} installs from the folder the reader is in, but the `git clone` above it makes a "
               "new one, and nothing enters it: a `cd` is missing"
-              for s in steps if (s.skip_reason or "").startswith("alternative to line ")
-              and (line := _outside_the_clone(s)) is not None]
+              for s in steps if (s.skip_reason or "").startswith(OTHER_WAY)
+              and (line := outside_the_clone(s)) is not None]
     found += [f"for `cd {name}` on line {line}, unrot has a new git repository without any code: what the "
               "commands after it do in a project with code isn't checked"
               for line, name in (s.readers_folder for s in steps if s.readers_folder and s.script)]
+    blanks = [s.blank_clone for s in steps if s.blank_clone and s.blank_clone[0] in s.line_map]
+    found += [f"`{blank}` in the address of the `git clone` on line {line} is a blank for the reader to fill "
+              "in, and unrot took its own copy of the project: the README should have the real address"
+              for line, blank in blanks]
     windows = [pair for s in steps for pair in s.unix_venv if s.script and pair[0] in s.line_map]
     for said in dict.fromkeys(said for _, said in windows):
         at = [line for line, by in windows if by == said]
@@ -592,6 +634,22 @@ def _without_chat_commands(step: Step) -> Step:
     return replace(_only(step, keep), left_out=step.left_out + left_out)
 
 
+def _with_own_copy(step: Step, own: Collection[str]) -> Step:
+    """`git clone https://github.com/your-username/demo`, `cd demo`, in demo's own README:
+    unrot has the project, so what comes next can run. Not for contributors, who have
+    a fork of their own to name."""
+    if step.script is None or step.forced or "git clone" not in step.script or (
+            block_for_contributors(step.block)):
+        return step
+    lines = split_lines(step.script)
+    for i, line in enumerate(lines):
+        if found := without_blank(line, own):
+            lines[i], blank = found
+            return replace(step, script="".join(f"{ln}\n" for ln in lines),
+                           blank_clone=(step.line_map[i], blank))
+    return step
+
+
 def _until_unverified(rules: Rules, step: Step, stop_lines: Collection[int] = ()) -> Step:
     """End the script before the first command that needs something this
     machine doesn't have, or that is on one of `stop_lines`."""
@@ -600,6 +658,8 @@ def _until_unverified(rules: Rules, step: Step, stop_lines: Collection[int] = ()
     found = rules.check(step.script, step.line_map, forced=step.forced)
     if rules.files:
         step = replace(step, files=tuple(rules.files.values()))
+    if rules.misspelt:
+        step = replace(step, misspelt=frozenset(rules.misspelt))
     if rules.readers_folder and not step.forced:
         at, name, instead = rules.readers_folder
         lines = split_lines(step.script or "")

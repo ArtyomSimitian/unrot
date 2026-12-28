@@ -41,15 +41,16 @@ from typing import IO, NamedTuple, Self, TypeVar
 from unrot import causes
 from unrot.answer import called_off, plain, press_enter
 from unrot.check import CONDAS
-from unrot.checkout import Checkout, git_parts, in_copy, write_config
+from unrot.checkout import COPY, Checkout, git_parts, in_copy, write_config
 from unrot.image import IMAGE_PYTHON, check_name, default_tag
 from unrot.needs import command_from, commands_in, enter_is_no
 from unrot.script import Scanner, statements
 from unrot.shown import ShownFile
 from unrot.supply import environment_command, install_command, python_command, shell_command
-from unrot.usage import (IMPORT_TIMEOUT, Extras, Import, Lacking, OldRelease, Wanted, commands_command,
-                         extras_command, import_command, installs, read_commands, read_extras, read_import,
-                         read_lacking, read_packages, read_release, release_command, wanted_command)
+from unrot.usage import (IMPORT_TIMEOUT, Extras, Import, Lacking, OldRelease, Start, Wanted,
+                         commands_command, extras_command, import_command, installs, read_commands,
+                         read_extras, read_import, read_lacking, read_packages, read_release, read_starts,
+                         release_command, start_command, wanted_command)
 
 BLOCK_DIR = "/tmp/unrot"
 TEMPLATE_DIR = "/opt/unrot/repo"  # clean copy of the repo under test; never modified
@@ -365,7 +366,7 @@ _RUN_BLOCK = (
 # Installed as an executable at WRAPPER_DIR/git, first on PATH, when the repo
 # has a GitHub slug. A `git clone` of this same repo over https/http becomes
 # a copy of TEMPLATE_DIR, so the README is tested at the pinned commit. So does
-# one of the same project under another owner (Checkout.also).
+# one of the same project under another owner (Checkout.also, checkout.COPY).
 # Anything else (other repos, -b, unknown flags, extra arguments) runs the
 # real git. Being a file rather than a shell function, it also covers clones
 # from scripts, `sh -c`, `make` and `git -C dir clone`; `sudo git clone`
@@ -440,7 +441,7 @@ esac
 host=${u%%/*}; u=${u#*/}
 host=${host##*@}; host=${host%:443}; host=${host#www.}
 [[ $host == github.com ]] || exec "$real" "${all[@]}"
-[[ $u == "$slug" || $u == "$also" ]] || exec "$real" "${all[@]}"
+[[ $u == "$slug" || $u == "$also" || $u == @COPY@/* ]] || exec "$real" "${all[@]}"
 
 if (( !have_dest )); then
   dest=${trimmed##*/}
@@ -1207,7 +1208,8 @@ class ShellSession:
 
     def _install_wrapper(self, slug: str, also: str) -> None:
         assert self.container_id is not None
-        script = _GIT_WRAPPER.replace("@SLUG@", shlex.quote(slug)).replace("@ALSO@", shlex.quote(also))
+        script = _GIT_WRAPPER.replace("@SLUG@", shlex.quote(slug)).replace(
+            "@ALSO@", shlex.quote(also)).replace("@COPY@", COPY)
         # The real git's path is found inside the image; an image without
         # git gets no wrapper, and the README's clone fails as it should.
         self._docker(
@@ -1475,6 +1477,19 @@ class ShellSession:
             return None
         self._dead = status is None  # it still runs
         return read_import(_decode(out))
+
+    def try_start(self, names: Collection[str], programs: list[str], timeout: float) -> list[Start]:
+        """Those of these programs of the project's own package that can't even be loaded, in the
+        shell as the README left it."""
+        if self._dead or not programs:
+            return []
+        try:
+            status, out, _, _ = self._control(start_command(names, programs), timeout=timeout)
+        except (SessionError, _ShellGone):
+            self._dead = True
+            return []
+        self._dead = status is None  # it still runs
+        return read_starts(_decode(out))
 
     def lacking_imports(self, names: Collection[str], wanted: list[Wanted], timeout: float) -> list[Lacking]:
         """What of this the repo's package, by one of these names, doesn't

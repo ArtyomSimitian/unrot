@@ -12,9 +12,9 @@ import re
 from pathlib import Path
 from urllib.parse import quote
 
-from unrot.report import (SKIP_COMMENT, TAIL_LINES, BlockReport, RunReport, ai_lines, all_notes, also_wrong,
-                          can_skip, clean, error_above, nothing_checked, path_missing, short, shown_output,
-                          table_detail, to_show, unsure_error)
+from unrot.report import (BROKEN_BESIDE, SKIP_COMMENT, TAIL_LINES, BlockReport, RunReport, ai_lines,
+                          all_notes, also_wrong, can_skip, clean, error_above, nothing_checked, path_missing,
+                          short, shown_output, table_detail, to_show, unsure_error)
 from unrot.verdict import COULDNT_VERIFY, WORKS_SO_FAR
 
 ENV = "GITHUB_STEP_SUMMARY"  # the file that GitHub shows on the run's page
@@ -43,6 +43,8 @@ def headline(file: str, r: RunReport) -> str:
     unsure = sum(b.status == COULDNT_VERIFY for b in r.blocks)
     if r.failed:
         verdict = "❌ Broken" if r.sure else "❌ Probably broken, please check"
+    elif r.verdict == COULDNT_VERIFY and r.steps_work:
+        verdict = f"⚠️ {BROKEN_BESIDE}"
     else:
         verdict = {
             "pass": "✅ Works",

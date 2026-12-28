@@ -1562,6 +1562,81 @@ def test_an_install_in_prose_beside_one_for_contributors() -> None:
     assert [s.block.start_line for s in prepare_all(parse(users), users) if s.action == "run"][0] == 8
 
 
+@pytest.mark.parametrize(("says", "code", "runs"), [
+    ("Install: `pip install demo`", "sudo apt install ffmpeg", "pip install demo"),
+    ("Install: `pip install demo`", "pip install pytest", "pip install demo"),
+    ("Install: `pip install demo`", "uv run pre-commit install", "pip install demo"),
+    ("1. `$ pip install demo --upgrade`", "playwright install chromium", "pip install demo --upgrade"),
+    ("- a) `pipx install demo`\n- b) `pip3 install demo`", "brew install x", "pip3 install demo"),
+    ("Install with `pip install demo[a]` or `pip install demo[b]`", "demo run", "pip install demo[a]"),
+    ("## Installing\n\npython -m pip install demo\n\n### From QA\n\npip install -i https://x.org/s demo",
+     "pre-commit install", "python -m pip install demo"),
+    # One that may be the project itself.
+    ("Install: `pip install demo`", "sudo apt install python3-demo", None),
+    ("Install: `pip install demo`", "pip install -r requirements.txt", None),
+    ("Install: `pip install demo`", "pip install other && make install", None),
+    ("Install: `pip install demo`", "curl -fsSL https://x.org/install.sh | sh", None),
+    # Not for every reader.
+    ("If it is missing, run `pip install demo`", "pip install pytest", None),
+    ("Existing `pip install demo` setups keep working", "pip install pytest", None),
+    ("Do not use `pip install demo`", "pip install pytest", None),
+    ("For developers: `pip install demo`", "pip install pytest", None),
+    ("On Windows: `pip install demo`", "pip install pytest", None),
+    ("The window needs `pip install demo[a]`", "pip install pytest", None),
+    ("Install: `pip install demo-extras`", "pip install pytest", None),
+    ("## Roadmap\n\npip install demo", "pip install pytest", None),
+    ("- [ ] publish, so that `pip install demo` works", "pip install pytest", None),
+    ("It will be installable through `pip install demo`", "pip install pytest", None),
+    ("`pip install demo` doesn\u2019t work yet", "pip install pytest", None),
+    ("Install: `pip install demo`. It doesn\u2019t work yet.", "pip install pytest", None),
+    ("This is not on PyPI yet.\n\n`pip install demo`", "pip install pytest", None),
+    ("Please avoid `pip install demo`", "pip install pytest", None),
+    ("It used to be on PyPI as `pip install demo`", "pip install pytest", None),
+    ("`pip install demo` gives you another project", "pip install pytest", None),
+    ("~~`pip install demo`~~", "pip install pytest", None),
+    ("## Changelog\n\n- `pip install demo`", "pip install pytest", None),
+    ("## Changelog\n\n- 1.2: `pip install demo` works again", "pip install pytest", None),
+    ("## FAQ\n\n**Why does `pip install demo` fail?**", "pip install pytest", None),
+    ("## Troubleshooting\n\nInstall it with `pip install demo`", "pip install pytest", None),
+    ("## Development\n\nInstall it with `pip install demo`", "pip install pytest", None),
+    ("## HTTP\n\nInstall with `pip install demo[http]`", "pip install pytest", None),
+    ("Install with `pip install demo[dev]`", "pip install pytest", None),
+    ("Install: `pip install -i https://x.org/s demo`", "pip install pytest", None),
+    # The first of these is how a reader starts, whatever comes after it.
+    ("## Setup\n\n1. Install with pip `pip install demo`\n2. Do x", "pip install pytest", "pip install demo"),
+    ("| | |\n|---|---|\n| PyPI | `pip install demo` |", "sudo apt install x", "pip install demo"),
+    ("`pip install demo` should work for most users.", "poetry install --with tests", "pip install demo"),
+    ("## Installing\n\npip install demo\n\nThis doesn't work yet.", "pip install pytest", None),
+])
+def test_the_projects_own_install_beside_others(says: str, code: str, runs: str | None) -> None:
+    md = f"# My Tool\n\n{says}\n\n## Usage\n\n{_sh(code)}"
+    found = [(s.script or "").strip() for s in prepare_all(parse(md), md, own={"demo"}) if s.in_prose]
+    assert found == ([runs] if runs else [])
+
+
+def test_the_projects_own_install_beside_one_for_its_tests() -> None:
+    test = _sh("pip install -e '.[test]'")
+    for heading, runs in (("Install test dependencies", True), ("Install", False)):
+        md = f"# My Tool\n\n## Installation\n\nInstall with `pip install demo`\n\n### {heading}\n\n{test}"
+        assert any(s.in_prose for s in prepare_all(parse(md), md, own={"demo"})) == runs
+
+
+@pytest.mark.parametrize(("first", "second", "kept"), [
+    ("pip install requests\npython3 demo.py", "pipx install demo\ndemo", True),
+    ("pip install requests\npython3 demo.py", "uv tool install demo\ndemo", True),
+    # For a project of the reader's, or with a tool that isn't here.
+    ("pip install requests\npython3 demo.py", "poetry add demo", False),
+    ("pip install requests\npython3 demo.py", "pdm add demo", False),
+    ("pip install requests\npython3 demo.py", "conda install demo", False),
+    ("pip install demo", "pipx install demo\ndemo", False),
+    ("pip install -r requirements.txt", "pipx install demo\ndemo", False),
+])
+def test_or_the_project_itself(first: str, second: str, kept: bool) -> None:
+    md = f"# My Tool\n\n## Quick start\n\n{_sh(first)}\nOr install it from PyPI:\n\n{_sh(second)}"
+    step = prepare_all(parse(md), md, own={"demo"})[1]
+    assert (second.split("\n")[0] in (step.script or "")) == kept
+
+
 @pytest.mark.parametrize(("heading", "code", "left_out"), [
     ("Setuptools", "python setup.py install --user", True), ("Setuptools", "pip install .", True),
     ("Setuptools", "demo setup", False),

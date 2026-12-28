@@ -72,7 +72,7 @@ If the README is right, put <!-- unrot: skip "why" --> on a line of its own abov
 |---|---|---|
 | `pass` | Every step for users works. A step for contributors that couldn't be checked is in a note. | 0 |
 | `works as far as unrot can check` | The same, but for a list of steps that only you can check, such as one with an API key. | 0 |
-| `couldn't-verify` | Nothing failed for certain, but some steps went wrong or couldn't be checked. | 0 |
+| `couldn't-verify` | Nothing failed for certain, but some steps went wrong or couldn't be checked, or what ran works, but another way to install or the program itself can't. | 0 |
 | `probably broken, please check` | A step failed, with an error that could also be unrot's own mistake. | 1 |
 | `broken` | A step failed with an error that unrot rarely gets wrong, such as a package that doesn't exist. | 1 |
 

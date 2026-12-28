@@ -21,6 +21,7 @@ from unrot.parser import parse
 from unrot.runner import BlockResult
 from unrot.planner import prepare, prepare_all
 from unrot.second_look import NO_ANSWER, PROBLEM, Look
+from unrot.usage import Start
 
 # These are about the other rules: every failure counts here.
 _strict = partial(report.build, strict=True)
@@ -619,6 +620,58 @@ def _judged(md: str, *results: BlockResult, **more: Any) -> report.RunReport:
     return report.build("README.md", steps, done, markdown=md, own={"demo"}, **more)
 
 
+def test_a_blank_in_the_address_of_the_project_is_for_the_reader() -> None:
+    md = ("# Demo\n\n```sh\ngit clone https://github.com/yourusername/demo.git\ncd demo\npip install .\n"
+          "```\n\n```sh\ndemo x\n```\n")
+    steps = prepare_all(parse(md), md, own={"demo"})
+    works, fails = BlockResult(0, "", None, 0.1), BlockResult(2, "Error: No such command 'x'.\n", 1, 0.1)
+    r = report.build("README.md", steps, {0: works, 1: works}, markdown=md, own={"demo"})
+    assert [(b.status, b.reason, b.line) for b in r.blocks] == [
+        ("couldn't-verify", "placeholder", 4), ("pass", None, None)]
+    assert r.verdict == "works-so-far"
+    # The later steps had the project: nothing to excuse them with.
+    assert report.build("README.md", steps, {0: works, 1: fails}, markdown=md, own={"demo"}).verdict == "fail"
+
+
+@pytest.mark.parametrize(("command", "output", "excused"), [
+    ("pip install -r back/requirements.txt", "ERROR: Could not open requirements file: [Errno 2] No such "
+     "file or directory: 'back/requirements.txt'", True),
+    ("python tools/x.py", "python: can't open file '/home/ubuntu/demo/tools/x.py': [Errno 2] No such file or "
+     "directory", True),
+    ("cd tools", "bash: cd: tools: No such file or directory", True),
+    ("pytest tests", "ERROR: file or directory not found: tests", True),
+    # Not in the project.
+    ("python /srv/x.py", "python: can't open file '/srv/x.py': [Errno 2] No such file or directory", False),
+    ("cat ~/x.conf", "cat: /home/ubuntu/x.conf: No such file or directory", False),
+    # Another program, a header or a library, and one in passing.
+    ("python x.py", "FileNotFoundError: [Errno 2] No such file or directory: 'sox'", False),
+    ("gcc x.c", "x.c:1:10: fatal error: portaudio.h: No such file or directory\n"
+     "compilation terminated.", False),
+    ("python x.py", "ImportError: libGL.so.1: cannot open shared object file: No such file or "
+     "directory", False),
+    ("demo --x", "cat: x.toml: No such file or directory\ndemo: error: unrecognized arguments: --x", False),
+    ("python -m demo", "cat: x.toml: No such file or directory\nTraceback (most recent call last):\n"
+     "ModuleNotFoundError: No module named 'zz_missing'", False),
+    ("pip install nosuch", "cat: x.conf: No such file or directory\nERROR: No matching distribution found "
+     "for nosuch", False),
+])
+def test_what_unrots_copy_of_the_project_may_lack(command: str, output: str, excused: bool) -> None:
+    md = ("# Demo\n\n```sh\ngit clone https://github.com/yourusername/demo.git\ncd demo\n```\n\n"
+          f"```sh\n{command}\n```\n")
+    steps = prepare_all(parse(md), md, own={"demo"})
+    ends = {0: BlockResult(0, "", None, 0.1), 1: BlockResult(1, f"{output}\n", 1, 0.1)}
+    b = report.build("README.md", steps, ends, markdown=md, own={"demo"}).blocks[1]
+    assert ("`yourusername` in line 4" in b.detail) == excused
+    assert not excused or b.status == "couldn't-verify"
+    real = md.replace("yourusername", "org")
+    if not excused:  # as after any other clone
+        steps = prepare_all(parse(real), real, own={"demo"})
+        other = report.build("README.md", steps, ends, markdown=real, own={"demo"}).blocks[1]
+        assert b.status == other.status
+
+
+
+
 GOOD, BAD = BlockResult(0, "", None, 0.1), BlockResult(1, "odd\n", 1, 0.1)
 FIRST = "# Demo\n\n## Install\n\n```sh\npip install demo\n```\n\n"
 
@@ -674,6 +727,71 @@ def test_a_step_that_says_it_waits_for_one_that_only_the_reader_can_do() -> None
     # What failed for a reason of its own that isn't clear excuses nothing.
     unclear = md.replace("demo init <key>", "demo init")
     assert _judged(unclear, GOOD, BAD, says, says).verdict == "couldn't-verify"
+
+
+@pytest.mark.parametrize(("undone", "command", "says", "reason"), [
+    ("demo scan /path/to/app/a.abc", "python draw.py a.abc", "a.abc does not exist", "placeholder"),
+    ("$ demo init <key>", "$ demo send", "no token: run `demo init` first", "placeholder"),
+    ("demo init <key> --output app", "demo send app/x.json", "app/x.json does not exist", "placeholder"),
+    ("demo scan <key>", "demo lint jobs.yaml", "file jobs.yaml not found", "needs your file"),
+    # The README may have the wrong name, or leave out a step.
+    ("demo scan <key> a.kt", "demo draw a.kt", "a.kt does not exist", None),
+    ("demo init <key>", "demo send app/x.json", "app/x.json does not exist", None),
+])
+def test_an_error_that_shows_what_a_step_that_only_the_reader_can_do_would_have_made(
+        undone: str, command: str, says: str, reason: str | None) -> None:
+    r = _judged(f"{FIRST}```sh\n{undone}\n```\n\n```sh\n{command}\n```\n", GOOD,
+                BlockResult(1, f"Error: {says}\n", 1, 0.1))
+    assert (r.verdict, r.blocks[-1].reason) == (("works-so-far", reason) if reason else (
+        "couldn't-verify", "may depend on an earlier step"))
+
+
+@pytest.mark.parametrize(("earlier", "command", "path", "verdict"), [
+    ("demo lint --all", "demo lint jobs.yaml", "jobs.yaml", "works-so-far"),
+    ("demo lint --all", "demo check $HOME/notes", "~/notes", "works-so-far"),
+    # An earlier step may have left it, by another name.
+    ("demo init --db replacements.json", "demo show --db replacement.json", "replacement.json", None),
+    ("demo init", "demo validate flow.yaml", "flow.yaml", None),
+    ("demo init shop\ncd shop", "demo check shop.yaml", "shop.yaml", None),
+    ("demo export -o jobs.yml", "demo lint jobs.yaml", "jobs.yaml", None),
+    ("cat > jobs.yml <<'X'\na: 1\nX", "demo lint jobs.yaml", "jobs.yaml", None),
+    ("demo export --out ./sites", "demo check ./site", "./site", None),
+    ("git clone https://x.dev/demo\ncd demo", "demo lint openapi.yaml", "openapi.yaml", None),
+    ("git clone https://x.dev/demo\ncd demo", "demo load seed.sql", "seed.sql", None),
+    ("demo init", 'DEMO_HOME="$HOME/notes" demo doctor', "~/notes", None),
+    ("git clone https://x.dev/demo $HOME/demo-src", "demo check $HOME/demo_src", "~/demo_src", None),
+    ("git clone https://x.dev/demo ~/demo-src", "demo check ~/demo_src", "~/demo_src", None),
+])
+def test_a_file_that_an_earlier_step_may_have_made_by_another_name(
+        earlier: str, command: str, path: str, verdict: str | None) -> None:
+    gone = f"Error: not a directory: {path.replace('~', '/home/ubuntu')}: No such file or directory\n"
+    r = _judged(f"{FIRST}```sh\n{earlier}\n```\n\n```sh\n{command}\n```\n", GOOD, GOOD,
+                BlockResult(1, gone, 1, 0.1))
+    assert r.verdict == (verdict or "couldn't-verify")
+    assert (r.blocks[-1].reason == "needs your file") is (verdict is not None)
+
+
+@pytest.mark.parametrize(("earlier", "undone", "verdict"), [
+    ("demo x", "demo scan my-data.csv a.abc", "works-so-far"),
+    ("mkdir out", "demo scan my-data.csv a.abc", "couldn't-verify"),
+    ("mkdir out", "demo scan /path/to/app/a.abc", "works-so-far"),  # the README says where that one is
+])
+def test_a_file_that_a_step_with_the_readers_own_was_given_too(
+        earlier: str, undone: str, verdict: str) -> None:
+    md = f"{FIRST}```sh\n{earlier}\n```\n\n```sh\n{undone}\n```\n\n```sh\npython draw.py a.abc\n```\n"
+    gone = BlockResult(1, "Error: a.abc does not exist\n", 1, 0.1)
+    assert _judged(md, GOOD, GOOD, gone).verdict == verdict
+
+
+@pytest.mark.parametrize(("name", "yours"), [
+    ("pipelnie.yaml", False), ("pipelines.yaml", False), ("pipeline.yml", False), ("flow.yaml", True)])
+def test_a_file_whose_name_is_a_typo_away_from_one_of_the_repo(name: str, yours: bool) -> None:
+    md = f"{FIRST}```sh\ndemo validate {name}\n```\n"
+    steps = prepare_all(parse(md), md, {"pipeline.yaml"}.__contains__)
+    assert (steps[-1].unverified == "needs your file") is yours
+    gone = BlockResult(1, f"Error: {name}: No such file or directory\n", 1, 0.1)
+    r = report.build("README.md", steps, {0: GOOD, 1: gone}, markdown=md, own={"demo"})
+    assert r.verdict == ("works-so-far" if yours else "couldn't-verify")
 
 
 def test_a_program_that_is_not_set_up_after_a_step_that_only_the_reader_can_do() -> None:
@@ -1849,3 +1967,116 @@ def test_a_no_leaves_out_more_than_a_key() -> None:
           "```sh\npython x/a.py\n```\n")
     for no, status in (True, "couldn't-verify"), (False, "fail"):
         assert _judged(md, GOOD, replace(GOOD, said_no=no), gone, strict=True).blocks[3].status == status
+_CLONE = "git clone https://github.com/a/demo\n"
+
+
+@pytest.mark.parametrize(("other", "note"), [
+    ("pip install git+git://github.com/a/demo.git#egg=demo", "GitHub no longer answers"),
+    ("git clone git://github.com/a/demo.git\ncd demo\npip install .", "GitHub no longer answers"),
+    (f"{_CLONE}pip install .", "a `cd` is missing"),
+    (f"{_CLONE}cd demo\npip install .", None),
+    ("pip install git+https://github.com/a/demo.git", None),
+])
+def test_another_way_to_install_that_cant_work(other: str, note: str | None, capsys) -> None:
+    md = f"{FIRST}Or:\n\n```sh\n{other}\n```\n\n## Use\n\n```sh\ndemo run\n```\n"
+    r = _judged(md, GOOD, GOOD)
+    assert [b.status for b in r.blocks] == ["pass", "skipped", "pass"] and r.exit_code == 0
+    data = report.to_json(r)
+    assert (r.verdict, bool(data["broken_ways"])) == (("couldn't-verify", True) if note else ("pass", False))
+    assert (note or "") in " ".join(data["notes"]) and len(data["notes"]) == (note is not None)
+    report.print_table(r)
+    assert ("What ran here works, but something else that the README shows can't: see the notes."
+            in capsys.readouterr().out) == (note is not None)
+    # What fails says more.
+    assert _judged(md, GOOD, dataclasses.replace(BAD, output=_GONE)).verdict == "fail"
+
+
+_GONE = "ERROR: No matching distribution found for demo-x\n"
+
+
+@pytest.mark.parametrize(("way", "dev", "output", "verdict"), [
+    ("cd demo\npip install .", "cd demo\npip3 install -e .", _GONE, "couldn't-verify"),
+    ("cd demo\npip install .", "cd demo\npip install -e '.[dev]'", _GONE, "pass"),  # may be for the extra
+    ("cd demo\npip install .", "cd demo/docs\npip install .", _GONE, "pass"),
+    ("cd demo\npip install .", "cd demo\npip install .", "curl: (6) Could not resolve host: pypi.org\n",
+     "pass"),
+    # Any other error may be for want of something else, or the branch's.
+    ("cd demo\npip install .", "cd demo\npip install .", "fatal error: x.h: No such file or directory\n",
+     "pass"),
+    ("cd demo\npip install .", "cd demo\ngit checkout dev\npip install .", _GONE, "pass"),
+    ("cd demo\npip install .", "cd demo\npip install .",
+     f"ERROR: Ignored the following versions that require a different python version: 1.0\n{_GONE}", "pass"),
+])
+def test_another_way_that_fails_for_contributors(way: str, dev: str, output: str, verdict: str) -> None:
+    md = (f"{FIRST}Or:\n\n```sh\n{_CLONE}{way}\n```\n\n"
+          f"## Contributing\n\n```sh\n{_CLONE}{dev}\n```\n")
+    r = _judged(md, GOOD, BlockResult(1, output, 3, 0.1))
+    assert r.verdict == verdict and r.blocks[2].status == "couldn't-verify"
+    assert r.broken_ways == ([(14, "the same command fails at line 22")] if verdict != "pass" else [])
+
+
+@pytest.mark.parametrize(("above", "code", "verdict"), [
+    ("Or:", "git clone https://github.com/a/demo\npip install .", "couldn't-verify"),
+    ("Or clone it, change into the new folder and install:",
+     "git clone https://github.com/a/demo\npip install .", "pass"),
+    ("Or:", "git clone https://github.com/a/demo\n# inside the demo folder:\npip install .", "pass"),
+    ("Or:", "x@pc:~$ git clone https://github.com/a/demo\nx@pc:~/demo$ pip install .", "pass"),
+    ("Or:", "x@pc:~$ git clone https://github.com/a/demo\nx@pc:~$ pip install .", "couldn't-verify"),
+])
+def test_another_way_without_a_cd(above: str, code: str, verdict: str) -> None:
+    r = _judged(f"{FIRST}{above}\n\n```sh\n{code}\n```\n", GOOD)
+    assert r.verdict == verdict
+
+
+def test_a_way_for_contributors_only_is_none_for_users() -> None:
+    md = f"{FIRST}## Contributing\n\n```sh\npip install git+git://github.com/a/demo.git\n```\n"
+    assert _judged(md, GOOD, GOOD).verdict == "pass"
+
+
+@pytest.mark.parametrize(("code", "at"), [
+    ("demo serve --token your-token", 12),
+    ("$ demo serve --token your-token", 12),
+    ("uvx demo serve --token your-token", None),  # which may take another version
+    ("python -m demo --token your-token", None),
+    ("other --token your-token", None),
+])
+def test_a_program_that_cant_start(code: str, at: int | None) -> None:
+    md = f"{FIRST}## Use\n\n```sh\n{code}\n```\n"
+    steps = prepare_all(parse(md), md)
+    r = report.build("README.md", steps, {0: GOOD}, markdown=md, own={"demo"})
+    assert r.verdict == "works-so-far"
+    report.wont_start(r, Start("demo", "demo.cli", "ModuleNotFoundError: No module named 'x.y'", "x", "x"),
+                      steps)
+    b = r.blocks[1]
+    if at is None:
+        assert r.verdict == "couldn't-verify" and r.wont_start and b.status == "couldn't-verify"
+        assert ("the README names the program `demo`, which no step ran, and it can't start: importing "
+                "demo.cli fails with ModuleNotFoundError: No module named 'x.y'"
+                ) in report.to_json(r)["notes"]
+    else:
+        assert (r.verdict, r.sure, b.line, b.reason) == ("fail", False, at, "can't start")
+        assert b.command == "demo serve --token your-token" and "No module named 'x.y'" in (b.output or "")
+        assert report.table_detail(b) == "demo can't start (line 12, not run): importing demo.cli fails"
+
+
+@pytest.mark.parametrize(("package", "dev", "output", "verdict"), [
+    ("lib-x", "", "", "fail"),
+    ("", "", "", "couldn't-verify"),  # a module that readers may have
+    ("lib-x", "pip install -e .", "Successfully installed demo-1.0\n", "fail"),
+    ("lib-x", "pip install -e .", "Successfully installed demo-1.0 lib_x-0.1\n", "couldn't-verify"),
+    ("lib-x", "uv pip install -e .", " - lib-x==2.0\n + lib-x==0.1\n", "couldn't-verify"),
+    ("lib-x", "pip install 'lib_x<1'", "", "couldn't-verify"),
+    ("lib-x", "pip install -q -e .", "", "couldn't-verify"),
+    ("lib-x", "make install", "", "couldn't-verify"),
+    ("lib-x", "pytest", "", "fail"),
+])
+def test_a_program_that_a_step_for_contributors_may_have_broken(
+        package: str, dev: str, output: str, verdict: str) -> None:
+    md = (f"{FIRST}## Use\n\n```sh\ndemo serve --token your-token\n```\n\n"
+          f"## Contributing\n\n```sh\n{dev}\n```\n")
+    steps = prepare_all(parse(md), md)
+    ran = {0: GOOD, 2: BlockResult(0, output, None, 0.1)} if dev else {0: GOOD}
+    r = report.build("README.md", steps, ran, markdown=md, own={"demo"})
+    report.wont_start(r, Start("demo", "demo.cli", "ImportError: cannot import name 'a' from 'x'", "x",
+                               package), steps)
+    assert (r.verdict, r.sure and verdict == "fail") == (verdict, False)

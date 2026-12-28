@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ast
 import re
+import sys
 import warnings
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
@@ -21,7 +22,7 @@ from shlex import quote
 from textwrap import dedent
 
 from unrot.check import is_installer, package_name
-from unrot.parser import Block
+from unrot.parser import Block, InlineCode
 from unrot.rules import Simple, commands_by_line
 from unrot.script import SHELL_LANGS, language, split_lines
 
@@ -75,6 +76,7 @@ class Import:
     """The last line of its traceback, if it failed."""
 
 
+START_TIMEOUT = 20  # for a program that no step ran
 IMPORT_TIMEOUT = 120  # seconds; torch alone can take 20 on a slow disk
 LACKING_TIMEOUT = 60  # for what the examples import, which matters less
 _MARK = "unrot-import"
@@ -159,6 +161,139 @@ def read_import(output: str) -> Import | None:
             module, _, error = rest.partition("\t")
             return Import(module, error or None)
     return None
+
+
+@dataclass(frozen=True)
+class Start:
+    """An attempt to load a program that the README names and no step ran."""
+    program: str
+    module: str
+    error: str
+    lacking: str = ""
+    """The top-level module, or the one of the class, that has no such part or name."""
+    package: str = ""
+    """What brought that one, if it is installed and isn't the project's own."""
+
+
+# Run like _SCRIPT: does what the program's own command does before it calls its `main`, and no more.
+_START_SCRIPT = r'''
+import os, sys
+from importlib import metadata
+programs = sys.argv[2:]
+def same(name): return name.lower().replace("_", "-").replace(".", "-")
+own = {same(name) for name in sys.argv[1].split(",")}
+def lacking(error):
+    if isinstance(error, AttributeError):
+        it = getattr(error, "obj", None)
+        if it is None: return "", ""
+        inside = getattr(it, "__name__", "") if type(it) is type(sys) else (
+            getattr(it if isinstance(it, type) else type(it), "__module__", ""))
+    elif isinstance(error, ModuleNotFoundError): inside = (error.name or "").rpartition(".")[0]
+    else: inside = error.name or ""
+    # A folder without an __init__.py is shared: what it lacks may be a package of its own.
+    if not isinstance(inside, str) or not getattr(sys.modules.get(inside), "__file__", None):
+        return str(inside).split(".")[0], ""
+    top = inside.split(".")[0]
+    try: found = {*metadata.packages_distributions().get(top, ())}
+    except Exception: found = ()
+    return top, "" if len(found) != 1 or same([*found][0]) in own else [*found][0]
+for name in sys.argv[1].split(","):
+    try: found = metadata.distribution(name)
+    except metadata.PackageNotFoundError: continue
+    for e in found.entry_points:
+        if e.group != "console_scripts" or e.name not in programs: continue
+        try: e.load()
+        except (ImportError, AttributeError) as error:
+            said = type(error).__name__ + ": " + (str(error).strip().splitlines() or [""])[0]
+            sys.stdout.flush()
+            said = "\t".join(("unrot-start", e.name, e.value.split(":")[0].strip(), *lacking(error), said))
+            os.write(1, ("\n" + said + "\n").encode("utf-8", "replace"))
+        except BaseException: pass  # a key, a screen or a file of the reader's
+sys.stdout.flush()
+os._exit(0)
+'''
+
+
+def start_command(names: Collection[str], programs: Iterable[str]) -> str:
+    """For the README's shell: load these programs of the project's own package, by any of these names."""
+    argv = " ".join(map(quote, (",".join(sorted(names)), *programs)))
+    return (r'( \builtin cd -- "$(\builtin command -p mktemp -d)" && \builtin command python -c '
+            f"{quote(_START_SCRIPT)} {argv} </dev/null 2>/dev/null )")
+
+
+def read_starts(output: str) -> list[Start]:
+    """What start_command() printed: which can't be loaded, and not for want of something else."""
+    found = re.findall(r"^unrot-start\t([^\t\n]+)\t([^\t\n]+)\t([^\t\n]*)\t([^\t\n]*)\t(.+)$",
+                       output, re.MULTILINE)
+    return [Start(program, module, re.sub(r"(No module named '[^']*')\. .*", r"\1", error), top, package)
+            for program, module, top, package, error in found]
+
+
+_RUNNERS = r"(?:(?:uvx|uv run|uv tool run|pipx run)(?: --?[\w-]+(?:[= ]\S+)?)* )?"
+_DATA_LANGS = {"json", "jsonc", "json5", "toml", "yaml", "yml"}
+
+
+def programs_not_run(programs: Iterable[str], ran: Iterable[str], blocks: Iterable[Block],
+                     inline: Iterable[InlineCode], own: Collection[str]) -> list[str]:
+    """Which of the project's `programs` the README tells its reader to run, or an app of theirs, though
+    none of the scripts that `ran` did."""
+    words = {w.rpartition("/")[2] for script in ran for _, line in commands_by_line(split_lines(script))
+             for c in line if c.words and not installs(" ".join([c.name, *c.args()]))
+             for w in (c.name, *c.args())}
+    code = [(language(b.info), b.text) for b in blocks]
+    spans = [(c.text, c.prose.partition(f"`{c.text}`")[2]) for c in inline]
+
+    def named(program: str) -> bool:
+        name = "[-_]".join(map(re.escape, re.split("[-_]", program)))
+        command = re.compile(rf"^[ \t]*(?:[$>%] )?(?:\w+=\S+ )*{_RUNNERS}{name}(?=\s|$)", re.MULTILINE)
+        setting = re.compile(rf"[\"']{name}[\"'](?!\s*:)")
+        return any((setting if lang in _DATA_LANGS else command).search(text) for lang, text in code
+                   if lang in _DATA_LANGS or not lang or lang in SHELL_LANGS) or any(
+            command.match(text) and (" " in text.strip() or package_name(program) not in own
+                                     or re.match(r"\W{0,3}(?:command|program|server)\b", after))
+            for text, after in spans)
+    return [p for p in programs if p not in words and named(p)]
+
+
+# Of Python's own, or beside it, but not on every machine or in every version.
+_PARTS_OF_PYTHON = {*sys.stdlib_module_names, "distutils", "imp", "asynchat", "asyncore", "smtpd",
+                    "setuptools", "pkg_resources"}
+# Only Windows or macOS has them.
+_OTHER_SYSTEM = re.compile(
+    r"win32\w*|winreg|pythoncom|pywintypes|win(?:rt|pty)|wmi|comtypes|objc|AppKit|Foundation|Cocoa"
+    r"|Quartz|CoreFoundation|PyObjCTools|ScriptingBridge|rumps")
+_READERS_SETTINGS = re.compile(r"(?:.*_)?(?:settings|config|conf|secrets?|credentials|local)$")
+# How a README may call what brings a module. A `py` or `python-` in front needs no entry.
+_CALLED = {"cv2": "opencv", "PIL": "pillow", "bs4": "beautiful ?soup", "sklearn": "scikit-learn",
+           "gi": "gobject", "fitz": "mupdf", "skimage": "scikit-image", "Crypto": "cryptodome"}
+
+
+def cant_start(start: Start, readme: str, own: Collection[str]) -> bool:
+    """Whether nobody can start it after what the README installs: a module or a name isn't there, and the
+    README says nothing about the module, or about extras that may bring it. Not for what Python itself
+    lacks, in this version or on this system, nor for settings that the reader is to write."""
+    if not re.match(r"ModuleNotFoundError: No module named '|ImportError: cannot import name '"
+                    r"|AttributeError: (?:module|type object|partially initialized module) '"
+                    r"|AttributeError: '(?!NoneType')[^']+' object has no attribute '", start.error):
+        return False
+    if start.lacking.lstrip("_") in _PARTS_OF_PYTHON:
+        return False
+    lacks = re.match(r"ModuleNotFoundError: No module named '([\w.]+)'", start.error)
+    if lacks is None:
+        # For one that has no `obj` or `name` to tell by.
+        said = re.search(r" from '(\w+)|^AttributeError: module '(\w+)", start.error)
+        return said is None or (said[1] or said[2]).lstrip("_") not in _PARTS_OF_PYTHON
+    top = lacks[1].split(".")[0]
+    if top.lstrip("_") in _PARTS_OF_PYTHON or _OTHER_SYSTEM.fullmatch(top) or (
+            not start.package and _READERS_SETTINGS.match(lacks[1].rpartition(".")[2])):
+        return False
+    spelled = "[-_.]?".join(re.split(r"[_.]", lacks[1]))
+    if "." not in lacks[1]:
+        spelled = rf"(?:py|python\d?-?)?(?:{'|'.join(filter(None, (spelled, _CALLED.get(top))))})"
+    names = "|".join("[-_.]".join(map(re.escape, name.split("-"))) for name in own)
+    extras = rf"--(?:all-)?extras?\b|\bextras?\b|\b(?:{names})\["
+    return not (re.search(rf"(?<![a-z0-9]){spelled}(?![a-z0-9])", readme, re.IGNORECASE)
+                or "." not in lacks[1] and re.search(extras, readme, re.IGNORECASE))
 
 
 @dataclass(frozen=True)

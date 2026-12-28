@@ -207,7 +207,11 @@ Rules run in order; the first match wins, and the match is the reason:
      top folder Linux doesn't have (`/user/tf/example.tf`). Not in echoed text, quoted
      prose, heredocs or comments, nor as the name of something being made
      (`mkdir your-app`), unless that is `/path/to/x`, which only root could
-     make. `cd your-project`, `cd /path/to/project` and a `cd my-app` that nothing in the README
+     make. `git clone https://github.com/your-username/demo` in demo's own README, other than for
+     contributors, gets unrot's copy of the project (`unrot-copy/demo` in the script), so what comes after it runs. The step
+     itself still ends as `placeholder`, and a note says so. Not with options after the address (`-b dev`).
+     If a command ends with the error that a file of the project isn't there, that is an `unclear error`: the copy may
+     have less in it than the repo that the reader is to name. `cd your-project`, `cd /path/to/project` and a `cd my-app` that nothing in the README
      makes run if the next command starts something there and needs no code: `demo init`,
      `git init`, `python -m venv`, `npm install x`. They go to a new, empty git repository,
      `~/my-project` (3.3), and a note says so. Not if the repo has that folder, or a block above names it
@@ -413,12 +417,17 @@ READMEs:
   README mentions most). One for the project itself also runs from a table's
   cell, or if the only "install" in a block is its own command's (`demo install x`)
   or a `docker run`, or an editable one for tests (`pip install -e '.[test]'`, unless under "Installation").
-  Neither does `uvx demo init` count as one if a later command is a plain `demo`. The
+  Neither does `uvx demo init` count as one if a later command is a plain `demo`. Beside installs of only other
+  things (`apt install ffmpeg`, `pip install pytest`, `pre-commit install`, `poetry install --with tests`), it runs if it is a
+  plain install of exactly the project's name, also as a bare line that is all there is under "Installation", or with
+  an extra in "Install with `pip install demo[x]`". Then nothing but "Install it with", "PyPI:" or the like may stand before
+  it, the sentence has to end there, the section has to be one on installing (not a changelog, a roadmap, an FAQ or one on
+  developing), and nothing next to it may say "not", "until", "deprecated" and so on. The
   project's own names are the title, the repo's name and the one in its `pyproject.toml`. None is run if the project itself is for another OS. It is a step of its own, `install command in prose`
   (`in_prose` in the JSON, with the first free `index`). The README gets
   the "not copy-pasteable" note even if it has no code blocks.
 - **A clone that nobody enters.** `git clone x` and `pip install .` without a `cd` fails where it runs.
-  In a block that is left out as another way to install, a note says so.
+  In a block that is left out as another way to install, a note says so, and the README doesn't pass (section 4).
 - **Contributor sections still run.** The JSON has each block's headings, so
   the study's review can tell a contributor step from a user's (section 7).
 - **`.unrot.toml` waits until after the study** (section 6 has its design). HTML comments gain `run` and
@@ -916,7 +925,8 @@ tests (how many pass changes all the time). After `pip install demo`, `demo run`
   `status`, `detail`, `reason`, `line` and `output_tail`, else null), `timed_out`, `shell_exited`, `duration`, `port` (a background dev server's port, else null), `answered` (a command got Enter for an answer, 3.3), `output_diff` (for `output differs`: the missing shown line and nearby real lines) and `output_tail` (last 50
   lines, at most 8000 characters, control characters stripped). Beside `notes`, `only_installs` says
   that a `pass` (or `works-so-far`) only proves the install, and `import` (`module` and `error`, or null)
-  what importing the package came to (section 4). `ai` is what the AI check found (3.6), null without `--ai`. When unrot
+  what importing the package came to (section 4). `broken_ways` (`line` and `why`) are the other ways to install that can't work, and
+  `wont_start` (`program`, `module` and `error`, or null) is a program that no step ran and that can't be loaded (both section 4). `ai` is what the AI check found (3.6), null without `--ai`. When unrot
   itself fails (exit 2), stdout is `{"schema", "unrot", "error",
   "exit_code"}`. Both the table and the JSON render from one `RunReport`
   (`report.py`).
@@ -927,7 +937,7 @@ tests (how many pass changes all the time). After `pip install demo`, `demo run`
   name is in `missing_tool`, which is also set with `exit code` when the
   README does say how to install the tool), `install by download`,
   `installed further down`, `another product` and `another Python version` (the
-  same), `SSH key`, `unclear error`, `printed an error` and `may depend on an earlier step`
+  same), `SSH key`, `can't start`, `unclear error`, `printed an error` and `may depend on an earlier step`
   (what went wrong is in `detail` and the other fields), or for a step unrot
   doesn't run `placeholder`, `secret`, `GPU`, `needs Docker`, `needs your
   file`, `opens an editor` or `other OS`. `still serving` is a server on `port` that the plan
@@ -1320,6 +1330,32 @@ others. If the README
 installed the repo's own Python package, unrot then imports it, with the README's Python and from an empty folder, and the note says whether that
 works: some packages install, but crash on import. It never changes the verdict. A package
 that can't be found, takes more than two minutes, or needs a GPU or a screen, isn't mentioned.
+
+**A broken way beside one that works** (`report._broken_ways`; decided Dec 28). A README isn't a `pass`, but
+`couldn't-verify`, if what ran works, but another way for users to install, left out as `alternative to line N`, can't work.
+Its steps keep their status, a note names the line and why, and nothing is a failure: the reader has a way that works.
+Only three signs count: an address with `git://github.com`, which GitHub closed in 2022; `pip install .` below a `git clone`
+that nothing enters, unless the text above, a comment or the prompt (`~/demo$`) shows the reader the folder; and the same install, after the
+same `cd`, that failed in another step, for contributors say (`-e` or not, but with the same extras), if no package of
+that name is anywhere for any Python. Any other error may be for what that step lacked, or for its branch, so
+nothing after a `git checkout` counts either.
+A file that the way needs and the repo doesn't have is no sign: a source package lacks some that the clone has.
+
+**A program that no step started** (`usage.start_command`, `cant_start`). A command of the project's own
+package that the README names as one to run (at the start of a line in a shell block, behind `uvx` or `uv run`, as a string in a
+JSON, TOML or YAML block, or as code in a sentence), and that is in no step that ran, is loaded once all that ran works: its module is
+imported and its function looked up, as its script in `bin` does, but not called, for at most five programs and 20 seconds. It is the last question about the package, as one that hangs
+takes the shell with it, and programs that only steps for contributors name aren't asked about. Only three errors
+count, all of them the same for everyone: a module that isn't there, a name that can't be imported, an attribute that an
+object doesn't have. Not a missing module that the README names, also by its package (`yaml` is PyYAML, `cv2` OpenCV), or that may come from an extra if
+it speaks of extras; not what Python itself lacks in this version (`collections.Mapping`, `pkg_resources`) or on this
+system (`winreg`, `ctypes.windll`); not a settings module, which the reader is to write; not if pip took an older release for this Python. Then the README is `couldn't-verify`,
+with a note, as a missing module may be one that readers have. Only if a name or a part is missing from a package of
+someone else's that the README did install, and that no step for contributors may have replaced, and a step for users
+calls the program itself and was held back for a key, a file or a blank, is that step a failure (`can't start`),
+a "probably broken" one: it was never run, but it can't work for anyone.
+A held-back step whose program isn't there at all is `couldn't-verify: assumes a tool` (`report.without_tools`), only for a file of the reader's: with
+a blank, too many such lines aren't commands.
 
 **What the Python examples import.** unrot runs only shell commands, so a README can pass whose Python example
 fails on its first line: `from demo import x`, where the released `demo` has no `x`. If the README passes (or

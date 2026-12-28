@@ -20,6 +20,7 @@ from dataclasses import dataclass, field, replace
 from itertools import pairwise
 
 from unrot.check import is_installer
+from unrot.checkout import COPY
 from unrot.parser import Block
 from unrot.script import NO_ARGUMENTS, SHELL_LANGS, Scanner, language, split_lines
 from unrot.shown import ShownFile, ShownFiles
@@ -1040,6 +1041,7 @@ class Rules:
         # What makes a missing file less surprising: the README cloned a
         # repo, or went to a folder (or made one) we can't look into.
         self._cloned: set[str] = set()
+        self._copies: set[str] = set()
         self._elsewhere = False
         self._folder = ""
         self._changes: list[tuple[set[str], set[str], bool]] = []
@@ -1059,6 +1061,9 @@ class Rules:
         new one: its 0-based script line, what it says, and with READERS_FOLDER instead."""
         self._blocks = blocks
         self._names: dict[str, int] | None = None
+        self._checked: set[str] = set()
+        self.misspelt: set[str] = set()
+        """Missing files whose names are one typo away from those of files that are there."""
         self._makes_one = False  # a command that made a folder, by whatever name
 
     @staticmethod
@@ -1293,6 +1298,7 @@ class Rules:
             return (shown is not None and shown.made and not shown.guessed
                     and "/" not in path.removeprefix("./"))
         asked = self._asked.get(name, line + 1) <= line
+        misspelt = self._is_misspelt(name)
         # Without the README saying so, only a bare name: a missing
         # `tools/demo.py` is more likely a file the repo has moved. In a
         # cloned repo or a generated folder, only a name like my_script.py.
@@ -1303,7 +1309,7 @@ class Rules:
             guess = bare and self._exists is not None and not self._elsewhere and not self._cloned and not (
                 self._set_up and _extension(name) in _SCRIPTS and not self._shows_theirs(name, line)
                 and not self._text_explains(name) and not self._in_a_named_folder(name))
-        if asked or guess:
+        if asked or guess and not misspelt:
             self._yours.add(name)
             return True
         return False
@@ -1359,12 +1365,23 @@ class Rules:
         tool is given."""
         if name in self._yours:
             return True
-        if name in self._known or self._cloned or self._elsewhere:
+        if name in self._known or self._is_there(name) or self._is_misspelt(name):
             return False
-        if self._is_there(name):
+        if self._cloned or self._elsewhere:
             return False
         self._yours.add(name)
         return True
+
+    def _is_misspelt(self, name: str) -> bool:
+        """Whether the repo has, or a command above wrote or read, a file whose name is one typo
+        away: `pipelnie.yaml` for `pipeline.yaml`. That is the README's mistake, unless it has its
+        reader write that file."""
+        if name not in self._asked and name not in self._checked and (
+                len(name) <= _LONG_NAME and len(self._checked) < _MOST_NAMES):
+            self._checked.add(name)
+            if any(other in self._known or self._is_there(other) for other in _typos(name)):
+                self.misspelt.add(name)
+        return name in self.misspelt
 
     def _needs_unmade(self, c: Simple) -> bool:
         """Whether a command reads what only a command that didn't run makes."""
@@ -1391,7 +1408,7 @@ class Rules:
                 c.name == "set" and args[:1] == ["-a"]):
             self._sourced = True
         self._went |= c.name in ("cd", "pushd")
-        if c.name == "cd" and args and args[0].rstrip("/") not in self._cloned:
+        if c.name == "cd" and args and args[0].rstrip("/") not in self._cloned | self._copies:
             folder = posixpath.normpath(posixpath.join(self._folder, args[0]))
             if self._exists is not None and len(folder) <= 4096 and self._exists(folder):
                 self._folder = folder
@@ -1421,7 +1438,9 @@ class Rules:
         self._set_up |= not stopped and self._sets_up(c)
         if c.name == "git" and "clone" in args:
             names = {posixpath.basename(a.rstrip("/")).removesuffix(".git") for a in args}
-            self._change(self._cloned, names, add=True)
+            # Of the project itself, there is no need to guess what is in it.
+            own = any(f"/{COPY}/" in a for a in args)
+            self._change(self._copies if own else self._cloned, names, add=True)
         elif self._makes_files(c):
             self._elsewhere = True
             if not stopped:
@@ -1521,6 +1540,30 @@ class Rules:
             at, self.readers_folder = self.readers_folder[0], None
             return at, PLACEHOLDER
         return stop
+
+
+_LONG_NAME, _MOST_NAMES = 40, 50  # to look for the 2,000 others of a long one takes 70 ms
+
+
+def _typos(name: str) -> Iterator[str]:
+    """The names that are one letter away from a file's, or have two swapped. Not `run2.csv` for
+    `run1.csv`, nor `team-b.csv` for `team-a.csv`."""
+    if len(name.partition(".")[0]) < 5:
+        stem, _, ending = name.partition(".")
+        yield from (f"{stem}.{other}" for other in {"yml": ["yaml"], "yaml": ["yml"]}.get(ending, ()))
+        return
+    for i in range(len(name) + 1):
+        head, tail = name[:i], name[i:]
+        if len(tail) > 1 and tail[0] != tail[1] and not tail[:2].isdigit():
+            yield f"{head}{tail[1]}{tail[0]}{tail[2:]}"
+        yield from (f"{head}{letter}{tail}" for letter in _LETTERS)
+        if tail and not tail[0].isdigit():
+            yield f"{head}{tail[1:]}"
+            if head[-1:].isalnum() or tail[1:2].isalnum():
+                yield from (f"{head}{letter}{tail[1:]}" for letter in _LETTERS if letter != tail[0])
+
+
+_LETTERS = "abcdefghijklmnopqrstuvwxyz-_"
 
 
 def _copies_env(commands: list[Simple]) -> bool:
@@ -1803,17 +1846,18 @@ def writes_to(flag: str, word: str) -> bool:
     return _OUTPUT_FLAG.match(name if eq and word.startswith("-") else flag) is not None
 
 
-def given_to_tool(c: Simple) -> Iterator[str]:
+def given_to_tool(c: Simple, generates: bool = False) -> Iterator[str]:
     """What an installed tool is given that may be a file or a folder, at
     most one folder down: `demo build talk.md`, `demo check ./site`. What
-    lies deeper is likely the project's own, or what an earlier step wrote."""
-    words = _installed_tool([w.text for w in c.words])
+    lies deeper is likely the project's own, or what an earlier step wrote.
+    `generates`: also `demo generate api.json`, which may be what it makes."""
+    words = _installed_tool([w.text for w in c.words if not generates or w.text != "generate"])
     if c.name == "go":  # `go run ./cmd/demo` names the project's own program, and may give that a file
         words = words[next((i for i, w in enumerate(words) if re.match(r"[^-].*[./]|\.", w)), len(words)):]
         if c.args()[:1] != ["run"]:
             return
     for flag, a in pairwise(words):
         flag, _, value = a.partition("=") if a.startswith("-") else (flag, "", a)
-        if (m := re.fullmatch(r"(?:\./)?(\w[\w.-]*)(?:/[\w.-]+)?/?", value)) and (
-                m[1] != words[0] and not _OUTPUT_FLAG.match(flag)):
-            yield value
+        if (m := re.fullmatch(r"@?((?:\./)?(\w[\w.-]*)(?:/[\w.-]+)?/?)", value)) and (
+                m[2] != words[0] and not _OUTPUT_FLAG.match(flag)):
+            yield m[1]

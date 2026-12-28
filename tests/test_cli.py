@@ -21,7 +21,7 @@ from unrot.checkout import Checkout, from_local, top_folder
 from unrot.cli import EXIT_ERROR, EXIT_FAIL, EXIT_PASS, main
 from unrot.parser import parse
 from unrot.planner import prepare_all
-from unrot.usage import Import, Lacking, OldRelease, Release, Wanted
+from unrot.usage import Import, Lacking, OldRelease, Release, Start, Wanted
 from unrot.runner import BlockResult, SessionError, ShellSession
 from unrot.shown import ShownFile
 
@@ -1074,6 +1074,7 @@ class FakeShell:
     limits: list[tuple[float, float | None]] = []
     imported: Import | None = None
     metadata_open: str | None = None
+    starts: list[Start] = []
     old: OldRelease | None = None
     asked: list[str] = []
     lacking: list[Lacking] = []
@@ -1150,6 +1151,10 @@ class FakeShell:
 
     def try_import(self, names: set[str]) -> Import | None:
         return self.imported
+
+    def try_start(self, names: set[str], programs: list[str], timeout: float) -> list[Start]:
+        self.calls.append(("try_start", *programs))
+        return self.starts
 
     def old_release(self, name: str) -> OldRelease | None:
         self.asked.append(name)
@@ -1948,6 +1953,21 @@ def test_a_readme_that_clones_the_project_under_another_name(
 
 
 @pytest.mark.docker
+@pytest.mark.parametrize("origin", [None, "https://github.com/me/demo-python.git"])
+def test_a_clone_with_a_blank_for_the_owner_gets_the_project(tmp_path, base_image, capsys, origin) -> None:
+    repo = _make_repo(tmp_path)
+    remote = ["set-url", "origin", origin] if origin else ["remove", "origin"]
+    subprocess.run(["git", "-C", str(repo), "remote", *remote], check=True)
+    (repo / "demo").mkdir()
+    (repo / "demo" / "in.txt").write_text("x\n")
+    _write(repo, "```sh\ngit clone https://github.com/yourusername/demo.git\ncd demo\ncat hello.txt\n```\n")
+    assert main(["run", str(repo), "--json"]) == EXIT_PASS
+    r = json.loads(capsys.readouterr().out)
+    assert (r["blocks"][0]["reason"], r["blocks"][0]["exit_code"]) == ("placeholder", 0)
+    assert r["target"]["slug"] == (origin and "me/demo-python") and "`yourusername`" in " ".join(r["notes"])
+
+
+@pytest.mark.docker
 def test_cd_into_the_repo_works_unless_it_has_such_a_folder(tmp_path, base_image, capsys) -> None:
     repo = _make_repo(tmp_path)
     _write(repo, "```sh\ncd demo\ncat hello.txt\n```\n\n```sh\ncd demo\ncat hello.txt\n```\n")
@@ -2043,6 +2063,40 @@ def test_a_note_if_the_installed_package_lacks_what_an_example_imports(tmp_path,
     FakeShell.results = [OK]
     main(["run", str(repo), "--total-timeout", "20"])
     assert FakeShell.lacking_limits[0] == 60 and 0 < FakeShell.lacking_limits[1] <= 20
+
+
+def test_a_program_that_no_step_ran_is_loaded(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    monkeypatch.setattr(FakeShell, "commands", ("demo",))
+    lost = Start("demo", "demo.cli", "ModuleNotFoundError: No module named 'x.y'", "x", "x")
+    monkeypatch.setattr(FakeShell, "starts", [
+        Start("demo-win", "demo.win", "ModuleNotFoundError: No module named 'winreg'"), lost])
+    repo = _make_repo(tmp_path)
+    (repo / "pyproject.toml").write_text('[project]\nname = "demo"\n')
+
+    def run(use: str, result: BlockResult = OK, says: str = "") -> tuple[str, bool]:
+        _write(repo, f"```sh\npip install demo\n```\n\n{says}\n\n```sh\n{use}\n```\n")
+        FakeShell.results, FakeShell.calls = [OK, result], []
+        main(["run", str(repo), "--json"])
+        return json.loads(capsys.readouterr().out)["verdict"], ("try_start", "demo") in FakeShell.calls
+
+    assert run("demo --token your-token") == ("fail", True)
+    assert run("uvx demo --token your-token") == ("couldn't-verify", True)
+    assert run("demo --token your-token", says="Get x.y first.") == ("works-so-far", True)
+    assert run("demo") == ("pass", False)
+    assert run("other --token your-token") == ("works-so-far", False)
+    # Only contributors are told to run it.
+    assert run("other --token your-token\n```\n\n## Contributing\n\nCall `demo --x`.\n\n"
+               "```sh\ndemo --token your-token") == ("works-so-far", False)
+    # As the last question about the package: one that hangs takes the shell with it.
+    run("demo --token your-token\n```\n\n```python\nfrom demo import x")
+    asked = [c[0] for c in FakeShell.calls]
+    assert asked.index("lacking_imports") < asked.index("try_start")
+    with monkeypatch.context() as m:  # another release of it is a note of its own
+        m.setattr(FakeShell, "old", OldRelease(Release("demo", "1.0", "3.12.3"), "2.0", ">=3.13"))
+        (repo / "pyproject.toml").write_text('[project]\nname = "demo"\nrequires-python = ">=3.13"\n')
+        assert run("demo --token your-token") == ("works-so-far", False)
 
 
 def test_a_note_if_pip_took_an_old_release_for_its_python(tmp_path, monkeypatch, capsys) -> None:

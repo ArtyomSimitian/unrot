@@ -27,14 +27,14 @@ from typing import NamedTuple, NoReturn
 
 from unrot import causes
 from unrot.annotate import command
-from unrot.checkout import (Checkout, CheckoutError, clone, clone_folder, cloned_slugs, clones_another,
-                            clones_into, clones_itself, copy_size, enters_from_above, from_local, git_parts,
-                            github_page, github_path, has_remote, hidden_beside, left_alone, new_beside,
-                            not_its_repo, shares_history, top_folder)
+from unrot.checkout import (COPY, Checkout, CheckoutError, clone, clone_folder, cloned_slugs,
+                            clones_another, clones_into, clones_itself, copy_size,
+                            enters_from_above, from_local, git_parts, github_page, github_path, has_remote,
+                            hidden_beside, left_alone, new_beside, not_its_repo, shares_history, top_folder)
 from unrot.image import IMAGE_PYTHON, ImageError, ensure_image, find_docker, still
-from unrot.installs import (adds_to_project, block_for_contributors, for_a_project_of,
+from unrot.installs import (adds_to_project, block_for_contributors, for_a_project_of, for_contributors,
                             said_for_contributors)
-from unrot.parser import parse
+from unrot.parser import inline_code, parse
 from unrot.published import Published, published, read_settings, with_neighbours
 from unrot.runner import (DEFAULT_LIFETIME, DEFAULT_MEMORY, DEFAULT_PIDS, BlockResult, Limits, SessionError,
                           ShellSession)
@@ -50,7 +50,8 @@ from unrot.second_look import (DEFAULT_LIMIT, KEY, MODEL_NAME, NO_ANSWER, NOT_AS
                                connect, look, take_key)
 from unrot.shown import ShownFiles
 from unrot.verdict import PRINTED_ERROR, SHOWN_FIRST, UNCLEAR_ERROR, WORKS_SO_FAR, uses_repo
-from unrot.usage import LACKING_TIMEOUT, Wanted, lacking_note, old_release_note, picks_version, wanted_imports
+from unrot.usage import (LACKING_TIMEOUT, START_TIMEOUT, Wanted, cant_start, lacking_note,
+                         old_release_note, picks_version, programs_not_run, wanted_imports)
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
 _README_NAMES = ("readme.md", "readme.markdown")  # in order of preference
@@ -422,6 +423,10 @@ def _as_cloned(checkout: Checkout, steps: list[Step]) -> tuple[Checkout, str | N
     And that slug, if it is or may be the same project, and whether they share no
     commit: a fork that is behind doesn't have the original's last one."""
     cloned = list(dict.fromkeys(slug for s in steps for slug in cloned_slugs(s.script or "")))
+    copies = [slug for slug in cloned if slug.startswith(f"{COPY}/")]
+    if copies and not checkout.slug:
+        checkout = replace(checkout, slug=copies[0])  # for the git wrapper
+    cloned = [slug for slug in cloned if slug not in copies]
     if checkout.inside or checkout.slug in cloned:
         return checkout, None, False
     # Of a folder's README, too, it is the whole repo that this is about.
@@ -675,8 +680,9 @@ def _run(args: argparse.Namespace) -> int:
                 if tried and (tried.error is None or missing_need([tried.error]) is None):
                     r.imported = tried
             # For another Python, pip may have brought an old release.
-            if shell is not None and left() > 0 and r.verdict in ("pass", WORKS_SO_FAR) and (
+            if shell is not None and left() > 0 and r.steps_work and (
                     python is None or allows(_requires_python(checkout), python)):
+                names = (own | {_own_package(checkout)}) - {""}
                 wanted: list[Wanted] = []
                 with contextlib.suppress(UnrotError), _judging():  # only a note
                     wanted = wanted_imports([s.block for s in steps if s.script is None
@@ -684,9 +690,27 @@ def _run(args: argparse.Namespace) -> int:
                 if wanted:
                     print("unrot: checking what the README's Python examples import from it ...",
                           file=sys.stderr)
-                    absent = shell.lacking_imports((own | {_own_package(checkout)}) - {""}, wanted,
+                    absent = shell.lacking_imports(names, wanted,
                                                    min(LACKING_TIMEOUT, max(1.0, left())))
                     r.notes += [lacking_note(absent)] if absent else []
+                programs: list[str] = []
+                if not old_release:
+                    with contextlib.suppress(UnrotError), _judging():
+                        programs = programs_not_run(
+                            shell.commands_of(names),
+                            [s.script or "" for s in steps if s.block.index in results],
+                            [s.block for s in steps if not block_for_contributors(s.block)],
+                            [c for c in inline_code(markdown) if not for_contributors(c.headings)],
+                            names)[:MOST_PROGRAMS]
+                if programs and left() > 0:  # last, as one that hangs takes the shell with it
+                    print(f"unrot: checking that {', '.join(map(_clean, programs))} can start ...",
+                          file=sys.stderr)
+                    starts = shell.try_start(names, programs, min(START_TIMEOUT, max(1.0, left())))
+                    with contextlib.suppress(UnrotError), _judging():
+                        start = next((x for x in starts if missing_need([x.error]) is None
+                                      and cant_start(x, markdown, names)), None)
+                        if start:
+                            report.wont_start(r, start, steps)
             if python is not None and python != IMAGE_PYTHON:
                 r.notes.append(f"ran with Python 3.{python}, which the README asks for")
             if lacks_python is not None:
@@ -711,7 +735,7 @@ def _run(args: argparse.Namespace) -> int:
             if clone_note and any("fatal: " not in results[s.block.index].output for s in runnable
                                   if s.block.index in results and cloned_slugs(s.script or "")):
                 r.notes.append(clone_note)
-            if claude is not None and r.verdict == COULDNT_VERIFY:
+            if claude is not None and r.verdict == COULDNT_VERIFY and not r.steps_work:
                 print(f"unrot: asking {MODEL_NAME} for a second look; this sends the README, all that the "
                       "commands printed, file names and the project files it opens to Anthropic ...",
                       file=sys.stderr)
@@ -898,6 +922,8 @@ def _run(args: argparse.Namespace) -> int:
 
             return finish(results, out_of_time, mismatches, shell, budget.left)
 
+
+MOST_PROGRAMS = 5  # to load, of a project that has many
 
 _NOT_ASKED = {
     WORKS_SO_FAR: "every step that unrot could check works, and the rest needs something only the reader has",

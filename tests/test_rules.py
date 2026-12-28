@@ -959,6 +959,28 @@ def test_a_file_in_the_folder_the_readme_went_to() -> None:
     assert _why("cd examples\ntool count other.txt", files) == "needs your file"
 
 
+@pytest.mark.parametrize(("name", "there", "yours"), [
+    ("pipelnie.yaml", "pipeline.yaml", False), ("photo.jpg", "photos.jpg", False),
+    ("jobs.yaml", "jobs.yml", False), ("photo.jpg", "photo.jpeg", False),
+    # Another file, or too short to tell.
+    ("scan2.csv", "scan1.csv", True), ("team-b.csv", "team-a.csv", True), ("scan12.csv", "scan21.csv", True),
+    ("a.csv", "b.csv", True), ("cats.csv", "bats.csv", True), ("flow.yaml", "pipeline.yaml", True),
+])
+def test_a_missing_file_a_typo_away_from_another(name: str, there: str, yours: bool) -> None:
+    reason = "needs your file" if yours else None
+    assert _why(f"tool count {name}", {there}) == reason
+    assert _why(f"pip install x > {there}\ntool count {name}", set()) == reason
+    # The README has its reader write it.
+    steps = _steps(f"# X\n\nCreate a `{name}`.\n\n```sh\ntool count {name}\n```\n", {there})
+    assert steps[-1].unverified == "needs your file" and not steps[-1].misspelt
+
+
+def test_many_long_names_are_quick() -> None:
+    names = " ".join(f"-i {'a' * 30}{i}.csv" for i in range(3000))
+    with cpu_limit(2):
+        _why(f"tool count {names}", set())
+
+
 def test_showing_the_readers_file_does_not_make_it() -> None:
     show = "cat input.html | tool > output.txt\n"
     assert _why(f"{show}tool -i input.html", files=set()) == "needs your file"
