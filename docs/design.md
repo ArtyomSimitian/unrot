@@ -17,8 +17,8 @@ runs them in order in one persistent shell inside a fresh Docker container,
 and reports a verdict for each block, pointing at the exact README line.
 
 The launch is not the tool alone. It is a study: unrot run on the READMEs of
-the top 500 Python repos on GitHub, published as "X% of popular READMEs fail
-on a fresh machine", plus a public leaderboard and a few hand-checked fix PRs.
+500 popular Python repos on GitHub, published as the share that fails on a fresh
+machine, without naming projects, plus a few fix PRs.
 
 ### Why this and not an existing tool
 
@@ -1713,7 +1713,7 @@ since `tomllib` is in the standard library since Python 3.11).
 
 ## 7. The study
 
-Decided: the top 500 Python repos by stars first; other languages in week 4
+Decided: the first 500 Python repos by stars that have commands to try; other languages in week 4
 if time allows. Fix PRs only for failures reproduced by hand, at most one per
 repo, written and opened by Artyom over a few weeks.
 
@@ -1736,7 +1736,7 @@ How it runs:
    the raw JSON and stderr.
 4. Claude reviews every `fail` that is left, with the README and the output,
    before it counts as the README's mistake (**The review** below).
-5. Publish the leaderboard as static JSON plus a small page.
+5. Publish the write-up. It names no projects, so there is no public leaderboard for now.
 
 **The batch run** (`study/batch.py`). Four READMEs at a time, with 7 GB of
 memory and 2 CPUs each. Every step is written once complete, so the batch can be
@@ -1748,8 +1748,9 @@ stopped and started at any time.
 - Decided (Dec 23): a README that runs `uv pip install` without making a virtual
   environment is a failure, as uv stops with an error on any machine. The
   write-up says how many failures are this one, so that they can be subtracted
-  (`fail_for_no_virtual_environment` in `summary.json`). Not where the README shows a plain
-  `pip install` of its package, too: as with a missing uv, a new user has the package then.
+  (`fail_for_no_virtual_environment` in `summary.json`). The study counts
+  every one. Since Dec 27 unrot itself doesn't blame a README that shows a plain `pip install` of
+  its package, too: as with a missing uv, a new user has the package then.
 - **Missing tools are a number of their own.** Decided (Dec 23), after a pilot
   in which most failures were a missing tool. A
   README that stops for want of one of the usual tools (`TOOLS` in `batch.py`:
@@ -1764,6 +1765,7 @@ stopped and started at any time.
   uv, pip's way is the one that runs.
 - What ran out of time or memory is run again on its own at the end, with 24 GB
   and all CPUs, and that result counts. The time limits stay the same.
+  The study didn't do that where the slow step came after one that couldn't be tested.
 - What isn't the README's fault (a clone that fails, an error in unrot) is tried
   three times, then `not tested`. While GitHub, PyPI, npm or the Ubuntu archive
   doesn't answer nothing starts, and what ran in the meantime is run again.
@@ -1796,10 +1798,11 @@ notes (`notes` in `summary.json`); the notes are public with the code.
   says how many of the failures were found that way.
 - Decided (Dec 24): every failure that is to count is repeated without unrot on a
   plain Ubuntu 24.04, not only a random sample of 50 as planned before. The write-up
-  names those that couldn't be, or only in part.
+  says who repeated them.
 - A second reviewer judges each of these steps without knowing the first verdict.
-- Decided (Dec 24): no person repeats the failures. The reviewers are Claude agents,
-  and for the first run's failures also another company's AI. The write-up says so,
+- Decided (Dec 24): no person repeats the failures. The reviewers are Claude agents.
+  Another company's AI repeated the failures too: the first run's after reading Claude's
+  findings, the second run's new ones without them. The write-up says so,
   and that a second Claude agent can share the first one's mistakes.
 - Decided (Dec 24): a failure in a step for contributors ("run the tests", "build the
   docs") gives the README no verdict, in any README. The write-up says how many.
