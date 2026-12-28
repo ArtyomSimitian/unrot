@@ -2068,3 +2068,41 @@ def test_what_a_step_for_contributors_may_have_changed(dev: str, output: str, ch
     ran = {0: GOOD, 1: BlockResult(0, output, None, 0.1)} if dev else {0: GOOD}
     r = report.build("README.md", steps, ran, markdown=md, own={"demo"})
     assert report.may_have_changed("lib-x", steps, r.blocks) is changed
+
+
+def test_a_report_without_trouble_ends_with_what_each_step_printed(capsys) -> None:
+    md = "```sh\npip install demo\n```\n\n```sh\ncd demo\n```\n\n```sh\ndemo get\n```\n\n```python\nx\n```\n"
+    said = ("Successfully installed demo-1.0\n\n[notice] A new release of pip is available\n"
+            "[notice] To update, run: pip install --upgrade pip\n")
+    ran = {0: BlockResult(0, said, None, 9.0), 1: BlockResult(0, "", None, 0.1),
+           2: BlockResult(0, "10%\r100%\n::notice::Saved 864 rows\n\n", None, 1.1)}
+    steps = prepare_all(parse(md), md)
+    r = report.build("README.md", steps, ran, markdown=md)
+    report.print_table(r)
+    assert capsys.readouterr().out.endswith(
+        "README: pass\n\nThe last line that each passing step printed (--show-output prints more):\n"
+        "  line 2: Successfully installed demo-1.0\n  line 10: ::notice::Saved 864 rows\n")
+    report.print_table(r, show_output=True)
+    out = capsys.readouterr().out
+    assert "The last line" not in out and "Output from README.md:10 (last 20 lines):\n  | 100%\n" in out
+    assert "Output from README.md:6 (last 20 lines):\n  | (no output)\n" in out
+
+
+def test_a_report_with_trouble_is_about_that(capsys: pytest.CaptureFixture[str]) -> None:
+    md = "```sh\necho hi\n```\n\n```sh\nfalse\n```\n"
+    ran = {0: BlockResult(0, "hi\n", None, 0.1), 1: BlockResult(1, "boom\n", 1, 0.1)}
+    r = _strict("README.md", prepare_all(parse(md), md), ran)
+    assert report.last_printed(r) == []
+    report.print_table(r)
+    assert "| hi" not in capsys.readouterr().out
+    report.print_table(r, show_output=True)
+    out = capsys.readouterr().out
+    assert out.index("  | hi") < out.index("  | boom")  # what went wrong stays last
+
+
+def test_only_the_first_of_many_passing_steps_are_listed() -> None:
+    md = "```sh\necho x\n```\n\n" * 13
+    ran = {i: BlockResult(0, "x\n", None, 0.1) for i in range(13)}
+    r = _strict("README.md", prepare_all(parse(md), md), ran)
+    lines = report.last_printed(r)
+    assert lines[0] == "line 2: x" and lines[-1] == "and 3 more" and len(lines) == 11

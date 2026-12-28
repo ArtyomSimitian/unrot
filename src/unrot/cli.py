@@ -229,6 +229,9 @@ def _parser() -> _Parser:
     run.add_argument("--strict", action="store_true",
                      help="for your own README: any step that goes wrong counts as a failure, also when its "
                           "error doesn't show whether the README or unrot is at fault")
+    run.add_argument(report.SHOW_OUTPUT, action="store_true",
+                     help=f"also print the last {report.TAIL_LINES} lines that each passing step printed "
+                          "(--json always has them)")
     for command_parser in (run, plan):
         command_parser.add_argument("target", help="a folder (. is this one), owner/repo, or a GitHub URL")
         command_parser.add_argument("--file",
@@ -797,7 +800,7 @@ def _run(args: argparse.Namespace) -> int:
             if args.json:
                 report.print_json(report.to_json(r))
             else:
-                report.print_table(r)
+                report.print_table(r, args.show_output)
             if args.annotations:
                 for line in _github_annotations(annotated, r):
                     print(line, file=sys.stderr if args.json else sys.stdout)

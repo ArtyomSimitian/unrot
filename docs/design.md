@@ -918,6 +918,9 @@ tests (how many pass changes all the time). After `pip install demo`, `demo run`
 
 - Terminal: one table, one line per block: README line, action, verdict,
   reason.
+  A pass only says that the commands ended well. So when nothing went wrong, the table ends with the last line that
+  each passing block printed (not pip's or npm's own notices), and so does the page of the Action's run.
+  `--show-output` prints the last 20 lines of every passing block, whatever the result.
 - `unrot plan`: the planner's decisions, one line per block (README line,
   language, action, reason), without Docker. `--json` prints them as one
   object: `schema`, `unrot`, `target`, `readme`, `start_in_repo`, `notes`, and

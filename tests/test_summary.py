@@ -154,3 +154,10 @@ def test_what_the_page_says_beyond_the_lines_that_it_shows() -> None:
     r.not_on_path = "demo"
     says = "The README builds demo and never says how to put it on the PATH."
     assert says in summary.markdown("README.md", r)
+
+
+def test_a_page_without_trouble_has_what_each_step_printed() -> None:
+    r = _built("```sh\ndemo get\n```\n", BlockResult(0, "Saved ``` <b>864</b> rows\n", None, 0.1))
+    page = summary.markdown("README.md", r)
+    assert "The last line that each passing step printed:" in page
+    assert "<pre><code class=\"language-text\">line 2: Saved ``` &lt;b&gt;864&lt;/b&gt; rows" in _html(page)
