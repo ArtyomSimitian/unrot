@@ -19,6 +19,7 @@ from functools import lru_cache
 from itertools import pairwise, takewhile
 from textwrap import dedent
 
+from unrot.commands import KNOWN
 from unrot.rules import (DOCKER, EDITOR, GPU, PLACEHOLDER, SECRET, YOUR_FILE, Simple, commands_by_line,
                          given_to_tool, written_by)
 from unrot.script import split_lines, statements
@@ -162,7 +163,7 @@ ONLY_THE_READER = frozenset({PLACEHOLDER, SECRET, GPU, DOCKER, YOUR_FILE, PRODUC
 
 _ISNT_THERE = re.compile(
     r"no such (?:file|folder|directory|path)|not found|n't exist|not exist|not a (?:file|folder|directory)"
-    r"|cannot (?:find|stat|open|read)|can(?:'|\u2019)t (?:find|open|read)|FileNotFound"
+    r"|cannot (?:find|stat|open|read)|failed to open|can(?:'|\u2019)t (?:find|open|read)|FileNotFound"
     r"|could not (?:be )?(?:find|open|read)|\bno file at\b", re.IGNORECASE)
 # Data by its name. A script, a template or a settings file is as likely part
 # of the project, moved or never added.
@@ -170,7 +171,7 @@ _DATA = re.compile(
     r"[\w+-][\w.+-]*\.(?:csv|tsv|xlsx?|parquet|jsonl|ndjson|npy|npz|h5|hdf5|mat|pkl|pdf|docx?|pptx?|epub"
     r"|png|jpe?g|gif|webp|tiff?|bmp|svg|heic|mp[34]|wav|flac|ogg|m4a|mov|mkv|webm|avi|srt"
     r"|vcf|bcf|bam|sam|cram|bed|gtf|gff3?|fa|fasta|fna|faa|fai|fastq|fq|gb|gbk|pdb|cif|sdf|mol2?|smi|xyz"
-    r"|nii|dcm|mrc|las|laz|ply|stl|obj|step|dxf|shp|geojson|kml|gpx|nc|grib|tle|pcap|dump|lime|evtx|bak"
+    r"|nii|dcm|fits|mrc|las|laz|ply|stl|obj|step|dxf|shp|geojson|kml|gpx|nc|grib|tle|pcap|dump|lime|evtx|bak"
     r"|pth?|onnx|safetensors|gguf|ckpt|bib|eml|mbox|ics|ifc|h?26[45])"
     r"(?:\.(?:gz|bz2|xz|zst))?$", re.IGNORECASE)
 _MAKES_IT = r"\b(?:writes?|creates?|generates?|saves?|saved|produces?|outputs?|exports?)\b[^\n]{0,80}"
@@ -197,6 +198,12 @@ _THEIRS = re.compile(
 # JSON, XML and SQL hold data as often as settings: `demo import trace.json`.
 _RECORDS = re.compile(r"(?!(?:\w*[_.-])?(?:config\w*|conf|settings?|package|manifest|schema|tsconfig|spec"
                       r"|examples?|samples?|demo|test)\b)[A-Za-z][\w-]*\.(?:json|xml|sql)", re.IGNORECASE)
+# `demo convert IMAGE OUT_DIR`: words that say what they stand for. `BUILD` or `AAPL` may be meant.
+_BLANK = re.compile(r"FILE(?:NAME)?|PATH|FOLDER|DIR(?:ECTORY)?|INPUT|IMAGE|VIDEO|AUDIO|DOCUMENT"
+                    r"|DATASET|SNAPSHOT|[A-Z]+(?:_[A-Z]+)*_(?:FILE|PATH|FOLDER|DIR|LIST|IMAGE)")
+# `curl -F "file=@report.pdf"`, whose error doesn't name the file
+_CURL_CANT_READ = "curl: (26) Failed to open/read local data"
+_UPLOAD = re.compile(r"[\w.-]+=@(?:\./)?([^;/]+)(?:;.*)?")
 _SAMPLE = re.compile(r"example|sample|demo|test|toy", re.IGNORECASE)
 _RUNS_IT = {"run", "start", "serve", "up", "launch", "deploy", "train", "build", "new", "init", "create"}
 _OF_A_FILE = re.compile(r"file|path|director|folder|open|read", re.IGNORECASE)
@@ -207,8 +214,8 @@ def readers_file(command: str, output: list[str], in_repo: bool = True) -> str |
     by its name (`demo run scan.vcf`), something in their home folder
     (`cd ~/projects/app`) or on a disk of theirs (`/media/x/y`), a project of
     theirs (`cd my-app`), or what an installed tool is to work on (`demo build
-    talk.md`, `demo check ./site`), unless it is code or settings. The error has to name it. `in_repo`: the
-    README's reader has a copy of the project."""
+    talk.md`, `demo check ./site`, `demo show IMAGE`), unless it is code or settings. The error has to
+    name it, but curl's doesn't. `in_repo`: the README's reader has a copy of the project."""
     errors = [line[:_LINE_CHARS] for line in output[-_LAST_LINES:] if _ISNT_THERE.search(line[:_LINE_CHARS])]
     if not errors:
         return None
@@ -216,11 +223,13 @@ def readers_file(command: str, output: list[str], in_repo: bool = True) -> str |
         for c in commands:
             for word in c.args():
                 path = (word.rpartition("=")[2] if word.startswith("-") else word).removeprefix("./")
+                if upload := c.name == "curl" and _CURL_CANT_READ in errors[-1] and _UPLOAD.fullmatch(word):
+                    path = upload[1]
                 home = re.match(r"~/[^\s.]", path) is not None
                 name = path[2:] if home else path
                 theirs = _DATA.match(name) or _THEIR_DISK.fullmatch(name) or (
-                    c.name == "cd" and _THEIR_FOLDER.fullmatch(name))
-                if (home or theirs) and any(name in line for line in errors):
+                    re.fullmatch(_DEVICE_FILE, name)) or (c.name == "cd" and _THEIR_FOLDER.fullmatch(name))
+                if (home or theirs) and (upload or any(name in line for line in errors)):
                     return path
             for path in given_to_tool(c):
                 name = path.removeprefix("./").rstrip("/")
@@ -230,7 +239,8 @@ def readers_file(command: str, output: list[str], in_repo: bool = True) -> str |
                     _RECORDS.fullmatch(name) and not _RUNS_IT.intersection(starts(c)))
                 # `demo train data/x.csv` may be a file that the project has moved.
                 if (in_repo or not data or name != f"data/{base}" or _SAMPLE.search(base)) and (
-                        _OF_THE_REPO.match(name) if "/" in path else not (data or _THEIRS.match(name))):
+                        _OF_THE_REPO.match(name) if "/" in path
+                        else not (data or _THEIRS.match(name) or _BLANK.fullmatch(name))):
                     continue
                 if "." in base and not (data or _THEIRS.match(base)):
                     continue
@@ -366,6 +376,46 @@ def waits_for(undone: str, command: str, output: list[str], serving: bool) -> bo
         return False
     ports = {m[1] or m[2] for m in _GIVES_PORT.finditer(servers)}
     return not ports or not asked_on.isdisjoint(ports)
+
+
+# What a program keeps for itself, and its commands that make it.
+_KEEPS = {
+    r"index(?!\.)": {"index", "reindex"}, "config(?:uration)?": {"init", "setup", "configure", "config"},
+    "(?:connection|session)s?": {"login", "connect", "init"}, "daemon": {"run", "start", "serve", "daemon"}}
+# "No saved connection", "Main config file not found", "demo is not set up yet"
+_NOT_KEPT = [(makers, re.compile(
+    rf"\bno (?:\w+ ){{0,2}}{what}\b(?!:| (?:option|key|value|setting)\b)|\b{what}(?: file)? (?:is |was )?"
+    r"(?:not found|missing|does(?: not|n't) exist)\b"
+    + (r"|^(?:error: )?(?:[\w-]+ is )?not (?:set up|configured)\b" if "setup" in makers else ""),
+    re.IGNORECASE))
+    for what, makers in _KEEPS.items()]
+_SAYS_RUN = re.compile(r"\brun\b:?\s+[`'\"]?(?:\$ )?([\w-]+(?: -{0,2}[a-z][\w-]*)?)|`([\w-]+ [a-z][\w-]*)",
+                       re.IGNORECASE)
+
+
+def not_set_up(undone: str, command: str, output: list[str]) -> bool:
+    """Whether a failed command ends by saying that what its program keeps for itself isn't there
+    yet (its settings, its index, a session), and one of the commands `undone` would have made it.
+    Not if it says to run another command, or what is missing is named in the failed command:
+    either may be the README's mistake."""
+    lines = error_lines(output)
+    last = (lines or [""])[-1][:_LINE_CHARS]
+    makers = set[str]().union(*(some for some, says in _NOT_KEPT if says.search(last)))
+    if not makers or _NOT_IT.search(last):
+        return False
+    missed = [w for c in commands_in(undone) if (w := starts(c)) and w[0] not in _INSTALLERS | KNOWN]
+    told = {m[1] or m[2] for line in lines for m in _SAYS_RUN.finditer(line[:_LINE_CHARS])}
+    if not told <= {name for w in missed for name in (w[0], " ".join(w[:2]))}:
+        return False
+
+    def makes(program: str, w: tuple[str, ...]) -> bool:
+        if w[0].startswith(f"{program}-"):  # `demo-init`
+            return w[0].removeprefix(f"{program}-") in makers
+        return w[1:2] != () and w[1] in makers and (  # `demo init`, also for `demo-server`
+            program.replace("-", "").startswith(w[0].replace("-", "")))
+    given = {a.rpartition("=")[2] for c in commands_in(command) for a in c.args()}
+    return any(makes(p[0], w) for c in commands_in(command) if (p := starts(c)) for w in missed) and not any(
+        re.search(rf"(?<![\w-]){re.escape(a)}(?![\w-]|\.\w)", last) for a in given if len(a) > 2)
 
 
 def file_not_found(command: str, error: str) -> str | None:
@@ -513,6 +563,19 @@ def lacks_program(output: list[str]) -> str | None:
     return None if name.lower() in _MACS else name
 
 
+# "Failed to connect to Blender: Connection refused", "Ollama is unreachable"
+_DOESNT_ANSWER = re.compile(
+    r"\b(?i:cannot|can't|could not|failed to|unable to) (?:connect to|reach) ([A-Z][\w+-]+(?: [A-Z]{2,}\b)?)"
+    r"(?=:| at |[.]?$)|\b([A-Z][\w+-]+) is unreachable\b", re.MULTILINE)
+
+
+def doesnt_answer(output: list[str]) -> str | None:
+    """The program that a command says it can't reach. It may be a server of the project's own."""
+    lines = [line[:_LINE_CHARS] for line in error_lines(output) if not _NOT_IT.search(line[:_LINE_CHARS])]
+    m = _DOESNT_ANSWER.search("\n".join(lines))
+    return m and (m[1] or m[2])
+
+
 _LAST_LINES = 15  # how far up from the end an error can start
 _LINE_CHARS = 1000  # a minified bundle in a stack trace is one long line
 
@@ -541,6 +604,8 @@ _EXAMPLE_HOST = (r"(?:(?<![\w.-])(?!www\.)(?:[a-z0-9-]+\.)+example\.(?:com|org|n
 _NO_SUCH_HOST = (r"(?i:\bname or service not known\b|\bNameResolutionError\b|\bcould not (?:resolve|reach)\b"
                  r"|\bunable to resolve\b|\bfailed to resolve\b|\bname lookup failed\b|\bgetaddrinfo\b)")
 
+_DEVICE_FILE = r"/dev/(?:tty(?:USB|ACM|AMA)\d|video\d|hidraw\d|bus/usb|i2c-\d|spidev\d)"
+
 # conda's, for `activate x`, and for `install -n x` and `run -n x`; mamba's.
 _NO_SUCH_ENV = (r"^(?:EnvironmentNameNotFound: |EnvironmentLocationNotFound: "
                 r"|critical libmamba Cannot activate, prefix does not exist at: )")
@@ -564,10 +629,13 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
           for need, names in ((PRODUCT, "|".join(sorted(_PRODUCTS))), (DOCKER, "|".join(sorted(_DOCKER))))),
         (PRODUCT, (
             # Python's keyring, with no program such as GNOME Keyring to keep the secrets.
-            r"\bNo recommended backend was available\. Install a recommended 3rd party backend package\b",
+            r"\bNo recommended backend was available\. Install a recommended 3rd\s+party\s+backend\b",
             r"\bFailed to access the system keyring\b|\bkeyring_backend is fail_keyring_backend\b",)),
         (DOCKER, (
             r"(?i:\bcannot connect to the docker daemon\b|\bdocker daemon is not running\b"
+            # Not "Docker is not running. Using local mode."
+            r"|(?:\bdocker daemon is not reachable|^\W*(?:error: )?docker is not running)"
+            r"(?: from\b[^\n,.]*)?(?:\.?\s*$|\. (?:please )?(?:start|run)\b)"
             r"|\b(?:could not|couldn't|failed to|unable to) start (?:the )?docker daemon\b)",
             # Not a tip, or a program that goes on without it.
             r"(?i:^(?!\W*(?:hint|tip)\b)(?![^\n]*\b(?:instead|locally|continuing|without)\b)[^\n]*"
@@ -679,7 +747,7 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
             r"\b0x[Yy]our[A-Z]\w*|==X\.Y\.Z")),
         (DEVICE, (
             r"(?i:\b(?:cannot|can't|could not|couldn't|unable to|failed to) (?:open|access)\b)[^\n]{0,40}"
-            r"/dev/(?:tty(?:USB|ACM|AMA)\d|video\d|hidraw\d|bus/usb|i2c-\d|spidev\d)",
+            + _DEVICE_FILE,
             # Not a name that settings lack: "no device found in demo.toml".
             r"(?i:^(?:[^\w\n]*(?:(?:error|fatal)\b\W*|[\w.-]+: ))?[^\w\n]*no (?:[\w-]+ )?devices? "
             r"(?:was |were )?(?:found|connected|detected)\b(?! (?:in|for|with|named|matching)\b))",
@@ -986,6 +1054,20 @@ def refuses_key(lines: list[str], command: str, readme: str) -> bool:
     return (tells and _HERE.search(command) is None
             and any(_REFUSED.search(line[:_LINE_CHARS]) and not _HERE.search(line[:_LINE_CHARS])
                     and not _NOT_IT.search(line[:_LINE_CHARS]) for line in error_lines(lines)))
+
+
+_ISNT_SET = re.compile(_UNSET)
+
+
+def unset_setting(undone: str, output: list[str], ran: str) -> bool:
+    """Whether a failed command says last that it lacks a variable ("DEMO_URL is not set") which
+    the commands `undone` would have set, and that none of those that `ran` speaks of."""
+    last = (error_lines(output) or [""])[-1][:_LINE_CHARS]
+    if not _ISNT_SET.search(last) or _NOT_IT.search(last):
+        return False
+    name = re.search(r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b", last)
+    return name is not None and re.search(rf"\b{name[0]}\b", ran) is None and (
+        re.search(rf"^[^#\n]*?\bexport {name[0]}=", undone, re.MULTILINE) is not None)
 
 
 def error_lines(lines: list[str]) -> list[str]:

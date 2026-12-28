@@ -133,7 +133,10 @@ Rules run in order; the first match wins, and the match is the reason:
    if from its first command on it only shows
    syntax -> `usage syntax`: a bracketed word that isn't an option (`tool
    [options] FILE`), a choice (`<s | m | l>`, `--size s|m|l`), or a blank for the command
-   itself (`<command> | tool`). `[--flag]` alone doesn't count, and neither
+   itself (`<command> | tool`), or a menu: every line starts with the same program (not one that
+   everyone has, such as `make`) and has a
+   description without `#` in a column that most lines share (`demo add NAME   Add one to the list`;
+   `commands.is_menu`). `[--flag]` alone doesn't count, and neither
    does a command with something to fill in (`path/to/x`, `<your-file>`):
    that is a real command, `couldn't-verify` by rule 5. Commands for an AI
    assistant (`/plugin install x`, `/seo:audit`: a first word with one slash,
@@ -1094,13 +1097,14 @@ More kinds of missing things are `couldn't-verify` (Dec 24):
   isn't found (`x: command not found`), if the README tells the reader to have `x` or links it, never
   installs it, and `x` can't be the project's own. If the README
   never does, or it is one of the tools that a README should say how to install, or only macOS has it
-  (`say`), it stays unclear.
+  (`say`), it stays unclear. "Failed to connect to Blender" or "Ollama is unreachable" may mean a server of the
+  project's own, so it counts only if the README tells the reader to have that program and starts no server.
 - `needs your device`, `needs your Git repository`, `needs your project` and `needs your conda environment`, which only
   the error shows.
   Not a repository or a project in a folder that the README has the reader make (`mkdir x` or `demo init x`,
   `cd x`): then it leaves out a step.
 - `needs your file`, also when only the error shows it: a data file by its name
-  (`scan.vcf`), a path in the reader's home folder or on their disk (`/media/x/y`), a project of theirs (`cd my-app`), or a file or
+  (`scan.vcf`), a blank (`demo show IMAGE`, but not `BUILD`), a device (`/dev/ttyUSB0`), a file that `curl -F x=@a.pdf` can't read, a path in the reader's home folder or on their disk (`/media/x/y`), a project of theirs (`cd my-app`), or a file or
   folder that an installed tool is given (`demo build talk.md`, `demo check chapters/one.md`), that no
   command above makes. Not one more than a folder down, or in a folder that projects have themselves
   (`examples/`, `src/`, `prompts/`, ...), and no path or project after a `demo init`, which should have
@@ -1144,11 +1148,13 @@ each `fail` says whether its error shows what's wrong with the README:
   old for this Python, a missing system library, a requirement that pip can't read, a dead link, a download
   address that has moved, a GitHub repository that a stranger can't clone, because it's gone
   or private (GitHub asks for a login, does so again, and serves a public one in between), an option the tool doesn't have (in Go's words only for the project's own program, as `docker` lacks some of its options here), a command that the installed package calls
-  something else (`my_demo` for `my-demo`) or doesn't have (it is installed, brings no command, and the README shows no other way to get one), a module of the
+  something else (`my_demo` for `my-demo`), spells another way (`demo-live-stream` for `demo-livestream`) or doesn't have (it is installed, brings no command, and the README shows no other way to get one), a module of the
   project's own that its installed package doesn't have, or that is only installed as a tool of its own
   (`uv tool install demo`, then `python -m demo`), a `make` target that a clone made right above doesn't have,
   an argument that the command needs, shell completions written to a folder that nobody makes, a crash that is a mistake in the project's own code (a name that isn't
-  defined), a command that a missing backslash cuts in two, or with a long dash (`–name`) that the error quotes
+  defined, or an `AttributeError` or classes that don't fit together, that stop a module of the installed package while it is imported,
+  also in a traceback that rich drew), `python -m x-venv` before `source x-venv/bin/activate`, more words than the
+  program takes, a command that a missing backslash cuts in two, or with a long dash (`–name`) that the error quotes
   (not one in quotes, as in `demo ask "why —explain it"`), a note after `//` that npm takes for one more
   package, a build that needs OpenSSL's old hashes, so a Node.js before 17, in a README that
   names no version of it, a lockfile that is out
@@ -1188,7 +1194,10 @@ Each kind names what an earlier step could have done about it (made a
 folder, installed something, set a variable). Only a step like that makes
 "may depend" of a clear failure. What `apt`, `brew` or `cargo` would have installed is nothing that Python
 imports, and `uvx` runs a program apart from the rest. An option that the project's own program doesn't have is not
-excused by anything but another version of it. A package that isn't found is excused only by what changes where
+excused by anything but another version of it, and a command that it doesn't have not by a system package. Its own
+programs are also those that the repo's files name (`x-run`, of the package `demo`); an error that only this says it can't
+be excused is no more than "probably broken". One that can't even be imported when it starts isn't excused by a step
+with the same program (`demo setup`), nor two packages that don't fit together by settings that unrot wrote. A package that isn't found is excused only by what changes where
 packages come from (an index, an apt repo, a script that may add one, logging in to a service), not by `python setup.py install`
 (unless pip looks in a folder: `--find-links dist`). Once the project's own package is installed, another way to
 install it that didn't run (`git clone`, `pip install -e .`, an update, a virtual
@@ -1263,6 +1272,12 @@ init` first"), a file that the command writes (`-o rules.csv`) or a name that it
 answers on a port of this machine where the command starts a server, and no other server of the README runs, nor
 did the failed block start one or print another traceback: that is a crash. Not if both only read the same missing
 file: that may be the README's mistake.
+The same goes for an error that ends with the program's own settings, session or index not being there ("No saved
+connection", "demo is not set up": `needs.not_set_up`), if the undone step has the command that makes it (`demo init`
+for settings, `demo index` for an index, but not `demo login`), the error tells to run no other command, the failed
+command doesn't name what is missing, and nothing else above went undone. And for one that ends with "DEMO_URL is not
+set", if the undone step exports it and no other command speaks of it (`needs.unset_setting`). That the README names
+the variable isn't enough: it may call it optional, or leave out how to set it.
 
 A release file that the text above has the reader download (`chmod +x demo-linux-x64`) `needs your file`, unless a
 command gets a release: then one of the names may be wrong. If the README never has its reader get the repo, so do JSON,
@@ -1297,7 +1312,8 @@ is in `~/.unrot/bin`, last on the PATH, out of the way of the README's own `sudo
 block itself is no pass: it couldn't be verified, unless it fails with the program too. For a tool that unrot
 installed, what the block came to then decides about later
 blocks, not about its own status, unless the README isn't to blame for the tool:
-it links to it, lists it as needed (under a heading or a line "**Prerequisites**", also below the block) or says
+it links to it, lists it as needed (under a heading or a line "**Prerequisites**", also below the block, or in a
+line such as "Requirements (Linux): Ubuntu 24.04, ffmpeg 6 or later") or says
 to "just install `uv`", it has an "existing conda environment" in mind, its heading is
 "pipx / pip", it shows a plain `pip install` of its own package (a note still names the tool), or the step is for
 contributors. With the pip way a new user has the package, and what else needs uv or `just`

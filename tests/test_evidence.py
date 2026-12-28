@@ -10,13 +10,14 @@ from tests.timing import cpu_limit
 from unrot import evidence, report
 from unrot.check import Mismatch
 from unrot.evidence import (BUILD, NO_REPO, TOOL, Kind, allows, bad_line, clear_error, comes_otherwise,
-                            effects, left_to_reader, may_come_from, misnames, missing_extra, needs_python,
-                            not_activated, only_formats, only_tells, pip_beside, pip_does_it_too,
-                            pip_installs, pip_works, python_for, runs_only, unknown_option, wants_login,
-                            wants_other_python)
+                            effects, left_to_reader, may_come_from, misnames, missing_extra, misspells,
+                            needs_python, not_activated, only_formats, only_tells, pip_beside,
+                            pip_does_it_too, pip_installs, pip_works, python_for, runs_only,
+                            unknown_option, wants_login, wants_other_python)
 from unrot.parser import parse
 from unrot.planner import prepare_all
 from unrot.runner import BlockResult
+from unrot.shown import ShownFile
 from unrot.verdict import sets_up_repo
 
 NOTICE = "\n[notice] A new release of pip is available: 26.1.2 -> 26.3.1\n"
@@ -343,6 +344,15 @@ def test_what_a_server_on_this_machine_has_may_come_from_a_step_before() -> None
     ("uv", "Prerequisites: uv (optional)", False), ("uv", "Requires uv for the tests", False),
     ("uv", "## Contributing\n\nMake sure uv is installed.", False),
     ("uv", "```sh\n# Requires uv\n```", False),
+    ("tmux", "**Prerequisites:** Python 3.11+ with [`uv`](https://x.org/uv/), tmux 3.3a or later, and Linux. "
+             "Also `npx`.", True),
+    ("ffmpeg", "- **Requirements (macOS)**: macOS 15\n- **Requirements (Linux)**: Ubuntu 24.04 or later, "
+               "ffmpeg, Wayland; from version 0.11 (see [Docs](https://x.org/#linux))", True),
+    ("jq", "Requirements: git (2.30 or newer), jq (>= 1.6), and curl", True),
+    ("ffmpeg", "- **Requirements (Windows)**: Windows 11, ffmpeg\n- **Requirements (Linux)**: bash", False),
+    ("jq", "Prerequisites: git 2.30, jq (for the tests)", False),
+    ("jq", "Prerequisites: [git](https://x.org), no jq", False),
+    ("jq", "Prerequisites: a shell. Then jq 1.6, or so, comes with it", False),
 ])
 def test_a_tool_that_the_text_says_is_needed(tool: str, text: str, told: bool) -> None:
     assert left_to_reader(tool, f"# demo\n\n{text}\n") is told
@@ -2071,3 +2081,120 @@ def test_a_build_that_needs_an_older_node(readme: str, clear: bool) -> None:
     out = "  reason: 'unsupported',\n  code: 'ERR_OSSL_EVP_UNSUPPORTED'\n}\n\nNode.js v26.1.0"
     what = _what(out, "npm run build", readme=readme)
     assert (what == "needs an older Node.js, which the README doesn't say") is clear
+
+
+_AT = "/opt/lib/python3.12/site-packages/demo/a.py"
+
+
+def _on_import(error: str) -> list[str]:
+    return ["Traceback (most recent call last):", f'  File "{_AT}", line 3, in <module>', "    x", error]
+
+
+def _drawn(error: str, where: str = "<module>", package: str = "demo") -> list[str]:
+    """As typer has it drawn: a box, with a long path broken in two."""
+    lines = ["Usage: demo", "\u256d\u2500 Traceback (most recent call last) \u2500\u256e",
+             "/opt/lib/python3.12/site-packages/typer/main.py:7 in main", "", "\u2771 7 \u2502   demo()",
+             f"/opt/lib/python3.12/site-packages/{package[:2]}", f"{package[2:]}/a.py:4 in {where}", "",
+             "\u2771 4 from x import y", "in __new__:106"]
+    return [*lines[:2], *(f"\u2502 {line:<70} \u2502" for line in lines[2:]), "\u2570\u2500\u256f", error]
+
+
+@pytest.mark.parametrize("error", [
+    "TypeError: Cannot create a consistent method resolution order (MRO) for bases X, Y",
+    "AttributeError: 'Server' object has no attribute 'old_name'"])
+def test_an_installed_package_that_fails_while_it_is_imported(error: str) -> None:
+    plain = clear_error(_on_import(error), "demo", own={"demo"})
+    drawn = clear_error(_drawn(error), "demo", own={"demo"})
+    assert plain is not None and drawn is not None and not drawn.sure
+    # Once it runs, a file or a key may be behind it; and another package has other users.
+    assert clear_error(_drawn(error, "main"), "demo", own={"demo"}) is None
+    assert clear_error(_drawn(error, package="other"), "demo", own={"demo"}) is None
+    # Python 3.14 doesn't look at annotations so early.
+    assert clear_error(_on_import("TypeError: unsupported operand type(s) for |: 'str' and 'NoneType'"),
+                       "demo", own={"demo"}) is None
+    assert clear_error(_drawn("TypeError: 'NoneType' object is not iterable"), "demo", own={"demo"}) is None
+
+
+def test_no_command_of_a_program_helps_it_to_start() -> None:
+    lacks = "ImportError: The X module requires that the Python 'other' library is installed."
+    start = ["Traceback (most recent call last):", '  File "/usr/bin/demo", line 3, in <module>',
+             f'  File "{_AT}", line 5, in <module>']
+    library = '  File "/opt/lib/python3.12/site-packages/x/y.py", line 8, in check'
+    kind = clear_error([*start, library, lacks], "demo run", own={"demo"})
+    assert kind is not None and not kind.sure
+    for undone, may in (("demo run\ndemo setup  # the database", False), ("demo setup && ./setup.sh", True),
+                        ("pip install x[more]", True), ("./setup.sh", True), ("other setup", True)):
+        assert may_come_from(kind, [undone], "demo run", {"demo"}) is may, undone
+    # It is only what `demo run` needs: `demo setup` may well get it.
+    later = clear_error([*start[:2], f'  File "{_AT}", line 9, in run', *start[2:], library, lacks],
+                        "demo run", own={"demo"})
+    assert later is not None and may_come_from(later, ["demo setup"], "demo run", {"demo"})
+
+
+def test_a_program_with_another_name_than_its_package() -> None:
+    command = clear_error(["error: unknown command 'gone'"], "x-run gone")
+    assert command is not None
+    apt = "curl https://x.io/key | sudo tee /etc/apt/sources.list.d/x.list\nsudo apt install x-run"
+    for undone, may in ((apt, False), ("pip install demo-gone", True), ("x-run plugin add gone", True),
+                        ("sudo apt install ./x-run-gone_<version>.deb", True),
+                        ("make", True)):
+        assert may_come_from(command, [undone], "x-run gone", {"demo"}, commands={"x-run"}) is may, undone
+        assert may_come_from(command, [undone], "x-run gone", {"demo"})
+    crash = clear_error(_on_import("AttributeError: 'Server' object has no attribute 'gone'"), "x-run")
+    again = "cd demo/python\npip install -e '.[dev]'"
+    assert crash is not None and may_come_from(crash, [again], "x-run", {"demo"}, "pip install demo", [again])
+    assert not may_come_from(crash, [again], "x-run", {"demo"}, "pip install demo", [again], {"x-run"})
+
+
+def test_the_wheel_that_was_just_built_is_the_same_package() -> None:
+    kind = clear_error(["demo add: error: the following arguments are required: --name"], "demo add")
+    assert kind is not None
+    for undone, may in (("python -m build --wheel\npip install dist/demo-1.2-py3-none-any.whl", False),
+                        ("pip install dist/other-1.2-py3-none-any.whl", True),
+                        ("pip install downloads/demo-1.2-py3-none-any.whl", True)):
+        assert may_come_from(kind, [undone], "demo add", {"demo"}, "pip install demo") is may, undone
+
+
+def test_words_that_a_program_takes_for_more_arguments() -> None:
+    error = ["UsageError: Got unexpected extra argument(s) (tool for logs)"]
+    kind = clear_error(error, "demo init a tool for logs")
+    assert kind is not None and not kind.sure
+    assert not may_come_from(kind, ["demo list", "sudo apt install demo"], "demo init a b", {"demo"})
+    assert clear_error(error, "demo init NAME [--all]") is None
+
+
+def test_a_virtual_environment_made_without_the_venv_module() -> None:
+    said = ["/usr/bin/python: No module named demo-venv"]
+    makes = "```sh\npython -m demo-venv\nsource {}/bin/activate\n```\n"
+    kind = clear_error(said, "python -m demo-venv", readme=makes.format("demo-venv"))
+    assert kind is not None and not kind.sure and not may_come_from(kind, ["export KEY=<key>"])
+    assert clear_error(said, "python -m demo-venv", readme="See demo-venv/x.py.") is None
+    for made in ("python -m venv demo-venv", "virtualenv -p python3.12 demo-venv", "uv venv ./demo-venv"):
+        assert clear_error(said, "python -m demo-venv", readme=makes.format("demo-venv") + made) is None
+
+
+@pytest.mark.parametrize(("command", "has", "wrong"), [
+    ("demo-live-stream", ("demo-livestream", "demo-x"), True), ("demolive", ("demo-live",), True),
+    ("demo", ("_demo",), False), ("demo-live", ("demo-live",), False),
+    ("demo-stream", ("demo-streams",), False),
+])
+def test_misspelt_commands(command: str, has: tuple[str, ...], wrong: bool) -> None:
+    assert misspells(command, has) is wrong
+
+
+def test_settings_that_unrot_wrote_dont_make_two_packages_fit() -> None:
+    md = "```yaml\n# {0}\n{1}\n```\n\n```sh\ndemo --config {0}\n```\n"
+
+    def run(error: str, shown: str = "a: 1", more: tuple[ShownFile, ...] = ()) -> report.BlockReport:
+        text = md.format("demo.yaml", shown)
+        step = prepare_all(parse(text), text)[1]
+        assert [f.name for f in step.files] == ["demo.yaml"]
+        result = BlockResult(1, "\n".join(_on_import(error)), 1, 0.1)
+        return report.build("README.md", [replace(step, files=(*step.files, *more))], {1: result},
+                            markdown=text).blocks[0]
+    gone = "ImportError: cannot import name 'Gone' from 'other.x' (/x/y.py)"
+    b = run(gone)
+    assert (b.status, b.evidence, b.sure) == ("fail", "clear", False)
+    assert run(gone, "uses: other").status == "couldn't-verify"
+    assert run(gone, more=(ShownFile("demo_conf.py", "import a", 9),)).status == "couldn't-verify"
+    assert run("ModuleNotFoundError: No module named 'other'").status == "couldn't-verify"

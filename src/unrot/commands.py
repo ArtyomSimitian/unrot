@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Collection, Iterable
 
 from unrot.check import is_installer
@@ -317,6 +318,49 @@ def usage_syntax(script: str) -> bool:
         return True
     return bool(_BLANK.search(first) and _USAGE.search(text)
                 and (not _FILL_IN.search(text) or _MORE.search(first)))
+
+
+_GAP = re.compile(r"(?<=\S) {2,}(?=\S)")
+_FIRST_WORD = re.compile(r"\(?[A-Za-z][\w'’-]*[,;:.]?\s+\S")
+# An option, a variable, a pipe or a list: arguments, not a sentence.
+_ARGUMENTS = re.compile(r"(?:^|\s)-|[$`]|\s[|&<>]")
+_FOR_THE_READER = re.compile(r"\s(?:\[[^\[\]]+\]|<[^<>]+>|[A-Z][A-Z_]+)(?=\s|$)")
+
+
+def is_menu(lines: Iterable[str]) -> bool:
+    """Whether a block lists what a program can do, each command with a description in a column
+    of its own and no `#` before it: "demo add NAME   Add one to the list". Every line has to be
+    such a row, or go on with the one above it."""
+    lines = [ln.expandtabs() for ln in lines if ln.strip() and not ln.lstrip().startswith("#")]
+    if any("<<" in ln or ln.endswith("\\") or prompt(ln) for ln in lines):
+        return False
+    lines = [_COMMENT.sub("", ln).rstrip() for ln in lines]
+    starts = Counter(m.end() for ln in lines for m in _GAP.finditer(ln))
+    # The last one that most rows share: arguments may have a column too.
+    column = max((at for at, n in starts.items() if n > 1 and 2 * n >= len(lines)), default=0)
+    if not column:
+        return False
+    rows: list[tuple[str, str]] = []
+    for line in lines:
+        if rows and not line[:column].strip():
+            continue  # the rest of the description above
+        at = next((m for m in _GAP.finditer(line) if m.end() >= column), None)
+        if at is None:
+            return False
+        rows.append((line[:at.start()].strip(), line[at.end():]))
+    programs = {command.split()[0] for command, _ in rows}
+    # A program that everyone has is there to be used: "make install   Install all of it".
+    if len(programs) != 1 or programs & KNOWN or any("/" in p for p in programs) \
+            or len({command for command, _ in rows}) < len(rows) \
+            or any(is_installer(command) for command, _ in rows):
+        return False
+    texts = [(command, said) for command, about in rows
+             if _FIRST_WORD.match(said := _QUOTED.sub("Q", about)) and not _ARGUMENTS.search(said)]
+    # Words like "the", which few arguments are, or a name to fill in before "Add one".
+    sure = sum(not _PROSE.isdisjoint(said.lower().split())
+               or (said[0].isupper() and _FOR_THE_READER.search(command) is not None)
+               for command, said in texts)
+    return sure > 1 and 2 * len(texts) >= len(rows)
 
 
 _SUDO_VALUES = {"-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-U", "-T"}
