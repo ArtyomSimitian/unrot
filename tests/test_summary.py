@@ -54,6 +54,19 @@ def test_other_failures_are_named_too() -> None:
     assert "Also went wrong" not in summary.markdown("README.md", _built(md, first, OK, strict=False))
 
 
+def test_steps_that_wait_for_the_same_one_share_a_row() -> None:
+    bad = BlockResult(1, "odd\n", 1, 0.1)
+    text = summary.markdown("README.md", _built("```sh\ndemo x\n```\n\n" * 5, *[bad] * 5, strict=False))
+    page = _html(text)
+    assert page.count("<tr>") == 3  # with the header
+    assert "may depend on line 2 (exit 1 at line 6); the same for 3 more blocks, at lines 10, 14, 18" in page
+    assert "\nlines 6, 10, 14, 18: odd\n" in text
+    # However many they are, and however long the reason is.
+    many = _built("```sh\ndemo x\n```\n\n" * 95, *[bad] * 95, strict=False)
+    text = summary.markdown("README.md", many)
+    assert "at lines 10, 14, " in text and ", 126 and 63 more |" in text
+
+
 @pytest.mark.parametrize(("md", "results", "head"), [
     ("```sh\ntrue\n```\n", [OK], "\u2705 Works"),
     ("```sh\npip install x\n```\n\n```sh\ndocker ps\n```\n", [OK],

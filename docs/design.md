@@ -918,6 +918,10 @@ tests (how many pass changes all the time). After `pip install demo`, `demo run`
 
 - Terminal: one table, one line per block: README line, action, verdict,
   reason.
+  Three or more that wait for the same step are one line, the first one's, with the README lines of the
+  others (at most 30): nobody can do anything about them before that step works. Below it, an error that several
+  steps end with is printed once, with all their lines. The Action's page does the same. The counts and
+  `--json` have every block.
   A pass only says that the commands ended well. So when nothing went wrong, the table ends with the last line that
   each passing block printed (not pip's or npm's own notices), and so does the page of the Action's run.
   `--show-output` prints the last 20 lines of every passing block, whatever the result.

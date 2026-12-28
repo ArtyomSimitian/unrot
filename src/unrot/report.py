@@ -1916,8 +1916,31 @@ def _grouped(rows: list[tuple[str, str, str, str]]) -> list[tuple[str, str, str,
     return grouped
 
 
+_ONLY_WHERE = re.compile(r" \(exit \d+ at line \d+\)(\)?)$")
+FEW = 3  # rows that wait for the same step
+MOST_LINES = 30
+
+
+def same_for(report: RunReport) -> dict[int, str]:
+    """What to add to the row of the first of many blocks that wait for the same step, by index, and ""
+    for the others, which need no row then: nobody can do anything about them before that step works."""
+    waiting: dict[str, list[BlockReport]] = {}
+    for b in report.blocks:
+        if b.status == COULDNT_VERIFY and b.waits_for is not None and _ONLY_WHERE.search(
+                detail := table_detail(b)):
+            waiting.setdefault(_ONLY_WHERE.sub(r"\1", detail), []).append(b)
+    found: dict[int, str] = {}
+    for first, *others in waiting.values():
+        if len(others) + 1 >= FEW:
+            more = f" and {len(others) - MOST_LINES} more" if len(others) > MOST_LINES else ""
+            found |= dict.fromkeys((b.index for b in others), "")
+            found[first.index] = (f"; the same for {len(others)} more blocks, at "
+                                  f"{_lines(others[:MOST_LINES])}{more}")
+    return found
+
+
 def _print_rows(header: tuple[str, str, str, str], rows: list[tuple[str, str, str, str]]) -> None:
-    rows = _grouped(rows)
+    rows = [r for r in _grouped(rows) if r[2]]
     # One endless language name would pad every row of the table.
     rows = [(r[0], r[1] if len(r[1]) <= 40 else r[1][:37] + "...", r[2], r[3]) for r in rows]
     widths = [max(len(r[i]) for r in [header, *rows]) for i in range(3)]
@@ -2051,12 +2074,15 @@ def _went_wrong(report: RunReport) -> list[BlockReport]:
 
 
 def also_wrong(report: RunReport) -> list[str]:
-    """The line that says most about each other block that went wrong."""
+    """The line that says most about each other block that went wrong, once for all that say the same."""
     shown = to_show(report)
     others = [b for b in _went_wrong(report) if b is not shown]
-    lines = [f"line {b.line or b.start_line}: {short(_says_most(b), 150)}" for b in others]
-    return lines if len(lines) <= MOST_OTHERS else [
-        *lines[:MOST_OTHERS], f"and {len(lines) - MOST_OTHERS} more"]
+    says: dict[str, list[BlockReport]] = {}
+    for b in others:
+        says.setdefault(short(_says_most(b), 150), []).append(b)
+    lines = [f"{_lines(alike)}: {said}" for said, alike in says.items()]
+    more = sum(map(len, [*says.values()][MOST_OTHERS:]))
+    return [*lines[:MOST_OTHERS], *([f"and {more} more"] if more else [])]
 
 
 MOST_OTHERS = 10
@@ -2161,10 +2187,13 @@ def print_table(report: RunReport, show_output: bool = False) -> None:
         for note in all_notes(report):
             print(f"Note: {clean(note)}")
         return
+    more = same_for(report)
     # The one line here that starts with repo-controlled text (a file may be
     # named "::error::x.md"); every other one starts with unrot's own.
-    rows = [(_quote(clean(f"{rel}:{b.start_line}")), clean(b.lang or "-"), b.status,
-             clean(about(rel, table_detail(b)))) for b in report.blocks]
+    # A block without a status isn't shown, but still stands between two that are skipped.
+    rows = [(_quote(clean(f"{rel}:{b.start_line}")), clean(b.lang or "-"),
+             "" if more.get(b.index) == "" else b.status,
+             clean(about(rel, table_detail(b))) + more.get(b.index, "")) for b in report.blocks]
     counts: dict[str, int] = {}
     for b in report.blocks:
         counts[b.status] = counts.get(b.status, 0) + 1
