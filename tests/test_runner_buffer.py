@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from types import SimpleNamespace
 
@@ -195,9 +196,12 @@ def test_a_note_in_front_of_each_command(tmp_path) -> None:
     noted = _note_each(script, "/tmp/unrot-bg/3.at")
     assert [i for i, line in enumerate(noted.split("\n"), 1) if "3.at" in line] == [1, 4, 7, 9]
     assert _NOTE.sub(b"", noted.encode()).decode() == script
-    at = tmp_path / "at"
-    r = subprocess.run(["bash", "-exc", noted.replace("/tmp/unrot-bg/3.at", str(at))], check=False,
-                       capture_output=True, text=True)
-    assert (r.stdout, at.read_text()) == ("a\n1\n2\n1\n0\nx\ny\nc\n", "9\n") and "builtin" not in r.stderr
+    r = subprocess.run(["bash", "-exc", noted.replace("/tmp/unrot-bg", str(tmp_path))], check=False,
+                       capture_output=True, text=True, env={**os.environ, "WHO": "me"})
+    assert r.stdout == "a\n1\n2\n1\n0\nx\ny\nc\n" and "builtin" not in r.stderr
+    assert (tmp_path / "3.at").read_text() == "9\n"
+    # The environment only in front of a loop.
+    assert 'WHO="me"' in (tmp_path / "3.loop").read_text()
+    assert [i for i, line in enumerate(noted.split("\n"), 1) if "3.loop" in line] == [4]
     # What goes into a file must stay as it is.
     assert _note_each("cat >x <<EOF\na\nEOF\nls", "/x") == "cat >x <<EOF\na\nEOF\nls"

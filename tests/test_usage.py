@@ -1,5 +1,6 @@
 """What a pass of a README that only installs things says (usage.py)."""
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -11,9 +12,9 @@ from unrot import report
 from unrot.parser import parse
 from unrot.planner import prepare_all
 from unrot.runner import BlockResult, SessionError, ShellSession, _ShellGone
-from unrot.usage import (Import, Lacking, Wanted, commands_command, lacking_note, only_installs,
-                         read_commands, read_import, read_lacking, read_packages, wanted_command,
-                         wanted_imports)
+from unrot.usage import (Import, Lacking, Wanted, commands_command, import_command, lacking_note,
+                         only_installs, read_commands, read_import, read_lacking, read_packages,
+                         wanted_command, wanted_imports)
 
 MD = "```sh\npip install x\n```\n"
 
@@ -90,6 +91,27 @@ def test_import_in_the_shell_as_the_readme_left_it(base_image: str) -> None:
             r = shell.run(_FAKE + install + "\n", timeout=120)
             assert r.ok, r.output
             assert shell.try_import(names) == want
+
+
+def test_the_repos_own_folder_is_not_the_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A module that the wheel lacks is still there in the repo, where the README's shell is.
+    repo, site = tmp_path / "repo", tmp_path / "site"
+    for folder in (repo / "demo", site / "demo", site / "demo-1.dist-info"):
+        folder.mkdir(parents=True)
+    for top in (repo, site):
+        (top / "demo" / "__init__.py").write_text("import demo.core\n")
+    (repo / "demo" / "core.py").write_text("")
+    (site / "demo-1.dist-info" / "METADATA").write_text("Metadata-Version: 2.1\nName: demo\nVersion: 1\n")
+    (site / "demo-1.dist-info" / "RECORD").write_text("demo/__init__.py,,\n")
+    monkeypatch.setenv("PYTHONPATH", str(site))
+    monkeypatch.setenv("PATH", str(Path(sys.executable).parent), prepend=os.pathsep)
+
+    def tried() -> Import | None:
+        return read_import(subprocess.run(["bash", "-c", import_command({"demo"})], cwd=repo, text=True,
+                                          capture_output=True, check=True).stdout)
+    assert tried() == Import("demo", "ModuleNotFoundError: No module named 'demo.core'")
+    (site / "demo" / "core.py").write_text("")
+    assert tried() == Import("demo", None)
 
 
 @pytest.mark.parametrize("gone", [_ShellGone, SessionError])

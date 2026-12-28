@@ -1,6 +1,7 @@
 """study/batch.py, with a fake unrot and no network."""
 
 import importlib.util
+import io
 import json
 import os
 import platform
@@ -485,7 +486,8 @@ def test_the_search_waits_when_github_says_so(batch, tmp_path, monkeypatch) -> N
     monkeypatch.setattr(batch.Study, "pause", lambda self, seconds: waited.append(seconds))
     headers = Message()
     headers["retry-after"] = "30"
-    replies = iter([urllib.error.HTTPError("u", 403, "", headers, None),
+    limited, wrong = (urllib.error.HTTPError("u", code, "", headers, io.BytesIO()) for code in (403, 422))
+    replies = iter([limited,
                     b'{"incomplete_results": true, "items": []}', OSError("cut"), b'{"items": []}'])
 
     def get(url, limit, timeout=30):
@@ -497,9 +499,11 @@ def test_the_search_waits_when_github_says_so(batch, tmp_path, monkeypatch) -> N
     s = batch.Study(tmp_path / "out", lists=())
     assert s.search("q", 1) == {"items": []}
     assert len(waited) == 3 and waited[0] == 32
-    replies = iter([urllib.error.HTTPError("u", 422, "", headers, None)])
+    replies = iter([wrong])
     with pytest.raises(batch.GitHubError, match="HTTP 422"):
         s.search("q", 1)
+    limited.close()  # or Python 3.14 warns
+    wrong.close()
 
 
 @pytest.mark.parametrize("name", ["../x", "o/..", "o/.git", "-o/x", "o/x/y", "o", "o/x\n", "o/$(id)"])

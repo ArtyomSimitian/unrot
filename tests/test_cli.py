@@ -977,6 +977,7 @@ def test_missing_tool_under_sudo_and_in_a_script(tmp_path, base_image, capsys) -
 
 
 @pytest.mark.docker
+@pytest.mark.network
 def test_apt_install_without_an_update_works(tmp_path, base_image, capsys) -> None:
     repo = _make_repo(tmp_path)
     (repo / "README.md").write_text("```sh\nsudo apt install hello\n```\n\n```sh\nhello\n```\n")
@@ -1488,6 +1489,21 @@ def test_interrupted_while_docker_hangs_does_not_hang(tmp_path, monkeypatch) -> 
     monkeypatch.setattr(runner, "_RUN_GRACE", 0.3)
     docker, _ = _fake_docker(tmp_path, "exec sleep 60")
     assert _interrupted_start(docker, 0.4) < 10
+
+
+def test_interrupted_while_it_cleans_up_still_removes_the_container(monkeypatch) -> None:
+    removed: list[list[str]] = []
+
+    def run(command: list[str], **options: object) -> None:
+        removed.append(command)
+        if len(removed) == 1:
+            raise KeyboardInterrupt
+    monkeypatch.setattr("unrot.runner.subprocess.run", run)
+    monkeypatch.setattr(ShellSession, "start", lambda self: None)
+    shell = ShellSession("img", docker="docker")
+    with pytest.raises(KeyboardInterrupt), shell:
+        shell.container_id = "c0ffee"
+    assert removed == [["docker", "rm", "-f", "-v", "c0ffee"]] * 2 and shell.container_id is None
 
 
 def test_a_container_that_cannot_start_is_a_setup_error(tmp_path) -> None:
@@ -2009,6 +2025,18 @@ def test_a_command_above_its_install_runs_once_it_is_there(fake_run, monkeypatch
     monkeypatch.setattr(FakeShell, "absent", {"demo"})
     _, _, calls = fake_run(md, missing, OK, OK)
     assert len([c for c in calls if c[0] == "run"]) == 3
+
+
+def test_a_comment_above_the_first_command_does_not_count(fake_run, monkeypatch) -> None:
+    # The command that isn't there did nothing yet, so the block can run again after the install.
+    md = "```sh\n# Say hello\npycowsay hi\n```\n\n```sh\npip install pycowsay\n```\n"
+    missing = BlockResult(127, "bash: line 2: pycowsay: command not found", 2, 0.1)
+    monkeypatch.setattr(FakeShell, "commands", ("pycowsay",))
+    _, blocks, _ = fake_run(md, missing, OK, OK, strict=False)
+    assert [b["status"] for b in blocks] == ["pass", "pass"]
+    # Here an earlier line has run already.
+    _, blocks, calls = fake_run(md.replace("# Say", "echo"), missing, OK, OK, strict=False)
+    assert blocks[0]["status"] != "pass" and len([c for c in calls if c[0] == "run"]) == 2
 
 
 def test_a_late_run_blames_nothing_else(fake_run, monkeypatch) -> None:

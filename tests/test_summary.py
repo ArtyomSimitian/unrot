@@ -44,6 +44,16 @@ def test_a_failure_names_the_command_and_shows_its_output() -> None:
     assert page.count("<tr>") == 3 and "not reached" in page
 
 
+def test_other_failures_are_named_too() -> None:
+    md = "```sh\npip install nope\n```\n\n```sh\npip install gone\n```\n"
+    first, second = (BlockResult(1, f"ERROR: No matching distribution found for {name}\n", 1, 0.1)
+                     for name in ("nope", "gone"))
+    text = summary.markdown("README.md", _built(md, first, second, strict=False))
+    assert "Also went wrong, with one line of the output:\n\n```text\n" in text
+    assert "found for nope" in text.partition("Also went wrong")[2].partition("| Block |")[0]
+    assert "Also went wrong" not in summary.markdown("README.md", _built(md, first, OK, strict=False))
+
+
 @pytest.mark.parametrize(("md", "results", "head"), [
     ("```sh\ntrue\n```\n", [OK], "\u2705 Works"),
     ("```sh\npip install x\n```\n\n```sh\ndocker ps\n```\n", [OK],

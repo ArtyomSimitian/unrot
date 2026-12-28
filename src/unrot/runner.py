@@ -141,23 +141,30 @@ done
 :
 """
 # The environment is what _note_the_last wrote down. Without that, the running
-# command's, as the shell's own file has only what it started with. The
-# shell's variables that aren't exported are lost.
+# command's, as the shell's own file has only what it started with. In a loop there
+# may be none, or one that is still a copy of the shell: then it is what
+# _note_each wrote down before the loop. The shell's variables that aren't
+# exported are lost.
 _SAME_PLACE = r"""
 cd "/proc/$1/cwd" && cd -- "$(pwd -P)" || exit 1
-if [[ -s $2 ]]; then
-  exec env -i "$BASH" --noprofile --norc -c '. "$1"; exec "$BASH" --noprofile --norc' bash "$2"
-fi
+go_on_with() {
+  exec env -i "$BASH" --noprofile --norc -c '. "$1"; exec "$BASH" --noprofile --norc' bash "$1"
+}
+[[ ! -s $2 ]] || go_on_with "$2"
 child=/proc/$1 newest=0  # itself, if the README said `exec`
 for s in /proc/[0-9]*/stat; do
   { read -r line <"$s"; } 2>/dev/null || continue
-  line=${line##*) }; line=${line#* }
+  line=${line##*) }
+  [[ $line != Z* ]] || continue  # it has just ended, and nobody may read its environment
+  line=${line#* }
   [[ ${line%% *} == "$1" ]] || continue
   pid=${s//[!0-9]/}
   (( pid < newest )) || child=/proc/$pid newest=$pid
 done
+mapfile -d '' -t own <"/proc/$1/environ"
 mapfile -d '' -t vars <"$child/environ"
-(( ${#vars[@]} )) || mapfile -d '' -t vars <"/proc/$1/environ"  # that one has just ended
+(( ${#vars[@]} )) || vars=("${own[@]}")  # that one has just ended
+[[ ${vars[*]} != "${own[*]}" || ! -s ${2%last}loop ]] || go_on_with "${2%last}loop"
 exec env -i "${vars[@]}" bash --noprofile --norc
 """
 # Only a 401 makes git say this, not GitHub's rate limit (403, 429) or a bad day (5xx).
@@ -718,7 +725,11 @@ class ShellSession:
         return self
 
     def __exit__(self, *exc: object) -> None:
-        self.close()
+        try:
+            self.close()
+        except KeyboardInterrupt:
+            self.close()  # Ctrl-C while it cleaned up; the container would go on for hours
+            raise
 
     def start(self) -> None:
         """Start the container and shell. If anything fails, the container
@@ -2106,21 +2117,24 @@ def _and(marker: str) -> str:
 
 def _note_each(script: str, path: str) -> str:
     """The script, with a note in front of each command that its line is
-    reached, so that unrot can tell where a block is that doesn't end. Not
+    reached, so that unrot can tell where a block is that doesn't end. In
+    front of a loop, which may be that one, also the environment. Not
     with a here-document in it: what goes into a file must stay as it is."""
     if "<<" in script:
         return script
+    before_loop = _marker(path.removesuffix("at") + "loop")
     lines = script.split("\n")
     for first, end in statements(script):
         # What its first command reads of the one before would be the note's: `echo $?`.
         if not _LAST_STATUS.search(re.split(r"&&|\|\||;", "\n".join(lines[first:end]))[0]):
             lines[first] = (rf"{{ \builtin echo {first + 1} >|{path} || \builtin :; }} 2>/dev/null; "
-                            + lines[first])
+                            + (before_loop if _LOOP.match(lines[first]) else "") + lines[first])
     return "\n".join(lines)
 
 
 _NOTE = re.compile(rb"\{ \\builtin echo \d+ >\|" + re.escape(BG_DIR).encode()
-                   + rb"/\d+\.at \|\| \\builtin :; \} 2>/dev/null; ")
+                   + rb"/(\d+)\.at \|\| \\builtin :; \} 2>/dev/null; (?:"
+                   + re.escape(_marker(f"{BG_DIR}/N.loop")).replace("/N", r"/\1").encode() + rb")?")
 
 
 def _note_the_last(script: str, marker: str) -> str:

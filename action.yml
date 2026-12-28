@@ -136,8 +136,19 @@ runs:
           echo "exit-code=2" >> "$GITHUB_OUTPUT"
           exit 2
         fi
-        code=0
+        # In the background, as bash passes no signal on to the command it waits
+        # for: a cancelled job would leave the README's container running, for
+        # hours on a machine of your own.
         ANTHROPIC_API_KEY=$ai_key uv run --project "$GITHUB_ACTION_PATH" --no-sync \
-          unrot "${args[@]}" -- "$UNROT_TARGET" || code=$?
+          unrot "${args[@]}" -- "$UNROT_TARGET" &
+        unrot=$!
+        trap 'kill -TERM "$unrot" 2>/dev/null || :' INT TERM
+        code=0
+        wait "$unrot" || code=$?
+        # A signal also ends the `wait`, before unrot has cleaned up.
+        while (( code > 128 )) && kill -0 "$unrot" 2>/dev/null; do
+          code=0
+          wait "$unrot" || code=$?
+        done
         echo "exit-code=$code" >> "$GITHUB_OUTPUT"
         exit "$code"
