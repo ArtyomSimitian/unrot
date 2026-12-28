@@ -22,6 +22,11 @@ pip install git+https://github.com/ArtyomSimitian/unrot
 unrot plan ArtyomSimitian/unrot
 ```
 
+In a new terminal, run the `source` line again: until then, the shell says
+`command not found: unrot`. If you have [uv](https://docs.astral.sh/uv/),
+`uv tool install git+https://github.com/ArtyomSimitian/unrot` gives you `unrot` in every
+terminal instead of the first three lines.
+
 `plan` shows what would run, what wouldn't, and why. It runs nothing. `run` is
 the real thing. In your project's folder:
 
@@ -56,7 +61,9 @@ If the README is right, put <!-- unrot: skip "why" --> on a line of its own abov
 - **For somebody else's README**, give `owner/repo` or a GitHub link, and leave out
   `--strict`. A step then only fails if its error shows that the README is wrong,
   such as a package that doesn't exist. Often the answer is `couldn't-verify`.
-- **To update unrot**, add `--force-reinstall` to the `pip install` line.
+- **To see that a step did what you expect**, and not only that it passed: when nothing went wrong, the
+  report ends with the last line that each step printed. `--show-output` prints the last 20 lines of each.
+- **To update unrot**, add `--force-reinstall` to the `pip install` line, or run `uv tool upgrade unrot`.
 
 ## Reading the report
 

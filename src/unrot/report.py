@@ -1972,7 +1972,36 @@ def path_missing(report: RunReport) -> str:
     return f"the README builds {report.not_on_path} and never says how to put it on the PATH"
 
 
-def print_table(report: RunReport) -> None:
+SHOW_OUTPUT = "--show-output"
+PRINTED = "The last line that each passing step printed"
+MOST_PRINTED = 10
+# What pip and npm say about themselves below what they did.
+_ABOUT_ITSELF = re.compile(r"\[notice\] |npm notice\b")
+
+
+def last_printed(report: RunReport) -> list[str]:
+    """The last line of what each block that passed printed: a pass says that the
+    commands ended well, not that they did what the reader wants. Only when
+    nothing went wrong, as the report is about that otherwise."""
+    if to_show(report) is not None:
+        return []
+    lines = []
+    for b in report.blocks:
+        said = [line.strip() for line in shown_output(b.output or "")] if b.status == "pass" else []
+        if last := next((line for line in reversed(said) if line and not _ABOUT_ITSELF.match(line)), None):
+            lines.append(f"line {b.start_line}: {short(last, 150)}")
+    return lines if len(lines) <= MOST_PRINTED else [
+        *lines[:MOST_PRINTED], f"and {len(lines) - MOST_PRINTED} more"]
+
+
+def _print_output(rel: str, b: BlockReport) -> None:
+    print(f"\nOutput from {rel}:{b.start_line} (last {TAIL_LINES} lines):")
+    for line in shown_output(b.output or "")[-TAIL_LINES:] or ["(no output)"]:
+        print(f"  | {line}")
+
+
+def print_table(report: RunReport, show_output: bool = False) -> None:
+    """`show_output`: also what the blocks that passed printed."""
     rel = clean(report.readme)
     if not report.blocks:
         print(_quote(f"{rel} has no code blocks, so there is nothing to check. {_ONLY_BLOCKS}"))
@@ -2007,12 +2036,17 @@ def print_table(report: RunReport) -> None:
     for note in all_notes(report):
         print(f"Note: {clean(note)}")
 
+    if show_output:
+        for b in report.blocks:
+            if b.status == "pass" and b.output is not None:
+                _print_output(rel, b)
+    elif printed := last_printed(report):
+        print(f"\n{PRINTED} ({SHOW_OUTPUT} prints more):")
+        for line in printed:
+            print(f"  {line}")
     failure = to_show(report)
     if failure is not None:
-        tail = shown_output(failure.output or "")[-TAIL_LINES:]
-        print(f"\nOutput from {rel}:{failure.start_line} (last {TAIL_LINES} lines):")
-        for line in tail or ["(no output)"]:
-            print(f"  | {line}")
+        _print_output(rel, failure)
         if above := error_above(failure):
             print(above)
         if failure.diff is not None:

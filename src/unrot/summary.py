@@ -12,9 +12,9 @@ import re
 from pathlib import Path
 from urllib.parse import quote
 
-from unrot.report import (BROKEN_BESIDE, SKIP_COMMENT, TAIL_LINES, BlockReport, RunReport, ai_lines,
-                          all_notes, also_wrong, can_skip, clean, error_above, nothing_checked, path_missing,
-                          short, shown_output, table_detail, to_show, unsure_error)
+from unrot.report import (BROKEN_BESIDE, PRINTED, SKIP_COMMENT, TAIL_LINES, BlockReport, RunReport, ai_lines,
+                          all_notes, also_wrong, can_skip, clean, error_above, last_printed, nothing_checked,
+                          path_missing, short, shown_output, table_detail, to_show, unsure_error)
 from unrot.verdict import COULDNT_VERIFY, WORKS_SO_FAR
 
 ENV = "GITHUB_STEP_SUMMARY"  # the file that GitHub shows on the run's page
@@ -78,6 +78,8 @@ def markdown(file: str, r: RunReport) -> str:
     if r.blocks:
         out += ["| | Block | Result |", "|-|-|-|", *(_row(file, b, r) for b in r.blocks), ""]
     out += [f"- {_text(note)}" for note in all_notes(r)]
+    if printed := last_printed(r):
+        out += ["", f"{PRINTED}:", "", _fenced(printed)]
     if r.ai is not None:
         out += ["", _fenced(ai_lines(r.ai, clean(r.readme)))]
     return "\n".join(out) + "\n"
