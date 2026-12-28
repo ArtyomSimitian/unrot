@@ -1937,7 +1937,7 @@ def test_what_the_real_pypi_says(shell: ShellSession) -> None:
     assert shell.on_pypi("mlx-metal")[:2] == ("elsewhere", "Linux")
     # Its first files are for older releases of Python.
     assert shell.on_pypi("onnxruntime") == ("here",)
-    assert shell.on_pypi("onnxruntime==1.0.0") == ()
+    assert shell.on_pypi("onnxruntime==1.10.0") == ()  # for both processors, but no Python after 3.9
 
 
 @pytest.mark.network
