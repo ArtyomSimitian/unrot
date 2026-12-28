@@ -842,7 +842,7 @@ tests (how many pass changes all the time). After `pip install demo`, `demo run`
   `left_out` (lines of the block that weren't run and why, as in `plan`; the
   table shows them too), `files` (`name` and `line` of the code that was written
   to a file for it, 3.2), `status` (pass, fail, couldn't-verify, skipped, not
-  reached), `detail` (the table's column, which says some of the words of `reason` more plainly), `command` (the one that failed, or null),
+  reached), `detail` (the table's column, which says some of the words of `reason` more plainly), `command` (the one that failed, also in a step that then couldn't be verified, or null),
   `skip_reason`, `reason`, `missing_tool`, `server_error`, `line` (README
   line a failure, or a step that can't be verified, points at), `exit_code`,
   `evidence` (of a failure: `clear` or `unclear`, section 4) and
@@ -879,17 +879,17 @@ tests (how many pass changes all the time). After `pip install demo`, `demo run`
   File names that aren't UTF-8 have the bad bytes replaced, so the JSON is
   always valid.
 - GitHub Action: runs `unrot run` and emits
-  `::error file=README.md,line=42::` annotations, so failures show up on the
+  `::error file=README.md,line=42::` (or `::warning`) annotations, so failures show up on the
   exact README line in the PR diff. Decided: annotations only for the
   MVP (and, since Dec 27, the run's page); a sticky PR comment can come later. It must be a composite action
   on a Linux runner (a `docker` action has no Docker socket), and it should
   check out with `persist-credentials: false`. Built (week 2): `action.yml`
   at the repo root sets up uv (pinned by SHA) and runs
-  `uv sync --no-dev --locked`, then `uv run --no-sync unrot run --annotations
-  --strict`, both with `--project "$GITHUB_ACTION_PATH"`, so the action's ref pins unrot and, through `uv.lock`, its
+  `uv sync --no-dev --locked`, then `uv run --no-sync unrot run
+  --annotations`, both with `--project "$GITHUB_ACTION_PATH"`, so the action's ref pins unrot and, through `uv.lock`, its
   dependencies (the build tools too, by `build-constraint-dependencies`); the environment goes to `$RUNNER_TEMP`, not into the
   checkout. unrot runs in the background of the script, which passes a cancelled job's signal on to it, so that
-  the README's container doesn't stay behind on a self-hosted runner. Inputs (`path`, `file`, `block-timeout`, `total-timeout`) reach
+  the README's container doesn't stay behind on a self-hosted runner. Inputs (`path`, `file`, `block-timeout`, `total-timeout`, `strict`) reach
   the script only through env vars. The `exit-code` output tells a broken
   README (1) from unrot failing (2). `--annotations` is an explicit flag,
   not switched on by `GITHUB_ACTIONS=true`, so unrot's output in someone
@@ -897,14 +897,15 @@ tests (how many pass changes all the time). After `pip install demo`, `demo run`
   block, on the line the table blames, with the last 5 output lines (the
   diff instead, for `output differs`); an unrot error (exit 2) gets one
   `::error` with no file. The file is relative to `GITHUB_WORKSPACE` when
-  the target is inside it. Not-reached, couldn't-verify and skipped blocks
-  get none, but a README where nothing could run gets one `::warning`. `--annotations` also adds
+  the target is inside it. A block that went wrong without showing whose mistake it is (`unclear error`,
+  `printed an error`, `assumes a tool`), or in a contributor's step (`exit code`), gets a `::warning` on its line. Not-reached and skipped blocks and all other
+  couldn't-verify ones, `may depend on` above all, get none, but a README where nothing could run gets one `::warning`. `--annotations` also adds
   the report to the run's page (`$GITHUB_STEP_SUMMARY`, `summary.py`), so that a green job
   says which steps weren't verified; text from the README or the container is written there as character references. Everything README- or container-controlled in a command is escaped (`%`, CR, LF; and `:` `,` in properties) and control
   characters are dropped, so it can't end the command and start another;
   messages over 4000 characters keep their start and end. CI runs the
   action (`uses: ./`) on a passing and a failing fixture README and checks
-  the failing one's exit code and annotation. With `--json`, annotations go
+  the exit codes and annotations. With `--json`, annotations go
   to stderr (the runner reads workflow commands there too), so stdout stays
   pure JSON.
 - Exit codes: `0` no block failed (all passed, some couldn't be verified, or
@@ -978,8 +979,8 @@ rules alone, and the AI's answer stands next to them, marked as AI.
   `::warning` on its line and doesn't fail the job. Without a key, as in a
   pull request from a fork or Dependabot, the action says "AI check skipped: no key" and goes on.
   It must never be run on `pull_request_target`, where a stranger's README
-  would run next to the repository's secrets. As the action uses `--strict`,
-  an unclear error is a failure there and Claude isn't asked about it.
+  would run next to the repository's secrets. Without `strict`, Claude is asked about an unclear error in
+  every run; with it, that is a failure and Claude isn't asked.
 
 Anthropic's Python package is an optional dependency (the `ai` extra).
 
@@ -1180,8 +1181,11 @@ Decided (Dec 25): an unclear failure is `couldn't-verify: unclear error`, with w
 happened in parentheses (a timeout and a missing tool speak for themselves, so there only the `reason`
 in the JSON says it), and the run goes on after it as after any other
 `couldn't-verify`. Most of them are unrot's mistake, and blaming a README wrongly is
-worse than missing a failure. With `--strict`, for a maintainer's own README and in the
-GitHub Action, it stays a `fail`. Wherever this section says `fail`, that is
+worse than missing a failure. With `--strict`, for a maintainer's own README, it stays a `fail`. The GitHub
+Action used `--strict` too until Dec 28. A test on well-kept projects then showed that most of its red checks were
+for nothing that an owner would act on, and a check that is red for no good reason gets removed. So in the action an
+unclear failure is now a warning on its line, and `strict: true` makes it a failure again. The price: most of the real
+problems that `--strict` found in that test are warnings too, and don't fail the job. Wherever this section says `fail`, that is
 with `--strict`, or if the error is clear.
 
 **Broken and probably broken** (both `fail` in the JSON, with `sure` true or false; decided Dec 26). A clear

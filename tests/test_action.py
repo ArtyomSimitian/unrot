@@ -21,7 +21,7 @@ def start_action(tmp_path: Path, path: str, uv: str = UV, **env: str) -> subproc
     fake.write_text(uv)
     fake.chmod(0o755)
     inputs = {"UNROT_TARGET": path, "UNROT_FILE": "", "UNROT_BLOCK_TIMEOUT": "", "UNROT_TOTAL_TIMEOUT": "",
-              "UNROT_AI": "", "UNROT_AI_KEY": "", "UNROT_AI_LIMIT": "",
+              "UNROT_STRICT": "", "UNROT_AI": "", "UNROT_AI_KEY": "", "UNROT_AI_LIMIT": "",
               "RUNNER_OS": "Linux", "GITHUB_WORKSPACE": str(tmp_path / "work"),
               "RUNNER_TEMP": str(tmp_path), "GITHUB_ACTION_PATH": str(tmp_path),
               "GITHUB_OUTPUT": str(tmp_path / "output")}
@@ -85,6 +85,22 @@ def test_the_tested_repos_python_modules_are_not_used(tmp_path: Path, work: Path
 def test_the_exit_code_is_unrots(tmp_path: Path, work: Path, code: int) -> None:
     done, _, output = run_action(tmp_path, ".", f"#!/bin/bash\n[[ $1 != run ]] || exit {code}\n")
     assert (done, output) == (code, f"exit-code={code}\n")
+
+
+@pytest.mark.parametrize(("value", "passed_on"), [
+    ("", False), ("false", False), ("False", False), ("true", True), ("TRUE", True)])
+def test_strict_is_only_on_if_asked_for(tmp_path: Path, work: Path, value: str, passed_on: bool) -> None:
+    uv = '#!/bin/bash\necho "uv $*"\n'
+    code, printed, _ = run_action(tmp_path, ".", uv, UNROT_STRICT=value)
+    assert code == 0
+    assert f"unrot run --annotations{' --strict' * passed_on} -- .\n" in printed
+
+
+def test_a_mistyped_strict_stops_the_job(tmp_path: Path, work: Path) -> None:
+    # Taken as `false`, it would hide failures from somebody who asked for them.
+    code, printed, output = run_action(tmp_path, ".", UNROT_STRICT="yes")
+    assert (code, output) == (2, "exit-code=2\n")
+    assert "`strict` must be true or false" in printed and "uv " not in printed
 
 
 @pytest.mark.parametrize("stop", [signal.SIGINT, signal.SIGTERM])

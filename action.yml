@@ -19,6 +19,11 @@ inputs:
   total-timeout:
     description: Seconds the whole README may run (default 1800).
     default: ""
+  strict:
+    description: >-
+      "true" to fail the job also for a step whose error doesn't show whether the README or unrot is at fault.
+      Otherwise that is only a warning.
+    default: "false"
   ai:
     description: >-
       "true" to ask Claude for a second look when unrot couldn't verify the README. What it finds is
@@ -60,6 +65,7 @@ runs:
         UNROT_FILE: ${{ inputs.file }}
         UNROT_BLOCK_TIMEOUT: ${{ inputs.block-timeout }}
         UNROT_TOTAL_TIMEOUT: ${{ inputs.total-timeout }}
+        UNROT_STRICT: ${{ inputs.strict }}
         UNROT_AI: ${{ inputs.ai }}
         UNROT_AI_KEY: ${{ inputs.anthropic-api-key }}
         UNROT_AI_LIMIT: ${{ inputs.ai-limit }}
@@ -91,7 +97,16 @@ runs:
           echo "exit-code=2" >> "$GITHUB_OUTPUT"
           exit 2
         fi
-        args=(run --annotations --strict)
+        args=(run --annotations)
+        case ${UNROT_STRICT,,} in
+          true) args+=(--strict) ;;
+          false | "") ;;
+          *)
+            echo "::error title=unrot::\`strict\` must be true or false"
+            echo "exit-code=2" >> "$GITHUB_OUTPUT"
+            exit 2
+            ;;
+        esac
         # `=`, so a value that starts with a dash isn't read as an option.
         [[ -z $UNROT_FILE ]] || args+=(--file="$UNROT_FILE")
         [[ -z $UNROT_BLOCK_TIMEOUT ]] || args+=(--block-timeout="$UNROT_BLOCK_TIMEOUT")
