@@ -581,7 +581,7 @@ files and proxies, `credential.*`, `include*`, `url.*` rules
 (`insteadOf`) and `[http "<url>"]` sections whose URL has a user in it, keys named like a password, token or
 secret, and `user:token@` and `?private_token=...` in any URL. The reflog's
 URLs get the same, and `FETCH_HEAD` and `.git/credentials` files are deleted.
-Not touched: hooks and commit messages, which are the repo's own text, and a
+Not touched: the hooks of repos inside the folder and commit messages, which are the repo's own text, and a
 `.git/config` that is a symlink. Files that git ignores aren't copied (since Dec 27): a new user doesn't have
 them, a forgotten `npm install` or `.env` step passed because of them, and they may hold secrets. The user's own
 ignore file counts as well (their config names it, never the repo's), and so do those of the submodules, clones and
@@ -619,6 +619,24 @@ runs the real git. With `--recursive`, the submodules are then fetched by
 the real git, over the network, at the commits the pinned repo records,
 as they would be for a new user. `sudo git clone` also gets the real git,
 because sudo's `PATH` leaves the wrapper out.
+
+**Your copy is not a new clone.** It has changes that aren't committed, a branch of its own, and may be
+behind GitHub. Git then refuses what works for a reader who has just cloned, and the README isn't to blame:
+
+- `git pull` in the copy says "Already up to date." and does nothing, as in a new clone. The real one stops at
+  the changes, or replaces what is under test with what GitHub has. That goes for `origin` and the branch that the copy is
+  on, also after commits of the README's own. Another remote, branch or repo is the real git's, and so is
+  `git pull --rebase` after a step of the README's changed a file.
+- A new clone is on the default branch, so in the container the copy's commit gets that branch's name, whatever branch the user
+  is on: `git switch main` stays where it is. No file changes. The name comes from `origin/HEAD`, or else
+  from `origin/main` or `origin/master` if there is only one. After `actions/checkout` git has neither, and the copy stays on its own.
+- The container's copy has none of the user's hooks (`.git/hooks`, `core.hooksPath`), no remote but
+  `origin`, if there is one, no other worktrees, and no rebase or merge that isn't done.
+- What is left is `your copy`, and couldn't be verified, with `--strict` too: git stops at a file that has
+  changes in the user's folder (not if only the README's steps changed it), at a branch that the user has already, or at a
+  conflict with commits that the copy may lack. Never in a clone of the default branch that unrot made itself, nor if the
+  README clones another repo or makes one.
+- Known gap: a branch that is on GitHub, but that the user never fetched, still counts as missing.
 
 A fork's README clones the original, and the README of a project that isn't on GitHub yet clones what
 will be there. Then the wrapper takes the copy, too, or the author's own changes would go untested. The name
@@ -944,7 +962,7 @@ tests (how many pass changes all the time). After `pip install demo`, `demo run`
   didn't see coming and that kept something else from running (3.3), `runs until
   stopped` a watcher or a full-screen program. `checkout without branches` is a `git pull` or
   `git checkout x` that fails because CI checked the repo out shallow or on no
-  branch. `secret`, `GPU`, `needs Docker` and the
+  branch. `your copy` is a git command that stops at what a new clone doesn't have (section 3.3). `secret`, `GPU`, `needs Docker` and the
   other reasons of `needs.py` (`display`, `prompt`, `root`, ...) can also come
   from a failed command's error (section 4); then `exit_code` isn't 0. Null
   for any other status.
@@ -1442,6 +1460,7 @@ package and the README shows its users no other way to start it: "Development" i
 The same goes for a step that only sets a value of the reader's own (`export API_KEY=your-key`,
 also after an install in the same block): there is nothing to check, and a command that needs the key is a
 step that couldn't be verified itself. The terminal summary ends with `README:` and the verdict in words if any block has one.
+For another file it has that file's path in place of `README`, and unrot's own sentences and notes have its name.
 
 A step that fails after one that only the reader can do is still theirs, for the same reason ("needs Docker, as
 line 12 does"), if its error says so itself (`needs.waits_for`): it names the command that wasn't run ("Run `demo

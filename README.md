@@ -90,7 +90,7 @@ something), 30 minutes in total and 8 GB of memory.
 - **Steps that need Docker, a GPU, a screen or an account.** They come out as
   `couldn't-verify`. unrot never passes your API keys on to a README.
 - **A repo that isn't public yet**, except your own: if the README clones the repo that is the folder's
-  `origin`, it gets your copy, with what you haven't pushed.
+  `origin`, it gets your copy, with what you haven't pushed. A `git pull` leaves that as it is.
 - **Output that the README shows** for a block that installs something, in a comment, or as JSON.
 - **Code that isn't a shell command**, such as a Python example, and commands inside a sentence.
 - **A `pip install` without a virtual environment.** It works in the container, but Ubuntu and Debian
