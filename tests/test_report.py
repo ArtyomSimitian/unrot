@@ -2164,8 +2164,8 @@ def test_a_blank_that_later_steps_wait_for_is_noted_for_the_owner() -> None:
     ok = BlockResult(0, "", None, 0.1)
     steps = prepare_all(parse(md), md)
     r = report.build("README.md", steps, {0: ok, 2: ok, 3: lost, 4: lost}, markdown=md, strict=True)
-    note = ("the blank in line 6 also keeps lines 14, 18 from being checked: with a real value there, "
-            "unrot can check that, too")
+    note = ("the blank in line 6 also keeps lines 14, 18 from being checked. If an example that works for "
+            "everyone fits there (never a key or a password), unrot can check that, too")
     assert note in report.all_notes(r)
     r.target = report.Target("github", "a/b", None, None, None)
     assert note not in report.all_notes(r)

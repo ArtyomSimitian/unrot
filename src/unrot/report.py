@@ -1916,8 +1916,9 @@ def _blank_notes(report: RunReport) -> list[str]:
                    and w.status == COULDNT_VERIFY and not w.for_contributors
                    and w.waits_for in (b.line, b.start_line)]
         if waiting:
-            notes.append(f"the blank in line {b.line} also keeps {_lines(waiting)} from being checked: with "
-                         "a real value there, unrot can check that, too")
+            notes.append(f"the blank in line {b.line} also keeps {_lines(waiting)} from being checked. If "
+                         "an example that works for everyone fits there (never a key or a password), unrot "
+                         "can check that, too")
     return notes
 
 
