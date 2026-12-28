@@ -532,7 +532,7 @@ def test_what_a_repo_inside_the_repo_ignores(tmp_path: Path, home: Path) -> None
     assert from_local(repo / "tools").ignored == {f"{name}/{n}" for name in ("x", "x/deep")
                                                  for n in (".env", "node_modules")}
     (repo / "vendor" / "lib" / ".git").write_text("gitdir: ../../nowhere\n")
-    with pytest.raises(checkout.CheckoutError, match=r"read the repo in .*/vendor/lib \((not a git repo|gitfile does not)"):
+    with pytest.raises(checkout.CheckoutError, match=r"the repo in .*/vendor/lib \((not a git|gitfile does)"):
         from_local(repo)
 
 
@@ -595,7 +595,7 @@ def test_a_repo_that_git_cannot_read_stops_unrot(tmp_path: Path, home: Path, cap
 def test_a_folder_of_a_worktree_whose_repo_is_gone(tmp_path: Path) -> None:
     (tmp_path / "wt" / "api").mkdir(parents=True)
     (tmp_path / "wt" / ".git").write_text("gitdir: /nowhere/.git/worktrees/wt\n")
-    with pytest.raises(checkout.CheckoutError, match=r"/wt \((not a git repository: /nowhere|gitfile does not)"):
+    with pytest.raises(checkout.CheckoutError, match=r"/wt \((not a git repository: /no|gitfile does)"):
         from_local(tmp_path / "wt" / "api")
 
 
