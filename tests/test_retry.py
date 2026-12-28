@@ -71,8 +71,18 @@ class FakeShell:
     def apt_is_down(self) -> bool:
         return self.is_down
 
-    def for_another_processor(self, program: str) -> bool:
-        return program == "./arm"
+    ours = "x86_64"
+
+    def processor_of(self, program: str = "") -> str:
+        return {"": self.ours, "./arm": "arm64", "./mine": self.ours, "demo": "x86_64"}.get(program, "")
+
+    def expanded(self, address: str) -> str:
+        return address.replace("$(uname -m)", "aarch64").replace("$A", "aarch64").replace("$V", "1.2")
+
+    there = "https://x.dev/demo-amd64.tgz"
+
+    def is_there(self, address: str) -> bool:
+        return address == self.there
 
 
 OK = BlockResult(0, "fine\n", None, 0.1)
@@ -475,8 +485,45 @@ def test_apt_finds_nothing_while_its_servers_are_down(monkeypatch) -> None:
 
 def test_a_program_for_another_processor() -> None:
     error = "bash: line 1: {}: cannot execute binary file: Exec format error\n"
-    for program, build in (("./arm", "./arm"), ("./archive", "")):
+    arm = "arm is for another kind of processor (arm64) than unrot's container (x86_64)"
+    for program, build in (("./arm", arm), ("./archive", ""), ("./mine", "")):
         assert _run(program, BlockResult(126, error.format(program), 1, 0.1))[1].result.no_build == build
+
+
+# Docker Desktop on an ARM Mac, whose container starts programs for x86_64 with Rosetta.
+_ROSETTA = ("rosetta error: failed to open elf at /lib64/ld-linux-x86-64.so.2\n"
+            " /tmp/unrot/block_1_e4c6f64e.sh: line {}:   134 Trace/breakpoint trap   {}\n")
+
+
+def test_a_program_that_rosetta_cannot_start(monkeypatch) -> None:
+    failed = BlockResult(133, _ROSETTA.format(1, "demo --version"), 1, 0.1)
+    assert not _run("demo --version", failed)[1].result.no_build  # an x86_64 container
+    monkeypatch.setattr(FakeShell, "ours", "arm64")
+    assert _run("demo --version", failed)[1].result.no_build == (
+        "demo is for another kind of processor (x86_64) than unrot's container (arm64)")
+    bare = replace(failed, output=failed.output.split("\n")[0])  # in a script, say
+    assert _run("./x.sh", bare)[1].result.no_build == (
+        "the program is for another kind of processor (x86_64) than unrot's container (arm64)")
+
+
+_GONE = "curl: (22) The requested URL returned error: 404\n"
+_ONLY = "demo-aarch64.tgz is only there for another kind of processor (x86_64) than unrot's container (arm64)"
+
+
+@pytest.mark.parametrize(("script", "build"), [
+    ("curl -fLO https://x.dev/demo-$(uname -m).tgz", _ONLY),
+    ('A=$(uname -m)\ncurl -fLO "https://x.dev/demo-$A.tgz"', _ONLY),
+    ("curl -fLO https://x.dev/gone-$(uname -m).tgz", ""),  # nor is it there for x86_64
+    ("curl -fLO https://x.dev/demo-arm64.tgz", ""),  # the README says that it is
+    ("curl -fLO 'https://x.dev/demo-$(uname -m).tgz'", ""),
+    ("uname -m\ncurl -fLO https://x.dev/demo-$V.tgz -o $HOME/x", ""),
+    ("uname -m\ncurl -fLO https://x.dev/demo.tgz -o $HOME/x", ""),
+])
+def test_a_download_that_is_only_there_for_x86_64(monkeypatch, script: str, build: str) -> None:
+    failed = BlockResult(22, _GONE, script.count("\n") + 1, 0.1)
+    assert not _run(script, failed)[1].result.no_build  # on x86_64 the link is dead
+    monkeypatch.setattr(FakeShell, "ours", "arm64")
+    assert _run(script, failed)[1].result.no_build == build
 
 
 @pytest.mark.parametrize("script", ["pipenv shell", "cd app && pipenv shell  # activates it",

@@ -44,6 +44,7 @@ from unrot.check import CONDAS
 from unrot.checkout import COPY, Checkout, Copy, git_parts, in_copy, write_config
 from unrot.image import IMAGE_PYTHON, check_name, default_tag
 from unrot.needs import command_from, commands_in, enter_is_no
+from unrot.processor import of_program
 from unrot.script import Scanner, statements
 from unrot.shown import ShownFile
 from unrot.supply import environment_command, install_command, python_command, shell_command
@@ -2025,21 +2026,42 @@ class ShellSession:
             return False
         return _NOT_FETCHED.search(told) is not None
 
-    def for_another_processor(self, program: str) -> bool:
-        """Whether a file, as seen from where the shell is, is a Linux program for another processor. The
-        same error comes from a file that is no program at all, such as an archive."""
+    def processor_of(self, program: str = "") -> str:
+        """The processor that a Linux program is for, as seen from where the shell is: `demo` on the PATH or
+        `./demo`. "" if it isn't there or is no such program, such as an archive. Without a name, that of
+        this machine (its own shell)."""
         if self._dead:
-            return False
-        read = r"\builtin command od -An -tu1 -N20 --"
+            return ""
+        file = '"$BASH"' if not program else shlex.quote(program) if "/" in program else (
+            rf'"$(\builtin type -P -- {shlex.quote(program)})"')
         try:
-            _, out = self._ask(f'{read} {shlex.quote(program)} 2>/dev/null; {read} "$BASH"')
+            # Of a pipe or a device, `od` might wait for ever.
+            _, out = self._ask(rf"[[ ! -f {file} ]] || "
+                               rf"\builtin command od -An -tu1 -N20 -- {file} 2>/dev/null")
         except _ShellGone:
+            return ""
+        return of_program(int(n) for n in _decode(out).split() if n.isdecimal() and int(n) < 256)
+
+    def expanded(self, address: str) -> str:
+        """An address from the README with the values that its variables have in the shell. It comes from
+        processor.asked_address, so it runs nothing but `uname` and the like."""
+        if self._dead:
+            return ""
+        try:
+            _, out = self._ask(rf"""\builtin printf '%s' "{address}" 2>/dev/null""")
+        except _ShellGone:
+            return ""
+        return _decode(out)
+
+    def is_there(self, address: str) -> bool:
+        """Whether a download is there, without getting it."""
+        try:
+            self._docker("exec", self.container_id or "", "curl", "-fsIL", "-o", "/dev/null", "--max-time",
+                         "10", "--", address, timeout=30)
+        except SessionError:
             return False
-        numbers = _decode(out).split()
-        theirs, ours = numbers[:-20], numbers[-20:]
-        # How each starts as an ELF file, then its word size and byte order, and its processor.
-        return (len(theirs) == 20 and theirs[:4] == ours[:4]
-                and theirs[4:6] + theirs[18:] != ours[4:6] + ours[18:])
+        return True
+
     def _ask_pypi(self, script: str, *args: str) -> str:
         """What this script prints in the container, "" if PyPI doesn't answer."""
         try:

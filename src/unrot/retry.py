@@ -12,7 +12,7 @@ from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 
-from unrot import report
+from unrot import processor, report
 from unrot.check import is_installer, package_name
 from unrot.evidence import (bad_line, missing_extras, names_folder, pipx_extras, unknown_option,
                             wants_login)
@@ -182,7 +182,7 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
             result = replace(result, asks_login=shell.hides(url))
     if not result.ok and not result.timed_out and not result.shell_exited:
         with budget.paused():
-            result = _asked_why(shell, result, step.script or "")
+            result = _asked_why(shell, result, step.script or "", earlier)
     if result.ok:
         with budget.paused():
             line = _without_extra(shell, report.screen_lines(result.output),
@@ -249,7 +249,6 @@ _NOT_FROM_PYPI = re.compile(r"^[ \t]*Looking in indexes: (?!.*//pypi\.org/)|^[ \
 _LOOKS_FOR_LESS = re.compile(r"\s--(?:no-index|only-binary|no-binary|platform|python-version|abi)\b")
 _APT_FINDS_NONE = re.compile(
     r"^E: (?:Unable to locate package |Package '[^'\n]+' has no installation candidate)", re.MULTILINE)
-_NOT_OURS = re.compile(r"(?:^|: )([^\s:]+): cannot execute binary file: Exec format error\s*$", re.MULTILINE)
 # `pip install x || true`, `apt install x | tee log`: the block goes on if it fails.
 _LET_PASS = re.compile(r"\b(?:pip[\d.]*|apt(?:-get)?) [^\n|]*\|")
 _INSTALLER = re.compile(r"\b(?:pip[\d.]*|apt(?:-get)?) ")
@@ -257,7 +256,7 @@ _INSTALLER = re.compile(r"\b(?:pip[\d.]*|apt(?:-get)?) ")
 
 def _failed_later(output: str, script: str, failed_line: int | None) -> bool:
     """Whether the block got past what pip, apt or bash said, and something else failed."""
-    ends = [m.end() for says in (_PIP_FINDS_NONE, _APT_FINDS_NONE, _NOT_OURS) for m in says.finditer(output)]
+    ends = [m.end() for says in (_PIP_FINDS_NONE, _APT_FINDS_NONE) for m in says.finditer(output)]
     if not ends or other_error(output[max(ends):].split("\n")):
         return bool(ends)
     lines = script.split("\n")
@@ -266,9 +265,10 @@ def _failed_later(output: str, script: str, failed_line: int | None) -> bool:
     return failed_line is not None and _INSTALLER.search(command) is None and 0 < len(ends) <= let_pass
 
 
-def _asked_why(shell: ShellSession, result: BlockResult, script: str) -> BlockResult:
+def _asked_why(shell: ShellSession, result: BlockResult, script: str, earlier: str = "") -> BlockResult:
     """The failure, with what the errors of pip, apt and bash don't say: whether the package
-    is missing or its server, and whether there is only one for another machine."""
+    is missing or its server, and whether there is only one for another machine. `earlier`: the
+    commands of the steps before."""
     output = "\n".join(report.screen_lines(result.output))
     if _failed_later(output, script, result.failed_line):
         return result
@@ -281,9 +281,27 @@ def _asked_why(shell: ShellSession, result: BlockResult, script: str) -> BlockRe
                        no_build=f"{name} on {' '.join(says[1:])}" if says[:1] == ("elsewhere",) else "")
     if _APT_FINDS_NONE.search(output):
         return replace(result, index_down=shell.apt_is_down())
-    if (program := _NOT_OURS.findall(output)[-1:]) and shell.for_another_processor(program[0]):
-        return replace(result, no_build=program[0])
-    return result
+    return replace(result, no_build=_for_others(shell, output, script, result.failed_line, earlier))
+
+
+def _for_others(shell: ShellSession, output: str, script: str, failed_line: int | None, earlier: str) -> str:
+    """What the command that failed got for another kind of processor than this machine's, if so."""
+    if found := processor.clue(output):
+        if other_error(output[found.end:].split("\n")):
+            return ""
+        ours = shell.processor_of()
+        made_for = found.made_for or shell.processor_of(found.what)
+        return processor.in_words(found.what, made_for, ours) if processor.is_other(made_for, ours) else ""
+    first, command = command_at(script.split("\n"), failed_line)
+    asked = processor.asked_address("\n".join(output.split("\n")[-_LAST_LINES:]), command,
+                                    "\n".join([earlier, *script.split("\n")[:first]]))
+    if asked and shell.processor_of() == "arm64" and (address := shell.expanded(asked)) and any(
+            map(shell.is_there, processor.for_x86_64(address))):
+        return processor.in_words(address, "x86_64", "arm64").replace(" is for ", " is only there for ")
+    return ""
+
+
+_LAST_LINES = 15
 
 
 _MOST_EXTRAS = 5  # to look up, for one step

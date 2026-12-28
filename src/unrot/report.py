@@ -149,6 +149,9 @@ class BlockReport:
     `export API_KEY=your-key`."""
     unnamed_key: bool = False
     """It stopped for want of a key that the README doesn't mention."""
+    waits_for: int | None = None
+    """README line of the step that has to work first: the one that this step `may depend` on, or
+    that needs the same as this one."""
     opens: int = 0
     """README line where the block starts, with its fence."""
     does_something: bool = True
@@ -285,6 +288,9 @@ def block_report(step: Step, result: BlockResult | None, out_of_time: bool = Fal
     lines = (step.script or "").split("\n")
     # As a terminal shows it: an error may follow a progress bar's "\r".
     output = "\n".join(screen_lines(result.output))
+    if result.no_build and result.earlier_error is None:
+        # Before what `sh` says of a program that it can't read: "1: ELF...: not found".
+        return _no_build(r, result)
     if serving is not None and port_taken(output) and missing_tool(output, result.failed_line,
                                                                     result.exit_code) is None:
         # A reader stops the first one, or starts only one of the two.
@@ -403,6 +409,11 @@ def _assumes_tool(r: BlockReport, tool: str, before: str, shown_first: Collectio
                    missing_tool=tool)
 
 
+def _no_build(r: BlockReport, result: BlockResult) -> BlockReport:
+    return replace(r, status=COULDNT_VERIFY, reason=NO_BUILD,
+                   detail=f"{NO_BUILD}: {result.no_build} ({r.detail})")
+
+
 def _unless_needs(r: BlockReport, result: BlockResult, before: str, lines: list[str],
                   commands: str) -> BlockReport:
     """The failure, or couldn't-verify if its error asks for something only
@@ -411,8 +422,7 @@ def _unless_needs(r: BlockReport, result: BlockResult, before: str, lines: list[
     if need is None and result.index_down:
         need = NETWORK
     if need is None and result.no_build:
-        return replace(r, status=COULDNT_VERIFY, reason=NO_BUILD,
-                       detail=f"{NO_BUILD}: {result.no_build} ({r.detail})")
+        return _no_build(r, result)
     if need is None and result.exit_code == 1 and only_reads(command_at(lines, result.failed_line)[1]):
         need = PROMPT
     if need is None and refuses_key(screen_lines(result.output), command_at(lines, result.failed_line)[1],
@@ -578,6 +588,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
     commands = "\n".join(s.block.text for s in steps)
     worked: list[str] = []  # the commands that worked, and those above one that didn't
     env: list[ShownFile] = []  # what unrot put in a `.env`, which later steps read too
+    no_builds: dict[str, int] = {}  # what there is only for another machine, and the first line that needs it
     for s in steps:
         without: BlockReport | None = None
         lacked = [lacking_report(s, steps, r, markdown, own) for r in lacking.get(s.block.index, ())]
@@ -724,6 +735,12 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                     _failed_command(s, b), "\n".join(screen_lines(result.output)), copy):
                 b = replace(b, status=COULDNT_VERIFY, reason=YOUR_COPY,
                             detail=f"{YOUR_COPY}: {stopped_by} ({b.detail})")
+        if b.reason == NO_BUILD and result is not None and result.no_build and not (
+                result.no_build.startswith("the program ")):  # which may be another one each time
+            here = b.line or b.start_line
+            if (needed := no_builds.setdefault(result.no_build, here)) != here:
+                b = replace(b, waits_for=needed, detail=b.detail.replace(
+                    f"{NO_BUILD}: {result.no_build}", f"{NO_BUILD}, as line {needed} does", 1))
         if b.status == "pass" and b.port is None and result is not None:
             b = _unless_unanswered(b, s, result, steps, markdown, yours)
         if b.status in ("fail", COULDNT_VERIFY) and b.line is not None and b.line in s.line_map and (
@@ -805,14 +822,16 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                         lost_file = own_file_missing(command, shown_output(result.output), left_undone)
                 if why is not None:
                     theirs.append((_undone(s, b), *why))
-                    b = replace(b, status=COULDNT_VERIFY, reason=why[0],
+                    b = replace(b, status=COULDNT_VERIFY, reason=why[0], waits_for=why[1],
                                 detail=f"{why[0]}, as line {why[1]} does ({b.detail})")
                 elif host is not None:
                     b = replace(b, status=COULDNT_VERIFY, reason=UNCLEAR_ERROR, evidence=UNCLEAR,
                                 detail=f"{UNCLEAR_ERROR}: {host} can't be resolved ({b.detail})")
                 else:
-                    may = f"may depend on line {cause or unverified_line}"
-                    b = replace(b, status=COULDNT_VERIFY, reason=MAY_DEPEND, detail=f"{may} ({b.detail})"
+                    root = cause or unverified_line
+                    may = f"may depend on line {root}"
+                    b = replace(b, status=COULDNT_VERIFY, reason=MAY_DEPEND, waits_for=root,
+                                detail=f"{may} ({b.detail})"
                                 if lost_file is None else f"{short(lost_file, 120)} ({b.detail}), {may}")
                 if host is not None or lost_file is not None:
                     itself.add(len(undone))
@@ -1725,6 +1744,7 @@ _IN_WORDS = {
     YOUR_COPY: "may come from your copy",
     PYTHON_VERSION: "needs another Python version",
     NETWORK: "no network, or the server is down",
+    NO_BUILD: "has no build for this machine",
     UNCLEAR_ERROR: "failed, but the cause isn't clear",
     f"directive: skip ({BY_HAND})": "left out by --skip-line or --stop-line",
     "directive: skip": "skipped by an unrot comment",

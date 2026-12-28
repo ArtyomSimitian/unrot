@@ -1247,6 +1247,13 @@ More kinds of missing things are `couldn't-verify` (Dec 24):
   unclear. It doesn't ask if something else failed after that. Known gap: of another index it says nothing.
 - `no build for this machine`: PyPI has the package only for another processor or system, or a program is for
   another processor (`Exec format error`): right for some readers, and no mistake that this machine could show.
+  unrot's container has the processor of the machine that it runs on, so on a new Mac it is arm64. What a program is
+  for, its file tells (`ShellSession.processor_of`), also if `sudo` gave it to `sh`. Docker Desktop starts x86_64
+  programs with Rosetta, whose own error says enough (`processor.py`). The same goes for a `.deb`, a package that apt
+  finds only for others (`[arch=amd64]`), and a wheel. A 404 for an address that is put together from `uname -m`
+  counts if the machine is arm64 and the same address is there for x86_64: without that, the link is dead. What a
+  script says itself ("Unsupported architecture: x86_64") doesn't count, as it may be the script's mistake. A later
+  step that needs the same program names the first one that did: "needs line 102 to work first".
 - `installed further down`: the project's own command, in a README that shows what
   it does before `## Installation`. So is `python main.py` that misses a module, if
   the project is only set up below it (`uv sync`, `pip install -r ...`). For any
@@ -1824,6 +1831,7 @@ src/unrot/
   installs.py    # install commands: alternatives, installs in prose
   shown.py       # files the README shows in full, to write before a command
   script.py      # a block's text -> bash script: fence language, prompts
+  processor.py   # what an error says is for another kind of processor
   retry.py       # a step again, once a missing tool or taken port is dealt with
   published.py   # what the repo publishes for Node.js, Go and Rust
   supply.py      # tools that unrot can install

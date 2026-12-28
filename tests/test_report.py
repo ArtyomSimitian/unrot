@@ -1776,6 +1776,27 @@ def test_the_line_that_only_tells_is_not_the_one_to_look_at() -> None:
         "cd: out: No such file or directory (exit 1 at line 10), may depend on line 2")
 
 
+def test_a_program_for_another_processor_is_the_cause_wherever_it_is_used_again() -> None:
+    other = "demo is for another kind of processor (x86_64) than unrot's container (arm64)"
+    trapped = BlockResult(133, "rosetta error: failed to open elf at /lib64/ld-linux-x86-64.so.2\n", 1, 0.1,
+                          no_build=other)
+    nowhere = BlockResult(1, "bash: cd: web: No such file or directory\n", 1, 0.1)
+    md = "# T\n\n" + "\n\n".join(f"```sh\n{c}\n```" for c in (
+        "curl -LO https://x.dev/demo", "demo --version", "cd web", "demo fetch", "demo draw", "make x"))
+    fetched, first, folder, *later, last = _judged(md, GOOD, trapped, nowhere, trapped, trapped, BAD).blocks
+    assert (first.status, first.reason) == ("couldn't-verify", "no build for this machine")
+    assert first.waits_for is folder.waits_for is None  # `demo --version` leaves nothing
+    assert first.detail == f"no build for this machine: {other} (exit 133 at line 8)"
+    # Not "may depend on line 12", which went wrong last.
+    assert [(b.reason, b.waits_for) for b in later] == [("no build for this machine", 8)] * 2
+    assert later[0].detail == "no build for this machine, as line 8 does (exit 133 at line 16)"
+    assert report.table_detail(later[0]) == (
+        "needs line 8 to work first, which has no build for this machine (exit 133 at line 16)")
+    assert (last.reason, last.waits_for) == ("may depend on an earlier step", 20)
+    # Nor is the README to blame with --strict.
+    assert _judged(md, GOOD, trapped, strict=True).verdict == "couldn't-verify"
+
+
 def test_the_package_has_no_command_at_all() -> None:
     gone = BlockResult(127, "/tmp/unrot/block_9.sh: line 1: demo: command not found\n", 1, 0.1,
                        own_packages=("demo",))
