@@ -675,6 +675,45 @@ def test_a_step_that_says_it_waits_for_one_that_only_the_reader_can_do() -> None
     assert _judged(unclear, GOOD, BAD, says, says).verdict == "couldn't-verify"
 
 
+def test_a_program_that_is_not_set_up_after_a_step_that_only_the_reader_can_do() -> None:
+    md = f"{FIRST}```sh\ndemo login <key>\n```\n\n```sh\ndemo status\n```\n\n```sh\ndemo send\n```\n"
+    says = BlockResult(1, "Error: No saved connection.\n", 1, 0.1)
+    r = _judged(md, GOOD, GOOD, says)
+    assert (r.verdict, r.blocks[3].detail) == ("works-so-far", "secret, as line 10 does (exit 1 at line 18)")
+    # What went wrong in between may be why.
+    r = _judged(md, GOOD, BAD, says)
+    assert (r.verdict, r.blocks[3].reason) == ("couldn't-verify", "may depend on an earlier step")
+
+
+@pytest.mark.parametrize(("code", "verdict"), [
+    ("```sh\nexport DEMO_URL=<url>\n```\n\n```sh\ndemo run\n```", "works-so-far"),
+    # A README that only speaks of it may have it wrong, or leave out the step.
+    ("`DEMO_URL` is optional.\n\n```sh\ndemo run\n```", "couldn't-verify"),
+    ("`demo init` writes `DEMO_URL`.\n\n```sh\ndemo run\n```", "couldn't-verify"),
+    ("```sh\ndemo run\n```\n\n```sh\nexport DEMO_URL=<url>\n```", "couldn't-verify"),
+])
+def test_a_setting_that_only_the_reader_knows(code: str, verdict: str) -> None:
+    r = _judged(f"{FIRST}{code}\n", GOOD, BlockResult(1, "Error: DEMO_URL is not set\n", 1, 0.1))
+    assert r.verdict == verdict
+    if verdict == "works-so-far":
+        assert r.blocks[2].detail == "placeholder, as line 10 does (exit 1 at line 14)"
+        assert "DEMO_URL is not set" in (r.blocks[2].output or "")
+
+
+@pytest.mark.parametrize(("says", "name", "verdict"), [
+    ("## Requirements\n\n- [Blender](https://blender.org)", "Blender", "works-so-far"),
+    # It may be the project's own.
+    ("The Engine listens on port 80.", "Engine", "couldn't-verify"),
+    ("It talks to its Hub.", "Hub", "couldn't-verify"),
+    ("The Network needs care.", "Network", "couldn't-verify"),
+    ("- [Blender](https://blender.org)\n\n```sh\ndemo serve\n```", "Blender", "couldn't-verify"),
+])
+def test_a_program_that_must_run_first(says: str, name: str, verdict: str) -> None:
+    fails = BlockResult(1, f"Error: Failed to connect to {name}: Connection refused\n", 1, 0.1)
+    r = _judged(f"{FIRST}{says}\n\n```sh\ndemo run\n```\n", GOOD, *[GOOD] * ("serve" in says), fails)
+    assert r.verdict == verdict
+
+
 def test_a_release_file_that_the_reader_downloads() -> None:
     md = (f"{FIRST}Or download `demo-linux-x64` from the [releases](https://x.org/releases):\n\n"
           "```sh\nchmod +x demo-linux-x64\n```\n")
@@ -817,6 +856,25 @@ def test_a_command_that_the_package_calls_something_else() -> None:
         "fail", "clear", "the package has no command my_demo, but my-demo (exit 127 at line 16)")
     for has in ((), ("other",), ("my_demo",)):
         assert _judged(md, GOOD, gone("claude"), gone("my_demo", *has)).blocks[2].status == "couldn't-verify"
+    b = _judged(md, GOOD, gone("claude"), gone("my_demo", "mydemo", "other")).blocks[2]
+    assert (b.status, b.sure, b.evidence_reason) == (
+        "fail", False, "the installed package spells its command another way")
+    needs = f"{md}\nIt needs [my_demo](https://x.org/my_demo), so install it first.\n"
+    b = _judged(needs, GOOD, gone("claude"), gone("my_demo", "mydemo")).blocks[2]
+    assert b.status == "couldn't-verify"
+
+
+def test_the_program_that_the_projects_files_name_is_its_own() -> None:
+    crash = ('Traceback (most recent call last):\n  File "/opt/lib/python3.12/site-packages/demo/a.py", '
+             "line 3, in <module>\n    import gone\nModuleNotFoundError: No module named 'gone'\n")
+    md = (f"{FIRST}## Development\n\n```sh\ngit clone <url>\ncd demo\npip install -e .[dev]\n```\n\n"
+          "## Usage\n\n```sh\nx-run serve\n```\n")
+    steps = prepare_all(parse(md), md)
+    results = {0: GOOD, 2: BlockResult(1, crash, 1, 0.1)}
+    one, two = (report.build("README.md", steps, results, markdown=md, own={"demo"}, programs=names).blocks[2]
+                for names in ((), ("x-run",)))
+    assert (one.reason, one.status) == ("may depend on an earlier step", "couldn't-verify")
+    assert (two.status, two.sure) == ("fail", False)  # the kind is sure, this isn't
 
 
 def test_a_program_that_does_not_start_does_not_depend_on_its_own_earlier_steps() -> None:

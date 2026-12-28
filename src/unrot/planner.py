@@ -14,8 +14,8 @@ from dataclasses import dataclass, replace
 
 from unrot.check import is_installer
 from unrot.check import package_name as _plain
-from unrot.commands import (cannot_be_commands, is_folder_tree, is_shown_output, looks_like_commands,
-                            printed_lines, readme_commands, usage_syntax)
+from unrot.commands import (cannot_be_commands, is_folder_tree, is_menu, is_shown_output,
+                            looks_like_commands, printed_lines, readme_commands, usage_syntax)
 from unrot.installs import (Candidate, LeftOut, alternatives, install_in_blocks, install_in_prose,
                             only_pip_installs, prose_block, slug, without)
 from unrot.parser import Block, first_heading, inline_code
@@ -761,7 +761,7 @@ def prepare(block: Block, names: frozenset[str] = frozenset(), programs: Collect
         if lang and not forced and (printed := printed_lines(lines, {*names, *programs})):
             keep = [i for i in range(len(lines)) if i not in printed]
             step = replace(_only(step, keep), left_out=tuple((numbers[i], PRINTED) for i in sorted(printed)))
-    if not forced and usage_syntax(step.script or ""):
+    if not forced and (usage_syntax(step.script or "") or is_menu(lines)):
         return Step(block, None, (), USAGE)
     if not forced:
         step = replace(step, script=without_optional(step.script or ""))

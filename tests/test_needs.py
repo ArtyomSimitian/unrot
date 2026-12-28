@@ -7,8 +7,9 @@ from tests.test_checkout import _make_repo
 from tests.timing import cpu_limit
 from unrot import report
 from unrot.cli import EXIT_FAIL, EXIT_PASS, main
-from unrot.needs import (by_hand, file_not_found, lacks_program, made_above, missing_need,
-                         needs_first_shell, readers_file, refuses_key, stays, waits_for)
+from unrot.needs import (by_hand, doesnt_answer, file_not_found, lacks_program, made_above, missing_need,
+                         needs_first_shell, not_set_up, readers_file, refuses_key, stays, unset_setting,
+                         waits_for)
 from unrot.parser import parse
 from unrot.planner import prepare_all
 from unrot.runner import BlockResult
@@ -394,6 +395,11 @@ def test_an_error_that_stays_a_failure(output: str) -> None:
     ("demo run /media/disk/films", "/media/disk/films"), ("demo run /opt/films", None),
     ("demo run /home/ubuntu/x/films", None),  # ours
     ("demo build -o site/one", None), ("cat chapters/one.md", None), ("demo init chapters/one.md", None),
+    ("demo show IMAGE", "IMAGE"), ("demo show CAT_LIST", "CAT_LIST"),
+    # These may be meant as they are.
+    *((f"demo show {name}", None) for name in (
+        "README", "BUILD", "NOTICE", "COPYING", "HEAD", "DEBUG", "AAPL")),
+    ("python -m demo /dev/ttyUSB0", "/dev/ttyUSB0"), ("demo read /dev/demo", None),
 ])
 def test_a_path_that_only_the_reader_has(command: str, path: str | None) -> None:
     name = command.split(" && ")[0].split()[-1].removeprefix("./").rstrip("/")
@@ -410,11 +416,25 @@ def test_a_path_that_only_the_reader_has(command: str, path: str | None) -> None
     ("demo copy data/in.jsonl", False, True), ("demo copy data/in.jsonl", True, False),
     ("demo copy data/sample.csv", False, False), ("demo copy data/in", False, False),
     ("demo copy examples/in.csv", False, False),
+    ("demo build --logo brand/logo.png", False, False), ("demo plot -o plots/a.png", False, False),
+    ("demo build --logo examples/logo.png", False, False), ("demo show x.fits", True, True),
 ])
 def test_data_that_only_the_reader_has(command: str, in_repo: bool, found: bool) -> None:
     path = command.split()[-1]
     says = [f"error: file '{path}' does not exist"]
     assert readers_file(command, says, in_repo) == (path if found else None)
+
+
+@pytest.mark.parametrize(("command", "path"), [
+    ('curl -F "file=@report.pdf" localhost:80', "report.pdf"),
+    ("curl -F file=@./report.pdf;type=x localhost:80", "report.pdf"),
+    ("curl -F file=@setup.py localhost:80", None), ("curl -F file=@examples/a.pdf localhost:80", None),
+    ("demo -F file=@report.pdf", None),
+])
+def test_a_file_to_upload_that_the_error_does_not_name(command: str, path: str | None) -> None:
+    error = "curl: (26) Failed to open/read local data from file/application"
+    assert readers_file(command, [error]) == path
+    assert readers_file(command, ["curl: (7) Failed to connect", "a.txt not found"]) is None
 
 
 @pytest.mark.parametrize(("command", "above", "found"), [
@@ -495,6 +515,67 @@ def test_what_a_step_left_undone_would_have_made(undone: str, command: str, outp
     assert waits_for(undone, command, output.split("\n"), False) is waits
     if output == REFUSED:  # the README's own server runs, so this may be a wrong port
         assert not waits_for(undone, command, [output], True)
+
+
+@pytest.mark.parametrize(("undone", "command", "output", "waits"), [
+    ("demo login <key>", "demo send", "Error: No saved connection. Log in first.", True),
+    ("demo-connect <key>", "demo send", "No saved connection. Run: demo-connect <key>", True),
+    ("demo init <key>", "demo-server", "Main config file not found", True),
+    ("demo init <key>", "demo send", "demo is not set up yet", True),
+    ("demo index <file>", "demo send", "Error: No index found", True),
+    ("demo run <key>", "demo stop", "No daemon PID file found", True),
+    ("demo login <key>", "demo send", TRACE + "RuntimeError: session not found", True),
+    ("other login <key>", "demo send", "Error: No saved connection. Log in first.", False),
+    # Another command would have made it, which the README may leave out.
+    ("demo login <key>", "demo find cat", "Error: No index found", False),
+    ("demo login <key>", "demo send", "Error: demo is not configured", False),
+    ("demo login <key>", "demo stop", "Error: no running daemon", False),
+    ("demo ask <key>", "demo send", "Error: Main config file not found", False),
+    ("demo --scan <file>", "demo --list", "No demo servers configured", False),
+    ("demo init <key>", "demo send", "Error: demo is not configured. Run `demo setup` first.", False),
+    ("demo init <key>", "demo send", "Run demo setup.\nError: no config found", False),
+    ("npm run <x>", "npm stop", "Error: no daemon found", False),
+    ("git config a <you>", "git-demo go", "Error: config file not found", False),
+    ("demo init <key>", "demo send", "Error: plugin redis is not configured", False),
+    ("demo index <file>", "demo send", "Error: no index.html in site", False),
+    ("demo init <key>", "demo send", "Error: no config option called colour", False),
+    # What the command names may be the README's mistake.
+    ("demo init <key>", "demo --config night send", "Error: config not found: night", False),
+    ("demo init <key>", "demo send", "WARNING: no config found, using defaults", False),
+    ("demo init <key>", "demo send", "Error: No config found\nError: odd", False),
+    ("demo init <key>", "demo send", "Error: page not found", False),
+])
+def test_what_a_program_keeps_for_itself(undone: str, command: str, output: str, waits: bool) -> None:
+    assert not_set_up(undone, command, output.split("\n")) is waits
+
+
+@pytest.mark.parametrize(("undone", "output", "ran", "waits"), [
+    ("export DEMO_URL=<url>", "Error: DEMO_URL is not set", "demo run", True),
+    ("export DEMO_ID=1 DEMO_URL=...", TRACE + "ValueError: DEMO_ID is required", "demo run", True),
+    ("# export DEMO_URL=...\ndemo run <x>", "Error: DEMO_URL is not set", "demo run", False),
+    ("demo login <key>", "Error: DEMO_URL is not set", "demo run", False),  # nothing sets it
+    ("export DEMO_URL=<url>", "Error: OTHER_URL is not set", "demo run", False),
+    ("export DEMO_URL=<url>", "Error: DEMO_HOST is not set (DEMO_URL was renamed)", "demo run", False),
+    # Set in another way, which didn't work.
+    *(("export DEMO_URL=<url>", "Error: DEMO_URL is not set", ran, False) for ran in (
+        "demo config set DEMO_URL x", "echo 'DEMO_URL = x' > .env", "DEMO_URL: x", "export DEMO_URL=x")),
+    ("export DEMO_URL=<url>", "WARNING: DEMO_URL is not set", "demo run", False),
+    ("export DEMO_URL=<url>", "Error: DEMO_URL is not set\nError: odd", "demo run", False),
+    ("export DEMO_URL=<url>", "Error: cannot reach DEMO_URL", "demo run", False),
+])
+def test_a_setting_that_a_step_left_undone_makes(undone: str, output: str, ran: str, waits: bool) -> None:
+    assert unset_setting(undone, output.split("\n"), ran) is waits
+
+
+@pytest.mark.parametrize(("output", "program"), [
+    ("Error: Failed to connect to Blender: Connection refused", "Blender"),
+    ("Error: Cannot reach Blender at 127.0.0.1:80", "Blender"), ("Error: Blender is unreachable", "Blender"),
+    ("Error: Failed to connect to server: Connection refused", None),
+    ("Error: Failed to connect to Blender plugin: odd", None),
+    ("WARNING: Blender is unreachable\nError: odd", None),
+])
+def test_a_program_that_does_not_answer(output: str, program: str | None) -> None:
+    assert doesnt_answer(output.split("\n")) == program
 
 
 @pytest.mark.parametrize(("program", "output"), [
@@ -900,6 +981,16 @@ def test_a_key_that_is_refused_is_the_readers(output: str, command: str, readme:
 @pytest.mark.parametrize(("need", "output"), [
     ("prompt", "Error: could not open a new TTY: open /dev/tty: no such device or address"),
     ("prompt", "could not open TTY"),
+    ("another product", "keyring.errors.NoKeyringError: No recommended backend was available. Install a "
+                        "recommended 3rd party\n  backend package"),
+    ("needs Docker", "Error: Docker is not running"),
+    ("needs Docker", "Error: the Docker daemon is not reachable"),
     ("root", "dpkg: error: requested operation requires superuser privilege")])
 def test_more_needs(need: str, output: str) -> None:
-    assert missing_need([output]) == need
+    assert missing_need(output.split("\n")) == need
+
+
+def test_a_program_that_goes_on_without_docker() -> None:
+    for says in ("Docker is not running", "The Docker daemon is not reachable"):
+        for goes_on in (", using local mode", ". Using local mode."):
+            assert missing_need([f"{says}{goes_on}", "Error: odd"]) is None

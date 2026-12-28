@@ -3,8 +3,8 @@
 import pytest
 
 from tests.timing import cpu_limit
-from unrot.commands import (cannot_be_commands, is_folder_tree, looks_like_commands, readme_commands,
-                            usage_syntax)
+from unrot.commands import (cannot_be_commands, is_folder_tree, is_menu, looks_like_commands,
+                            readme_commands, usage_syntax)
 from unrot.parser import parse
 from unrot.planner import prepare_all
 
@@ -259,6 +259,49 @@ def test_usage_syntax(text: str, usage: bool) -> None:
     assert (_steps(f"```sh\n{text}\n```\n")[0].reason == "usage syntax") is usage
 
 
+@pytest.mark.parametrize("text", [
+    "demo one    [question]          run against the built-in data\n"
+    "demo two    --url URL [question]  run against your own data\n"
+    "demo three  URL                 end-to-end check on a real one",
+    "demo list    Data values (all + some).\ndemo make    Only with the [x] extra.\n"
+    "demo stop    x/y tools.\ndemo go      Checks and more.",
+    "demo set=1  every one of them\ndemo set=2  only the newest, also a-1.5.0 or b",
+    "# All of them\ndemo list          List everything\n\ndemo show <x>      Show one\n"
+    "demo log <x> <y>   Log it; --to <z> links it\ndemo find [words]  Find some: --all, --one,\n"
+    "                   --none\ndemo move <x> <from> [to]   Move one",
+    "demo add NAME\tAdd one\ndemo rm NAME\tRemove one",
+])
+def test_a_menu_with_descriptions_does_not_run(text: str) -> None:
+    assert is_menu(text.split("\n"))
+    for tag in ("", "sh"):
+        steps = _steps(f"```sh\npip install demo\n```\n\n```{tag}\n{text}\n```\n\n```sh\ndemo go\n```\n")
+        assert [s.action for s in steps] == ["run", "skip", "run"]
+        assert not tag or steps[1].skip_reason == "usage syntax"
+
+
+@pytest.mark.parametrize("text", [
+    "demo a    # what is in the list\ndemo bcd  # what is on it",  # comments
+    "demo a       the one for all\ndemo bcd     the other\ndemo init",  # a line without a description
+    "demo a  the one for all", "demo a the one for all\ndemo b the other one of them",
+    "demo mask  a.txt --min 0.5 -o b.txt\ndemo trim  a.txt --how the -o c.txt",
+    "demo --as yaml   list all in one\ndemo --as table  list all in one | sort\ndemo --as x      list -a",
+    "task a:lint    task a:test\ntask bc:lint   task bc:test",
+    "npm install a    react for web\nnpm install bcd  react and dom", "make a      b c\nmake abc    d e",
+    "echo a     is the first\necho bcd   is not the first", "cp a    the.txt\ncp bcd  the.md",
+    "demo ask    \"what is the time\"\ndemo tell   'it is on the wall'",
+    "demo ask    what is the time\ndemo ask    who is on the list",
+    "demo a    the one \\\n          for all\ndemo b    the other of them",
+    "demo a    for x in $A\ndemo b    for x in `b`", "one a    the one for all\ntwo b    the other of them",
+    "$ demo a    the one for all\n$ demo b    the other of them",
+    "cat > a <<EOF\ndemo a    the one for all\ndemo b    the other of them\nEOF",
+    "make install    Install all of the parts\nmake check      Look at the code",
+    "./demo.sh start    start the server\n./demo.sh stop     stop the server",
+    "demo a GET    list all\ndemo b PUT    make one", "demo a    foo bar\ndemo b    bar foo", "", "# a",
+])
+def test_real_commands_in_columns_are_no_menu(text: str) -> None:
+    assert not is_menu(text.split("\n"))
+
+
 def test_many_names_are_fast() -> None:
     n = 20_000
     names = frozenset(f"tool{i}" for i in range(n))
@@ -271,11 +314,13 @@ def test_long_lines_are_fast() -> None:
     for text in ("a " * 200_000, "./" * 200_000, "bin/" * 200_000, 'X="' + "a " * 200_000,
                  "X=1 " * 100_000, "make " + "| " * 100_000, "a.b-" * 100_000,
                  "a/b" * 100_000, "a (" * 100_000, "x [" * 100_000, "x <a |" * 50_000, "x [a <b " * 50_000,
-                 "[a \n" * 100_000, " " * 200_000 + "[", "* " * 100_000, "from a" * 100_000):
+                 "[a \n" * 100_000, " " * 200_000 + "[", "a  " * 100_000, "* " * 100_000, "from a" * 100_000):
         with cpu_limit(3, text[:9]):
             _looks(text)
             cannot_be_commands(text.split("\n"))
             usage_syntax(text)
+            is_menu(text.split("\n"))
+            is_menu([f"demo {text}"] * 2)
             readme_commands([text], f"pip install {text}")
             # Each takes under 0.5 s, on a slow CI machine 1.
 
