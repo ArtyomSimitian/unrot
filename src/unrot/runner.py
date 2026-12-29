@@ -45,6 +45,7 @@ from unrot.checkout import COPY, Checkout, Copy, git_parts, in_copy, write_confi
 from unrot.image import IMAGE_PYTHON, check_name, default_tag
 from unrot.needs import command_from, commands_in, enter_is_no
 from unrot.processor import of_program
+from unrot.refused import Call, Refusal, ask_command, read_refusals
 from unrot.script import Scanner, statements
 from unrot.shown import ShownFile
 from unrot.supply import environment_command, install_command, python_command, shell_command
@@ -74,6 +75,7 @@ SERVER_WAIT = 300.0  # seconds a server gets to start listening; `npm run dev` m
 DETACHED_WAIT = 60.0  # the same for one that the README starts with `&`: what an app takes to load
 _BUILT_IN = ("", "bin/", "build/", "dist/", "out/", "target/release/", "target/debug/")  # by go, make, cargo
 _LINKS = ".unrot/bin"  # in the home folder: links to what is in one of those, see reach()
+_VENV = ".unrot/venv"  # in the home folder: see make_venv()
 _GO_WAIT = 120  # seconds to download what a Go program of the README imports
 SETTLE = 10.0  # seconds a guessed one must stay up: `./start.sh` may start a second one that fails
 _LISTENS_FIRST = re.compile(r"\bgunicorn\b")  # and loads the app only then: it must stay up as long
@@ -252,6 +254,54 @@ if (version in told["releases"] and Version(info["version"]) > Version(version) 
         and not SpecifierSet(requires).contains(python, prereleases=True)):
     print("newer", info["version"], requires, sep="\\t")
 """
+# Prints "gone npm:x" for each name on the command line that a registry gives a clear 404 for, twice, while
+# it has a package that is surely there. Nothing else is a no: not a proxy, a limit or a dead network. And
+# "has pypi+:x a b" with the extras of the newest release, if PyPI knows them: of an old one they are only in
+# what it needs. Asks nothing if the image or a step has set another index, which may have more.
+_ASK_REGISTRIES = """import json, os, re, sys, urllib.error, urllib.parse, urllib.request
+from concurrent.futures import ThreadPoolExecutor
+settings = " ".join(os.environ)
+for name in ("/etc/pip.conf", "~/.pip/pip.conf", "~/.config/pip/pip.conf", "~/.npmrc", "/etc/uv/uv.toml",
+             "~/.config/uv/uv.toml"):
+    try:
+        with open(os.path.expanduser(name), errors="replace") as file:
+            settings += file.read()
+    except OSError:
+        pass
+if re.search("index.?url|default_index|uv_index|\\\\[index|registry", settings, re.IGNORECASE):
+    sys.exit()
+def extras(info):
+    told, needs = info.get("provides_extra"), info.get("requires_dist")
+    if told is None and needs is not None:
+        return sorted({name for need in needs for name in re.findall("extra *== *.([a-zA-Z0-9._-]+)", need)})
+    return told
+def ask(what):
+    index, _, name = what.partition(":")
+    more = index == "pypi+"
+    url = ("https://registry.npmjs.org/" + urllib.parse.quote(name, safe="@") if index == "npm" else
+           f"https://pypi.org/pypi/{name}/json" if more else f"https://pypi.org/simple/{name}/")
+    page = urllib.request.Request(url, method="GET" if more else "HEAD")
+    try:
+        with urllib.request.urlopen(page, timeout=8) as answer:
+            return 200, extras(json.load(answer)["info"]) if more else []
+    except urllib.error.HTTPError as e:
+        return e.code, []
+    except (OSError, ValueError):
+        return 0, []
+with ThreadPoolExecutor(8) as pool:
+    said = dict(zip(sys.argv[1:], pool.map(ask, sys.argv[1:])))
+up = {}
+for what, (code, its_extras) in said.items():
+    index = what[:4].rstrip(":")
+    if code == 404:
+        if index not in up:
+            up[index] = ask({"npm": "npm:npm", "pypi": "pypi:pip"}[index])[0] == 200
+        if up[index] and ask(what)[0] == 404:
+            print("gone", what)
+    elif code == 200 and what.startswith("pypi+") and its_extras is not None:
+        print("has", what, *its_extras)
+"""
+_REGISTRY_TIME = 20  # seconds, for all of them
 _PUBLIC = "https://github.com/git/git"
 # Where a cloud machine gives its credentials to any program that asks: AWS, Google
 # Cloud, Azure and others at 169.254.169.254, the first two over IPv6 as well.
@@ -1022,6 +1072,7 @@ class ShellSession:
         self._dropped_errors: list[tuple[int, bytes]] = []
         self._count = 0
         self._servers: dict[int, str] = {}  # process group of each server that a block started, by port
+        self._entered = ""  # the virtual environment that unrot activated for this step
         self._terminals: dict[int, int] = {}  # the shell of each that got a terminal of its own
         self._written = 0  # files the README shows
         self._first_path = self._path = ""  # the first and the last block's file
@@ -1316,6 +1367,62 @@ class ShellSession:
             self._hooks.append(hook)
         self._go(hook)
         return True
+
+    def make_venv(self) -> bool:
+        """Make a virtual environment and activate it, for `uv pip install x` where none is active; whether
+        that worked. Not in the `.venv` of the folder, which a later step may make, and then uv is to use
+        that one. So leave_venv() ends this, but its programs stay on the PATH. It has pip, and finds what
+        pip installed before."""
+        if self._dead:
+            return False
+        venv = f"{self.home.rstrip('/')}/{_VENV}"
+        try:
+            rc, _ = self._ask(
+                rf"{{ [[ -e {shlex.quote(venv)}/bin/pip ]] || \builtin command timeout -k 5 100 "
+                rf"uv venv --seed --system-site-packages {shlex.quote(venv)}; }} </dev/null >/dev/null 2>&1",
+                timeout=120)
+        except _ShellGone:
+            return False
+        if rc != "0":
+            return False
+        self._go(_activates(venv))
+        self._entered = venv
+        return True
+
+    def enter_venv_with(self, program: str = "", module: str = "") -> bool:
+        """Activate the `.venv` that uv made in the shell's folder, in one above it or in the
+        reader's project, if it has this program, or this module for its Python, and no step has
+        activated another one; whether it did. leave_venv() ends that."""
+        if self._dead or not re.fullmatch(r"[\w.-]+", program or module):
+            return False
+        home, project = shlex.quote(self.home.rstrip("/")), shlex.quote(self._project_folder())
+        has = (rf"[[ -f $v/bin/{program} && -x $v/bin/{program} ]]" if program else
+               rf"""(\builtin cd / && \builtin command timeout 20 "$v/bin/python" -c '{_FINDS}' {module})""")
+        try:
+            _, out = self._ask(
+                r"( [[ -z ${VIRTUAL_ENV-} ]] || \builtin exit; d=$PWD; dirs=(); "
+                rf'while [[ -n $d && $d != {home} ]]; do dirs+=("$d"); d=${{d%/*}}; done; '
+                rf'for d in "${{dirs[@]}}" {project}; do v=$d/.venv; '
+                # What `python -m venv` made isn't uv's: the README has its reader see to that one.
+                rf"""if \builtin command grep -q '^uv = ' "$v/pyvenv.cfg" && {has}; then """
+                r"""\builtin printf %s "$v" >&3; \builtin exit; fi; done ) 3>&1 >/dev/null 2>&1 </dev/null""")
+        except _ShellGone:
+            return False
+        self._entered = _decode(out).strip("\n")
+        if self._entered:
+            self._go(_activates(self._entered))
+        return bool(self._entered)
+
+    def leave_venv(self) -> None:
+        """Undo enter_venv_with() or make_venv(), unless the step has activated an environment itself."""
+        if self._entered:
+            entered = "'" + self._entered.replace("'", r"'\''") + "'"  # quoted, as slashes end a pattern
+            # The step may have put something in front.
+            path = "" if self._entered.endswith(f"/{_VENV}") else (
+                rf"PATH=:$PATH:; PATH=${{PATH/:{entered}'/bin:'/:}}; PATH=${{PATH#:}}; PATH=${{PATH%:}}; ")
+            self._go(rf"if [[ -z ${{_OLD_VIRTUAL_PATH-}} && ${{VIRTUAL_ENV-}} == {entered} ]]; then "
+                     rf"{path}\builtin unset VIRTUAL_ENV; fi")
+            self._entered = ""
 
     def begin_step(self) -> None:
         """What runs from now on is another step, not a retry of the last one."""
@@ -1683,13 +1790,13 @@ class ShellSession:
                  rf"\builtin cd -- {project}; else \builtin cd -- {repo}; fi; fi 2>/dev/null")
         self._leave_if_only_there(self._project_folder(), needs)
 
-    def commands_of(self, names: Collection[str]) -> tuple[str, ...]:
+    def commands_of(self, names: Collection[str], in_folder: bool = False) -> tuple[str, ...]:
         """The commands of these packages, of the ones that the README
-        installed for its Python."""
+        installed for its Python, or as a tool of its own. `in_folder`: or in the `.venv` there."""
         if self._dead or not names:
             return ()
         try:
-            _, out, _, _ = self._control(commands_command(names), timeout=30)
+            _, out, _, _ = self._control(commands_command(names, in_folder), timeout=30)
         except (SessionError, _ShellGone):
             self._dead = True
             return ()
@@ -1763,6 +1870,18 @@ class ShellSession:
             return []
         self._dead = status is None  # it still runs
         return read_starts(_decode(out))
+
+    def refusals(self, asked: list[Call], timeout: float) -> list[Refusal]:
+        """Those of these lines that the project's own programs don't take, whatever the reader fills in."""
+        if self._dead or not asked:
+            return []
+        try:
+            status, out, _, _ = self._control(ask_command(asked), timeout=timeout)
+        except (SessionError, _ShellGone):
+            self._dead = True
+            return []
+        self._dead = status is None  # it still runs
+        return read_refusals(_decode(out), asked)
 
     def check_examples(self, names: Collection[str], examples: list[Example], timeout: float) -> str:
         """What the examples use that the repo's package, by one of these names, doesn't have, if the README
@@ -1935,7 +2054,7 @@ class ShellSession:
                                    at_line=at_line)
             # Not "still serving" either after an error: it didn't do what it should.
             port = None if real or screen else min(self._new_ports(before), default=None)
-            went_on = port is None and self._interrupt(before, at_last)
+            went_on = self._interrupt(before, at_last)
             if not went_on:
                 self.close()
             return BlockResult(None, output, real[0] if real else None, duration, timed_out=True,
@@ -2239,6 +2358,17 @@ class ShellSession:
         except SessionError:
             return False
         return True
+
+    def ask_registries(self, questions: Collection[str]) -> str:
+        """What PyPI and npm say of these packages (registry.py), "" if there is no answer in time."""
+        if self.container_id is None:
+            return ""
+        try:
+            return self._docker("exec", self.container_id, "sh", "-c",
+                                f'timeout -k 1 {_REGISTRY_TIME} python3 -I -c "$@" 2>/dev/null; :', "sh",
+                                _ASK_REGISTRIES, *questions, timeout=2 * _REGISTRY_TIME)
+        except SessionError:
+            return ""
 
     def _ask_pypi(self, script: str, *args: str) -> str:
         """What this script prints in the container, "" if PyPI doesn't answer."""
@@ -2804,6 +2934,13 @@ _SOURCES = re.compile(
 _NEW_SHELL = re.compile(
     _STARTS + r"(exec((?:[ \t]+-l)?)[ \t]+(?:\"?\$(?:SHELL|\{SHELL\})\"?|(?:(?:/usr)?/bin/)?bash)"
     r"((?:[ \t]+(?:-l|-i|-il|-li|--login))*))" + _ENDS, re.MULTILINE)
+
+
+def _activates(venv: str) -> str:
+    """What `source VENV/bin/activate` does, but for the prompt and `deactivate`."""
+    quoted = shlex.quote(venv)
+    return (rf'\builtin export VIRTUAL_ENV={quoted}; case ":$PATH:" in *:{quoted}/bin:*) ;; '
+            rf'*) \builtin export PATH={quoted}/bin:"$PATH" ;; esac')
 
 
 def _as_in_a_terminal(script: str) -> tuple[str, list[tuple[str, str]]]:

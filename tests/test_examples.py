@@ -79,6 +79,7 @@ from demo.core import Patched
 Patched.added = 1
 Patched.one = Patched.two = 1
 Patched.three, Patched.four = 1, 2
+print(Patched.six, end="")
 def later(self): pass
 def add(cls): cls.five = 1
 """,
@@ -157,6 +158,57 @@ class Conf:
 class More:
     url: str
 """,
+    "demo/uses.py": """
+from abc import abstractmethod
+from typing import Self, overload
+from msgspec import Struct
+from pydantic import BaseModel
+from no_such import wrap
+
+class Result: pass
+class Row(dict): pass
+class Rows:
+    def __iter__(self): pass
+class Model(BaseModel):
+    name: str
+class Extra(BaseModel):
+    model_config = {"extra": "allow"}
+OPEN = {
+    "extra": "allow"}
+class Loose(BaseModel):
+    model_config = OPEN
+class Looser(BaseModel):
+    class Config(Loose): pass
+class Made:
+    exec("def a(self): pass")
+class Item(Struct): pass
+class Other: pass
+class Many(Rows, Other):
+    def __init__(self, x): pass
+class Both(Many, Other):
+    def __init__(self): Many.__init__(self, 1)
+class Goes:
+    def go(self): pass
+class Mixed(wrap, Goes): pass
+class Session:
+    def __enter__(self): return self
+    @classmethod
+    def open(cls, path) -> Self: pass
+    @staticmethod
+    def near(x) -> Result: pass
+    @abstractmethod
+    def go(self, x): pass
+    @overload
+    def get(self, x: int) -> int: ...
+    @overload
+    def get(self, x: str) -> str: ...
+    def get(self, x) -> Result: pass
+    @wrap
+    def other(self, x): pass
+def result() -> Result: pass
+def rows() -> Result: yield 1
+async def soon() -> Result: pass
+""",
     "demo/renamed.py": "from .unsure import Store as _Store\nclass Kept(_Store): pass\n",
     "demo/star.py": "from .lazy import *\n",
     "demo/twin.py": "from .twins import *\n", "demo/twins/__init__.py": "from .twins import *\n",
@@ -205,17 +257,19 @@ def _misfits(folder: Path, code: str, **files: str) -> list[str]:
     ("from demo import Client\nc = Client('x')\nc.url, c.get, c.kind, c.state.x, c.stop", ["Client.stop"]),
     ("from demo import Renamed\nRenamed('x').jobs.x\nRenamed('x').no", ["Jobs.x", "Client.no"]),
     ("from demo import Open, Child, Two, Changed, Once\n"
-     "Open('x').a, Child().a, Two('x').a, Changed().a, Once().a", []),
+     "Open('x').a, Child().a, Two('x').url, Changed().a, Once().a", []),
+    ("from demo import Two\nTwo('x').a", ["Two.a"]),
     ("from demo import Patched as P\nP().added, P().later, P().one, P().two, P().three, P().four, P().five",
      []),
-    ("from demo import Patched\nPatched().no, Patched().__doc__", ["Patched.no"]),
+    ("from demo import Patched\nPatched().no, Patched().six, Patched().__doc__",
+     ["Patched.no", "Patched.six"]),
     ("from demo.open import Local, Vars\nLocal().a, Vars(a=1).a", []),
     ("from demo import Patched\nPatched.no = 1\nPatched().no", []),
     # What annotations tell.
     ("from demo.told import Hub, make\nh = Hub(1)\nh.jobs.a, h.own.b, h.any.c, h.busy.d, make().e",
      ["Task.a", "Conf.b", "Task.d", "Task.e"]),
     ("from demo.told import Hub\nHub(1).base().more", []),  # it may be a Sub
-    ("from demo.told import later\nlater().a\n(await later()).b", ["Hub.b"]),
+    ("from demo.told import later\n(await later()).b", ["Hub.b"]),
     ("from demo.told import Hub\nwith Hub(1) as h:\n    h.a", ["Hub.a"]),
     ("from demo.told import Hub\nh = Hub(1)\nfor h in x: pass\n---\nh.a", []),
     ("from demo.told import Hub\nh = Hub(1)\nh.jobs = 1\nh.jobs.a", []),
@@ -243,11 +297,11 @@ def test_what_the_package_doesnt_have(code: str, want: list[str], tmp_path: Path
     ("Client('x', 1).send(1)", ""),
     ("Client()", "`Client()` of Demo-X 1.2 needs `url`"),
     ("Client('x').send()", "`Client.send()` of Demo-X 1.2 needs `data`"),
-    ("Client('x').get(1, 2)", "`Base.get()` of Demo-X 1.2 takes 1 positional argument, not 2"),
+    ("Client('x').get(1, 2)", "`Client.get()` of Demo-X 1.2 takes 1 positional argument, not 2"),
     ("Client('x').ask('x', model=1), Client('x').parse('x')", ""),  # no `self` to fill, or one filled in
     ("Client.send(1)", ""),  # short for that of an object
     ("Jobs(1)", "`Jobs()` of Demo-X 1.2 takes 0 positional arguments, not 1"),
-    ("Child(1), Two(), Changed(1), Once(1)", ""),
+    ("Child(1), Two('x'), Changed(1), Once(1)", ""), ("Two()", "`Two()` of Demo-X 1.2 needs `url`"),
     ("Only(), Kind((1, 2))", ""),
     ("[ask(top=x) for ask in y], (lambda ask: ask())", ""),
 ])
@@ -265,6 +319,53 @@ def test_calls_that_dont_fit(call: str, want: str, tmp_path: Path) -> None:
 def test_calls_of_dataclasses(call: str, want: str, tmp_path: Path) -> None:
     code = f"from demo.told import Conf, More, Hidden\n{call}"
     assert _misfits(tmp_path, code) == ([want] if want else [])
+
+
+_USES = "from demo.uses import Result, Row, Rows, Model, Extra, Item, Many, Both, Session, result, rows, soon"
+_USES += ", Loose, Looser, Made, Mixed"
+
+
+@pytest.mark.parametrize(("code", "want"), [
+    ("result()[0]", "`result()` is a `Result` of Demo-X 1.2, which can't be used with `[...]`"),
+    ("r = Result()\nfor x in r: pass", "`r` is a `Result` of Demo-X 1.2, which can't be used in `for`"),
+    ("r = Result()\nr(1)", ""),  # `handle(x)` may be a function of the reader's
+    ("with Rows() as r: pass", "`Rows()` is a `Rows` of Demo-X 1.2, which can't be used in `with`"),
+    ("async with Session() as s: pass",
+     "`Session()` is a `Session` of Demo-X 1.2, which can't be used in `async with`"),
+    ("from demo import core\ncore(1)", "`core` is a module of Demo-X 1.2, which can't be called"),
+    ("soon().a", "`soon()` of Demo-X 1.2 needs an `await`"),
+    ("for x in soon(): pass", "`soon()` of Demo-X 1.2 needs an `await`"),
+    # Python's own classes and known ones of others have some of these.
+    ("Row()['x'], Row().items(), Many(1), Both()\nfor x in Row(): pass\nfor x in Many(1): pass", ""),
+    ("Model(name='x').model_dump()\nfor x in Model(name='x'): pass", ""), ("Extra(a=1).a", ""),
+    ("Item().x", "Demo-X 1.2 has no `Item.x`"),
+    ("Loose().a, Looser().a, Made().a, Mixed().go(1)", ""),
+    ("Row().a", "Demo-X 1.2 has no `Row.a`"), ("Model(name='x').nam", "Demo-X 1.2 has no `Model.nam`"),
+    # What a method gives, called on a class or an object, and with decorators that leave it alone.
+    ("Session.open('x').a", "Demo-X 1.2 has no `Session.a`"),
+    ("Session.near(1).a", "Demo-X 1.2 has no `Result.a`"),
+    ("Both(1)", "`Both()` of Demo-X 1.2 takes 0 positional arguments, not 1"),
+    ("Session.open()", "`Session.open()` of Demo-X 1.2 needs `path`"),
+    ("Session().go()", "`Session.go()` of Demo-X 1.2 needs `x`"),
+    ("Session().get()", "`Session.get()` of Demo-X 1.2 needs `x`"),
+    ("Session().get(1).a", "Demo-X 1.2 has no `Result.a`"),
+    ("Session().other(), Session.get(1).a, rows().close()\nfor x in rows(): pass", ""),
+])
+def test_what_cant_be_used_like_that(code: str, want: str, tmp_path: Path) -> None:
+    assert _misfits(tmp_path, f"{_USES}\n{code}") == ([want] if want else [])
+
+
+@pytest.mark.parametrize(("code", "found"), [
+    ("from demo import run\nClient('x')", True), ("import demo\nClient('x')", True),
+    ("from demo import run\nClient.kind", True),
+    ("from demo import run\nprint(Client)", False),  # maybe a class of the reader's
+    ("from demo.core import *\nClient('x')", False), ("import os\nClient('x')", False),
+    ("from demo import run\nClient('x')\nrun(...)", False), ("from demo import run\nClient(other)", False),
+    ("from demo import run\n---\nfrom demo import Client\n---\nfrom demo import run\nClient('x')", False),
+])
+def test_a_name_of_the_package_that_isnt_imported(code: str, found: bool, tmp_path: Path) -> None:
+    want = ["`Client` of Demo-X 1.2 isn't imported"] if found else []
+    assert _misfits(tmp_path, code) == want
 
 
 def test_an_editable_install(tmp_path: Path) -> None:
@@ -308,6 +409,8 @@ _NAMES = "run, ask, loose, changed, Client, Child, Two, Changed, Once, Jobs, Onl
     ("try:\n    ask()\nexcept ValueError:\n    ask(1, 2)", 2),
     ("# The old way\nask()", 0),
     ("ask()\nask()", 1),
+    ("- ask()\n+ ask('a', 'b')", 0),  # a diff
+    ("ask(\n    # the text\n    # and the model\n)", 0), ("ask(\n    'a',\n    # the model\n)", 0),
 ])
 def test_what_a_name_stands_for(code: str, found: int, tmp_path: Path) -> None:
     assert len(_misfits(tmp_path, f"from demo import ask, Client\n{code}")) == found
@@ -320,6 +423,7 @@ def test_packages_that_dont_tell_all(tmp_path: Path) -> None:
     for number, (name, text) in enumerate({
             "demo/fast.abi3.so": "", "demo/big.py": "x" * 1_000_001,
             "demo/sets.py": "import sys\nfor n in x: setattr(sys.modules['demo'], n, 1)\n",
+            "demo/adds.py": "def add(cls):\n    for n in x: setattr(cls, n, 1)\n",
             "demo/own.py": "import sys\nsys.modules['demo.y'] = 1\n"}.items()):
         assert _misfits(tmp_path / str(number), code, **{name: text}) == call, name
     # A module that the package writes itself; one that isn't valid; and none that is installed.

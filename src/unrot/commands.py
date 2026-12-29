@@ -102,7 +102,8 @@ def looks_like_commands(lines: Iterable[str], names: Collection[str] = (),
 # A line of a requirements.txt ("x==1.0", "x @ https://x.dev/x.whl"), a value that bash
 # itself sets ('"$OSTYPE"'), and Python's imports and calls
 # ("f(x)"): not `import shot.png`, which takes a screenshot. An API's "GET /users".
-# A log's "(/home/me/x.py, line 3)", and a section of an RPM spec ("%prep").
+# A log's "(/home/me/x.py, line 3)", and a section of an RPM spec ("%prep"). "ext install
+# me.demo" is typed into VS Code.
 _NOT_A_COMMAND = re.compile(r"""
     [A-Za-z][\w()/-]*(?:[ ][\w()/]+){0,4}:(?:\s|$) | \w[\w.-]*/$ | @\w+\{ | \w+\{\w+=
     | \w[\w.-]*(?:/[\w.-]+)+:[\w.-]+$
@@ -110,6 +111,7 @@ _NOT_A_COMMAND = re.compile(r"""
     | \"\$\{?(?:OSTYPE|HOSTTYPE|MACHTYPE|HOSTNAME|PWD|SECONDS|S?RANDOM|FUNCNAME|BASH_VERS\w+)
         (?:\[[@*\d]\])?\}?\"$
     | (?:GET|POST|PUT|PATCH|DELETE)[ ]+/ | \(/\S+(?:,|\)[ ]?[\[:]) | %[a-z]+(?:\(|$)
+    | ext[ ]install[ ][\w-]+\.[\w-]+$
     | import[ ]\w+$ | import[ ][\w.]+[ ]as[ ]\w+$ | from[ ][\w.]+[ ]import[ ] | \w+(?:\.\w+)*\([^\s)]
     | \"{3} | '{3} | \[{1,2}[^\s\[] | \d{1,3}(?:\.\d{1,3}){3}\s
     | Traceback[ ]\(most[ ]
@@ -307,6 +309,9 @@ def printed_lines(lines: list[str], names: Collection[str] = ()) -> set[int]:
 
 _SAYS_OUTPUT = re.compile(r"(?i)\boutput\b")
 _ONLY_OUTPUT = re.compile(r"\W*outputs?\W*", re.IGNORECASE)
+# "Run `x diff`, which should look similar to:"
+_LOOKS_LIKE = re.compile(r"(?i)\b(?:outputs?|looks?|prints?|shows?|displays?)\b[^.\n]{0,40}"
+                         r"\b(?:similar to|like)(?: this| the following)?\s*:\s*$")
 
 
 # `Rscript plot.R`, `java -jar x.jar`, `scripts/run.sh`
@@ -326,10 +331,12 @@ def is_shown_output(lines: Iterable[str], lead_in: str, commands: Collection[str
     """Whether a shell-tagged block is what a command prints: the text above
     it speaks of output, and its first line starts like a sentence ("Starting
     up server, ..."), not like a program ("Rscript run.R"). Or that text is
-    nothing but "Output:", and no line is a command that we know, one of
-    `commands`, or looks like a call of a program."""
+    nothing but "Output:", or ends in "should look like:" above lines that
+    can't be commands ("├─ x", "[-] x"), and no line is a command that we
+    know, one of `commands`, or looks like a call of a program."""
     lines = list(lines)
-    if _ONLY_OUTPUT.fullmatch(lead_in) and not any(
+    if (_ONLY_OUTPUT.fullmatch(lead_in) or _LOOKS_LIKE.search(lead_in) and any(
+            _NO_NAME.match(ln.strip()) for ln in lines if not ln.lstrip().startswith("#"))) and not any(
             prompt(ln) or _is_command(ln.strip(), commands) or _is_call(ln) for ln in lines):
         return True
     words = next((ln.split() for ln in lines if ln.strip()), [])

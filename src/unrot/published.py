@@ -42,6 +42,8 @@ class Published:
     is a submodule that isn't here."""
     has: Mapping[str, Collection[str]] = field(default_factory=dict, compare=False)
     """Its folders with a package.json or a pyproject.toml, and the scripts, extras and groups of each."""
+    packages: Collection[str] = field(default=frozenset(), compare=False)
+    """What its Python projects are called, and all its npm packages, the private ones too."""
     maybe_more: bool = False
     """It has a file of a Python package, which may be published, or more files than were read."""
 
@@ -60,6 +62,7 @@ def published(root: Path) -> Published:
     programs: set[str] = set()
     python: dict[str, set[str]] = {}
     asked_for: dict[str, set[str]] = {}
+    packages: set[str] = set()
     has_python = False
     folders = files = size = 0
     for folder, below, names in os.walk(root):  # follows no links
@@ -73,7 +76,8 @@ def published(root: Path) -> Published:
             text = _text(path)
             files, size = files + 1, size + len(text)
             if files > _MOST_FILES or size > _MOST_BYTES:
-                return Published(node, go, rust, frozenset(programs), python, asked_for, maybe_more=True)
+                return Published(node, go, rust, frozenset(programs), python, asked_for, packages,
+                                 maybe_more=True)
             if name == "go.mod":
                 if m := _MODULE.search(text):
                     go.setdefault(m[1], here)
@@ -85,6 +89,7 @@ def published(root: Path) -> Published:
                     asked_for.setdefault(here, set()).update(
                         _extras(name, text), groups if isinstance(groups, dict) else ())
                 programs |= _python_commands(name, text)
+                packages |= _python_names(name, text)
             elif name == "package.json":
                 it = _settings(name, text)
                 scripts = it.get("scripts")
@@ -92,6 +97,7 @@ def published(root: Path) -> Published:
                 if isinstance(own := it.get("name"), str):
                     has = _commands(own, it.get("bin"))
                     programs.update(has)
+                    packages.add(own)
                     if it.get("private") is not True:
                         node.setdefault(own.lower(), has)
             else:
@@ -107,7 +113,7 @@ def published(root: Path) -> Published:
                         rust.setdefault(own.lower().replace("_", "-"), has)
         if folders >= _MOST_FOLDERS:
             break
-    return Published(node, go, rust, frozenset(programs), python, asked_for,
+    return Published(node, go, rust, frozenset(programs), python, asked_for, packages,
                      maybe_more=has_python or folders >= _MOST_FOLDERS)
 
 
@@ -172,6 +178,16 @@ def _python_commands(name: str, text: str) -> set[str]:
     return {name for table in tables if isinstance(table, dict) for name in table}
 
 
+def _python_names(name: str, text: str) -> set[str]:
+    """What one of a Python package's files says that it is called."""
+    if name != "pyproject.toml":
+        return {*re.findall(r"(?:^|[(,])[ \t]*name[ \t]*=[ \t]*['\"]?([\w.-]+)", text, re.MULTILINE)}
+    it: Any = _settings(name, text)
+    tool = it.get("tool")
+    tables = it.get("project"), tool.get("poetry") if isinstance(tool, dict) else None
+    return {own for table in tables if isinstance(table, dict) and isinstance(own := table.get("name"), str)}
+
+
 # "[options.extras_require]" of a setup.cfg, up to the next table
 _CFG_EXTRAS = re.compile(r"^\[options\.extras_require\][^\n]*\n((?:(?!\[)[^\n]*(?:\n|\Z))*)", re.MULTILINE)
 
@@ -201,6 +217,19 @@ def _text(file: Path) -> str:
         return file.read_text("utf-8")
     except (OSError, ValueError):
         return ""
+
+
+# A place for packages that a repo sets for pip, uv, Poetry, npm or yarn. PyPI's test server has no more,
+# and PyTorch's index only what goes with it.
+_ELSEWHERE = re.compile(
+    r"(?:index\]\]|index-url|(?:poetry|pdm)\.source|registry[ \t]*=|npmRegistryServer)(?:(?!https?://)[\s\S]){0,200}"
+    r"https?://(?!\S{0,200}(?:\bpypi\.org|\bnpmjs\.org|\bdownload\.pytorch\.org))")
+
+
+def other_index(folder: Path) -> bool:
+    """Whether a folder has a setting for an index of its own, which may have what PyPI and npm lack."""
+    return any(_ELSEWHERE.search(_text(folder / name)) for name in (
+        "pyproject.toml", "uv.toml", "pip.conf", ".npmrc", ".yarnrc.yml"))
 
 
 def read_settings(file: Path) -> dict[str, Any]:

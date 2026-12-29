@@ -291,6 +291,7 @@ def test_packages_and_their_commands() -> None:
      [(2, "from demo import a\nfor x in a:\n    x\n\n")]),
     ("```python\n!pip install demo\nimport demo\n```\n", [(2, "\nimport demo\n")]),
     ("```python\nimport demo\ndemo.run(a b)\nimport other\n```\n", [(2, "import demo")]),  # a sketch
+    ("```python\nimport demo\nclass A:\n    def f(self):\n        a b\n```\n", [(2, "import demo")]),
 ])
 def test_the_python_examples(readme: str, want: list[tuple[int, str]]) -> None:
     assert [(x.line, x.code.rstrip("\n")) for x in python_examples(parse(readme))] == [
@@ -357,6 +358,12 @@ def test_the_notes_about_examples() -> None:
     for name in ("MyTool", "your_tool.x", "some_function", "FunctionName"):
         assert not notes(f"3\t3\t\t\tdemo 1.2 has no `demo.{name}`"), name
     assert notes("3\t3\t\t\tdemo 1.2 has no `MyClient.my`")
+    for name, there in (("robots.myrobot", False), ("mysql", True)):
+        assert bool(notes(f"3\t3\t\t\tdemo 1.2 has no `demo.{name}`")) is there
+    # An import above it, also one in a block that isn't Python.
+    trim = "3\t3\t\tTrim\t`Trim` of demo 1.2 isn't imported"
+    assert notes(trim, readme="Use it:\n") and not notes(trim, readme="First `from demo import Trim`.\n")
+    assert notes(trim, readme="\n\n\nfrom demo import Trim\n")
     # Of a later version than the one here.
     assert not notes(lacks[0], about="New in 1.10") and not notes(lacks[0], about="Since v1.3.1")
     assert notes(lacks[0], about="New in 1.1, for Python 3.12") and notes(kwarg, about="New in 1.3")
@@ -380,6 +387,13 @@ def test_the_notes_about_examples() -> None:
     ("%load_ext x\nimport demo\ndemo.run(\u00a01)", "3: invalid non-printable character U+00A0"),
     ("await demo.run()\nasync with demo.x() as y:\n    pass", ""),
     ("    import demo\n    demo.run()", ""),
+    # A small repair, or some of one kind, makes the whole block valid.
+    ('x = {"a": 1,\n     "b": ,\n     "c": }', "2: expression expected after dictionary key and ':'"),
+    ("demo.day([2024-06-25])", "1: leading zeros in decimal integer literals are not permitted;"
+     " use an 0o prefix for octal integers"),
+    ('demo.run(\n    [1, 2]\n    "x",\n)', "2: a comma may be missing"),
+    ("@demo.on\nasync def f(x)\n    x.run()", "2: expected ':'"),
+    ('x = {"a": ,\n     b c}', ""), ("Demo.run(x: int)) -> str", ""),
     # A sketch, blanks, signatures and output.
     ("import demo\ndemo.run(\n    ...\n    a=1,\n)", ""),
     ("demo.run(a=1, ...)", ""), ("demo.run(<your key>, a b)", ""), ("demo.run({{ x }} y)", ""),
@@ -392,6 +406,8 @@ def test_the_notes_about_examples() -> None:
     ("x = [0.1 0.2]", ""), ("demo.run(\n    a=(\n      1)\n    b=2,\n    ...\n    c=3)", ""),
     ("    demo.run(1)\nexcept E:\n    pass", ""), ("# in your class\n    demo.run(1)", ""),
     ("-demo.old()\n+demo.new()\n demo.close()", ""), ("demo.run(x: <enum 'Mode)", ""),
+    ("In [1]: x = demo.run()\n        print(x)", ""),
+    ("demo.read(a, b)      demo.write(b, a)\ndemo.close(a)", ""),  # a list of calls
     ("import your-package", ""), ("from demo import your model", ""), ("from demo import a, b, etc.", ""),
     ("from demo import a (optional)", ""), ("import com.demo.*", ""), ("import github.com/x/y", ""),
     # For a prompt, an old or a newer Python, or how not to do it.
@@ -413,7 +429,8 @@ def test_only_blocks_of_python_that_arent_valid_and_once() -> None:
     assert notes(block * 3) == ["line 2 isn't valid Python: unmatched ')' (and 2 more like this)"]
     assert not notes("```\nrun(1))\n```\n") and not notes("```sh\nrun(1))\n```\n")
     for above in ("This doesn't work", "This raises a syntax error", "Input with errors", "This is a mistake",
-                  "It finds the missing bracket", "## E999", "Before", "Before formatting", "This fails"):
+                  "Not supported", "It finds the missing bracket", "## E999", "Before",
+                  "Before formatting", "This fails"):
         assert not notes(f"{above}:\n\n{block}"), above
     assert notes(f"## Handling errors\n\nRun this before you start:\n\n{block}")
     hostile = ("(" * 40_000, "x = " + "[" * 40_000, "-" * 40_000 + "x", "import x " + "a" * 40_000,
@@ -441,6 +458,21 @@ def test_only_blocks_of_python_that_arent_valid_and_once() -> None:
     ("import demo\ndemo.run(json)", ""),
     ("import demo\n# The old way\nos.a", ""), ("# This fails\nimport demo\nos.a", ""),
     ("import demo\n# with the usual imports\nos.a", ""),
+    # A slip for a name that is there.
+    ("import demo_reader\ndemo_raeder.run()",
+     "3 uses `demo_raeder`, but nothing above it has that name: is it `demo_reader`?"),
+    ("import demo\nuser_info = demo.x()\nprint(user_details)",
+     "4 uses `user_details`, but nothing above it has that name: is it `user_info`?"),
+    ("import demo\nuser_info = demo.x()\nprint(user_info, user_details)", ""),  # it is used
+    ("import demo\nuser_info = demo.x()\nprint(user_details, other)", ""),  # a piece of something
+    ("import demo\nuser_info = demo.x()\n---\nimport demo\nprint(user_details)", ""),
+    ("from demo import Client\nclient.run()", ""), ("import demo\ndemi.run()", ""),
+    ("from demo import client_a\nmy_client_a.run()", ""),
+    ("import demo\nuser_info = demo.x()\ndef f(): print(user_details)", ""),
+    # What the reader fills in, or what another block gives.
+    ("import demo\nuser_data = demo.x()\ndemo.y(user_id)", ""),
+    ("import demo\napi_url = 'x'\ndemo.y(api_key)", ""),
+    ("user_details = $(cat x)\n---\nimport demo\nuser_info = demo.x()\nprint(user_details)", ""),
     ("import demo\nprint(__file__, true)", "3 uses `true`, which Python spells `True`"),
 ])
 def test_names_that_nothing_gives(code: str, want: str) -> None:
@@ -454,13 +486,17 @@ def test_names_in_a_block_that_no_example_shows() -> None:
                   "```\nfrom demo import (\n    os,\n    io)\n$ x\n```\n",
                   "Start with `from demo import *`.\n\n",
                   "```sh\npython -c 'from demo import *'\n```\n", "Add this to `settings.py`:\n\n",
-                  "Add to the top of your script:\n\n", "You get a NameError:\n\n"):
+                  "Add to the top of your script:\n\n", "Add these lines to `manage.py`:\n\n",
+                  "```python\n%run setup.py\n```\n", "```python\nexec(open('x').read())\n```\n",
+                  "You get a NameError:\n\n"):
         assert not undefined_names(python_examples(parse(above + use)), above + use), above
     readme = ("```python\nimport demo\n" + "os.a\n" * 9000 + "```\n") * 11 + "import " * 100_000
     examples = python_examples(parse(readme))
     with cpu_limit(5):
         [note] = undefined_names(examples, readme)
         assert not undefined_names([Example(1, "x = 1" + " + 1" * 9000, False, "")], "")
+        many = Example(1, "import demo\n" + "\n".join(f"name{i}()" for i in range(4000)), False, "")
+        assert not undefined_names([many], many.code)
     assert note.endswith("(and 10 more like this)")
     readme = "`import * as x`\n\n" + use
     assert undefined_names(python_examples(parse(readme)), readme)

@@ -1177,7 +1177,7 @@ def test_a_block_still_serving_when_its_time_is_up_says_so(base_image: str) -> N
         assert shell.run_server("python3 -m http.server 8141\n", 0, timeout=60).port == 8141
         # An earlier block's server isn't this one's.
         r = shell.run("curl -sf localhost:8141 >/dev/null; python3 -m http.server 8142; true\n", timeout=6)
-        assert (r.timed_out, r.port, r.exit_code) == (True, 8142, None), r
+        assert (r.timed_out, r.went_on, r.port, r.exit_code) == (True, True, 8142, None), r
     with ShellSession(base_image) as shell:
         assert shell.run_server("python3 -m http.server 8141\n", 0, timeout=60).port == 8141
         r = shell.run("sleep 60\n", timeout=3)
@@ -1484,6 +1484,57 @@ def test_a_new_terminal_for_what_an_installer_put_there(base_image: str) -> None
         assert shell.run("demo\n").exit_code == 127
         assert shell.open_terminal_for("other") is None and shell.open_terminal_for("demo") == ".bashrc"
         assert shell.run("demo; echo $A $PWD\n").output == "works\n1 /home/ubuntu/work\n"
+
+
+# As uv makes one, but for its Python, which has what is in lib/.
+_UVS = """mkdir -p {0}/.venv/bin {0}/lib; echo 'uv = 1.0' >{0}/.venv/pyvenv.cfg
+printf '#!/bin/sh\\necho works $VIRTUAL_ENV\\n' >{0}/.venv/bin/demo; touch {0}/lib/yml.py
+printf '#!/bin/sh\\nPYTHONPATH=%s/lib exec python3 "$@"\\n' ~/{0} >{0}/.venv/bin/python
+chmod +x {0}/.venv/bin/*
+"""
+
+
+def test_the_environment_that_uv_made(base_image: str) -> None:
+    with ShellSession(base_image) as shell:
+        assert shell.run(_UVS.format("app") + "mkdir -p app/src other/.venv/bin\n"
+                         "cp app/.venv/bin/demo other/.venv/bin/; touch other/.venv/pyvenv.cfg\n").ok
+        assert not shell.enter_venv_with("demo")
+        assert shell.run("cd other\n").ok and not shell.enter_venv_with("demo")  # not uv's
+        assert shell.run("cd ../app/src; WAS=$PATH\n").ok
+        assert not shell.enter_venv_with("other") and not shell.enter_venv_with(module="numpy")
+        for has in ({"program": "demo"}, {"module": "yml"}):
+            assert shell.enter_venv_with(**has)
+            assert shell.run("demo; python -c 'import yml'\n").output == "works /home/ubuntu/app/.venv\n"
+            shell.leave_venv()
+            r = shell.run('[[ $PATH == "$WAS" ]] && echo "${VIRTUAL_ENV-none}"\ndemo\n')
+            assert (r.output.splitlines()[0], r.exit_code) == ("none", 127), r
+        # Also if the step puts something in front.
+        assert shell.enter_venv_with("demo") and shell.run("PATH=~/x:$PATH\n").ok
+        shell.leave_venv()
+        assert shell.run('[[ $PATH == ~/x:"$WAS" ]] && PATH=$WAS\n').ok
+        # What a step activates itself stays.
+        assert shell.enter_venv_with("demo")
+        assert shell.run("export _OLD_VIRTUAL_PATH=$PATH\n").ok
+        shell.leave_venv()
+        assert shell.run("demo\n").ok
+        assert shell.run("unset VIRTUAL_ENV; VIRTUAL_ENV=/mine PATH=$WAS\n").ok
+        assert not shell.enter_venv_with("demo")
+
+
+def test_an_environment_for_uv_pip(base_image: str) -> None:
+    with ShellSession(base_image) as shell:
+        # It stands for uv: `uv venv --seed --system-site-packages FOLDER`.
+        assert shell.run("mkdir ~/bin; printf '#!/bin/sh\\npython3 -m venv \"$4\"\\n' >~/bin/uv\n"
+                         "chmod +x ~/bin/uv; export PATH=$PATH:~/bin\n").ok
+        assert shell.make_venv() and shell.make_venv()
+        ours = "/home/ubuntu/.unrot/venv"
+        r = shell.run("echo $VIRTUAL_ENV; command -v python pip; echo $PATH | grep -o unrot/venv | wc -l\n")
+        assert r.output == f"{ours}\n{ours}/bin/python\n{ours}/bin/pip\n1\n"
+        # Its programs stay, but a later `uv pip install` is to find the `.venv` that is there by then.
+        shell.leave_venv()
+        assert shell.run("echo ${VIRTUAL_ENV-none}; command -v pip\n").output == f"none\n{ours}/bin/pip\n"
+        assert shell.run(_UVS.format("app") + "cd app\n").ok and shell.enter_venv_with("demo")
+        assert shell.run("demo\n").output == "works /home/ubuntu/app/.venv\n"
 
 
 def test_opening_a_new_terminal_before_a_step(base_image: str) -> None:
@@ -1803,6 +1854,15 @@ def test_an_open_port_alone_is_no_web_server(shell: ShellSession, quick: None) -
     r = shell.run("python3 -c 'import socket, time; s = socket.create_server((\"\", 8146)); time.sleep(4)'\n",
                   timeout=60)
     assert r.ok and not r.kept_terminal, r
+
+
+def test_after_a_job_with_a_page_of_its_own(shell: ShellSession, quick: None) -> None:
+    job = "while sleep 0.2; do echo at work; done & exec python3 -m http.server 8146"
+    assert shell.run(f"echo '{job}' >job.sh\n").ok
+    r = shell.run("bash job.sh\n", timeout=6)
+    assert (r.ok, r.port, r.timed_out, r.went_on) == (False, 8146, True, True), r
+    # It is stopped, and the next block runs.
+    assert shell.run("curl -s localhost:8146\n").exit_code == 7
 
 
 def test_enter_is_pressed_for_a_command_that_asks(shell: ShellSession) -> None:

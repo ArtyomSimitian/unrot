@@ -32,6 +32,7 @@ PRINTED_ERROR = "printed an error"  # though the block exits 0 (evidence.bad_lin
 DOWNLOAD = "install by download"
 SHOWN_FIRST = "installed further down"
 NEW_TERMINAL = "needs a new terminal"  # and the README doesn't say so
+NEEDS_VENV = "needs an active virtual environment"  # the same
 PORT_TAKEN = "port taken"
 # A README's verdict when all that is left is what nobody but its reader can check.
 WORKS_SO_FAR = "works-so-far"

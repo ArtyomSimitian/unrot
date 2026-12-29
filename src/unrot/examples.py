@@ -9,6 +9,7 @@ imports and runs neither. What the source doesn't tell for sure is None here, an
 from __future__ import annotations
 
 import ast
+import builtins
 import contextlib
 import functools
 import importlib.util
@@ -19,7 +20,7 @@ import signal
 import site
 import sys
 import warnings
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from importlib import metadata
 from importlib.machinery import PathFinder
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -28,13 +29,14 @@ MARK = "unrot-example"
 _MAX_SIZE, _MAX_FILES, _MAX_SAID = 1_000_000, 3000, 200  # bytes of a file, files of a package, findings
 _MAX_TIME = 20  # seconds: what is found by then is told
 _UNREADABLE = (SyntaxError, ValueError, RecursionError, MemoryError)
-_DEFINES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+DEFINES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 _PLAIN = {"object", "ABC", "abc.ABC", "Generic", "typing.Generic"}
 # With these, a module can have names, and an object attributes, that the source doesn't show.
 _OPEN = re.compile(r"\b(?:globals|vars|locals|exec|eval)\(|\b(?:sys\.modules|__path__|extend_path"
                    r"|declare_namespace|initpkg)\b|__dict__\.update")
-_OPEN_CLASS = re.compile(r"\b(?:setattr|vars|locals)\(|__dict__|__[gs]etattr|__slots__")
-_OPEN_PACKAGE = re.compile(r"\bsetattr\(\s*(?:sys\.modules|[A-Z])|\bsys\.modules\[[^]\n]*\]\s*="
+_OPEN_CLASS = re.compile(r"\b(?:setattr|vars|locals|exec)\(|__dict__|__[gs]etattr|__slots__"
+                         r"|\bextra\b.{1,9}allow|\bmodel_config = \w+$|\bclass Config\(")
+_OPEN_PACKAGE = re.compile(r"\bsetattr\(\s*(?:sys\.modules|cls\b|[A-Z])|\bsys\.modules\[[^]\n]*\]\s*="
                            r"|\bsys\.meta_path\b")
 # From outside: `client.x = 1`, `a.x, a.y = 1, 2`, `def x(self)` that is in no class, and "x.py", which the
 # package may write itself.
@@ -42,10 +44,26 @@ _SETS = re.compile(r"(?<!\bself)\.(\w+)(?=\s*(?:[,:][^=\n]{0,200})?=(?!=))|^(?:a
                    r"|\b(\w+\.py)[\"']", re.MULTILINE)
 _BASES = re.compile(r"^[ \t]*class \w+(?:\[[^\n]{0,200}?\])?\(([^:]{0,500})", re.MULTILINE)
 _RENAMED = re.compile(r"\b(\w+) as (\w+)|^[ \t]*(\w+) = (?:\w+\.)*(\w+)$", re.MULTILINE)
+# What objects of a class get from one of these, which many packages build on. Not what isn't a word.
+_BUILT_ON = {
+    ("pydantic", "BaseModel"): {
+        "__init__", "__iter__", "__eq__", "__repr__", "__class_getitem__", "construct", "copy", "dict",
+        "fields", "from_orm", "json", "parse_file", "parse_obj", "parse_raw", "schema", "schema_json",
+        "update_forward_refs", "validate"},
+    ("msgspec", "Struct"): {"__init__", "__iter__", "__eq__", "__repr__", "__class_getitem__"},
+}
+# What an object needs, to be used in these ways. Not `handle(x)`: that may be a function of the reader's.
+_USES = {"used with `[...]`": ["__getitem__"],
+         "used in `for`": ["__iter__", "__getitem__"], "used in `async for`": ["__aiter__"],
+         "used in `with`": ["__enter__"], "used in `async with`": ["__aenter__"]}
 _OTHER_CLASS = re.compile(r"(?:Enum|Flag)\b|=(?!(?:abc\.)?ABCMeta\b)")
 _INIT = ast.parse("def __init__(self): pass").body[0]
 _DATACLASS = re.compile(
     r"(dataclasses\.)?dataclass(?:\((?:(?:frozen|eq|order|repr|slots)=\w+(?:, )?)*\))?")
+# Decorators that leave alone how a function is called, by their module.
+_SAME_CALL = {"abc": {"abstractmethod"}, "typing": {"final", "override"},
+              "typing_extensions": {"final", "override"},
+              "functools": {"cache", "lru_cache"}, "contextlib": {"contextmanager", "asynccontextmanager"}}
 _PROPERTY = {"property", "cached_property", "functools.cached_property"}
 _CATCHES = re.compile(r"\b(?:Import|ModuleNotFound|Attribute|Type|Name)Error\b")
 
@@ -115,8 +133,9 @@ def bindings(body: Iterable[Any], package: str) -> dict[str, list[Any]]:
     names: dict[str, list[Any]] = {}
     for n in body:
         target = n.targets[0] if isinstance(n, ast.Assign) and len(n.targets) == 1 else None
-        if isinstance(n, _DEFINES):
-            names.setdefault(n.name, []).append(n)
+        if isinstance(n, DEFINES):
+            if not any(ast.unparse(d).endswith("overload") for d in n.decorator_list):
+                names.setdefault(n.name, []).append(n)
         elif isinstance(n, ast.ImportFrom):
             module = importlib.util.resolve_name("." * n.level + (n.module or ""), package)
             for a in n.names:
@@ -155,7 +174,12 @@ def given(text: str) -> set[str]:
         raise ValueError
     bases = {name for names in _BASES.findall(text) for name in re.findall(r"\w+", names)}
     bases |= {first or value for first, new, name, value in _RENAMED.findall(text) if (new or name) in bases}
-    return {f"({name}" for name in bases} | {name for names in _SETS.findall(text) for name in names}
+    names = {f"({name}" for name in bases}
+    for m in _SETS.finditer(text):
+        before = text[max(0, m.start() - 300):m.start()].rpartition("\n")[2]
+        if not m[1] or len(re.findall(r"\w\(", before)) <= before.count(")"):  # not `f(client.x, y=1)`
+            names |= {name for name in m.groups() if name}
+    return names
 
 
 class Package:
@@ -219,7 +243,8 @@ class Package:
             if found != []:
                 return found
         if inner:
-            return [(module, (inner.name, ""))]
+            # `from demo import run` asks `__getattr__` first.
+            return None if "__getattr__" in module.names else [(module, (inner.name, ""))]
         closed = module.plain or module.tree and not (
             "__getattr__" in module.names or name.startswith("__") or _OPEN.search(module.text))
         file = module.name.rpartition(".")[2] + ".py"
@@ -248,7 +273,7 @@ class Package:
         if isinstance(binding, tuple):
             if at := self.module(binding[0]):
                 got = self.member(at, binding[1]) if binding[1] else Thing("module", at)
-        elif isinstance(binding, _DEFINES):
+        elif isinstance(binding, DEFINES):
             got = Thing("class" if isinstance(binding, ast.ClassDef) else "function", module, binding)
         elif isinstance(binding, ast.AnnAssign):
             got = self.told(binding.annotation, module)
@@ -270,29 +295,53 @@ class Package:
             return None
         return cls._replace(kind="object")
 
-    def family(self, cls: Thing) -> tuple[list[Thing], bool]:
-        """A class and those that it inherits from, and whether these are all. None of them if a
-        decorator, a metaclass or a `__new__` may change what a call gives."""
+    def family(self, cls: Thing) -> tuple[list[Thing], Collection[str] | None]:
+        """A class and those that it inherits from, and the names that it has from Python's own classes or
+        known ones of another package, or None if there may be more. No classes if a decorator, a
+        metaclass or a `__new__` may change what a call gives."""
         family: list[Thing] = []
-        while cls not in family:
+        more: set[str] | None = set()
+        left = [cls]
+        while left:
+            cls = left.pop(0)
+            if cls in family:
+                continue
             if cls.kind not in ("class", "object"):
-                return [], False
+                return [], None
             family.append(cls)
             header = ", ".join(map(ast.unparse, [*cls.node.bases, *cls.node.keywords]))
             other = [d for d in cls.node.decorator_list if not self.plain(d, cls.module)]
             if other or _OTHER_CLASS.search(header) or "__new__" in members(cls):
-                return [], False
+                return [], None
             bases = [b.value if isinstance(b, ast.Subscript) else b for b in cls.node.bases]
-            bases = [b for b in bases if ast.unparse(b) not in _PLAIN]
-            if len(bases) > 1:
-                break
-            if not bases:
-                return family, True
-            base = self.thing(cls.module, bases[0])
-            if base is None or base.kind != "class":
-                break
-            cls = base
-        return family, False
+            above: list[Thing] = []
+            for b in bases if more is not None else ():
+                base = self.thing(cls.module, b)
+                if base and base.kind == "class" and base != cls:
+                    above.append(base)
+                elif ast.unparse(b) not in _PLAIN:
+                    names = self.outside(cls.module, b)
+                    more = None if more is None or names is None else more | {*names}
+            left = above + left
+        return family, more
+
+    def outside(self, module: Module, base: ast.expr) -> Iterable[str] | None:
+        """The names that a class of Python's own has, or a known one of another package."""
+        name, bound = ast.unparse(base), module.names.get(ast.unparse(base).partition(".")[0], [])
+        if not bound:
+            own = getattr(builtins, name, None)
+            return dir(own) if isinstance(own, type) and "*" not in module.names else None
+        if len(bound) == 1 and isinstance(bound[0], tuple):
+            return _BUILT_ON.get((bound[0][0], bound[0][1] or name.rpartition(".")[2]))
+        return None
+
+    @staticmethod
+    def same_call(decorator: str, module: Module) -> bool:
+        """Whether this decorator, by its name in the module, leaves alone how a function is called."""
+        top, _, name = decorator.rpartition(".")
+        bound = module.names.get(top or name, [])
+        its = bound[0] if len(bound) == 1 and isinstance(bound[0], tuple) else ("", "")
+        return (its[1] or name) in _SAME_CALL.get(its[0], ())
 
     def plain(self, decorator: ast.expr, module: Module) -> bool:
         """Whether it is Python's own `@dataclass`: Pydantic, attrs and Flax have others."""
@@ -304,19 +353,32 @@ class Package:
         """What it has under this name, or MISSING."""
         if of.kind == "module":
             return self.member(of.module, name)
-        family, complete = self.family(of)
-        for cls in family:
-            if name == "__init__" and cls.node.decorator_list and name not in members(cls):
-                return self.made(family[family.index(cls):]) if complete else None
-            if found := members(cls).get(name):
-                # `Client.run()` may be short for that of an object.
-                return self.held(cls, name, found[0]) if of.kind == "object" and len(found) == 1 else None
-        if complete and name == "__init__":
+        family, more = self.family(of)
+        having = [cls for cls in family if name in members(cls)]
+        if name == "__init__" and (made := [i for i, cls in enumerate(family) if cls.node.decorator_list
+                                            or cls in having]) and family[made[0]] not in having:
+            return None if more is None or more else self.made(family[made[0]:])
+        if having:
+            cls, found = having[0], members(having[0])[name]
+            if cls != family[0] and (len(having) > 1 or more is None) and any(
+                    len(c.node.bases) > 1 for c in family):
+                return None  # which one it is depends on their order, or on a class that isn't known
+            # `Client.run()` may be short for that of an object.
+            it = [self.held(of, cls, name, b) if of.kind == "object" else self.of_class(of, cls, b)
+                  for b in found]
+            return it[0] if all(i == it[0] for i in it) else None
+        if name == "__init__" and more is not None and not more:
             return Thing("function", of.module, _INIT, of)
-        if not complete or name.startswith("__") or any(self.may_get(cls.module, name) for cls in family):
+        if more is None or name in more or name.startswith(("__", "model_")) or any(
+                self.may_get(cls.module, name) for cls in family):
             return None
+        return None if self.is_open(family) else MISSING
+
+    @staticmethod
+    def is_open(family: list[Thing]) -> bool:
+        """Whether the code of these classes may give their objects more."""
         code = [c.module.text.split("\n")[c.node.lineno - 1:c.node.end_lineno] for c in family]
-        return None if any(_OPEN_CLASS.search(line) for lines in code for line in lines) else MISSING
+        return any(_OPEN_CLASS.search(line) for lines in code for line in lines)
 
     def made(self, family: list[Thing]) -> Thing | None:
         """The `__init__` that the first of these classes gets from `@dataclass`, if its fields are plain."""
@@ -335,11 +397,18 @@ class Package:
             return Thing("function", family[0].module, init, family[0])
         return None
 
-    def held(self, cls: Thing, name: str, binding: Any) -> Thing | None:
+    def of_class(self, of: Thing, cls: Thing, binding: Any) -> Thing | None:
+        """What `Client.run` is, if that isn't short for the `run` of an object."""
+        if not isinstance(binding, DEFINES[:2]) or not {"classmethod", "staticmethod"} & set(
+                map(ast.unparse, binding.decorator_list)):
+            return None
+        return Thing("function", cls.module, binding, of)
+
+    def held(self, of: Thing, cls: Thing, name: str, binding: Any) -> Thing | None:
         """What an object has under this name, from what its class binds to it."""
-        if isinstance(binding, _DEFINES[:2]):
+        if isinstance(binding, DEFINES[:2]):
             if _PROPERTY.isdisjoint(map(ast.unparse, binding.decorator_list)):
-                return Thing("function", cls.module, binding, cls)
+                return Thing("function", cls.module, binding, of)
             return self.told(binding.returns, cls.module)
         # What the class itself holds may give an object something else, as a field of an ORM does.
         if isinstance(binding, ast.ClassDef) or self.may_get(cls.module, name) or any(
@@ -356,15 +425,23 @@ class Package:
         if of.kind != "function" or not {"classmethod", "staticmethod"}.issuperset(
                 map(ast.unparse, of.node.decorator_list)):
             return of._replace(kind="object") if of.kind == "class" else None
+        if any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in ast.walk(of.node)):
+            return None  # a generator
         got = self.told(of.node.returns, of.module)
-        return Thing("promise", of.module, of=got) if isinstance(of.node, ast.AsyncFunctionDef) else got
+        if of.of and of.node.returns and ast.unparse(of.node.returns).endswith("Self"):
+            got = of.of._replace(kind="object")
+        return Thing("promise", of.module, of.node, got) if isinstance(of.node, ast.AsyncFunctionDef) else got
 
     def misfit(self, call: ast.Call, it: Thing) -> str | None:
         """Why a call of it can't work, for its arguments."""
         does = self.attribute(it._replace(kind="object"), "__init__") if it.kind == "class" else it
-        if does is None or does.kind != "function" or does.node.decorator_list:
+        if does is None or does.kind != "function":
             return None
-        args, bound = does.node.args, does.of is not None  # `self` is filled
+        by = {ast.unparse(d.func if isinstance(d, ast.Call) else d) for d in does.node.decorator_list}
+        if not all(name in ("classmethod", "staticmethod") or self.same_call(name, does.module)
+                   for name in by):
+            return None
+        args, bound = does.node.args, does.of is not None and "staticmethod" not in by  # `self` is filled
         names = [a.arg for a in args.posonlyargs + args.args]
         needed = names[bound:len(names) - len(args.defaults)][len(call.args):]
         names, given = names[bound:], [k.arg for k in call.keywords]
@@ -380,7 +457,29 @@ class Package:
         lacks = [f"`{n}`" for n in needed if n not in given]
         return f"needs {', '.join(lacks)}" if lacks else None
 
-    def value(self, node: Any, look: Look, say: Say | None = None) -> Thing | None:
+    def lacks_method(self, of: Thing, *names: str) -> bool:
+        """Whether an object has none of these special methods, for sure."""
+        family, more = self.family(of)
+        return more is not None and {*names}.isdisjoint(more) and not self.is_open(family) and not any(
+            name in members(cls) or self.may_get(cls.module, name) for cls in family for name in names)
+
+    def misused(self, node: ast.AST, of: Thing | None, use: str) -> str | None:
+        """Why this expression can't be used in one of the ways of _USES, or be "called" if it is a module."""
+        if of is None or of is MISSING or of.kind == "promise" and use == "called":
+            return None
+        label, name = self.label(of.module), ast.unparse(node)
+        if of.kind == "promise":
+            return f"`{of.node.name}()` of {label} needs an `await`"
+        if of.kind == "module" and use == "called":
+            its = of.module.tree and "__class__" not in of.module.text
+            may = self.may_get(of.module, of.module.name.rpartition(".")[2])
+            return f"`{name}` is a module of {label}, which can't be called" if its and not may else None
+        if of.kind == "object" and use in _USES and self.lacks_method(of, *_USES[use]):
+            what = f"`{name}` is a `{of.node.name}`" if len(name) < 60 else f"a `{of.node.name}`"
+            return f"{what} of {label}, which can't be {use}"
+        return None
+
+    def value(self, node: Any, look: Look, say: Say = lambda node, what: None) -> Thing | None:
         """What an expression gives, with what `look` says of its names. `say` gets what can't work in it."""
         if isinstance(node, ast.Name):
             return look(node.id)
@@ -388,16 +487,25 @@ class Package:
             return None  # they have names of their own
         given = {child: self.value(child, look, say) for child in ast.iter_child_nodes(node)}
         if isinstance(node, ast.Attribute) and (of := given[node.value]):
+            if of.kind == "promise":
+                if node.attr not in ("send", "throw", "close") and not node.attr.startswith("cr_"):
+                    say(node, self.misused(node.value, of, "") or "")
+                return None
             got = self.attribute(of, node.attr)
-            if got is MISSING and say and isinstance(node.ctx, ast.Load):
+            if got is MISSING and isinstance(node.ctx, ast.Load):
                 at = of.module.name if of.kind == "module" else of.node.name
                 say(node, f"{self.label(of.module)} has no `{at}.{node.attr}`")
             return got
         if isinstance(node, ast.Call) and (of := given[node.func]):
-            if say and (why := self.misfit(node, of)):
+            if of.kind in ("function", "class") and (why := self.misfit(node, of)):
                 name = f"{of.of.node.name}.{of.node.name}" if of.of else of.node.name
                 say(node, f"`{name}()` of {self.label(of.module)} {why}")
+            elif why := self.misused(node.func, of, "called"):
+                say(node, why)
             return self.result(of)
+        if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load) and (
+                why := self.misused(node.value, given[node.value], "used with `[...]`")):
+            say(node, why)
         if isinstance(node, ast.Await) and (of := given[node.value]) and of.kind == "promise":
             return of.of
         if isinstance(node, ast.withitem) and (of := given[node.context_expr]) and of.kind == "object":
@@ -422,11 +530,12 @@ class Examples:
             with contextlib.suppress(*_UNREADABLE):
                 tree, lines = ast.parse(example["code"]), example["code"].split("\n")
                 for n in ast.walk(tree):
-                    if isinstance(n, ast.Call) and re.search(
-                            r"\.\.\.|…|\(\s*#", "\n".join(lines[n.lineno - 1:n.end_lineno])):
+                    if isinstance(n, ast.Call) and re.search(  # `( # the key)`, or such a line at the end
+                            r"\.\.\.|…|\(\s*#|\n[ \t]*#.*\n[ \t]*\)",
+                            "\n".join(lines[n.lineno - 1:n.end_lineno])):
                         n.keywords.append(ast.keyword(None, ast.Constant(None)))  # shortened: `**more`, say
                 self.trees.append((ast.increment_lineno(tree, example["line"] - 1), example["skip"]))
-        self.shown = {n.name for tree, _ in self.trees for n in tree.body if isinstance(n, _DEFINES)}
+        self.shown = {n.name for tree, _ in self.trees for n in tree.body if isinstance(n, DEFINES)}
 
     def check(self) -> None:
         self.read()  # what the names stand for
@@ -435,7 +544,11 @@ class Examples:
 
     def read(self) -> None:
         env: Env = {}
+        bound: set[str] = {*dir(builtins)}
         for tree, skip in self.trees:
+            bound |= stored(tree)
+            if not skip and "*" not in bound:
+                self.not_imported(tree, bound)
             env = {name: it for name, it in env.items() if len(self.meant.get(name, ())) == 1}
             if skip:
                 self.assign(tree, None, env)
@@ -443,8 +556,32 @@ class Examples:
             with contextlib.suppress(RecursionError):
                 self.statements(tree.body, env)
 
+    def not_imported(self, tree: ast.Module, bound: Collection[str]) -> None:
+        """Classes and functions of the package that an example uses and nothing up to there imports, though
+        it imports others. With a name that nobody knows, or `...`, it is a piece of something."""
+        if any(isinstance(n, ast.Constant) and n.value is ... for n in ast.walk(tree)):
+            return
+        names = [n.module or "" for n in tree.body if isinstance(n, ast.ImportFrom) and not n.level]
+        names += [a.name for n in tree.body if isinstance(n, ast.Import) for a in n.names]
+        tops = {name.partition(".")[0] for name in names} & self.package.tops.keys()
+        modules = [at for name in dict.fromkeys([*names, *tops]) if name.partition(".")[0] in tops
+                   and (at := self.package.module(name))]
+        used = {id(n.func if isinstance(n, ast.Call) else n.value) for n in ast.walk(tree)
+                if isinstance(n, (ast.Call, ast.Attribute))}
+        found: dict[str, tuple[ast.Name, Module]] = {}
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Name) and n.id not in bound and n.id not in found:
+                its = [at for at in modules if (it := self.package.member(at, n.id))
+                       and it.kind in ("class", "function")]
+                if not its or id(n) not in used:
+                    return
+                found[n.id] = n, its[0]
+        for name, (n, at) in found.items():
+            self.say(n, f"`{name}` of {self.package.label(at)} isn't imported", at.name, name)
+
     def say(self, node: Any, what: str, module: str = "", name: str = "") -> None:
-        if not self.quiet and len(self.said) < _MAX_SAID:
+        if what and not self.quiet and len(self.said) < _MAX_SAID:
+            node = getattr(node, "context_expr", node)  # an item of `with` has no line
             self.said.setdefault(what, (node.lineno, node.end_lineno, module, name))
 
     def assign(self, target: ast.AST, it: Thing | None, env: Env) -> None:
@@ -457,7 +594,7 @@ class Examples:
             if isinstance(n, (ast.Import, ast.ImportFrom)):
                 self.imports(n, env)
                 continue
-            inner = dict(env) if isinstance(n, _DEFINES) else env
+            inner = dict(env) if isinstance(n, DEFINES) else env
             if not isinstance(n, ast.Assign):
                 # An `if`, a loop or a `try` may not run, or run again: what it binds isn't clear.
                 inner.update(dict.fromkeys(stored(n)))
@@ -465,9 +602,15 @@ class Examples:
                       if not isinstance(child, (ast.stmt, ast.excepthandler))]
             for target in n.targets if isinstance(n, ast.Assign) else ():
                 self.assign(target, values[-1], env)
+            wait = "async " * isinstance(n, (ast.AsyncFor, ast.AsyncWith))
             if isinstance(n, (ast.For, ast.AsyncFor)):
+                if why := self.package.misused(n.iter, values[1], f"used in `{wait}for`"):
+                    self.say(n.iter, why)
                 self.assign(n.target, None, inner)
             for item, it in zip(getattr(n, "items", ()), values):  # noqa: B905
+                its = self.package.value(item.context_expr, inner.get)
+                if why := self.package.misused(item.context_expr, its, f"used in `{wait}with`"):
+                    self.say(item, why)
                 if item.optional_vars:
                     self.assign(item.optional_vars, it, inner)
             quiet, caught = self.quiet, [h.type for h in getattr(n, "handlers", ())]
@@ -476,7 +619,7 @@ class Examples:
             self.quiet = quiet
             for part in ("handlers", "orelse", "finalbody"):
                 self.statements(getattr(n, part, ()), inner)
-            if isinstance(n, _DEFINES):
+            if isinstance(n, DEFINES):
                 self.assign(ast.Name(n.name, ast.Store()), None, env)
             elif not isinstance(n, ast.Assign):
                 env.update(dict.fromkeys(stored(n)))
@@ -507,8 +650,11 @@ def installed(names: Iterable[str]) -> dict[str, str]:
         parts = {f.parts[0].partition(".")[0] for f in found.files or () if f.suffix in (".py", ".so")}
         parts |= {*(found.read_text("top_level.txt") or "").split()}
         # An editable install names only the folder that has them.
-        for at in [f.read_text().strip() for f in found.files or () if f.suffix == ".pth"]:
-            if os.path.isdir(at):
+        for f in [f for f in found.files or () if f.suffix == ".pth"]:
+            at = ""
+            with contextlib.suppress(OSError, ValueError):
+                at = f.read_text().strip()
+            if at and os.path.isdir(at):
                 parts |= {d for d in os.listdir(at) if os.path.isfile(os.path.join(at, d, "__init__.py"))}
         parts = {p for p in parts if p.isidentifier() and p[0] != "_"}
         plain = re.sub(r"[-_.]+", "_", name).lower()

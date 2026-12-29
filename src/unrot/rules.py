@@ -394,10 +394,10 @@ def _simple(words: list[Word], writes: list[str], reads: list[str], subshell: bo
 
 # -- another OS -----------------------------------------------------------------
 
-_OS = (r"(?:mac ?os(?: ?x)?|os ?x|mac|macbook|homebrew|windows|win(?:32|64|1[01])|powershell|freebsd"
-       r"|fedora|centos|rhel|red ?hat|rocky(?: linux)?|arch(?: ?linux)?|manjaro|alpine(?! based)|opensuse"
-       r"|gentoo|nixos|alma ?linux|(?:alt|amazon|oracle|void) linux|slackware|mageia|guixos|openbsd"
-       r"|netbsd)(?![-\w])")
+_OS = (r"(?:mac ?os(?: ?x)?|os ?x|mac|macbook|apple silicon|homebrew|windows"
+       r"|win(?:32|64|1[01])|powershell|freebsd|fedora|centos|rhel|red ?hat|rocky(?: linux)?"
+       r"|arch(?: ?linux)?|manjaro|alpine(?! based)|opensuse|gentoo|nixos|alma ?linux"
+       r"|(?:alt|amazon|oracle|void) linux|slackware|mageia|guixos|openbsd|netbsd)(?![-\w])")
 # The reader's own system, or everyone's.
 _OURS = re.compile(r"\b(?:linux|ubuntu|debian|unix|wsl2?|posix|any (?:os|platform)|all platforms)\b", re.I)
 _NOT_OURS = re.compile(
@@ -435,8 +435,17 @@ _TAKES_A_PATH = re.compile(r"cd|pushd|mkdir|(?:python|pip)[\d.]*")
 _COPIES = {"copy", "xcopy", "robocopy"}
 
 
-def names_ours(text: str) -> bool:
+# "Apple Silicon / CPU", "Apple Silicon or NVIDIA": which chip, and ours is there, too.
+_CHIPS = re.compile(r"(?=.*\bapple silicon\b)(?=.*\b(?:cpu|nvidia|cuda|x86|intel)\b)"
+                    r"(?!.*\b(?:mac|macos|windows)\b)", re.I | re.S)
+
+
+def _names_linux(text: str) -> bool:
     return bool(_OURS.search(_NOT_OURS.sub("", text)))
+
+
+def names_ours(text: str) -> bool:
+    return _names_linux(text) or _CHIPS.match(text) is not None
 
 
 def _labels_other_os(text: str) -> bool:
@@ -496,7 +505,7 @@ def project_for_other_os(markdown: str) -> bool:
         sentence = re.split(r"[.!?](?:\s|$)", " ".join(prose))[0]
         if len(re.findall(r"[^\W\d_]{2,}", sentence)) >= 6:
             # Several systems is a list of what works, not a limit.
-            return bool(_ONLY.search(_NOT_ONLY.sub("", sentence))) and not names_ours(sentence)
+            return bool(_ONLY.search(_NOT_ONLY.sub("", sentence))) and not _names_linux(sentence)
     return False
 
 
@@ -531,10 +540,20 @@ _DO_IT_ON = re.compile(
     rf"[^\n]{{0,80}}\b(?:on|for|under) (?:an? )?{_OS}\W*$", re.I)
 
 
+# "For Python 3.13 on Windows, you may need to install it yourself:"
+_WHERE = re.compile(rf"\W*for [\w.+-]+(?: v?\d[\w.+-]*)? (?:on|under) {_OS},", re.I)
+
+
+def _part_for_other_os(text: str) -> bool:
+    """Whether a <summary> says that all in its <details> is for another OS."""
+    m = _LABEL.match(text)
+    return m is not None and not (_ABOUT.match(text, m.end()) or _GET_IT.match(text, m.end())) and (
+        len(text) <= 60 or text.endswith((":", "：")) or _LABEL_END.match(text, m.end()) is not None)
+
+
 def for_other_os(block: Block) -> bool:
-    """Whether the text around a block says so: the paragraph before it, or
-    the innermost heading that names any OS ("Windows" > "Option 2: WSL" is
-    ours)."""
+    """Whether the text around a block says so: the paragraph before it, the <details> that it is
+    in, or the innermost heading that names any OS ("Windows" > "Option 2: WSL" is ours)."""
     prose = (block.prose_before or "").strip()
     if names_ours(prose):
         return False
@@ -548,10 +567,13 @@ def for_other_os(block: Block) -> bool:
         if any((m := _LABEL.match(p)) and not _ABOUT.match(p, m.end()) and not _GET_IT.match(p, m.end())
                for p in (prose, last)):
             return True
-        if _DO_IT_ON.match(last):
+        if _DO_IT_ON.match(last) or _WHERE.match(last):
             return True
     # "**On macOS**: Download `x-mac` from the releases page and run"
     if (m := _LABEL.match(prose)) and _THEN_RUN.match(prose, m.end()):
+        return True
+    # One that names ours, too, leaves it to a heading in it: "Linux and macOS" > "macOS".
+    if any(not names_ours(text) and _part_for_other_os(text) for text in block.summary[:1]):
         return True
     for h in reversed(block.headings[1:] or block.headings):
         if names_ours(h):
@@ -872,6 +894,11 @@ def _is_placeholder(w: Word, command: Simple, makes: bool, flag: str) -> bool:
     if _BRACKETED.fullmatch(text) and text != command.name:
         return True
     return bool(_BRACKETS.match(text) or _CURLY.search(text) or _CAPS.match(text))
+
+
+def is_blank(text: str) -> bool:
+    """Whether a word of a command is one for the reader to fill in."""
+    return _is_placeholder(Word(text), Simple(), False, "")
 
 
 _LOCAL = re.compile(r"(?:^|//|=)(?:localhost|127\.0\.0\.1)(?![\w.])")

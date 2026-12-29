@@ -9,9 +9,11 @@ from tests.test_checkout import _make_repo
 from tests.timing import cpu_limit
 from unrot import report
 from unrot.cli import EXIT_FAIL, EXIT_PASS, main
-from unrot.needs import (by_hand, doesnt_answer, ended_as_asked, enter_is_no, file_not_found, for_windows,
+from unrot.needs import (absent_server, by_hand, doesnt_answer, ended_as_asked, enter_is_no,
+                         file_not_found, for_windows,
                          lacks_config, lacks_program, lacks_same_file, made_above, may_have_made,
-                         missing_need, needs_first_shell, not_set_up, only_given, own_output, readers_file,
+                         missing_need, named_setting, needs_first_shell, not_set_up, only_given, own_output,
+                         readers_file,
                          refuses_key,
                          stand_in, starts_own_project, stays, unset_setting, waits_for)
 from unrot.parser import parse
@@ -432,6 +434,13 @@ def test_data_that_only_the_reader_has(command: str, in_repo: bool, found: bool)
     path = command.split()[-1]
     says = [f"error: file '{path}' does not exist"]
     assert readers_file(command, says, in_repo) == (path if found else None)
+
+
+@pytest.mark.parametrize(("path", "found"), [
+    ("plan.xlsx", True), ("./my_site", True), ("my_site", False), ("a.kt", False), ("./docs", False)])
+def test_an_error_that_does_not_say_that_it_is_a_file(path: str, found: bool) -> None:
+    says = [f"demo: error: {path} does not exist"]
+    assert readers_file(f"demo show {path}", says, False) == (path if found else None)
 
 
 @pytest.mark.parametrize(("command", "path"), [
@@ -859,6 +868,54 @@ def test_what_a_program_keeps_for_itself(undone: str, command: str, output: str,
 ])
 def test_a_setting_that_a_step_left_undone_makes(undone: str, output: str, ran: str, waits: bool) -> None:
     assert unset_setting(undone, output.split("\n"), ran) is waits
+
+
+TABLE = "| Name | |\n|---|---|\n| `DEMO_URL` | {} |\n"
+DEFAULTS = "| Name | Default |\n|---|---|\n| `DEMO_URL` | {} |\n"
+
+
+@pytest.mark.parametrize(("output", "readme", "ran", "name"), [
+    ("Error: DEMO_URL is not set", TABLE.format("Your server"), "demo run", "DEMO_URL"),
+    (TRACE + "ValueError: DEMO_URL is required", TABLE.format("yes | Your server"), "demo run", "DEMO_URL"),
+    # It says itself that it does without, or only speaks of it.
+    ("Error: DEMO_URL is not set", TABLE.format("Your server (optional)"), "demo run", None),
+    ("Error: DEMO_URL is not set", TABLE.format("No | Your server"), "demo run", None),
+    ("Error: DEMO_URL is not set", "`demo init` writes `DEMO_URL`.", "demo run", None),
+    ("Error: DEMO_URL is not set", TABLE.format("Your server"), "export DEMO_URL=x", None),
+    ("Error: DEMO_HOST is not set", TABLE.format("Your server"), "demo run", None),
+    ("DEMO_URL is not set\nError: odd", TABLE.format("Your server"), "demo run", None),
+    # What the README says it is without it.
+    ("Error: DEMO_URL is not set", TABLE.format("Defaults to this machine"), "demo run", None),
+    ("Error: DEMO_URL is not set", DEFAULTS.format("`http://localhost`"), "demo run", None),
+    ("Error: DEMO_URL is not set", DEFAULTS.format("(none)"), "demo run", "DEMO_URL"),
+])
+def test_a_setting_that_the_readme_lists(output: str, readme: str, ran: str, name: str | None) -> None:
+    assert named_setting(output.split("\n"), readme, ran) == name
+
+
+def test_a_long_row_is_read_fast() -> None:
+    with cpu_limit(2):
+        assert named_setting(["Error: DEMO_URL is not set"], TABLE.format("|" * 200_000), "") == "DEMO_URL"
+
+
+@pytest.mark.parametrize(("command", "output", "commands", "name"), [
+    ("demo ask", "Error: connect ECONNREFUSED 127.0.0.1:11434", "demo ask", "Ollama"),
+    ("demo --port 5901", "Error: Connection refused", "demo --port 5901", "VNC"),
+    ("demo ask", "Error: connect ECONNREFUSED 127.0.0.1:11434", "ollama serve\ndemo ask", None),
+    ("demo ask", "Error: connect ECONNREFUSED 127.0.0.1:6379", "docker compose up -d", None),
+    ("demo ask", "Error: connect ECONNREFUSED 127.0.0.1:8000", "demo ask", None),  # may be its own
+    # The README has a way to start it, which didn't.
+    *(("demo ask", "Error: connect ECONNREFUSED 127.0.0.1:6379", starts, None) for starts in (
+        "docker run -d \\\n  -p 6379:6379 cache", "make services", "demo up", "./scripts/start-db.sh",
+        "sudo service redis start", "redis-server --daemonize yes")),
+    ("demo ask", "Error: connect ECONNREFUSED 127.0.0.1:27017", "mongod --dbpath x &", None),
+    ("demo ask", "Error: connect ECONNREFUSED 127.0.0.1:6379", "redis-cli ping\nalembic upgrade", "Redis"),
+    ("demo ask", "Error: connect ECONNREFUSED 10.0.0.1:6379", "demo ask", None),
+    ("demo ask", "Error: no answer in localhost:6379", "demo ask", None),
+])
+def test_a_server_that_the_readme_does_not_start(
+        command: str, output: str, commands: str, name: str | None) -> None:
+    assert absent_server(command, [output], commands) == name
 
 
 @pytest.mark.parametrize(("output", "program"), [
