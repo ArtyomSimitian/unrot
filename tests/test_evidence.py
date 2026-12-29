@@ -2395,3 +2395,16 @@ def test_an_error_from_the_projects_own_code_says_where() -> None:
 ])
 def test_no_place_for_an_error_that_may_be_right(output: list[str]) -> None:
     assert _raised(output) is None
+
+
+@pytest.mark.parametrize(("command", "refused", "kind"), [
+    ("demo render x.topo $(demo preview) -o x.png", "\u2580\u2580\u2580", None),
+    ("demo render x.topo `demo preview` -o x.png", "\u2580\u2580\u2580", None),
+    ("demo render x.topo $(demo preview) --out x.png", "--out", "no such option or command"),
+    ("demo render x.topo --out x.png", "--out", "no such option or command"),
+])
+def test_what_a_command_filled_in_is_not_the_readmes_mistake(
+        command: str, refused: str, kind: str | None) -> None:
+    output = [f"error: unexpected argument '{refused}' found", "", "Usage: demo render <INPUT>"]
+    said = clear_error(output, command)
+    assert (said and said.what) == kind

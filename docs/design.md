@@ -1266,6 +1266,8 @@ More kinds of missing things are `couldn't-verify` (Dec 24):
   (`apt update` even exits 0), so unrot then asks PyPI or Ubuntu's servers itself, from the container, for 15 seconds at most, which
   the README's time doesn't pay for. If PyPI does have the package, for the Python that pip is for, the failure is
   unclear. It doesn't ask if something else failed after that. Known gap: of another index it says nothing.
+- An option or a word that a program refuses, if it isn't in the README but came out of a `$(...)`: what a command
+  prints there may be another thing in a terminal.
 - `no build for this machine`: PyPI has the package only for another processor or system, or a program is for
   another processor (`Exec format error`): right for some readers, and no mistake that this machine could show.
   unrot's container has the processor of the machine that it runs on, so on a new Mac it is arm64. What a program is
