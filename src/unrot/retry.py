@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 
 from unrot import processor, report
-from unrot.check import is_installer, package_name
+from unrot.check import compare, fails_as_shown, is_installer, package_name
 from unrot.evidence import (bad_line, missing_extras, names_folder, pipx_extras, repo_of_link, unknown_option,
                             wants_login)
 from unrot.installs import installs_into_active, own_programs
@@ -22,7 +22,8 @@ from unrot.needs import (PROMPT, command_from, commands_in, enter_is_no, gets_in
 from unrot.planner import Step
 from unrot.published import Published
 from unrot.rules import Simple, commands_by_line
-from unrot.runner import BlockResult, ShellSession, after_and, ends_itself, questions, took_no, unhandled
+from unrot.runner import (BLOCK_DIR, BlockResult, ShellSession, after_and, ends_itself, questions, took_no,
+                          unhandled)
 from unrot.script import split_lines, statements
 from unrot.supply import install_command
 from unrot.verdict import command_at, installs, missing_tool
@@ -86,6 +87,8 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
     asked: tuple[BlockResult, int, int] | None = None  # as it was when the script itself asked
     new_terminal: tuple[str, str] | None = None
     for _ in range(_MAX_TRIES):
+        # First of all: what the README shows needs no mending.
+        result, since = _past_shown(shell, step, result, since, budget)
         if result.ok or result.shell_exited or result.timed_out or budget.left() <= 0:
             break
         lack = None
@@ -220,6 +223,84 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
         got_to = statements(step.script or "")[-1][0] + 1  # bash names no line for its last command
     worked = tuple(step.readme_line(at + 1) for at, end in as_root if result.ok or got_to > end)
     return Ran(result, lacked, worked, since, new_terminal)
+
+
+# How an install or a build fails depends on the machine, and hides in a long log.
+_BUILDS_IT = re.compile(r"\b(?:g?make|cmake|ninja|meson|mvnw?|gradlew?|bazel|build|install|compile)\b")
+# `echo $?` or `echo "exit code: $?"  # 1`, which may say in its comment what it prints.
+_ECHOES = r"(?:echo|printf) [^;&|#\n]*\$\?[^;&|#\n]*(?:#\D*(?P<said>\d+)\D*)?"
+_ECHOES_CODE = re.compile(r"\s*" + _ECHOES)
+_THEN_ECHOES = re.compile(rf"[^#\n]*?;\s*(?P<echo>{_ECHOES})")
+# It didn't get to do what the README has it fail at.
+_DIDNT_RUN = re.compile(
+    r"^Traceback |^\s*usage:|\bno such (?:file|option|command)\b|\bnot found\b|\bcannot find\b|\bcan't open\b"
+    r"|\bNo module named\b|\b(?:unknown|unrecognized|invalid) (?:sub)?(?:command|option|argument|flag)",
+    re.IGNORECASE)
+
+
+def _past_shown(shell: ShellSession, step: Step, result: BlockResult, since: int,
+                budget: Budget) -> tuple[BlockResult, int]:
+    """The step's result, and the README line where its output starts, after the commands that fail just
+    as the README shows: a reader sees what it says, and types the next one."""
+    said, start, code = "", since, None
+    while budget.left() > 0:
+        so_far = replace(result, output=said + result.output)
+        if (rest := _as_shown(step, so_far, start)) is None:
+            break
+        said, code = so_far.output, result.exit_code
+        if not commands_in(rest[0]):
+            return replace(so_far, exit_code=0, failed_line=None, shown_exit=code), start
+        result = _again(shell, step, rest, budget, result)
+        since = step.readme_line(rest[1] + 1)
+    if code is None or not result.ok:
+        return result, since
+    output = result.output if result.truncated else said + result.output
+    return replace(result, output=output, shown_exit=code), start
+
+
+def _as_shown(step: Step, result: BlockResult, since: int) -> tuple[str, int] | None:
+    """If the README shows that the command that failed does so, by its output or its exit code: what
+    is left to run of the step, as from_failure has it. Else None."""
+    code, script = result.exit_code, step.script or ""
+    if (result.ok or not code or code in (126, 127) or 128 < code <= 192  # no program, or a signal
+            or result.timed_out or result.shell_exited or result.out_of_memory or result.truncated
+            or result.answered or result.kept_terminal or result.earlier_error is not None
+            or step.server_line is not None or f"{BLOCK_DIR}/" in result.output):  # an error of bash's own
+        return None
+    lines, spans, line = script.split("\n"), statements(script), result.failed_line
+    n = next((n for n, (a, b) in enumerate(spans) if a < line <= b), None) if line else len(spans) - 1
+    if n is None or n < 0:
+        return None
+    first, at = spans[n]
+    if any(is_installer(ln) or _BUILDS_IT.search(ln) for ln in lines[first:at]):
+        return None
+    above_line = step.readme_line(at)
+    if echo := _THEN_ECHOES.fullmatch("\n".join(lines[first:at])):
+        at, lines[first] = first, echo["echo"]
+    elif n + 1 < len(spans) and (echo := _ECHOES_CODE.fullmatch("\n".join(lines[slice(*spans[n + 1])]))):
+        n += 1
+    if echo:  # by then the shell has another one
+        lines[spans[n][0]] = lines[spans[n][0]].replace("$?", str(code))
+    until = step.readme_line(spans[n + 1][0] + 1) if n + 1 < len(spans) else step.stop_line
+    expected = [x for x in step.expected if x[0] >= since and (until is None or x[0] < until)]
+    above = [x for x in expected if x[0] < above_line]
+    shown = expected[len(above):]
+    told = False
+    if echo and (echo["said"] or shown):
+        said = echo["said"] or shown.pop()[1]
+        told = re.search(rf"(?<!\d){code}(?!\d)", said) is not None
+        if not told:
+            return None
+    if shown and shown[0][0] > step.block.end_line and not all(
+            map(prepares, commands_in("\n".join(lines[:first])))):
+        return None  # one fence for all of them: it may show what another one prints
+    if shown:
+        fails = fails_as_shown(shown, above, result.output, told)
+    else:
+        output = report.screen_lines(result.output)
+        fails = (told and compare(above, result.output) is None and missing_need(output) is None
+                 and not any(map(_DIDNT_RUN.search, output)))
+    return (_from_line("\n".join(lines), at), at) if fails else None
 
 
 def _answered(shell: ShellSession, step: Step, result: BlockResult, line: int,
