@@ -1,45 +1,46 @@
 # How unrot was tested, and how often it is wrong
 
-In the last test, unrot ran the READMEs of 200 Python projects that it had never seen.
+In the last test, unrot ran the READMEs of 300 Python projects that it had never seen.
 
-**It called 15 of them broken. 11 are, 1 isn't, and 3 can be argued either way.** It let 92 through. In 3 of
-those, a command in the README doesn't work, and in 12 more a Python example doesn't: unrot doesn't run
-Python examples. For 91 it gave no answer (`couldn't-verify`), and 2 are projects for macOS and Windows only.
+**It called 33 of them broken. 26 are, 1 isn't, and 3 can be argued either way.** The other 3 failed only because of the
+test's own setup. It let 123 through, and in 7 of those a command in the README doesn't work. For 144 it gave no answer (`couldn't-verify`).
 
-**It misses more than it finds.** 55 of the READMEs have a real problem. unrot called 11 of them broken, named the problem in a note in 8 more,
-and didn't report it in 36.
+**It still misses more than it finds.** 59 of the READMEs have a command for users that doesn't work and that no note names. unrot called 26 of them
+broken and didn't report 33. In the test before, with 200 other projects, it was 11 of 34.
 
-AI agents (Claude) judged the answers. No person checked them. 15 is also a small number: from this test
-alone, the share of its failures that are wrong could be anything from almost none to a third. So look at a failure
+AI agents (Claude) judged the answers. No person checked them. 33 is also a small number: from this test
+alone, the share of its failures that are wrong could be anything from almost none to about 1 in 6. So look at a failure
 yourself before you trust it.
 
 ## The last test in detail
 
-December 2026, commit [`d6648ad`](https://github.com/ArtyomSimitian/unrot/commit/d6648ad1e9624092caf0518595268c3e9e128a6b),
+December 2026, commit [`a5e2a6e`](https://github.com/ArtyomSimitian/unrot/commit/a5e2a6e),
 without `--strict`.
 
-| unrot said | READMEs | Right | Wrong | Debatable | A note names the problem |
-|---|---|---|---|---|---|
-| `broken` | 5 | 4 | 1 | 0 | |
-| `probably broken` | 10 | 7 | 0 | 3 | |
-| `pass` | 52 | 33 | 9 | 5 | 5 |
-| `works as far as unrot can check` | 40 | 27 | 6 | 4 | 3 |
+| unrot said | READMEs | Right | Wrong | Debatable | Only the test's setup | A note names the problem | Only a Python example is wrong |
+|---|---|---|---|---|---|---|---|
+| `broken` | 13 | 10 | 0 | 2 | 1 | | |
+| `probably broken` | 20 | 16 | 1 | 1 | 2 | | |
+| `pass` | 76 | 58 | 1 | 0 | 0 | 15 | 2 |
+| `works as far as unrot can check` | 47 | 32 | 6 | 3 | 0 | 5 | 1 |
 
-- **The wrong blame:** a `pip` line that the README gives only for macOS, and unrot ran it on Linux.
-- **The 3 wrong passes that aren't about Python examples:** a program that installs but can't start, and two READMEs that
-  name commands which don't exist, one in a sentence and one in a table.
-- **A pass is often only about the install.** For 62 of the 92 that got through, installing was all that unrot could try.
-- **Of the 91 without an answer**, 21 have a real problem that unrot didn't report, 39 are READMEs that unrot could have answered,
-  30 failed only because of the test's own setup, and for 1 nobody could tell.
+- **The wrong blame:** a program for desktops with sound, whose README says so. The test's container has no sound library.
+- **The 7 wrong passes:** two READMEs name a program or a package that isn't the one they install, one lists option values that the program
+  refuses, and one leaves out a step. In two, the command ends without an error but its output shows that it did nothing. One script needs a user that nobody creates.
+- **Of the 144 without an answer**, 26 have a command that doesn't work and that unrot didn't report, 7 have a problem that a note names, and
+  in 2 only a Python example is wrong. 56 are READMEs that unrot could have answered, 52 failed only because of the test's own
+  setup, and for 1 nobody could tell.
+- **Python examples** are counted apart, because they aren't commands that a reader has to run. unrot leaves a note when it sees that one
+  can't work, and never blames a README for it.
 
 **How the projects were picked:** at random from PyPI, before any run. They have a GitHub address, 8 or more releases, one
 of them in 2025 or 2026, and at least two shell blocks in the README. No earlier test had used them.
 
 **How they were judged:** each agent got the README, the code and what unrot printed, and decided what a new user on Linux
 would meet. Two agents judged each failure without seeing each other's answer, and one judged every other result.
-Then new agents looked again at 48 of the 92 that got through. Of 24 random ones that had been judged right, none turned out wrong and 1 debatable.
-Of the 15 wrong ones, they confirmed 13, called 1 debatable and 1 right. Of the 9 debatable ones, they called 2 wrong and 3 right. The table
-keeps the first answers.
+Then new agents looked again at 37 of the 123 that got through. Of 24 random ones that had been judged right, all were right again.
+Of the 7 wrong ones, they confirmed 6 and called 1 debatable, and of the 3 debatable ones they called 1 wrong and 1 right. They also looked at 40 of the 144
+without an answer: they confirmed 23 of the 26 unreported problems, and found no new one in 14 random others. The table keeps the first answers.
 
 **What the setup got in the way of:** the projects were the source archives from PyPI, which can lack files that the
 repository has. The network blocked some sites. A step had 3 minutes, a README 8.
@@ -58,10 +59,11 @@ an older unrot. From the second row on, failures that came only from the test's 
 | 5 | 400 | 59 | 11 |
 | 6 | 400 | 52 | 6 |
 | 7 | 400 | 39 | 7 |
-| 8, the last test | 200 | 15 | 1 |
+| 8 | 200 | 15 | 1 |
+| 9, the last test | 300 | 30 | 1 |
 
 "Wrongly" counts only what the judges agreed on, without the debatable ones. unrot also blames fewer READMEs than it did, partly because it now
-says `couldn't-verify` or leaves a note where it used to say `broken`. So the last row doesn't prove that it got better at telling a README's mistakes from its own.
+says `couldn't-verify` or leaves a note where it used to say `broken`. So the last rows don't prove how much better it got at telling a README's mistakes from its own.
 
 ## Other tests
 
@@ -84,15 +86,19 @@ says `couldn't-verify` or leaves a note where it used to say `broken`. So the la
 - Steps for contributors, for another system, or with something only the reader has, such as a key, rarely decide the answer now. The one wrong failure of the last test shows that it still happens.
 - unrot finds more real problems: programs that crash as soon as they start, other ways to install that can't work, dead
   links, and Python examples that don't fit the package. The last ones only get a note.
+- After the test with 200 projects, unrot learned to ask the installed program itself whether it knows a command that couldn't be run, to ask PyPI and npm
+  whether the packages exist in install lines that weren't run, and to work inside the environment that `uv` makes.
 
-The last test was only for measuring. Nothing in unrot was changed because of it yet.
+The last test measured unrot after all of these. Nothing was changed because of it yet.
 
 ## What unrot still can't do
 
 - **Run Python examples.** It only reads them, and misses many mistakes in them. Running them was tried on 207 READMEs, and it would
   have blamed 127 of them wrongly.
 - **Check commands in sentences and tables**, except some installs.
-- **Tell every time that a program refused the README's own command.** After Python examples, this is the largest group among the problems that it missed in the last test.
+- **Tell every time that a program refused the README's own command.** It asks the program only when that uses one of Python's usual command line libraries.
+- **See what an earlier excuse hides.** When a step can't be checked, a later error may come from that, so unrot doesn't blame it. In the last test this hid
+  several programs that crash as soon as they start, whatever the reader does before.
 - **Check steps that need Docker, a GPU, a screen or an account.**
 - **Run on Windows.** It was tried on one Mac, and never on Windows.
 
