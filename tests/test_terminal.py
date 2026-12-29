@@ -1,12 +1,13 @@
 """What unrot does so that its shell is like a reader's terminal, without Docker."""
 
+import os
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from unrot.runner import (_OPEN_BASHRC, _READS, MAX_OUTPUT, _as_in_a_terminal, _scripts_run, asks_again,
-                          came_to, ends_itself, questions, took_no)
+from unrot.runner import (_NEW_IN_TERMINAL, _OPEN_BASHRC, _READS, MAX_OUTPUT, _as_in_a_terminal, _reread,
+                          _scripts_run, asks_again, came_to, ends_itself, questions, took_no)
 
 DEBIAN = """# ~/.bashrc
 
@@ -96,6 +97,48 @@ def test_startup_files_are_read_as_at_a_terminal(tmp_path: Path) -> None:
     rc.unlink()
     said = run("source ~/.bashrc")
     assert "No such file" in said and "failed" in said
+
+
+def test_a_tool_that_a_new_terminal_has(tmp_path: Path) -> None:
+    rc, first, last = tmp_path / ".bashrc", tmp_path / "block_1", tmp_path / "block_2"
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "demo").write_text("#!/bin/sh\necho works\n")
+    (tmp_path / "bin" / "demo").chmod(0o755)
+    adds = f"{DEBIAN}export PATH=~/bin:$PATH FOO=theirs; cd /\n[ -d /nope ] && A=1\n"
+
+    def written(file: Path, at: int, text: str = "") -> None:
+        file.write_text(text)
+        os.utime(file, (at, at))
+
+    def has(tool: str = "demo") -> str:
+        return _bash(tmp_path, f"set -- {first} {last} {tool}\n{_NEW_IN_TERMINAL}")
+    written(first, 10)
+    written(last, 30)
+    written(rc, 20, adds)
+    assert _bash(tmp_path, _OPEN_BASHRC) == ""
+    os.utime(rc, (20, 20))
+    assert has() == ".bashrc\n" and has("other") == has("ls") == ""
+    # Not one that the image had, or that the step itself wrote: whoever pastes that gets the error, too.
+    os.utime(rc, (5, 5))
+    assert has() == ""
+    os.utime(rc, (40, 40))
+    assert has() == ""
+    os.utime(rc, (5, 5))
+    written(tmp_path / ".zshrc", 20, adds)
+    assert has() == ""
+    written(tmp_path / ".profile", 20, "demo2() { :; }\n")
+    assert has("demo2") == ".profile\n" and has() == ""
+    written(tmp_path / ".bash_profile", 5)  # bash reads only this one, then
+    assert has("demo2") == ""
+    written(rc, 20, "exec sleep 0\ndemo() { :; }\n")
+    assert has() == ""
+    # The folder, the variables and the environment that is active stay.
+    rc.write_text("export PATH=~/bin:$PATH FOO=theirs NEW=1; cd /\n")
+    (tmp_path / "work").mkdir()
+    assert _bash(tmp_path, "cd ~/work; export FOO=mine VIRTUAL_ENV=~/venv PATH=~/venv/bin:$PATH\nset -u\n"
+                 f"{_reread(['.bashrc'])}\ndemo; echo $FOO $NEW $PWD ${{PATH%%:*}} $-") == (
+        f"works\nmine 1 {tmp_path}/work {tmp_path}/venv/bin huBc\n")
+    assert _bash(tmp_path, f"{_reread(['.bashrc'])}\necho $PATH") == f"{tmp_path}/bin:/usr/bin:/bin\n"
 
 
 def _said(round_: str) -> bytes:

@@ -38,6 +38,11 @@ class FakeShell:
     def reach(self, tool: str) -> bool:
         return tool == "demo"
 
+    startup: dict[str, str] = {}  # what only a new terminal has, and the file that says so
+
+    def open_terminal_for(self, tool: str) -> str | None:
+        return self.startup.get(tool)
+
     def stop_server_on(self, told: str) -> bool:
         self.stopped.append(told)
         return True
@@ -133,6 +138,17 @@ def test_every_missing_tool_is_found() -> None:
     shell, ran = _run("uv sync\njust build\necho ok", _missing("uv", 1), _missing("just", 2), OK)
     assert shell.supplied == ["uv", "just"] and shell.ran[-1] == "\njust build\necho ok\n"
     assert [r.output.split(": ")[2] for r in ran.lacked] == ["uv", "just"]
+
+
+def test_what_an_installer_put_there_for_a_new_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(FakeShell, "startup", {"uv": ".bashrc", "thing": ".profile"})
+    shell, ran = _run("echo a\nthing run", _missing("thing", 2), OK)
+    assert shell.ran == ["echo a\nthing run\n", "\nthing run\n"] and ran.since == 5
+    assert ran.new_terminal == ("thing", ".profile") and not ran.lacked and ran.result.ok
+    # Before unrot installs its own, and also if the README says that it installs it.
+    missing = _missing("uv", 2)
+    shell, ran = _run("curl -L https://x.dev/uv/install.sh | sh\nuv sync", missing, missing, OK)
+    assert ran.new_terminal == ("uv", ".bashrc") and len(shell.ran) == 2 and not shell.supplied
 
 
 def test_a_tool_that_is_still_missing_is_not_tried_twice() -> None:
