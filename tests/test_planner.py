@@ -554,6 +554,25 @@ def test_a_known_server_is_not_a_guess(md: str) -> None:
     assert s.background and not s.server_guessed
 
 
+@pytest.mark.parametrize(("before", "command", "after", "may_end"), [
+    ("Count the words:", "npm start", "", True), ("", "npm install\nyarn dev", "", True),
+    ("Rebuild on every change:", "NODE_ENV=x pnpm run dev", "", True),
+    # The README says that it is one, here or elsewhere, or its name does.
+    ("Start the development server:", "npm run dev", "", False), ("", "npm run dev:server", "", False),
+    ("", "npm run dev  # opens your browser", "", False), ("", "npm run serve", "", False),
+    ("", "npm start", "It is the web interface.", False),
+    ("", "npm start", "## Use\n\nIt uses port 3000.", False),
+    ("", "npm start", "## Use\n\nAsk http://localhost:3000/words for them.", False),
+    ("<!-- unrot: background -->", "npm start", "", False),
+    ("", "uvicorn app:app", "", False), ("", "npm run build", "", False),
+])
+def test_a_start_script_may_be_a_program_that_ends(before: str, command: str, after: str,
+                                                   may_end: bool) -> None:
+    [s] = _planned(f"# Words\n\n{before}\n```sh\n{command}\n```\n\n{after}\n")
+    assert s.server_may_end is may_end and not s.server_guessed
+    assert s.background is (command != "npm run build")
+
+
 def test_a_guess_goes_with_its_command() -> None:
     [s] = _plan("```sh\nmake\ntool --port 80 <your-file>\n```\n")
     assert s.unverified and not s.background and not s.server_guessed

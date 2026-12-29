@@ -411,6 +411,17 @@ def test_result_parsing() -> None:
     assert (r.exit_code, r.failed_line) == (2, 4)
 
 
+@pytest.mark.parametrize(("script", "rc", "ok"), [
+    ("kill $PID\nwait $PID\n", "143 ", True),
+    ('kill -INT "$PID"; wait "$PID" 2>/dev/null\n# Done.\n', "130 ", True),
+    ("demo &\nwait $!\n", "139 ", False), ("demo &\nwait $!\n", "137 ", False),  # a crash, or out of memory
+    ("demo &\nwait $!\n", "1 ", False), ("wait $!; demo\n", "143 ", False),
+    ("kill $PID\nwait $PID\n", "143 1", False),  # with `set -e` a reader's shell ends there
+])
+def test_waiting_for_what_the_readme_ended(script: str, rc: str, ok: bool) -> None:
+    assert runner._result(rc, script, [], "", 0).ok is ok
+
+
 @pytest.mark.parametrize(("script", "line", "ok"), [
     # third audit, item 1 (Artyom's call): errors on lines that handle
     # failure themselves don't fail the block; others do.
@@ -1191,8 +1202,9 @@ class FakeShell:
         return None
 
     def run_server(self, text: str, server_line: int, timeout: float, guessed: bool,
-                   install_timeout: float | None, detached: bool) -> BlockResult:
-        self.calls.append(("run_server", text, server_line, guessed, *(["detached"] * detached)))
+                   install_timeout: float | None, detached: bool, may_end: bool) -> BlockResult:
+        self.calls.append(("run_server", text, server_line, guessed, *(["detached"] * detached),
+                           *(["may end"] * may_end)))
         self.limits.append((timeout, install_timeout))
         return self.results.pop(0)
 
@@ -1544,6 +1556,16 @@ def test_what_was_only_taken_for_a_server(fake_run, guessed: bool, result: Block
     assert calls == [("run_server", "python3 -m demo\n", 0, guessed)]
     assert (code, block["status"]) == (EXIT_PASS if status == "pass" else EXIT_FAIL, status)
     assert block["reason"] == (None if status == "pass" else "output differs")
+
+
+@pytest.mark.parametrize(("output", "status"), [
+    ("Report written to report.txt\n", "pass"),
+    # Caught, and then it had nothing left to do.
+    ("Error: connect ECONNREFUSED 127.0.0.1:27017\n", "couldn't-verify"),
+])
+def test_a_start_script_that_ends_well(fake_run, output: str, status: str) -> None:
+    _, [block], calls = fake_run("```sh\nnpm start\n```\n", BlockResult(0, output, None, 0.1))
+    assert (block["status"], calls) == (status, [("run_server", "npm start\n", 0, False, "may end")])
 
 
 def test_a_server_in_the_background_that_crashes_is_no_pass(fake_run) -> None:

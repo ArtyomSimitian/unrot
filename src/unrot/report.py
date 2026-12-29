@@ -28,13 +28,15 @@ from unrot.evidence import (AT_IMPORT, BUILD, CLEAR, COMMAND, CONFLICT, CRASH, C
                             bad_line, clear_error, comes_otherwise, expects_no_extra, in_other_folder,
                             installs_build, last_cd, last_error, left_to_reader, may_be_elsewhere,
                             may_come_from, misnames, missing_extras, misspells, names_program, needs_python,
-                            no_such_extra, not_activated, not_pythons, only_tells, pip_does_it_too,
-                            pip_installs, pip_works, raised_in, runs_only, told_to_have, wants_other_python)
+                            no_such_extra, not_activated, not_pythons, only_apts_python_has, only_tells,
+                            pip_does_it_too, pip_installs, pip_works, raised_in, runs_only, told_to_have,
+                            wants_other_python)
 from unrot.installs import block_for_contributors, gets_only_others
 from unrot.needs import (DISPLAY, GIT_REPO, NETWORK, NO_BUILD, ONLY_THE_READER, PRODUCT, PROMPT,
                          PYTHON_VERSION, RATE_LIMIT, ROOT, STAYS, SYSTEMD, YOUR_ENV, YOUR_PROJECT,
                          assumed_product, by_hand, chooses_python, commands_in, doesnt_answer,
-                         file_not_found, for_windows, gets_input, host_not_found, in_new_folder,
+                         ended_as_asked, file_not_found, for_windows, gets_input, host_not_found,
+                         in_new_folder,
                          lacks_config, lacks_mail_server, lacks_program, lacks_same_file, last_to_print,
                          made_above, makes_environment, may_have_made, missing_need, needs_first_shell,
                          no_answer_yet, not_set_up, only_given, only_reads, open_question, own_file_missing,
@@ -632,6 +634,10 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
             where = f" at line {b.line}" if b.line is not None else ""
             b = replace(b, status=COULDNT_VERIFY, reason=STAYS,
                         detail=f"{STAYS}{where} (unrot stopped it after {result.duration:.0f}s)")
+        if b.reason == "exit code" and result is not None and result.exit_code == 124 and (
+                ended_as_asked(s.script or "", result.failed_line, screen_lines(result.output))):
+            b = replace(b, status=COULDNT_VERIFY, reason=STAYS,
+                        detail=f"{STAYS}: the README's own `timeout` ended it at line {b.line}")
         if b.status == "fail" and result is not None:
             kind = _clear_kind(s, b, result, markdown, own, ran="\n".join(ran))
             if kind is NO_COMMAND:
@@ -646,6 +652,12 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                 kind = None
             if for_windows(screen_lines(result.output), markdown):
                 b = replace(b, status=COULDNT_VERIFY, reason=OTHER_OS, detail=f"{OTHER_OS} ({b.detail})")
+            if b.status == "fail" and result.python is None and (module := only_apts_python_has(
+                    screen_lines(result.output), f"{_scripts_before(s, b, steps)}\n{_failed_command(s, b)}")):
+                kind = None
+                b = replace(b, status=COULDNT_VERIFY, reason=UNCLEAR_ERROR, evidence=UNCLEAR,
+                            detail=f"{UNCLEAR_ERROR}: apt installed {module} for Ubuntu's own Python, "
+                                   f"which isn't the one that runs here ({b.detail})")
             here = python if result.python is None else result.python
             if result.python is not None and _other_python(kind, result) and chooses_python(
                     f"{_scripts_before(s, b, steps)}\n{_failed_command(s, b)}", result.python):

@@ -9,10 +9,10 @@ from tests.test_checkout import _make_repo
 from tests.timing import cpu_limit
 from unrot import report
 from unrot.cli import EXIT_FAIL, EXIT_PASS, main
-from unrot.needs import (by_hand, doesnt_answer, enter_is_no, file_not_found, for_windows, lacks_config,
-                         lacks_program, lacks_same_file, made_above, may_have_made, missing_need,
-                         needs_first_shell, not_set_up, only_given, readers_file, refuses_key, stand_in,
-                         starts_own_project, stays, unset_setting, waits_for)
+from unrot.needs import (by_hand, doesnt_answer, ended_as_asked, enter_is_no, file_not_found, for_windows,
+                         lacks_config, lacks_program, lacks_same_file, made_above, may_have_made,
+                         missing_need, needs_first_shell, not_set_up, only_given, readers_file, refuses_key,
+                         stand_in, starts_own_project, stays, unset_setting, waits_for)
 from unrot.parser import parse
 from unrot.planner import prepare_all
 from unrot.runner import BlockResult
@@ -1214,6 +1214,8 @@ def test_no_need_for_a_person(output: str) -> None:
     ("tail -f demo.log", "x"), ("sudo journalctl -u demo.service -f", "-- No entries --"),
     ("demo go", "Listening. Press Ctrl+C to stop."), ("cd app && demo go", "Use Ctrl-C to quit"),
     ("npm run watch", "Waiting for file changes"),
+    ("npm run dev", "Found 0 errors. Watching for file changes."),
+    ("npm run dev", "Completed running 'index.js'. Waiting for file changes before restarting..."),
 ])
 def test_a_command_that_is_meant_to_go_on(command: str, output: str) -> None:
     assert stays(f"pip install demo\n{command}\n# That's all.\n", 2, output.split("\n"), False)
@@ -1230,11 +1232,29 @@ def test_a_command_that_is_meant_to_go_on(command: str, output: str) -> None:
     ("demo watch", "Connecting to localhost:5432 ..."), ("demo go", "Press Ctrl+C to cancel"),
     ("pip install watch", ""), ("demo daemon status", ""), ("demo monitor list", ""),
     ("demo crawl --follow x.com", ""), ("git checkout watch", ""), ("demo add daemon", ""),
+    ("npm run dev", "[nodemon] app crashed - waiting for file changes before starting..."),
+    ("npm run dev", "Failed running 'index.js'. Waiting for file changes before restarting..."),
     # Nobody knows which of them it is.
     ("demo build && demo watch", ""), ("demo watch; demo build", ""),
 ])
 def test_a_command_that_only_takes_long(command: str, output: str) -> None:
     assert not stays(command, 1, output.split("\n"), False)
+
+
+@pytest.mark.parametrize(("command", "output", "as_asked"), [
+    ("timeout 5 demo", "tick", True), ("cd x && timeout -s INT 5s python3 a.py", "tick", True),
+    ("timeout 5 python3 -m http.server 8123", "", True),
+    ("timeout --foreground -k 1 10 demo serve", "", True),
+    ("timeout 5 demo", "", False),  # it may hang
+    ("timeout 5 demo", "ConnectionError: refused, again", False), ("demo", "tick", False),
+    ("timeout 60 ./wait-for-db.sh", "checking", False),
+    ("timeout 60 sh -c 'until demo ping; do :; done'", "x", False),
+    ("timeout 60 npm test", "test 1 of 3", False), ("timeout 600 demo", "tick", False),
+    ("timeout 5m demo", "tick", False), ("demo list && timeout 5 demo", "tick", False),
+    ("timeout 5 demo\ndemo list", "tick", False), ("timeout", "", False), ("timeout 5", "", False),
+])
+def test_a_command_that_the_readme_itself_stops(command: str, output: str, as_asked: bool) -> None:
+    assert ended_as_asked(command, 1, output.split("\n")) is as_asked
 
 
 def test_who_says_how_to_stop_it() -> None:

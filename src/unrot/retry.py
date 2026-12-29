@@ -493,7 +493,8 @@ def _run(shell: ShellSession, step: Step, script: str, budget: Budget) -> BlockR
     if step.server_line is None:
         return shell.run(script, timeout=timeout, install_timeout=install_timeout)
     return shell.run_server(script, step.server_line, timeout=timeout, guessed=step.server_guessed,
-                            install_timeout=install_timeout, detached=step.server_detached)
+                            install_timeout=install_timeout, detached=step.server_detached,
+                            may_end=step.server_may_end)
 
 
 def _lacks(step: Step, steps: list[Step], result: BlockResult, markdown: str,

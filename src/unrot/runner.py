@@ -76,6 +76,7 @@ _BUILT_IN = ("", "bin/", "build/", "dist/", "out/", "target/release/", "target/d
 _LINKS = ".unrot/bin"  # in the home folder: links to what is in one of those, see reach()
 _GO_WAIT = 120  # seconds to download what a Go program of the README imports
 SETTLE = 10.0  # seconds a guessed one must stay up: `./start.sh` may start a second one that fails
+_LISTENS_FIRST = re.compile(r"\bgunicorn\b")  # and loads the app only then: it must stay up as long
 # A command that keeps the terminal, says nothing for HOLDS seconds and has the
 # same new port open all that time, which answers HTTP, is a server the plan didn't see.
 HOLDS = 30.0
@@ -107,6 +108,15 @@ _IN_A_TERMINAL = (  # its size, as `script` has none to pass on
     # `script` makes this shell the leader of a session, by which _STOP_SESSION finds the rest.
     # -e: as in a block, a command that fails ends it.
     """exec script -qefc "stty cols 120 rows 40; echo \\$\\$ >'$1.pid'; bash -e '$1.cmd'" /dev/null""")
+# The container's first process, for $1 seconds. It collects the processes whose parent has gone, as
+# on any machine: `while kill -0 $pid; do sleep 1; done` would never end if they stayed as zombies.
+# Not `docker run --init`: with podman that needs a program that may not be there, and a README's
+# `killall sleep` would end the container.
+_FIRST_PROCESS = """
+trap '' HUP INT TERM
+end=$(($(date +%s) + $1))
+while left=$((end - $(date +%s))); [ "$left" -gt 0 ]; do sleep "$left"; done
+"""
 _STOP_SESSION = r"""
 read -r sid <"$1" && [ "$sid" -gt 1 ] || exit 0
 for s in /proc/[0-9]*/stat; do
@@ -293,7 +303,10 @@ _ON_ERROR = (
     "__unrot_on_error() { "
     # Not "${PIPESTATUS[*]}": a README's IFS would join it.
     r'__unrot_rc=$? __unrot_p="${PIPESTATUS[0]-} ${PIPESTATUS[1]-}"; '
-    r"\unset -f builtin; __unrot_x=${-//[^xv]/}; \builtin set +xv; "
+    # `kill $PID; wait $PID`: that is how it ended, as asked. See _WAITED.
+    r"\unset -f builtin; [[ -o errexit || $__unrot_rc != @(129|130|143) || $BASH_COMMAND != wait\ * ]] || "
+    r"{ __unrot_quiet; \builtin return 0; }; "
+    r"__unrot_x=${-//[^xv]/}; \builtin set +xv; "
     "if (( BASH_SUBSHELL == 0 )); then "
     "  case ${BASH_SOURCE[1]-} in "
     f"    {BLOCK_DIR}/*) "
@@ -1012,14 +1025,17 @@ class ShellSession:
     def _start(self) -> None:
         self.container_id = self._docker_run(
             "run", "-d", "--rm", "--label", f"{LABEL}={self.session_id}",
-            # A custom image's ENTRYPOINT must not wrap `sleep`; with no log
+            # A custom image's ENTRYPOINT must not wrap it; with no log
             # driver, a noisy background process can't fill the host's disk.
             "--entrypoint", "", "--log-driver", "none", *self.limits.options(),
             # Block files in memory, so a README that fills the disk doesn't
             # stop unrot. It also keeps gVisor from putting all of /tmp in
             # memory, which it does if nothing in the image or mounted is there.
             "--tmpfs", f"{BLOCK_DIR}:mode=0755,size=64m",
-            self.image, "sleep", str(math.ceil(self.lifetime)),
+            # Docker's own is 64 MB, and a program that needs more dies of a "Bus error".
+            # What is in there counts as memory, too.
+            "--shm-size", self.limits.memory or DEFAULT_MEMORY,
+            self.image, "sh", "-c", _FIRST_PROCESS, "sh", str(math.ceil(self.lifetime)),
         )
         cid = self.container_id
         # Whoever the image runs as (ubuntu in unrot-base, maybe root or
@@ -1551,12 +1567,14 @@ class ShellSession:
         repo: a folder that the README makes is where it wants the project. npm needs
         none, but in the repo's it installs what that lists, too, and has to make them fit."""
         repo, project = shlex.quote(self._repo_folder()), shlex.quote(self._project_folder())
-        file, makes = {"npm": ("package.json", "npm init -y"),
+        # `npm init` says "commonjs", and then `import` fails in a .js file. The package.json that
+        # `npm install x` makes for a reader doesn't.
+        file, makes = {"npm": ("package.json", r"npm init -y && \builtin command npm pkg delete type"),
                        "go": ("go.mod", "go mod init example.com/my-project"),
                        "cargo": ("Cargo.toml", "cargo init --quiet --vcs none --name my-project")}[tool]
         at_repo = f"$PWD == {repo}{' && -e package.json' * (tool == 'npm')}"
         self._go(rf"if [[ {at_repo} || $PWD == {project} ]]; then \builtin command mkdir -p {project} && "
-                 rf"\builtin cd -- {project} && {{ [[ -e {file} ]] || \builtin command {makes}; }}; "
+                 rf"\builtin cd -- {project} && {{ [[ -e {file} ]] || {{ \builtin command {makes}; }}; }}; "
                  "fi >/dev/null 2>&1")
 
     def leave_project(self) -> None:
@@ -2192,7 +2210,8 @@ class ShellSession:
 
     def run_server(self, text: str, server_line: int, timeout: float = 600,
                    wait: float = SERVER_WAIT, guessed: bool = False,
-                   install_timeout: float | None = None, detached: bool = False) -> BlockResult:
+                   install_timeout: float | None = None, detached: bool = False,
+                   may_end: bool = False) -> BlockResult:
         """Run a block whose last command, from 0-based script line
         `server_line` on, starts a dev server. The lines before it run as
         usual; the server runs in the background in this same shell (so it
@@ -2212,16 +2231,20 @@ class ShellSession:
         a server that exits with an error fails: one that has no port after
         DETACHED_WAIT seconds, or ends well, is left alone.
 
+        With `may_end`, it most often is one, but may also be a program that
+        finishes, as with `guessed`, or a watcher, which runs out of time.
+
         `install_timeout` is as for run(), for the server too: `uv run app`
         installs first.
 
         The server keeps running for later blocks (`curl localhost:8000`)
         and dies with the container."""
         return self._with_memory(self._run_server(text, server_line, timeout, wait, guessed, install_timeout,
-                                                  detached))
+                                                  detached, may_end))
 
     def _run_server(self, text: str, server_line: int, timeout: float, wait: float,
-                    guessed: bool, install_timeout: float | None, detached: bool) -> BlockResult:
+                    guessed: bool, install_timeout: float | None, detached: bool,
+                    may_end: bool) -> BlockResult:
         timeout = _check_seconds("timeout", timeout)
         wait = _check_seconds("wait", wait)
         if self._dead or self.container_id is None:
@@ -2236,6 +2259,7 @@ class ShellSession:
         # Added to the server's own line, so line numbers stay the block's.
         # The ports are read here, after the setup lines: one of those may
         # start a service of its own.
+        settles = guessed or _LISTENS_FIRST.search("\n".join(lines[server_line:])) is not None
         lines[server_line] = _BEFORE_SERVER + "{ " + lines[server_line]
         # A group, so the whole command (continuation lines included) goes
         # to the background; its fds are the log and /dev/null only, so it
@@ -2253,9 +2277,11 @@ class ShellSession:
         try:
             most = DETACHED_WAIT if detached else wait
             port, code, error = self._await_server(allowed if guessed else min(most, allowed), guessed,
-                                                   last, log, detached)
+                                                   last, log, detached or may_end, settles)
             if port is not None:
-                pid = self._ask(r'\builtin echo "$__unrot_bg"')[1].decode().strip()
+                # The reader has it in another terminal: a `wait` in a later block isn't for it.
+                forget = "" if detached else r'; \builtin disown "$__unrot_bg" 2>/dev/null'
+                pid = self._ask(rf'\builtin echo "$__unrot_bg"{forget}')[1].decode().strip()
                 self._servers[port] = pid
                 return replace(result, port=port, duration=time.monotonic() - start)
             if detached and (error is None or code is None):
@@ -2295,7 +2321,7 @@ class ShellSession:
         return replace(_result("0", text, errors, output, duration), truncated=truncated)
 
     def _await_server(self, allowed: float, guessed: bool, last: float | None, log: str,
-                      detached: bool = False) -> tuple[int | None, int | None, str | None]:
+                      may_end: bool, settles: bool) -> tuple[int | None, int | None, str | None]:
         """Wait for the server just launched: (port, exit code, error).
         Until `last`, if it is still installing something.
 
@@ -2303,9 +2329,9 @@ class ShellSession:
         up both times: some servers bind their port and then crash while
         loading the app. A server that exits 0 with a new port listening
         put itself in the background (`npm start` running a process
-        manager), which works in a terminal too. A `guessed` one may exit 0
-        without a port, has no exit code if the time runs out, and must stay
-        up for SETTLE seconds. A `detached` one may do the first two."""
+        manager), which works in a terminal too. A `guessed` one, or one that
+        `may_end`, may exit 0 without a port, and has no exit code if the time
+        runs out. One that `settles` must stay up for SETTLE seconds."""
         before = _before(self._ask(r"""\builtin printf '%s\n' "$__unrot_before" """)[1])
         own: dict[int, bool] = {}
         limit = _Limit(allowed, last, lambda: self._installing(before))
@@ -2331,7 +2357,7 @@ class ShellSession:
                 code = int(rc)
                 if code == 0 and new:
                     return min(new), 0, None
-                if code == 0 and (guessed or detached):
+                if code == 0 and (guessed or may_end):
                     return None, 0, None
                 when = "right after it started listening" if seen else "before listening"
                 return None, code, f"exited with {code} {when}"
@@ -2345,13 +2371,13 @@ class ShellSession:
                 if len(times) == 2 and self._draws_unseen(before, times[1] - times[0]):
                     return None, None, None
                 look_at = time.monotonic() + LOOK_AGAIN
-            settled = not guessed or (since is not None and time.monotonic() - since >= SETTLE)
+            settled = not settles or (since is not None and time.monotonic() - since >= SETTLE)
             if new & seen and (settled or limit.left() <= 0):
                 return min(new & seen), 0, None
             if limit.left() <= 0 and (seen or not new):  # a port just seen gets its second poll
                 # Killed by unrot, so it has no exit code of its own.
                 error = f"never listened on a port within {round(limit.seconds, 1):g}s"
-                return None, None if guessed or detached else 1, error
+                return None, None if guessed or may_end else 1, error
             seen = new
             time.sleep(0.25)
 
@@ -2955,6 +2981,11 @@ def _real_errors(script: str, errors: list[tuple[int, bytes]]) -> list[int]:
     return [n for n, msg in errors if not _is_notice(script, msg) and not _handled(lines, n)]
 
 
+# As the last command of a line. One that ended with SIGHUP, SIGINT or SIGTERM was told to: a crash
+# has other signals, and so has the kernel when memory runs out.
+_WAITED = re.compile(r"(?:^|[;&{])\s*wait\s[^;&|]*;?[\s}]*$")
+
+
 def _result(rc: str, script: str, errors: list[tuple[int, bytes]], output: str,
             duration: float) -> BlockResult:
     """Turn the sentinel's "<exit code> <failing line>" into a result.
@@ -2984,6 +3015,9 @@ def _result(rc: str, script: str, errors: list[tuple[int, bytes]], output: str,
         failed = None
     # The command that failed: the ERR trap's, or else the script's last one.
     at = failed or next((i + 1 for i in reversed(range(len(lines))) if lines[i].strip()), 1)
+    last = next((ln for ln in reversed(lines) if ln.strip() and not ln.lstrip().startswith("#")), "")
+    if code in (129, 130, 143) and failed is None and _WAITED.search(_without_text(last)):
+        code = 0
     if failed is None and real:
         failed = real[0]
     if code == 0 and failed is None and not line:

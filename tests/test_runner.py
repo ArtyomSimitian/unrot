@@ -1098,6 +1098,39 @@ def test_a_guessed_server_must_stay_up(shell: ShellSession, monkeypatch) -> None
     assert r.ok and r.port == 8142 and r.duration >= 6
 
 
+def test_a_server_that_loads_its_app_after_it_listens(shell: ShellSession, monkeypatch) -> None:
+    monkeypatch.setattr("unrot.runner.SETTLE", 4.0)
+    app = ("mkdir -p ~/.local/bin && cat > ~/.local/bin/gunicorn <<'EOF'\n#!/usr/bin/env python3\n"
+           "import socket, sys, time\ns = socket.create_server(('', int(sys.argv[1])))\ntime.sleep(1.5)\n"
+           "sys.exit(3) if sys.argv[2:] else time.sleep(600)\nEOF\nchmod +x ~/.local/bin/gunicorn\n")
+    assert shell.run(app).ok
+    r = shell.run_server("gunicorn 8143 bad\n", 0, timeout=60)
+    assert (r.exit_code, r.server_error) == (3, "exited with 3 right after it started listening"), r
+    r = shell.run_server("gunicorn 8144\n", 0, timeout=60)
+    assert r.ok and r.port == 8144
+
+
+def test_a_start_script_may_end_or_watch(shell: ShellSession) -> None:
+    r = shell.run_server("echo written\n", 0, timeout=60, may_end=True)
+    assert r.ok and r.port is None and r.output == "written\n", r
+    r = shell.run_server("echo boom; exit 3\n", 0, timeout=60, may_end=True)
+    assert (r.exit_code, r.server_error) == (3, "exited with 3 before listening"), r
+    r = shell.run_server("echo watching; sleep 300\n", 0, timeout=60, wait=1.5, may_end=True)
+    assert r.timed_out and r.went_on and (r.server_error, r.output, r.at_line) == (None, "watching\n", 1), r
+    # One that is a server is no slower than any other.
+    r = shell.run_server("python3 -m http.server 8145\n", 0, timeout=60, may_end=True)
+    assert r.ok and r.port == 8145 and r.duration < 8, r
+
+
+def test_a_wait_is_not_for_an_earlier_blocks_server(shell: ShellSession) -> None:
+    assert shell.run_server("python3 -m http.server 8146\n", 0, timeout=60).ok
+    r = shell.run("sleep 1 &\nsleep 1 &\nwait\necho done\n", timeout=20)
+    assert r.ok and r.output == "done\n", r
+    assert shell.stop_server_on("port 8146")
+    r = shell.run("curl -s localhost:8146 || echo gone\n", timeout=20)
+    assert r.output == "gone\n", r
+
+
 def test_a_guessed_server_may_be_a_command_that_finishes(shell: ShellSession) -> None:
     r = shell.run_server("printf 'a '\necho seeded --port 5432\n", 1, timeout=60, guessed=True)
     assert r.ok and r.port is None and r.output == "a seeded --port 5432\n", r
@@ -1272,6 +1305,51 @@ def test_the_container_has_its_limits(base_image: str) -> None:
         assert (r.exit_code, r.out_of_memory) == (0, False), r
         r = shell.run("sh -c 'kill -9 $$'\n")
         assert (r.exit_code, r.out_of_memory) == (137, False), r
+
+
+def test_a_process_whose_parent_has_gone_ends(shell: ShellSession) -> None:
+    # As a stop script waits for its server.
+    r = shell.run("pid=$(sh -c 'sleep 300 >/dev/null 2>&1 & echo $!')\nkill $pid\n"
+                  "while kill -0 $pid 2>/dev/null; do sleep 0.1; done\necho stopped\n", timeout=20)
+    assert r.ok and r.output == "stopped\n", r
+    # The container isn't stopped with the README's own `sleep`.
+    r = shell.run("sleep 300 &\nsleep 0.5\nkillall sleep\nsleep 0.5\nkillall -9 sleep || true\n", timeout=20)
+    assert r.ok, r
+    assert shell.run("echo alive\n").output == "alive\n"
+
+
+def test_the_container_ends_by_itself(base_image: str) -> None:
+    with ShellSession(base_image, lifetime=3) as s:
+        time.sleep(5)
+        assert s.container_id not in _containers()
+
+
+def test_shared_memory_is_as_large_as_the_memory(base_image: str) -> None:
+    with ShellSession(base_image, limits=Limits(memory="300m")) as shell:
+        assert shell.run("df -m --output=size /dev/shm | tail -1\n").output.strip() == "300"
+
+
+def test_waiting_for_a_job_that_the_block_ended(shell: ShellSession) -> None:
+    r = shell.run("sleep 300 &\nPID=$!\nkill $PID\nwait $PID\necho \"$?\"\n", timeout=20)
+    assert r.ok and r.output == "143\n", r
+    assert shell.run("sleep 300 &\nkill $!\nwait $!\n", timeout=20).ok
+    r = shell.run("sh -c 'kill -SEGV $$' &\nwait $!\necho next\n", timeout=20)
+    assert (r.exit_code, r.failed_line) == (139, 2), r
+    r = shell.run("set -e\nsleep 300 &\nkill $!\nwait $!\necho next\n", timeout=20)
+    assert (r.exit_code, r.failed_line) == (143, 4), r
+
+
+def test_a_new_project_takes_both_kinds_of_js(base_image: str, tmp_path) -> None:
+    with ShellSession(base_image, checkout=_repo(tmp_path)) as shell:
+        shell.run("echo {} >package.json\n")
+        shell.enter_project_of("npm")
+        r = shell.run("echo 'import fs from \"fs\"; console.log(\"esm\")' >a.js\n"
+                      "echo 'require(\"fs\"); console.log(\"cjs\")' >b.js\nnode a.js\nnode b.js\n")
+        assert r.ok and r.output.endswith("esm\ncjs\n"), r  # Node warns that it had to look
+        # What the README has made of it since stays.
+        assert shell.run("npm pkg set type=module\n").ok
+        shell.enter_project_of("npm")
+        assert "module" in shell.run("npm pkg get type\n").output
 
 
 def test_block_files_are_not_on_the_containers_disk(shell: ShellSession) -> None:
