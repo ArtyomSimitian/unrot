@@ -54,6 +54,8 @@ def test_ordinary_text_and_code_blocks_are_not(md: str) -> None:
 
 
 def test_python_before_an_environment_is_noted() -> None:
+    both = "```sh\npython -m venv .venv\nsource .venv/bin/activate  # or .venv\\Scripts\\activate\n```\n"
+    assert len(_python(both)) == 1
     md = "```sh\n# Create and activate it\npython -m venv .venv\nsource .venv/bin/activate\n```\n"
     assert _python(md) == [
         "line 3 runs `python`: Macs, Debian and Ubuntu only have `python3` until a virtual "
@@ -68,6 +70,8 @@ def test_python_before_an_environment_is_noted() -> None:
     "```sh\nmise use python@3.12\npython -m venv .venv\n```\n",
     "```sh\n. env/bin/activate\npython -m venv .venv\n```\n",
     "```powershell\npython -m venv .venv\n```\n",
+    "```sh\npython -m venv .venv\n.venv\\Scripts\\activate\n```\n",
+    "```sh\npython -m venv .venv\n.venv/Scripts/pip install demo\n```\n",
     "```sh\nuv venv\nsource .venv/bin/activate\npython -m demo\n```\n",
 ])
 def test_python_that_is_there_is_not(md: str) -> None:

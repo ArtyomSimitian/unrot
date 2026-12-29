@@ -240,6 +240,8 @@ _NAMES_NODE = re.compile(
     r"\bnode(?:\.?js)?\b[^\d]{0,200}?(?:\d|package\.json)|\b(?:nvm|nvmrc|fnm|volta|asdf|mise|engines)\b"
     r"|\.(?:node-version|tool-versions)\b|\bopenssl-legacy-provider\b|\bNODE_OPTIONS\b", re.IGNORECASE)
 _FOR_ANOTHER = re.compile(r"\s--\s(?:[^\n\\]|\\[\s\S])*")  # `demo exec x -- kubectl get --y`
+_FILLS_IN = re.compile(r"\$\((?!\()|`")
+_REFUSED = re.compile(r"\b(?:argument|option|command|subcommand)s?:? ['\"`\u2018]?([^\s'\"`\u2019]+)")
 _FLAG = re.compile(r"(?:unknown flag: |not defined: )--?([A-Za-z][\w-]*)")
 _MODULE = re.compile(r"^ModuleNotFoundError: No module named ['\"]([\w.]+)", re.MULTILINE)
 # `python -m x`, or "x.y" when there is an x, but no y in it.
@@ -365,6 +367,9 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
                                           _FOR_ANOTHER.sub("", command))
                                 for name in _FLAG.findall(text)):
         return None  # of a program that this one runs
+    if kind is OPTION and _FILLS_IN.search(command) and (refused := _REFUSED.findall(text)) and not any(
+            name in command for name in refused):
+        return None  # what the command in $(...) printed, which may be another thing in a terminal
     if kind is None and (m := _NO_CHOICE.search(text)) and (
             m[1] in command.split() or f'"{m[1]}"' in command or f"'{m[1]}'" in command):
         return None if _IN_WORKSPACE.search(lead_in) and not _GOES.search(above) else OPTION

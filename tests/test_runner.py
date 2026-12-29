@@ -344,6 +344,16 @@ def test_a_pull_with_rebase_refuses_what_the_readme_changed(base_image: str, tmp
     assert not r.ok and r.failed_line == 4 and "You have unstaged changes" in r.output, r.output
 
 
+def test_a_pull_with_rebase_lets_only_the_users_changes_pass(base_image: str, tmp_path) -> None:
+    repo = _repo(tmp_path)
+    (repo.path / "other.txt").write_text("x\n")
+    _git(repo.path, "add", "other.txt")
+    with ShellSession(base_image, checkout=repo) as s:
+        r = s.run("git pull --rebase\nexport GIT_SSH_COMMAND=false\necho x >> hello.txt\ngit pull --rebase\n",
+                  timeout=60)
+    assert r.output.startswith("Already up to date.\n") and r.failed_line == 4, r.output
+
+
 def test_leftovers_of_the_users_work_are_not_in_the_way(base_image: str, tmp_path) -> None:
     from tests.test_checkout import _make_repo
     from unrot.checkout import from_local
@@ -357,12 +367,15 @@ def test_leftovers_of_the_users_work_are_not_in_the_way(base_image: str, tmp_pat
     for name in "pre-commit", "post-checkout":
         (repo / ".git" / "hooks" / name).write_text("#!/bin/sh\necho no such tool >&2; exit 1\n")
         (repo / ".git" / "hooks" / name).chmod(0o755)
+    (repo / "hello.txt").write_text("stashed\n")
+    _git(repo, "stash")
     _git(repo, "-c", "core.hooksPath=/dev/null", "-c", "sequence.editor=sed -i '1i break'", "rebase", "-qi",
          "--root")
     with ShellSession(base_image, checkout=from_local(repo)) as s:
         r = s.run("git switch main\ngit switch dev\ngit switch -qc topic\n"
                   "git remote add upstream https://github.com/a/demo\ngit commit -q --allow-empty -m x\n"
-                  "git status\ncp hello.txt .git/hooks/\n")
+                  "git status\ncp hello.txt .git/hooks/\n"
+                  "mv .git/hooks/pre-commit.sample .git/hooks/pre-push\n! git stash pop\n")
     assert r.ok and "nothing to commit" in r.output and "rebase" not in r.output, r.output
     assert (repo / ".git" / "hooks" / "pre-commit").exists() and (tmp_path / "wt" / "hello.txt").exists()
 

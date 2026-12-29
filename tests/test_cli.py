@@ -2031,6 +2031,16 @@ IN_THE_WAY = ("error: Your local changes to the following files would be overwri
      "changes that aren't committed"),
     ("git rebase origin/main", "CONFLICT (content): Merge conflict in x\nerror: could not apply 1a2b3c4... y",
      "it may not have the project's newest commits, or has others"),
+    ("git merge mine", "CONFLICT (content): Merge conflict in x",
+     "it may not have the project's newest commits, or has others"),
+    *((command, "CONFLICT (content): Merge conflict in x",
+       "it may not have the project's newest commits, or has others")
+      for command in ("git rebase", "git merge main", "git merge template/main", "git merge made main")),
+    # Of a branch of the README's own.
+    ("git switch -qc made; git merge made", "CONFLICT (content): Merge conflict in x", None),
+    ("sudo -u git -H git switch old", IN_THE_WAY, "changes that aren't committed, in docs/x.md"),
+    ("git worktree add ../x -b mine", "fatal: a branch named 'mine' already exists",
+     "it has that branch already"),
     ("git merge --ff-only origin/main", "fatal: Not possible to fast-forward, aborting.",
      "it may not have the project's newest commits, or has others"),
     ("git checkout -b mine", "fatal: a branch named 'mine' already exists", "it has that branch already"),
@@ -2053,6 +2063,14 @@ def test_git_stops_at_what_only_the_users_copy_has(
     for other in "git clone https://github.com/a/b && cd b", "mkdir b && cd b && git init":
         md = f"```sh\n{other}\n```\n\n```sh\n{command}\n```\n"
         assert fake_run(md, OK, failed)[1][1]["status"] == "fail"
+
+
+@pytest.mark.parametrize("command", ["git submodule init", "git commit --allow-empty -m init"])
+def test_only_git_init_makes_another_repo(fake_run, monkeypatch, command: str) -> None:
+    monkeypatch.setattr(FakeShell, "copy", Copy(branches=frozenset({"mine"})))
+    failed = BlockResult(128, "fatal: a branch named 'mine' already exists\n", 1, 0.1)
+    md = f"```sh\n{command}\n```\n\n```sh\ngit switch -c mine\n```\n"
+    assert fake_run(md, OK, failed)[1][1]["reason"] == "your copy"
 
 
 def test_a_new_file_is_no_change_that_a_rebase_refuses(fake_run, monkeypatch) -> None:

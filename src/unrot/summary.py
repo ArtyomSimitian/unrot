@@ -13,9 +13,9 @@ from pathlib import Path
 from urllib.parse import quote
 
 from unrot.report import (BROKEN_BESIDE, PRINTED, SKIP_COMMENT, TAIL_LINES, BlockReport, RunReport, about,
-                          ai_lines, all_notes, also_wrong, can_skip, clean, error_above, is_readme,
-                          last_printed, nothing_checked, path_missing, same_for, short, shown_output,
-                          table_detail, to_show, unsure_error, whose_error)
+                          about_row, ai_lines, all_notes, also_wrong, can_skip, clean, error_above,
+                          is_readme, last_printed, nothing_checked, path_missing, same_for, short,
+                          shown_output, table_detail, to_show, unsure_error, whose_error)
 from unrot.verdict import COULDNT_VERIFY, WORKS_SO_FAR
 
 ENV = "GITHUB_STEP_SUMMARY"  # the file that GitHub shows on the run's page
@@ -66,7 +66,7 @@ def markdown(file: str, r: RunReport) -> str:
     b = to_show(r)
     if b is not None:
         what = f"{_code(b.command)} at " if b.command else ""
-        why = _text(about(r.readme, table_detail(b)))
+        why = _text(about_row(r.readme, table_detail(b)))
         out += [f"{what}{_link(file, b.line or b.start_line, r)}: {why}", ""]
         said = shown_output(b.output or "")[-TAIL_LINES:] if b.diff is None else list(b.diff)
         out += [_fenced(said), ""]
@@ -92,7 +92,7 @@ def markdown(file: str, r: RunReport) -> str:
 
 def _row(file: str, b: BlockReport, r: RunReport, more: str) -> str:
     return (f"| {_ICONS.get(b.status, '')} | {_link(file, b.line or b.start_line, r)} "
-            f"| {b.status}: {_text(about(r.readme, table_detail(b)))}{more} |")
+            f"| {b.status}: {_text(about_row(r.readme, table_detail(b)))}{more} |")
 
 
 # Whatever Markdown or HTML gives a meaning.

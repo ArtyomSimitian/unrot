@@ -17,6 +17,7 @@ import subprocess
 import tempfile
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -732,8 +733,8 @@ _PREFIX_COMMANDS: dict[str, set[str]] = {
 }
 
 
-def _clone_args(words: list[str]) -> list[str] | None:
-    """The arguments after `clone` if `words` is a git clone, else None.
+def _git_does(words: list[str]) -> list[str] | None:
+    """What a git command is to do, from the subcommand on; None for any other command.
     Skips shell keywords, `VAR=x`, `sudo -E` / `env -i` and their options,
     and git's own `-C dir` / `-c k=v` options (separate words, as git
     requires)."""
@@ -759,9 +760,13 @@ def _clone_args(words: list[str]) -> list[str] | None:
             i += 1
         else:
             break
-    if i < len(words) and words[i] == "clone":
-        return words[i + 1 :]
-    return None
+    return words[i:]
+
+
+def _clone_args(words: list[str]) -> list[str] | None:
+    """The arguments after `clone` if `words` is a git clone, else None."""
+    does = _git_does(words)
+    return does[1:] if does and does[0] == "clone" else None
 
 
 def _is_clone_of(url: str, slug: str) -> bool:
@@ -827,6 +832,9 @@ class Copy:
     branches: frozenset[str] = frozenset()
     """Branches that a clone doesn't start with."""
 
+    made: frozenset[str] = frozenset()
+    """Branches that the README's own steps make."""
+
 
 NEW_CLONE = Copy()
 
@@ -835,7 +843,8 @@ _NO_BRANCH = re.compile(
     r"You are not currently on a branch|did not match any file\(s\) known to git|invalid reference: "
     r"|refusing to merge unrelated histories|specify how to reconcile divergent branches")
 _WANTS_BRANCH = re.compile(r"\s*git\s+(?:pull|checkout|switch)\b")
-_MOVES = {"pull", "merge", "rebase", "checkout", "switch", "branch", "cherry-pick", "revert", "stash"}
+_MOVES = {"pull", "merge", "rebase", "checkout", "switch", "branch", "cherry-pick", "revert", "stash",
+          "worktree"}
 
 # What it says when the state of the repo is in the way. First, with the files below it: "Your local
 # changes to the following files would be overwritten by merge:", "The following untracked working tree
@@ -869,13 +878,32 @@ def _moves(command: str) -> bool:
 
 def makes_repo(block_text: str) -> bool:
     """True if the block runs `git init`."""
-    return any("git" in words and "init" in words for words in _commands(block_text))
+    return any(does[:1] == ["init"] for does in map(_git_does, _commands(block_text)) if does)
+
+
+def makes_branches(text: str) -> frozenset[str]:
+    """The branches that these commands make: `git switch -c x`, `git branch x`."""
+    made = set()
+    for does in filter(None, map(_git_does, _commands(text))):
+        if does[0] == "branch":
+            made.update(does[1:2])
+        elif does[0] in ("checkout", "switch", "worktree"):
+            made.update(name for flag, name in pairwise(does)
+                        if re.fullmatch(r"-[a-z]*[bBcC]|--orphan", flag))
+    return frozenset(made)
+
+
+def _of_the_readmes_own(command: str, copy: Copy) -> bool:
+    """Whether a merge or a rebase is only of branches that the README's own steps made."""
+    names = [word for does in filter(None, map(_git_does, _commands(command)))
+             if does[0] in ("merge", "rebase") for word in does[1:] if not word.startswith("-")]
+    return bool(names) and copy.made.issuperset(names) and copy.branches.isdisjoint(names)
 
 
 def state_matters(command: str, output: str) -> bool:
     """Whether blames_copy() needs to know what is changed in the copy, and its branches."""
     return _moves(command) and any(
-        says.search(output) for says in (_IN_THE_WAY, _NOT_COMMITTED, _BRANCH_THERE))
+        says.search(output) for says in (_IN_THE_WAY, _NOT_COMMITTED, _BRANCH_THERE, _OTHER_COMMITS))
 
 
 def blames_copy(command: str, output: str, copy: Copy) -> str | None:
@@ -891,7 +919,7 @@ def blames_copy(command: str, output: str, copy: Copy) -> str | None:
             f", in {yours[0]}{f' and {len(yours) - 1} more' * (len(yours) > 1)}" if yours else "")
     if any(m[1] in copy.branches for m in _BRANCH_THERE.finditer(output)):
         return "it has that branch already"
-    if _OTHER_COMMITS.search(output):
+    if _OTHER_COMMITS.search(output) and not _of_the_readmes_own(command, copy):
         return "it may not have the project's newest commits, or has others"
     return None
 

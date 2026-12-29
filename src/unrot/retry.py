@@ -281,24 +281,30 @@ def _asked_why(shell: ShellSession, result: BlockResult, script: str, earlier: s
                        no_build=f"{name} on {' '.join(says[1:])}" if says[:1] == ("elsewhere",) else "")
     if _APT_FINDS_NONE.search(output):
         return replace(result, index_down=shell.apt_is_down())
-    return replace(result, no_build=_for_others(shell, output, script, result.failed_line, earlier))
+    no_build, of = _for_others(shell, output, script, result.failed_line, earlier)
+    return replace(result, no_build=no_build, no_build_of=of)
 
 
-def _for_others(shell: ShellSession, output: str, script: str, failed_line: int | None, earlier: str) -> str:
-    """What the command that failed got for another kind of processor than this machine's, if so."""
+def _for_others(shell: ShellSession, output: str, script: str, failed_line: int | None,
+                earlier: str) -> tuple[str, str]:
+    """What the command that failed got for another kind of processor than this machine's, if so: in words,
+    and its name."""
     if found := processor.clue(output):
         if other_error(output[found.end:].split("\n")):
-            return ""
+            return "", ""
         ours = shell.processor_of()
         made_for = found.made_for or shell.processor_of(found.what)
-        return processor.in_words(found.what, made_for, ours) if processor.is_other(made_for, ours) else ""
+        if processor.is_other(made_for, ours):
+            return processor.in_words(found.what, made_for, ours), found.what
+        return "", ""
     first, command = command_at(script.split("\n"), failed_line)
-    asked = processor.asked_address("\n".join(output.split("\n")[-_LAST_LINES:]), command,
-                                    "\n".join([earlier, *script.split("\n")[:first]]))
+    before = "\n".join([earlier, *script.split("\n")[:first]])
+    asked = processor.asked_address("\n".join(output.split("\n")[-_LAST_LINES:]), command, before)
     if asked and shell.processor_of() == "arm64" and (address := shell.expanded(asked)) and any(
-            map(shell.is_there, processor.for_x86_64(address))):
-        return processor.in_words(address, "x86_64", "arm64").replace(" is for ", " is only there for ")
-    return ""
+            map(shell.is_there, processor.for_x86_64(address, asked))):
+        return processor.in_words(address, "x86_64", "arm64").replace(
+            " is for ", " is only there for "), address
+    return "", ""
 
 
 _LAST_LINES = 15

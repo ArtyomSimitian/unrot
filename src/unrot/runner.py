@@ -412,10 +412,12 @@ up_to_date() {
   "$real" merge-base --is-ancestor "$base" HEAD || return 1
   [[ $("$real" config --get-all remote.origin.url) == \
      $("$real" "${copy[@]}" config --get-all remote.origin.url) ]] || return 1
-  # `git pull --rebase` first refuses files that have changed: not for the user's own changes.
-  changed=(status --porcelain --untracked-files=no)
-  (( !rebase )) || [[ -z $("$real" "${changed[@]}") || -n $("$real" -C /opt/unrot/repo "${changed[@]}") ]] ||
-    return 1
+  # `git pull --rebase` first refuses files that have changed: not for the user's own changes, if
+  # those are all.
+  changed=(diff HEAD --binary --no-ext-diff --no-textconv)
+  (( !rebase )) || "$real" "${changed[@]}" --quiet ||
+    [[ $("$real" "${changed[@]}" | "$real" hash-object --stdin) == \
+       $("$real" -C /opt/unrot/repo "${changed[@]}" | "$real" hash-object --stdin) ]] || return 1
   branch=$("$real" "${copy[@]}" symbolic-ref -q HEAD)
   case $# in
     0|1) [[ ${1-origin} == origin && $("$real" symbolic-ref -q HEAD) == "$branch" ]] ;;
@@ -518,7 +520,8 @@ fi
 
 # Run as root in the container on the copy of the repo, to make it what a reader has
 # who has just cloned. Out go the user's own hooks (git-lfs, pre-commit), other remotes than
-# `origin`, worktrees, which keep a branch to themselves, and a rebase or a merge that isn't done.
+# `origin`, what is stashed, worktrees, which keep a branch to themselves, and a rebase or a merge
+# that isn't done.
 # And a new clone is on the default branch, which the copy stands for: the branch gets
 # its name here, or `git switch main` would leave the copy for a `main` that may be months
 # old, or stop at changes that no reader has. No file changes, nor what is staged. If git doesn't know
@@ -529,7 +532,10 @@ g() { git --git-dir=.git -c core.hooksPath=/dev/null "$@" 2>/dev/null; }
 rm -rf .git/hooks .git/worktrees .git/rebase-merge .git/rebase-apply .git/sequencer .git/MERGE_HEAD \
   .git/MERGE_MODE .git/MERGE_MSG .git/CHERRY_PICK_HEAD .git/REVERT_HEAD
 mkdir .git/hooks  # for a step such as `cp hooks/* .git/hooks/`
+cp /usr/share/git-core/templates/hooks/*.sample .git/hooks/ 2>/dev/null  # as in every new clone
 g config --unset-all core.hooksPath
+g config --worktree --unset-all core.hooksPath
+g stash clear
 ! g remote | grep -qx origin || g remote | grep -vx origin | while IFS= read -r other; do
   g remote remove "$other"
 done
@@ -706,6 +712,9 @@ class BlockResult:
 
     no_build: str = ""
     """What there is only for another processor or system than this machine's: "x on Linux aarch64"."""
+
+    no_build_of: str = ""
+    """With `no_build`: the program or file, as the error names it, if it is one."""
 
     own_commands: tuple[str, ...] = ()
     """For a command that wasn't found: the ones that the README's own
