@@ -16,17 +16,17 @@ You need Linux, Python 3.11 or newer, git, and for `unrot run` also
 `python3-venv` too, for the first line below. (It was tried on one Mac with
 Docker Desktop, and never on Windows.)
 
+<!-- unrot: skip "not on PyPI until this release is out" -->
 ```sh
 python3 -m venv ~/.unrot
 source ~/.unrot/bin/activate
-pip install git+https://github.com/ArtyomSimitian/unrot
+pip install unrot
 unrot plan ArtyomSimitian/unrot
 ```
 
 In a new terminal, run the `source` line again: until then, the shell says
 `command not found: unrot`. If you have [uv](https://docs.astral.sh/uv/),
-`uv tool install git+https://github.com/ArtyomSimitian/unrot` gives you `unrot` in every
-terminal instead of the first three lines.
+`uv tool install unrot` gives you `unrot` in every terminal instead of the first three lines.
 
 `plan` shows what would run, what wouldn't, and why. It runs nothing. `run` is
 the real thing. In your project's folder:
@@ -64,7 +64,7 @@ If the README is right, put <!-- unrot: skip "why" --> on a line of its own abov
   such as a package that doesn't exist. Often the answer is `couldn't-verify`.
 - **To see that a step did what you expect**, and not only that it passed: when nothing went wrong, the
   report ends with the last line that the steps printed, but not for installers. `--show-output` prints the last 20 lines of each.
-- **To update unrot**, add `--force-reinstall` to the `pip install` line, or run `uv tool upgrade unrot`.
+- **To update unrot**, add `--upgrade` to the `pip install` line, or run `uv tool upgrade unrot`.
 
 ## Reading the report
 
@@ -143,7 +143,7 @@ your project's files, and to point at one command that fails. Install it in the 
 
 <!-- unrot: skip "needs an API key" -->
 ```sh
-pip install --force-reinstall "unrot[ai] @ git+https://github.com/ArtyomSimitian/unrot"
+pip install --upgrade "unrot[ai]"
 export ANTHROPIC_API_KEY=your-key
 unrot run --ai .
 ```
@@ -184,7 +184,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false  # keep the token out of the container
-      - uses: ArtyomSimitian/unrot@main  # there is no release yet: for real use, put main's newest commit SHA here
+      - uses: ArtyomSimitian/unrot@v0.1.0
         # continue-on-error: true  # at first, if a failure shouldn't turn the job red
         # with:
         #   path: .             # the folder that a reader starts in
