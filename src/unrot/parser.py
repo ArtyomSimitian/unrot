@@ -341,6 +341,12 @@ def first_heading(text: str, tag: str = "h") -> str:
                  if tok.type == "heading_open" and tok.level == 0 and tok.tag.startswith(tag)), "")
 
 
+def heading_lines(text: str) -> list[int]:
+    """The README lines of its headings, as they count for Block.headings."""
+    return [tok.map[0] + 1 for tok in _md.parse(text.removeprefix("\ufeff"))
+            if tok.type == "heading_open" and tok.level == 0 and tok.map]
+
+
 def _spans(content: str, codes: list[Token]) -> Iterator[int]:
     """Where each code span of a paragraph starts: it is a run of
     backticks up to the next one of the same length. One in an HTML tag or a

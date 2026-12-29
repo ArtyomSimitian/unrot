@@ -1965,7 +1965,8 @@ _OTHER_VERSION = re.compile(
     r"(?:to|you can(?: also)?|if you (?:want|need|prefer|would like)(?: to)?)"
     rf" (?:(?:install|get|use|pin|download) )?{_A_VERSION}\b"
     rf"|install(?:ing)? {_A_VERSION}\W*$)", re.IGNORECASE)
-_PINNED = re.compile(r"[\w\]]==|\w@v?\d")
+_PINNED = re.compile(r"[\w\]]==")
+_REAL_VERSION = re.compile(r"==\d")  # it may not exist, or a later step may need it: it runs
 
 
 def _again(scripts: list[Candidate | None], parsed: list[list[_Command]], parts: list[str],
@@ -1979,7 +1980,8 @@ def _again(scripts: list[Candidate | None], parsed: list[list[_Command]], parts:
             continue
         about = re.split(r"[.!?]\s+", script.prose.strip())[-1] or "".join(script.headings[-1:])
         pins = _OTHER_VERSION.match(about) is not None
-        line, prepares, plain = 0, pins and _PINNED.search(script.text) is not None, True
+        line, prepares, plain = 0, pins and _PINNED.search(script.text) is not None \
+            and not _REAL_VERSION.search(script.text), True
         for words in (w for c in cmds for w in c.parts or [("?",)]):
             bare, found = _unwrap(words), parse_install(words)
             if bare[:1] in _ENVIRONMENTS or bare[:2] in _ENVIRONMENTS:
@@ -2298,7 +2300,9 @@ def _here(script: Candidate | None) -> set[int]:
 
 
 # What adds an apt repository, and what may do so: a script or a package from the web.
-_SOURCE = re.compile(r"sources\.list|(?:add-apt|apt-add)-repository|\bextrepo enable\b|\.deb\.sh\b")
+_SOURCE = re.compile(
+    r"sources\.list|(?:add-apt|apt-add)-repository"
+    r"(?! (?:-\w+ )*[\"']?(?:main|(?:uni|multi)verse|restricted)\b)|\bextrepo enable\b|\.deb\.sh\b")
 _MAYBE_SOURCE = re.compile(rf"{_SOURCE.pattern}|\|\s*(?:sudo (?:-\w+ )*)?(?:ba)?sh\b|\.deb\b")
 
 

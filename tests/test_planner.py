@@ -563,6 +563,7 @@ def test_a_known_server_is_not_a_guess(md: str) -> None:
     ("", "npm start", "It is the web interface.", False),
     ("", "npm start", "## Use\n\nIt uses port 3000.", False),
     ("", "npm start", "## Use\n\nAsk http://localhost:3000/words for them.", False),
+    ("", "npm start", "## Settings\n\n`postgres://localhost:5432`, port 5432", True),
     ("<!-- unrot: background -->", "npm start", "", False),
     ("", "uvicorn app:app", "", False), ("", "npm run build", "", False),
 ])
@@ -877,3 +878,10 @@ def test_what_the_project_lacks_after_a_blank_clone() -> None:
     for there, line in ((set(), 6), ({"my_script.py"}, None)):
         step = prepare_all(parse(md), md, there.__contains__, own={"demo"})[0]
         assert step.stop_line == line
+
+
+@pytest.mark.parametrize(("path", "blank"), [
+    ("github.com/author/dependency", True), ("github.com/authors/dependency", False)])
+def test_a_go_module_of_nobody(path: str, blank: bool) -> None:
+    [s] = _plan(f"```sh\ngo get {path}\ngo mod tidy\n```\n")
+    assert (s.unverified == "placeholder") is blank

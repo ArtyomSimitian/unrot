@@ -107,8 +107,8 @@ def test_mismatch_after_truncated_output_is_a_failure(tmp_path, base_image, caps
 
 
 def test_a_slow_block_says_that_it_is_still_running(tmp_path, base_image, capsys, monkeypatch) -> None:
-    monkeypatch.setattr(cli, "STILL_RUNNING", 0.5)
-    assert _run(tmp_path, base_image, "```sh\nsleep 2\n```\n\n```sh\ntrue\n```\n") == EXIT_PASS
+    monkeypatch.setattr(cli, "STILL_RUNNING", 2)  # more than `true` takes on a busy machine
+    assert _run(tmp_path, base_image, "```sh\nsleep 5\n```\n\n```sh\ntrue\n```\n") == EXIT_PASS
     out, err = capsys.readouterr()
-    assert "unrot: still running README.md:2 (0.5s, limit 600s) ...\n" in err and "still" not in out
+    assert "unrot: still running README.md:2 (2s, limit 600s) ...\n" in err and "still" not in out
     assert "still running README.md:6" not in err

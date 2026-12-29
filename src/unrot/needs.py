@@ -55,7 +55,7 @@ _SAYS_IT_STAYS = re.compile(r"\bctrl[-+ ]?c\b.{0,20}\b(?:stop|quit|exit|end)\b|"
 # A command that hangs often says for what.
 _WENT_WRONG = re.compile(
     r"\b(?:error|exception|traceback|fatal|failed|failure|cannot|can't|could not|unable|not found|no such"
-    r"|denied|refused|retry\w*|(?:re)?connecting|time(?:d )?out"
+    r"|denied|refused|crashed|exited with code [1-9]\d*|retry\w*|(?:re)?connecting|time(?:d )?out"
     r"|wait(?:ing)? (?:for|on|until|to)\b(?! (?:(?:file|more|new) )?changes))\b", re.IGNORECASE)
 
 
@@ -91,6 +91,12 @@ _SHOULD_END = re.compile(r"wait|\b(?:until|ready|health\w*|tests?|\w*test|build|
                          r"|curl|wget|ssh|nc|docker|ping)\b", re.IGNORECASE)
 
 
+# What pip, npm and apt end with: the program after them printed nothing.
+_INSTALLED = re.compile(r"\s*(?:Successfully installed |Requirement already satisfied|\[notice\] |npm notice"
+                        r"|(?:added|changed|up to date)\b.{0,60}\bin \d|found 0 vulnerab|run `npm fund`"
+                        r"|(?:Setting up|Processing triggers for) )")
+
+
 def ended_as_asked(script: str, at: int | None, output: list[str]) -> bool:
     """Whether the command on 1-based script line `at`, which ended with 124, is one that the README
     itself stops after some seconds: `timeout 5 demo`. As in stays(), it must have started, with no
@@ -109,7 +115,8 @@ def ended_as_asked(script: str, at: int | None, output: list[str]) -> bool:
             _SHOULD_END.search(" ".join(w.text for w in timed.words))) or not all(map(prepares, before)) or (
             commands_in("\n".join(lines[end:]))):
         return False
-    return runs_server([timed]) or any(ln.strip() for ln in output) and all(
+    said = next((ln for ln in reversed(output) if ln.strip()), None)
+    return runs_server([timed]) or said is not None and _INSTALLED.match(said) is None and all(
         map(prepares, commands_in("\n".join(lines[:first]))))
 
 
@@ -959,6 +966,7 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
             r"\bdocker (?:(?:executable |command )?(?:was |is )?not (?:found|installed)|is required)\b)",
             r"(?i:^\W*(?:error|fatal)\b[^\n]*\b(?:requires?|needs|runs on) docker\b)",
             r"\bError while fetching server API version\b",  # docker's Python package
+            r"\bexec: \"docker\": executable file not found\b",  # Go's: kind, k3d
         )),
         # What a tool says, not git itself: `git status` before any `git init` is a mistake.
         (GIT_REPO, (r"(?i:^(?!fatal: )[^\n]*(?:\bnot (?:in(?:side)? )?a git repository\b"

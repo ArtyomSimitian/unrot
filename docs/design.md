@@ -187,8 +187,8 @@ Rules run in order; the first match wins, and the match is the reason:
    its own is skipped (`.zshrc`, `fpath`, completions), never an `export` or an install,
    which bash may need too.
    Whatever the text says, a block is for another shell if all its commands are ones that only zsh has
-   (`bindkey`, `zstyle`, `setopt`, `autoload`, ...), or if it begins with a pipe into a bare `source`, as in fish, and
-   names no other shell.
+   (`bindkey`, `zstyle`, `setopt`, `autoload`, ...), or if it begins with a pipe into a bare `source`, as in fish, it or
+   the text above it names fish, and it names no other shell. Without fish that is a mistake, and runs.
    If the README's first sentence says the project itself is for another OS
    ("... on Apple silicon", "Arch Linux installer", "the Windows operating
    system"), every block is skipped. These don't say so: "Apple Silicon with a CPU fallback", "styled after a design
@@ -279,7 +279,8 @@ Rules run in order; the first match wins, and the match is the reason:
      it, or with a config file, which may need more than the README shows, couldn't
      be verified ("may come from what unrot wrote: main.py from line 9"). Unless the
      error is one that no such file can cause: a package or address in the command
-     that isn't there, a program that isn't installed, an option it doesn't know.
+     that isn't there, a program that isn't installed (but one may be missing in a `requirements.txt` that the
+     README shows), an option it doesn't know.
 
    The commands of one line are checked in order, so `cd x && python y.py`
    looks for `y.py` in `x`; if one of them can't run, none of the line does.
@@ -353,16 +354,19 @@ READMEs:
     section came first, only its `conda activate` lines go.
   - **The same install again, in a place of its own:** a virtualenv or
     `apt-get install python3-pip`, then the `pip install x` that already ran.
-  - **Another version of what is installed:** only installs with a version (`x==1.2`, `x@1.2`), below "To install a
-    specific version:", "If you need an older version" or the like. Not below "You need to install a specific
-    version of x:", which is a step.
+  - **Another version of what is installed:** only installs with a blank for the version (`x==VERSION`), below "To
+    install a specific version:", "If you need an older version" or the like. One with a real version (`x==1.2`)
+    runs: it may not exist, or a later step may need it. If it took away the version that an earlier `pip install x`
+    brought, an error of that package's program or module in a later step is `couldn't-verify: may depend on line N`,
+    and a `fail` only with `--strict`: a reader takes one of the two.
   - **Changing an install that was left out**, with the same tool: after
     `pipx install x` was, so are `pipx inject x y` and `pipx upgrade x`.
 
   Inside a block only the lines of the other option are left out; if the rest
   of the block, or a block in between, needs installs that come later in the
-  README, those run in its place. Not an `apt install`, if the README adds an apt repository between the two, or
-  runs a downloaded script or gets a `.deb` file in the block of the install, above it. An option under a label for another OS is
+  README, those run in its place. Not an `apt install`, if the README adds an apt repository (other than `universe` and the like) between the two, or
+  runs a downloaded script or gets a `.deb` file in the block of the install, above it. If a step then lacks the program that
+  its own, left-out line would have installed, it runs again as soon as the other option has brought it. An option under a label for another OS is
   never the one kept, and a block that makes a virtualenv or folder that a
   later block uses isn't left out. `npm install`, "or", `yarn install` and
   `npm run dev`, "or", `yarn dev` are the same script with another tool: in
@@ -521,7 +525,10 @@ How a block runs (accepted Dec 21, revised after the second audit):
    fails for want of a tool, an earlier step has changed `~/.bashrc` or what bash reads after a login, and a new shell has
    the tool once it has read these files, and only then, unrot reads them in the README's shell and runs the step again from there
    (`open_terminal_for`). The folder, the variables and an active environment stay. A note says that the README should
-   mention it, unless it does. Not within one block: whoever pastes that gets the error. Changes to zsh's or fish's files do nothing.
+   mention it, unless it does, above the end of the step or in the text right below it. With `--strict` it is a failure
+   then, like a tool that the README never installs: "needs a new terminal, which the README doesn't mention". The run goes on
+   with the tool. If the text between two steps says to open a new terminal, unrot reads the files before the second
+   one runs (`open_terminal`), so that nothing in it runs twice. Not within one block: whoever pastes that gets the error. Changes to zsh's or fish's files do nothing.
 2. Each block is written as root to `/tmp/unrot/block_<n>_<random>.sh`,
    mode 0444, in a root-owned directory, so a block can't replace a later
    block's file (a FIFO or a link to `/dev/null` would hang it or fake a
@@ -592,7 +599,7 @@ How a block runs (accepted Dec 21, revised after the second audit):
    The wait for a server (3.3) is prolonged in the same way. With
    `--block-timeout`, the limit is exactly what the user set. On timeout the block is
    stopped, and the run goes on in a new shell (3.3), or stops with `--strict`. If it was the README's
-   time that ran out, the run ends there, and the block is `couldn't-verify: README timeout`, with `--strict` too: it
+   time that ran out, the run ends there, and the block is `couldn't-verify: README timeout` (a failure with `--strict`): it
    may have needed a second more or an hour. If a block runs `exit`, the shell dies;
    that block fails with `shell exited` and the run stops.
 8. Planning has a limit of its own, 60 s (a real README takes well under
@@ -655,7 +662,8 @@ temporary folder; there, and only there, the wrapper first drops the user's chan
 the tags and branches if the copy lacks that one, as after `actions/checkout`.
 
 What `origin` is, the user's own git and ssh say, if it isn't a GitHub address as it is: `gh:me/demo` (`insteadOf`),
-`git@github.com-work:me/demo.git` (a host in `~/.ssh/config`). If the user's folder has another name than the repo, the copy gets
+`git@github.com-work:me/demo.git` (a host in `~/.ssh/config`; if that file doesn't
+name it, `github.com-` is enough). If the user's folder has another name than the repo, the copy gets
 the repo's if a block begins with `cd` to that, and none goes to the folder's own name.
 
 **Your copy is not a new clone.** It has changes that aren't committed, a branch of its own, and may be
@@ -673,7 +681,8 @@ behind GitHub. Git then refuses what works for a reader who has just cloned, and
 - Of the settings in `.git/config` only those stay that git writes into a new clone itself, and those for line ends. A filter
   (nbstripout) or a key to sign with isn't there in the container, and git would stop.
 - An `origin` over SSH becomes the https address of the same GitHub repo if that can be read without a login, for `git fetch`
-  and submodules with a relative address. A private one stays, and such a step `needs an SSH key`.
+  and submodules with a relative address. A private one stays, and such a step `needs an SSH key`. If it is an https address, and GitHub asks for a login when a step
+  gets that repo itself, the step couldn't be verified, with `--strict` too: the project isn't on GitHub yet, or isn't public.
 - A sparse checkout, or a clone that borrows another one's history (`--shared`), is copied as it is, and a note says what is
   missing.
 - What is left is `your copy`, and couldn't be verified, with `--strict` too: git stops at a file that has
@@ -710,7 +719,10 @@ So if a block begins with `cd x` and there is no `x` where the shell stands, it 
 in which an earlier block began and that has an `x`. The same goes for `mkdir build`, `cd build` and then `cmake ..` or
 `../configure`, if only the folder further back has the `CMakeLists.txt` or the `configure`; the `mkdir` is a `mkdir -p`
 then, as a reader goes on when the folder is there. Without such a file it stays: `mkdir demo`, `cd demo` twice may mean
-a folder in a folder. Each time a note says so, as in one terminal a `cd` back is missing. What a later block needs
+a folder in a folder. If there is an `x` in `x`, as Django's `mysite` has, what the block needs after its `cd` tells which one is meant.
+Each time a note says so, as in one terminal a `cd` back is missing, and maybe a `mkdir -p`. With `--strict`, unrot goes back
+only if a heading stands between the block and the one that left the shell there: a new section starts afresh, but within one the
+block fails as it would for whoever types it in the same terminal. Text such as "In another terminal:" between them counts like a heading. What a later block needs
 in any other way is no reason to go back (`cd web`, then `python app.py` in the next block, with an `app.py` only at the top):
 the README forgot something. But a block that failed may not have come to its end. If it has a `cd ..` further down, the shell goes there,
 and if not, back to where the block began once a later one needs what only that folder has, with the same note.
@@ -824,7 +836,9 @@ Known gap: an app that takes longer to fail passes.
 
 `npm start` and `npm run dev` (yarn, pnpm) may also be a program that ends, or a watcher. If the README gives no address or
 port of a server, and the text next to the command doesn't speak of one (`server`, `browser`, `web`, ...), such a
-script passes when it ends with 0, as any command does, unless it printed an error. If it never listens, it is
+script passes when it ends with 0, as any command does, unless it printed an error (also if its last line only has a
+word of one, as in `DB_URL is not set`) or not what the README shows
+(the port of a database, such as `localhost:5432`, isn't a server's). If it never listens, it is
 `timed out` after the same 5 minutes, or `runs until stopped` (below).
 
 A server that only a port or an address points to (3.2, rule 6) is a guess:
@@ -936,9 +950,12 @@ it is judged as ever, by its own output alone if it fails. The rule is narrow, a
   may speak of an error, so nothing went wrong that the README doesn't show.
 - It has to say that something is wrong (a word such as `error` or `not`, `a.md:3`, `✖`, a "usage:"), in more than
   words that any failure has (`Error`, `exit status 1`). A command that prints what is shown and then dies without
-  a word still fails.
+  a word still fails, and so does one that says that it goes on (`not found, using the defaults`).
+- That a module, a script of `package.json` or the Python file itself isn't there, or an option or a command unknown, counts
+  only if the README speaks of an error (or a typo) in the heading or right around the block: a tool that fills in the
+  output may have pasted it by mistake.
 - Or `echo $?` comes next (or behind a `;`), and the README shows the right number, as its output or as the only one in its
-  comment (`# 1`). If the README shows no other output, the command must not have ended with a traceback, a missing file, an
+  comment (`# 1`, not `# 1 if there are problems`). If the README shows no other output, the command must not have ended with a traceback (nor Node.js's, Go's or Rust's), a missing file, an
   unknown option, or an error that asks for something that only the reader has.
 - An output fence counts only for the block's last command, if those above it do no more than `cd`, `export`, install or
   activate: it may show what another one printed.
@@ -1073,7 +1090,7 @@ tests (how many pass changes all the time). After `pip install demo`, `demo run`
   happened is in `server_error`), `README timeout`, `assumes a tool` (its
   name is in `missing_tool`, which is also set with `exit code` when the
   README does say how to install the tool), `install by download`,
-  `installed further down`, `another product` and `another Python version` (the
+  `installed further down`, `needs a new terminal`, `another product` and `another Python version` (the
   same), `SSH key`, `can't start`, `unclear error`, `printed an error` and `may depend on an earlier step`
   (what went wrong is in `detail` and the other fields), or for a step unrot
   doesn't run `placeholder`, `secret`, `GPU`, `needs Docker`, `needs your
@@ -1316,7 +1333,7 @@ More kinds of missing things are `couldn't-verify` (Dec 24):
 
 - `another product`, or `needs Docker`: what the README adds to, which its reader
   has already (`claude`, `codex`, `ollama`, `kubectl`, `vim`, `docker` inside a
-  Makefile, ...; the list is in `needs.py`). So is any program that a command says it can't find
+  Makefile, ...; the list is in `needs.py`), or a cluster's `module load`. So is any program that a command says it can't find
   (`tmux is required but not installed`, `No such file or directory: 'sbatch'` from Python's
   `subprocess`, no answer from PostgreSQL's server), if the README's text speaks of it, and not only
   to compare (`faster than rg`). Of `x is not installed` alone that holds only for the products above:
@@ -1427,7 +1444,7 @@ each `fail` says whether its error shows what's wrong with the README:
   macOS or Windows and it never names Linux, or it says "This package can only be installed on z/OS" (or "Requires Windows",
   if that isn't about one feature), nor a build in "the virtual environment of your Demo Server", nor a missing module whose extra a comment at the command
   names ("needs the [plot] extra"), nor a crash while the program handles that a file from the command isn't there,
-  nor a module that the README installs with apt (`python3-bs4`) for Ubuntu's own Python, which isn't the image's
+  nor a module that the README installs with apt (`python3-bs4`), also as a part of another package, for Ubuntu's own Python, which isn't the image's
   (`couldn't-verify`, also with `--strict`, but not in a virtual environment, where a reader lacks it too),
   nor a package from apt under "Ubuntu 26.04", nor one that the
   README has the reader make themselves. Not a build that stops for want of a
@@ -1438,8 +1455,9 @@ each `fail` says whether its error shows what's wrong with the README:
   enough if the repo has a project there with that npm script, or that extra or group for uv.
   A package that npm or pip doesn't find isn't clear if the README shows a setting with another index that no command
   made (`@demo:registry=https://npm.pkg.github.com` for `@demo/x`, pip.conf's `index-url`), nor an option that pip doesn't
-  have if the README names a pip version, as the reader's may be newer. A file on GitHub that pip doesn't find is a dead
-  link only if GitHub shows its repository to a stranger.
+  have if the README names a pip version newer than Ubuntu's (24.0). A file on GitHub that pip doesn't find is a dead
+  link only if GitHub surely shows its repository to a stranger (`ShellSession.shows`). Nor is it one if an
+  index gave pip the link, or if GitLab's API (`/api/v4/`) says it, which hides a private project like that.
 - `unclear`: everything else, such as a timeout, an exit code without a known
   error, shown output that doesn't come, or a missing file.
 
@@ -1563,7 +1581,7 @@ is `couldn't-verify: printed an error`, also with `--strict`, as the cause isn't
 line, and some tools just warn. The list is short and literal: an extra of the block's own install that
 doesn't exist, output that ends in a Python traceback, `cat` or `find` on a missing
 file that the block names, git's `fatal:` after a `git clone`, a nox session skipped for want of
-its Python, curl's HTTP errors (and what Express, FastAPI and Go say of a route that isn't there, unless the README shows that), pnpm finding no project for a `--filter`, and curl or wget finding nobody at an
+its Python, curl's HTTP errors (and what Express, FastAPI and Go say of a route that isn't there, unless the README shows that, or says "404" or "not found" right above or in the block), pnpm finding no project for a `--filter`, and curl or wget finding nobody at an
 address that the block names (not on this machine, where a server may need more time, nor with `--retry` or in a loop
 that tries again). A command that expects to fail
 (`cat x || touch x`) doesn't count, and what fails later isn't excused by it.

@@ -69,12 +69,15 @@ class Ran:
     since: int = 0
     """The README line where it was run again last: the result only has the
     output from there on."""
-    new_terminal: tuple[str, str] | None = None
-    """A tool that was only there as in a new terminal, and the startup file that has it."""
+    new_terminal: tuple[str, str, int] | None = None
+    """A tool that was only there as in a new terminal, the startup file that has it, and the README line."""
+    without_it: BlockResult | None = None
+    """How the step failed before that."""
 
 
 def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget, markdown: str,
              own: Collection[str], ours: Published | None = None) -> Ran:
+    shell.begin_step()
     result = _run(shell, step, step.script or "", budget)
     lacked: list[BlockResult] = []
     as_root: list[tuple[int, int]] = []  # the script lines, from 0, and where the command ends
@@ -85,10 +88,11 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
     rest: tuple[str, int] | None = None
     earlier = "\n".join(s.script or "" for s in steps if s.block.index < step.block.index)
     asked: tuple[BlockResult, int, int] | None = None  # as it was when the script itself asked
-    new_terminal: tuple[str, str] | None = None
+    new_terminal: tuple[str, str, int] | None = None
+    without_it: BlockResult | None = None
     for _ in range(_MAX_TRIES):
         # First of all: what the README shows needs no mending.
-        result, since = _past_shown(shell, step, result, since, budget)
+        result, since = _past_shown(shell, step, result, since, budget, markdown)
         if result.ok or result.shell_exited or result.timed_out or budget.left() <= 0:
             break
         lack = None
@@ -135,7 +139,8 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
         elif new_terminal is None and (lack := _lacks(step, steps, result, markdown, own, True)) and (
                 rest := from_failure(step, replace(result, failed_line=lack[1]), lack[0])) and (
                 file := shell.open_terminal_for(lack[0])) is not None:
-            new_terminal = lack[0], file
+            without_it = result
+            new_terminal = lack[0], file, step.readme_line(lack[1] or rest[1] + 1)
             print(f"unrot: {report.clean(lack[0])} needs a new terminal; again, as in one ...",
                   file=sys.stderr)
         elif (lack := _lacks(step, steps, result, markdown, own)) and lack[0] not in tried and (
@@ -189,9 +194,10 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
         result = replace(result, kept_terminal=True, port=behind[0], at_line=behind[1])
     result = replace(result, said_no=twice or _said_no(shell, step, result))
     if (not result.ok and not result.timed_out and not result.shell_exited
-            and (url := wants_login(result.output, step.script or "") or repo_of_link(result.output))):
+            and ((url := wants_login(result.output, step.script or "")) or repo_of_link(result.output))):
         with budget.paused():
-            result = replace(result, asks_login=shell.hides(url))
+            result = replace(result, asks_login=shell.hides(url) if url else not shell.shows(
+                repo_of_link(result.output) or ""))
     if not result.ok and not result.timed_out and not result.shell_exited:
         with budget.paused():
             result = _asked_why(shell, result, step.script or "", earlier)
@@ -222,7 +228,7 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
     if as_root and not got_to and result.exit_code is not None and not result.shell_exited:
         got_to = statements(step.script or "")[-1][0] + 1  # bash names no line for its last command
     worked = tuple(step.readme_line(at + 1) for at, end in as_root if result.ok or got_to > end)
-    return Ran(result, lacked, worked, since, new_terminal)
+    return Ran(result, lacked, worked, since, new_terminal, without_it)
 
 
 # How an install or a build fails depends on the machine, and hides in a long log.
@@ -231,21 +237,36 @@ _BUILDS_IT = re.compile(r"\b(?:g?make|cmake|ninja|meson|mvnw?|gradlew?|bazel|bui
 _ECHOES = r"(?:echo|printf) [^;&|#\n]*\$\?[^;&|#\n]*(?:#\D*(?P<said>\d+)\D*)?"
 _ECHOES_CODE = re.compile(r"\s*" + _ECHOES)
 _THEN_ECHOES = re.compile(rf"[^#\n]*?;\s*(?P<echo>{_ECHOES})")
+# "1 if there are problems": that is what the code means, not what this one prints.
+_ONLY_IF = re.compile(r"\b(?:if|when|unless|on|for|means?|otherwise|or)\b|\d ?=", re.IGNORECASE)
 # It didn't get to do what the README has it fail at.
 _DIDNT_RUN = re.compile(
     r"^Traceback |^\s*usage:|\bno such (?:file|option|command)\b|\bnot found\b|\bcannot find\b|\bcan't open\b"
+    r"|\bdoes(?:n't| not) exist\b|^\s+at .+:\d+:\d+\)?$|^Node\.js v\d|^panic: |^thread '.*' panicked at "
     r"|\bNo module named\b|\b(?:unknown|unrecognized|invalid) (?:sub)?(?:command|option|argument|flag)",
     re.IGNORECASE)
 
 
-def _past_shown(shell: ShellSession, step: Step, result: BlockResult, since: int,
-                budget: Budget) -> tuple[BlockResult, int]:
+# What nobody shows for its own sake, but a README that a tool filled in may have by mistake: what it runs
+# isn't there. Unless its text speaks of an error.
+_ISNT_THERE = re.compile(r"No module named |cannot import name |python[\d.]*: can't open file "
+                         r"|^npm (?:ERR!|error) Missing script: "
+                         r"|(?i:\b(?:unrecogni[sz]ed arguments?|no such (?:option|command)|invalid choice"
+                         r"|unknown (?:option|command|flag|argument)|unexpected argument)\b)", re.MULTILINE)
+_SPEAKS_OF_IT = re.compile(r"\b(?:\w*errors?|\w*exceptions?|fail\w*|traceback|troubleshoot\w*|faq|problems?"
+                           r"|if you (?:see|get)|without|missing|not (?:found|installed)"
+                           r"|typos?|mistype\w*|misspel\w*|wrong|invalid|unknown|suggests|suggestions?|reject\w*|refuse\w*)\b",
+                           re.IGNORECASE)
+
+
+def _past_shown(shell: ShellSession, step: Step, result: BlockResult, since: int, budget: Budget,
+                markdown: str) -> tuple[BlockResult, int]:
     """The step's result, and the README line where its output starts, after the commands that fail just
     as the README shows: a reader sees what it says, and types the next one."""
     said, start, code = "", since, None
     while budget.left() > 0:
         so_far = replace(result, output=said + result.output)
-        if (rest := _as_shown(step, so_far, start)) is None:
+        if (rest := _as_shown(step, so_far, start, markdown)) is None:
             break
         said, code = so_far.output, result.exit_code
         if not commands_in(rest[0]):
@@ -258,7 +279,7 @@ def _past_shown(shell: ShellSession, step: Step, result: BlockResult, since: int
     return replace(result, output=output, shown_exit=code), start
 
 
-def _as_shown(step: Step, result: BlockResult, since: int) -> tuple[str, int] | None:
+def _as_shown(step: Step, result: BlockResult, since: int, markdown: str) -> tuple[str, int] | None:
     """If the README shows that the command that failed does so, by its output or its exit code: what
     is left to run of the step, as from_failure has it. Else None."""
     code, script = result.exit_code, step.script or ""
@@ -287,13 +308,24 @@ def _as_shown(step: Step, result: BlockResult, since: int) -> tuple[str, int] | 
     shown = expected[len(above):]
     told = False
     if echo and (echo["said"] or shown):
-        said = echo["said"] or shown.pop()[1]
+        said = echo["said"]
+        if said and _ONLY_IF.search(echo[0].rpartition("#")[2]):
+            # Then only the output tells, with nothing but the number.
+            said = shown.pop()[1] if shown and shown[-1][1].strip() == str(code) else ""
+        elif not said:
+            said = shown.pop()[1]
         told = re.search(rf"(?<!\d){code}(?!\d)", said) is not None
         if not told:
             return None
     if shown and shown[0][0] > step.block.end_line and not all(
             map(prepares, commands_in("\n".join(lines[:first])))):
         return None  # one fence for all of them: it may show what another one prints
+    if shown and not told and _ISNT_THERE.search(result.output):
+        block, after = step.block, shown[-1][0]
+        around = split_lines(markdown)[block.end_line:max(shown[0][0] - 1, block.end_line)]
+        around += split_lines(markdown)[after:after + 4]
+        if not _SPEAKS_OF_IT.search("\n".join([*block.headings[-1:], block.prose_before or "", *around])):
+            return None
     if shown:
         fails = fails_as_shown(shown, above, result.output, told)
     else:

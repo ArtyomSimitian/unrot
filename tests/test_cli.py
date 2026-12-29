@@ -11,6 +11,7 @@ import time
 from collections.abc import Collection
 from importlib.metadata import version
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -427,6 +428,7 @@ def test_result_parsing() -> None:
 @pytest.mark.parametrize(("script", "rc", "ok"), [
     ("kill $PID\nwait $PID\n", "143 ", True),
     ('kill -INT "$PID"; wait "$PID" 2>/dev/null\n# Done.\n', "130 ", True),
+    ("kill $PID\nwait $PID >/dev/null 2>&1\n", "143 ", True), ("wait $!; demo &>x\n", "143 ", False),
     ("demo &\nwait $!\n", "139 ", False), ("demo &\nwait $!\n", "137 ", False),  # a crash, or out of memory
     ("demo &\nwait $!\n", "1 ", False), ("wait $!; demo\n", "143 ", False),
     ("kill $PID\nwait $PID\n", "143 1", False),  # with `set -e` a reader's shell ends there
@@ -1154,8 +1156,13 @@ class FakeShell:
         self.calls.append(("back_to", *folders, *needs))
         return True
 
+    def begin_step(self) -> None: ...
+
     def open_terminal_for(self, tool: str) -> str | None:
         return ".bashrc" if tool in self.startup else None
+
+    def open_terminal(self) -> None:
+        self.calls.append(("open_terminal",))
 
     def enter_project(self) -> None:
         self.calls.append(("enter_project",))
@@ -1345,7 +1352,7 @@ def test_a_step_that_the_total_time_cuts_off_ends_the_run(fake_run, monkeypatch)
     slow = BlockResult(None, "", None, 2.0, timed_out=True, went_on=True)
     monkeypatch.setattr("unrot.retry.Budget.left", lambda self: 1.0 if not FakeShell.calls else -0.1)
     code, [cut, after], calls = fake_run(md, slow, OK)
-    assert (code, cut["status"], cut["reason"]) == (EXIT_PASS, "couldn't-verify", "README timeout")
+    assert (code, cut["status"], cut["reason"]) == (EXIT_FAIL, "fail", "README timeout")
     assert after["status"] == "not reached" and len(calls) == 1
     # Its own limit, with time left for the others.
     monkeypatch.setattr("unrot.retry.Budget.left", lambda self: 100.0)
@@ -1630,6 +1637,14 @@ def test_a_start_script_that_ends_well(fake_run, output: str, status: str) -> No
     assert (block["status"], calls) == (status, [("run_server", "npm start\n", 0, False, "may end")])
 
 
+@pytest.mark.parametrize(("printed", "status"), [("Words: 12\n", "pass"), ("Lines: 3\n", "fail")])
+def test_what_a_start_script_that_ends_prints(fake_run, printed: str, status: str) -> None:
+    for md in ("```sh\nnpm start\n```\n\nPrints:\n\n```\nWords: 12\n```\n",
+               "```console\n$ npm start\nWords: 12\n```\n"):
+        _, [block, *_], _ = fake_run(md, BlockResult(0, printed, None, 0.1))
+        assert (block["status"], block["reason"]) == (status, "output differs" * (status == "fail") or None)
+
+
 def test_a_server_in_the_background_that_crashes_is_no_pass(fake_run) -> None:
     crash = BlockResult(1, "Error: no such address\n", None, 0.1,
                         server_error="exited with 1 before listening")
@@ -1859,6 +1874,7 @@ def test_nothing_runs_once_the_container_is_out_of_memory(tmp_path, monkeypatch,
         def __enter__(self):
             return self
         def __exit__(self, *exc) -> None: ...
+        def begin_step(self) -> None: ...
         def folder(self) -> str:
             return ""
         def run(self, script: str, timeout: float, install_timeout: float | None) -> BlockResult:
@@ -2004,6 +2020,11 @@ def test_cd_into_the_repo_after_a_block_that_worked_in_it(fake_run) -> None:
     # It may mean a folder in the one where the shell is.
     ("mkdir demo\ncd demo\ntouch __init__.py", []), ("mkdir a && cd a && cd .. && cat ../b.txt", []),
     ("mkdir a b\ncd a\ncat ../c.txt", []), ("mkdir a\ncat ../c.txt", []), ("mkdir a\ncd a\nls ..", []),
+    ("cd build || mkdir build", []), ("cd out 2>/dev/null || (mkdir out && cd out)", []),
+    ("mkdir a\ncd a\ncp x ../data.csv", []), ("mkdir a; cd a; ./x -o ../y.txt; cat ../z.txt", ["z.txt"]),
+    # What it makes or takes away needn't be there.
+    ("mkdir a && cd a\nrm -f ../out.log\n./x", []), ("mkdir a; cd a; rm -rf ../b; cat ../c.txt", ["c.txt"]),
+    ("mkdir a && cd a\npython3 -m venv ../venv\nsource ../venv/bin/activate", []),
     ("cat a.txt\ncd web", []), ("cd", []), ("mkdir\ncd", []), ("cd ..", []), ("cd ~/web", []),
     ("cd $WEB", []), ("cd /srv", []), ("cd -", []), ("", []),
 ])
@@ -2026,12 +2047,12 @@ def test_the_steps_of_a_second_section_begin_where_the_first_did(tmp_path, monke
     repo, top = _make_repo(tmp_path), FakeShell.at
     build = "```sh\nmkdir build\ncd build\n../configure\n```\n"
 
-    def run(readme: str, *results: BlockResult,
-            around: set[str]) -> tuple[list[tuple[object, ...]], list[str]]:
+    def run(readme: str, *results: BlockResult, around: set[str],
+            strict: bool = False) -> tuple[list[tuple[object, ...]], list[str]]:
         FakeShell.results, FakeShell.calls = list(results), []
         monkeypatch.setattr(FakeShell, "around", around)
         _write(repo, readme)
-        assert main(["run", str(repo), "--json"]) == EXIT_PASS
+        assert main(["run", str(repo), "--json", *["--strict"] * strict]) == EXIT_PASS
         notes = [n for n in json.loads(capsys.readouterr().out)["notes"] if "went back" in n]
         return FakeShell.calls, notes
 
@@ -2040,6 +2061,23 @@ def test_the_steps_of_a_second_section_begin_where_the_first_did(tmp_path, monke
     assert calls == [("run", again), ("back_to", top, "configure"),
                      ("run", again.replace("mkdir", "mkdir -p"))]
     assert len(notes) == 1 and notes[0].startswith("line 10: ") and "a `cd` back is missing" in notes[0]
+    assert "line 10 may need `mkdir -p`" in notes[0]  # or the `cd` back would make it worse
+    # Whoever tests their own README strictly hears of it, unless a new section starts there.
+    calls, notes = run(f"{build}\nOr:\n\n{build}", OK, OK, around={"configure"}, strict=True)
+    assert calls == [("run", again), ("run", again)] and not notes
+    calls, notes = run(f"{build}\n```python\n# no heading\n```\n\n{build}", OK, OK, around={"configure"},
+                       strict=True)
+    assert calls == [("run", again), ("run", again)] and not notes
+    calls, notes = run(f"{build}\n## Debug\n\n{build}", OK, OK, around={"configure"}, strict=True)
+    assert ("back_to", top, "configure") in calls and len(notes) == 1
+    calls, notes = run(f"{build}\nIn another terminal:\n\n{build}", OK, OK, around={"configure"}, strict=True)
+    assert ("back_to", top, "configure") in calls and len(notes) == 1
+    calls, notes = run(f"```sh\nmkdir out\ncd out\n```\n\n{build}", OK, OK, around={"configure"})
+    assert notes[0].endswith("a `cd` back is missing")  # nothing made that folder before
+    # Django's `mysite/mysite`, in the one with a manage.py: what the step needs there comes first.
+    calls, notes = run("```sh\ncd mysite\nls\n```\n\n```sh\ncd mysite\npython manage.py test\n```\n", OK, OK,
+                       around={"mysite/manage.py"})
+    assert calls[1] == ("back_to", top, "mysite/manage.py") and notes[0].endswith("a `cd` back is missing")
     # What another step needs may be there by mistake: the README forgot a `cd ..`.
     calls, notes = run("```sh\ncd web\n```\n\n```sh\npython a.py\n```\n", OK, OK, around={"a.py"})
     assert [c[0] for c in calls] == ["run", "run"] and not notes
@@ -2064,24 +2102,90 @@ def test_what_only_the_top_has_after_a_step_that_failed_below_it(tmp_path, monke
     assert any(n.startswith("line 7: ") for n in json.loads(capsys.readouterr().out)["notes"])
 
 
+def test_a_long_line_doesnt_hold_up_the_look_for_a_new_terminal() -> None:
+    start = time.monotonic()
+    assert cli._NEW_TERMINAL.search("source" + " " * 50_000) is None
+    assert time.monotonic() - start < 2
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_a_step_whose_own_install_was_left_out_runs_once_the_other_has_run(
+        tmp_path, monkeypatch, capsys, strict: bool) -> None:
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    missing = BlockResult(127, "bash: minisign: command not found\n", 1, 0.1)
+    # It is there once the second block has run.
+    monkeypatch.setattr(FakeShell, "lacks", lambda self, names: {*names} if len(self.results) > 2 else {*()})
+    FakeShell.results, FakeShell.calls = [missing, OK, OK, OK], []
+    repo = _make_repo(tmp_path)
+    _write(repo, "## Install\n\n```sh\nbrew install minisign\nminisign -G -s a.key\n```\n\nor\n\n```sh\n"
+           "echo 'deb https://x.dev noble main' | sudo tee /etc/apt/sources.list.d/x.list\n"
+           "sudo apt update\nsudo apt install -y minisign\n```\n\n## Use\n\n"
+           "```sh\nminisign -V\n```\n")
+    assert main(["run", str(repo), "--json", *["--strict"] * strict]) == EXIT_PASS
+    ran = [str(c[1]).strip().split("\n")[0].split()[:2] for c in FakeShell.calls if c[0] == "run"]
+    assert ran == [["minisign", "-G"], ["echo", "'deb"], ["minisign", "-G"], ["minisign", "-V"]]
+    notes = json.loads(capsys.readouterr().out)["notes"]
+    assert any("line 4 uses minisign, which unrot installed another way, further down" in n for n in notes)
+
+
 @pytest.mark.parametrize(("says", "note"), [
     ("It adds a line to your shell configuration, for a new shell-like tool.", True),
     ("Then open a new terminal.", False), ("Restart your shell:", False),
     ("Close and reopen the terminal.", False), ("Run `source ~/.bashrc`.", False),
     ("Log out and back in.", False), ("An open source terminal game.", True),
+    ("Open another terminal.", False), ("Source your `.bashrc`.", False), ("Log in again.", False),
+    ("The [demo](https://x.dev) opens in a new tab.", True), ("Restart the session.", True),
+    ("Start a new bash session.", False), ("Run it from a separate terminal.", False), ("Re-login.", False),
+    ("Reload your shell's config.", False), ("安装后重启终端。", False), ("Reload your config.", True),
+    ("If you use a different shell, see below.", True), ("It builds from source (~5 minutes).", True),
+    ("**Terminal 2:**", False), ("In your other terminal:", False),
+    ("Then `source $HOME/.bashrc`:", False),
 ])
-def test_a_tool_that_only_a_new_terminal_has(tmp_path, monkeypatch, capsys, says: str, note: bool) -> None:
+@pytest.mark.parametrize("strict", [False, True])
+def test_a_tool_that_only_a_new_terminal_has(tmp_path, monkeypatch, capsys, says: str, note: bool,
+                                              strict: bool) -> None:
     monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
     monkeypatch.setattr(cli, "ShellSession", FakeShell)
     monkeypatch.setattr(FakeShell, "startup", {"thing"})
     missing = BlockResult(127, "bash: thing: command not found\n", 1, 0.1)
-    FakeShell.results, FakeShell.calls = [OK, missing, OK], []
+    install, use = "```sh\n./install.sh\n```\n", "```sh\nthing run\n```\n"
     repo = _make_repo(tmp_path)
-    _write(repo, f"```sh\n./install.sh\n```\n\n{says}\n\n```sh\nthing run\n```\n")
-    assert main(["run", str(repo), "--json", "--strict"]) == EXIT_PASS
-    told = json.loads(capsys.readouterr().out)
-    assert [b["status"] for b in told["blocks"]] == ["pass", "pass"]
-    assert any("line 8 uses thing, which is only there in a new terminal" in n for n in told["notes"]) is note
+
+    def run(readme: str, fails: bool = note and strict) -> dict[str, Any]:
+        FakeShell.results, FakeShell.calls = [OK, missing, OK], []
+        _write(repo, readme)
+        assert main(["run", str(repo), "--json", *["--strict"] * strict]) == int(fails)
+        told = json.loads(capsys.readouterr().out)
+        assert isinstance(told, dict)
+        return told
+
+    told = run(f"{install}\n{says}\n\n{use}")
+    # Such a text has unrot open one before the step, so that nothing runs twice.
+    assert (("open_terminal",) in FakeShell.calls) is not note
+    noted = any("line 8 uses thing, which is only there in a new terminal" in n for n in told["notes"])
+    assert noted is (note and not strict)
+    assert [b["status"] for b in told["blocks"]] == ["pass", "fail" if note and strict else "pass"]
+    if note and strict:
+        assert told["blocks"][1]["detail"] == (
+            "thing needs a new terminal, which the README doesn't mention (exit 127 at line 8)")
+        assert told["blocks"][1]["supplied"]["status"] == "pass"
+    # It may also say so right below the step, but not further on.
+    told = run(f"{install}\n{use}\n{says}\n")
+    assert told["blocks"][1]["status"] == ("fail" if note and strict else "pass")
+    run(f"{install}\n{use}\n## More\n\n{says}\n", fails=strict)
+
+
+@pytest.mark.parametrize(("text", "says"), [
+    ("Add this to your `~/.bashrc`:", True),
+    ("Add the following line to your shell configuration file.\n\n* bash", True),
+    ("Put it in your shell profile", True), ("It adds a few words to your terminal:", False),
+    ("Add a theme to your config:", False), ("The installer changed your `~/.bashrc`.", False),
+    ("Add this to your `~/.bashrc`.\n\n## Use", False)])
+def test_what_goes_into_a_startup_file_needs_a_new_terminal(text: str, says: bool) -> None:
+    md = f"```sh\n./install.sh\n```\n\n{text}\n\n```sh\neval \"$(thing init bash)\"\n```\n"
+    step = prepare_all(parse(md), md)[-1]
+    assert cli._says_new_terminal(step, md) is says
 
 
 @pytest.mark.parametrize(("origin", "cloned", "package", "shares", "slug", "also", "said"), [
@@ -2623,11 +2727,11 @@ def test_a_note_if_pip_took_an_old_release_for_its_python(tmp_path, monkeypatch,
     assert note in notes and "last release" not in notes  # it wasn't the last one
     # The repo's own version isn't out yet, or PyPI doesn't answer.
     same, notes, _ = run(new, result=failed, old=None)
-    assert same == verdict != "pass" and "its last release was tested, not your copy" in notes
+    assert same == verdict != "pass" and "ran with its last release, not your copy" in notes
     assert "last release" not in run("", "pip install demo==1.0", failed, None)[1]
     # Also if nobody knows whose mistake it is, but not for a step that waits for a key.
     strict = False
-    assert "its last release was tested, not your copy" in run("", "pip install demo", failed, None)[1]
+    assert "ran with its last release, not your copy" in run("", "pip install demo", failed, None)[1]
     no_key = BlockResult(1, "Error: OPENAI_API_KEY is not set\n", 1, 0.1)
     assert "last release" not in run("", "pip install demo", no_key, None)[1]
     strict = True

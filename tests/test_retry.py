@@ -41,6 +41,8 @@ class FakeShell:
 
     startup: dict[str, str] = {}  # what only a new terminal has, and the file that says so
 
+    def begin_step(self) -> None: ...
+
     def open_terminal_for(self, tool: str) -> str | None:
         return self.startup.get(tool)
 
@@ -53,6 +55,9 @@ class FakeShell:
 
     def hides(self, url: str) -> bool:
         return url == "https://github.com/jane/private"
+
+    def shows(self, url: str) -> bool:
+        return url == "https://github.com/jane/demo"
 
     def packages_of(self, names: Collection[str]) -> tuple[str, ...]:
         return tuple(names)
@@ -145,6 +150,9 @@ def _console(*lines: str) -> str:
     (_console("$ lint docs", BAD[:-1], "$ echo $?", "2", "$ ls"), 1, "\necho 2\nls\n"),
     (_console('$ lint docs; echo "exit=$?"', BAD[:-1], "exit=2"), 1, 'echo "exit=2"\n'),
     ("```sh\nlint docs\necho $?  # prints 2\n```\n", 1, "\necho 2  # prints 2\n"),
+    ("```sh\nlint docs\necho $?  # => 2\n```\n", 1, "\necho 2  # => 2\n"),
+    (_console("$ lint docs", BAD[:-1], "$ echo $?  # 2 if there are problems", "2"), 1,
+     "\necho 2  # 2 if there are problems\n"),
     ("```sh\ncd x\nlint docs\n```\n\nOutput:\n\n```\na.md:3: bad link\n```\n", 2, None),
     ("```sh\nlint docs\necho $?\n```\n\nOutput:\n\n```\na.md:3: bad link\n2\n```\n", 1, "\necho 2\n"),
 ])
@@ -170,6 +178,9 @@ def test_a_failure_that_the_readme_shows_is_none(md: str, failed: int | None, re
     # Another number, one for each case, or not what the README wants to fail.
     ("```sh\nlint docs\necho $?  # 1\n```\n", {}), (_console("$ lint docs", BAD[:-1], "$ echo $?", "0"), {}),
     ("```sh\nlint docs\necho $?  # 2 if bad, 0 if not\n```\n", {}),
+    # What the number means, not what this one prints.
+    *[(f"```sh\nlint docs\necho $?  # {said}\n```\n", {}) for said in (
+        "2 if there are problems", "2 when a file is bad", "2 means trouble", "2 = bad")],
     *[("```sh\nlint docs\necho $?  # 2\n```\n", {"output": f"{said}\n"}) for said in (
         "python3: can't open file 'lint'", "Traceback (most recent call last):\nKeyError: 1",
         "Error: LINT_API_KEY is not set", "usage: lint [-h] FILE")],
@@ -178,6 +189,28 @@ def test_a_failure_that_the_readme_does_not_show(md: str, result: dict[str, Any]
     fails = replace(BlockResult(2, BAD, 1, 0.1), **result)
     shell, ran = _run_shown(md, fails)
     assert len(shell.ran) == 1 and not ran.result.ok and ran.result.shown_exit is None
+
+
+@pytest.mark.parametrize("error", [
+    "ModuleNotFoundError: No module named 'demo'", 'npm error Missing script: "biuld"',
+    "python3: can't open file '/home/x/run.py': [Errno 2] No such file or directory",
+    "demo: error: unrecognized arguments: --sizes", "Error: No such option: --sizes",
+    "demo: error: argument cmd: invalid choice: 'x' (choose from 'up', 'down')"])
+def test_an_error_that_a_readme_may_show_by_mistake(error: str) -> None:
+    fails, md = BlockResult(1, f"{error}\n", 1, 0.1), "## Usage\n\n" + _console("$ demo x", error)
+    assert not _run_shown(md, fails)[1].result.ok
+    assert not _run_shown(md.replace("Usage", "Suggested usage"), fails)[1].result.ok
+    for says in (md.replace("Usage", "Troubleshooting"), f"{md}\nThis error means: install it.\n"):
+        assert _run_shown(says, fails)[1].result.ok
+
+
+@pytest.mark.parametrize("crash", [
+    "TypeError: x is undefined\n    at Object.<anonymous> (/home/x/cli.js:12:32)\n\nNode.js v22.14.0",
+    "panic: runtime error: index out of range\n\ngoroutine 1 [running]:",
+    "thread 'main' panicked at src/main.rs:3:5:\nboom", "Error: bad.json does not exist"])
+def test_a_crash_with_the_exit_code_that_the_readme_tells(crash: str) -> None:
+    md = "```sh\nlint docs\necho $?  # 1\n```\n"
+    assert not _run_shown(md, BlockResult(1, f"{crash}\n", 1, 0.1))[1].result.ok
 
 
 def test_what_fails_after_a_shown_failure_is_judged_alone() -> None:
@@ -219,11 +252,12 @@ def test_what_an_installer_put_there_for_a_new_terminal(monkeypatch: pytest.Monk
     monkeypatch.setattr(FakeShell, "startup", {"uv": ".bashrc", "thing": ".profile"})
     shell, ran = _run("echo a\nthing run", _missing("thing", 2), OK)
     assert shell.ran == ["echo a\nthing run\n", "\nthing run\n"] and ran.since == 5
-    assert ran.new_terminal == ("thing", ".profile") and not ran.lacked and ran.result.ok
+    assert ran.new_terminal == ("thing", ".profile", 5) and not ran.lacked and ran.result.ok
+    assert ran.without_it == _missing("thing", 2)
     # Before unrot installs its own, and also if the README says that it installs it.
     missing = _missing("uv", 2)
     shell, ran = _run("curl -L https://x.dev/uv/install.sh | sh\nuv sync", missing, missing, OK)
-    assert ran.new_terminal == ("uv", ".bashrc") and len(shell.ran) == 2 and not shell.supplied
+    assert ran.new_terminal == ("uv", ".bashrc", 5) and len(shell.ran) == 2 and not shell.supplied
 
 
 def test_a_tool_that_is_still_missing_is_not_tried_twice() -> None:
@@ -647,8 +681,13 @@ def test_a_download_that_is_only_there_for_x86_64(monkeypatch, script: str, buil
 
 
 def test_a_file_of_a_repository_that_github_hides() -> None:
-    for repo, hidden in (("private", True), ("demo", False)):
-        command = f"pip install https://github.com/jane/{repo}/archive/main.zip"
+    for address, hidden in (
+            ("https://github.com/jane/private/archive/main.zip", True),
+            ("https://github.com/jane/demo/archive/main.zip", False),
+            *[(f"https://{host}/jane/private/zip/main", True) for host in (
+                "www.github.com", "****@github.com", "codeload.github.com", "api.github.com/repos",
+                "raw.githubusercontent.com")]):
+        command = f"pip install {address}"
         failed = BlockResult(1, f"  ERROR: HTTP error 404 while getting {command.split()[-1]}\n", 1, 0.1)
         assert _run(command, failed)[1].result.asks_login is hidden
 

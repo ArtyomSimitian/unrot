@@ -144,7 +144,8 @@ def origin_path(url: str) -> str | None:
     GitHub: a short form in their git config (`gh:o/r`), or a host in their SSH config, for a second account
     (`git@github.com-work:o/r`) or another port. Their own git and ssh say what it stands for, and don't
     connect to anything for that."""
-    if (known := github_path(url)) is not None or url.lower().startswith(("https:", "http:")):
+    if (known := github_path(url)) is not None or url.lower().startswith(("https:", "http:")) or (
+            len(url) > 4096):  # no real one, and too long for a program's argument
         return known
     asked = _run(["git", "-C", _home(), "ls-remote", "--get-url", "--", url], _own_env(), "git ls-remote")
     url = os.fsdecode(asked.stdout).strip() or url
@@ -152,8 +153,10 @@ def origin_path(url: str) -> str | None:
     if m is None:
         return github_path(url)
     host = m[1] or m[2]
+    stands_for = _ssh_host(host)
     # That is the usual form of an alias. The SSH config itself may not be here, as in a dev container.
-    if host.lower().startswith("github.com-") or _ssh_host(host) in ("github.com", "ssh.github.com"):
+    if stands_for in ("github.com", "ssh.github.com") or (
+            stands_for == host.lower() and stands_for.startswith("github.com-")):
         return github_path(f"github.com/{m[3]}")
     return None
 
@@ -884,6 +887,8 @@ def past_the_copy(block_text: str, slugs: Collection[str | None], branch: str) -
             if "sudo" not in words[:len(words) - len(args)] and _branch(args) in (None, branch):
                 continue
             urls = [a for a in args if a.lower().startswith(("https:", "http:"))]
+        elif {"uv", "run", "pip"} <= {*words}:
+            continue  # that is pip
         elif not {"uv", "uvx"}.isdisjoint(words):
             urls = _GIT_PLUS.findall(" ".join(words))
         else:
@@ -921,6 +926,9 @@ class Copy:
 
     made: frozenset[str] = frozenset()
     """Branches that the README's own steps make."""
+
+    origin: str | None = None
+    """For a local folder: Checkout.slug, which may not be public yet."""
 
 
 NEW_CLONE = Copy()

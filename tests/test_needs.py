@@ -1233,6 +1233,7 @@ def test_a_command_that_is_meant_to_go_on(command: str, output: str) -> None:
     ("demo watch", "Connecting to localhost:5432 ..."), ("demo go", "Press Ctrl+C to cancel"),
     ("pip install watch", ""), ("demo daemon status", ""), ("demo monitor list", ""),
     ("demo crawl --follow x.com", ""), ("git checkout watch", ""), ("demo add daemon", ""),
+    ("npm run dev", "[1] npm run api exited with code 1\n[0] Watching for file changes."),
     ("npm run dev", "[nodemon] app crashed - waiting for file changes before starting..."),
     ("npm run dev", "Failed running 'index.js'. Waiting for file changes before restarting..."),
     # Nobody knows which of them it is.
@@ -1247,6 +1248,7 @@ def test_a_command_that_only_takes_long(command: str, output: str) -> None:
     ("timeout 5 python3 -m http.server 8123", "", True),
     ("timeout --foreground -k 1 10 demo serve", "", True),
     ("timeout 5 demo", "", False),  # it may hang
+    ("pip install x\ntimeout 5 demo", "Successfully installed x-1\n\n[notice] To update, run: pip", False),
     ("timeout 5 demo", "ConnectionError: refused, again", False), ("demo", "tick", False),
     ("timeout 60 ./wait-for-db.sh", "checking", False),
     ("timeout 60 sh -c 'until demo ping; do :; done'", "x", False),
@@ -1255,7 +1257,8 @@ def test_a_command_that_only_takes_long(command: str, output: str) -> None:
     ("timeout 5 demo\ndemo list", "tick", False), ("timeout", "", False), ("timeout 5", "", False),
 ])
 def test_a_command_that_the_readme_itself_stops(command: str, output: str, as_asked: bool) -> None:
-    assert ended_as_asked(command, 1, output.split("\n")) is as_asked
+    line = next((i for i, ln in enumerate(command.split("\n"), 1) if "timeout" in ln), 1)
+    assert ended_as_asked(command, line, output.split("\n")) is as_asked
 
 
 def test_who_says_how_to_stop_it() -> None:
@@ -1320,6 +1323,9 @@ def test_a_key_that_is_refused_is_the_readers(output: str, command: str, readme:
     ("another product", "keyring.errors.NoKeyringError: No recommended backend was available. Install a "
                         "recommended 3rd party\n  backend package"),
     ("needs Docker", "Error: Docker is not running"),
+    ("needs Docker", 'ERROR: failed to create cluster: failed to get docker info: command "docker info" '
+                     'failed with error: exec: "docker": executable file not found in $PATH\n\n'
+                     'Command Output: '),
     ("needs Docker", "Error: the Docker daemon is not reachable"),
     ("root", "dpkg: error: requested operation requires superuser privilege")])
 def test_more_needs(need: str, output: str) -> None:

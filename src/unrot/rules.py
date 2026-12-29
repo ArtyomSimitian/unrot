@@ -466,9 +466,10 @@ _ONLY = re.compile(
 # "for Windows PCs and Raspberry Pi 4", "a CLI, a library, and a Windows desktop studio", and "turns
 # a script into macOS apps and Windows installers".
 _NOT_ONLY = re.compile(
-    rf"\bApple [Ss]ilicon\b.*\bCPU fallback\b|\bstyled (?:after|like) [^,;]*\bfor {_ONLY_OS}\b"
+    rf"\bApple [Ss]ilicon(?: \([^()]*\))?,? with (?:an? )?CPU fallback\b(?! (?:for|on)\b)"
+    rf"|\bstyled (?:after|like) [^,;]*\bfor {_ONLY_OS}\b"
     rf"|\b{_ONLY_OS}\b[\w ./]{{0,20}}(?:,|/|&|\band|\bor) (?:the |an? )?Raspberry Pi\b"
-    rf"|\b[Ll]ibrary\b[^;:]*, and (?:an? )?{_ONLY_OS} (?:desktop|apps?\b)"
+    rf"|\b[Ll]ibrary, and (?:an? )?{_ONLY_OS} (?:desktop|apps?\b)"
     rf"|\binto (?:an? )?(?P<one>{_ONLY_OS}) (?:apps?|installers?) and (?:an? )?"
     rf"(?!(?P=one)){_ONLY_OS} (?:apps?|installers?)\b")
 _MARKUP = re.compile(r"!?\[([^\[\]\n]{0,300})\]\([^()\n]{0,500}\)|<[^<>\n]{1,500}>")
@@ -619,18 +620,27 @@ def for_other_shell(block: Block, above: Block | None = None, title: str = "") -
 # Neither bash nor a program has these.
 _ZSH_COMMANDS = {"autoload", "bindkey", "compdef", "compinit", "setopt", "unsetopt", "zle", "zmodload",
                  "zstyle"}
-_INTO_SOURCE = re.compile(r"\s*(?:#.*\n\s*)*[^\n|;&]+\|\s*source\s*(?:$|[;&#])", re.MULTILINE)
+_INTO_SOURCE = re.compile(r"\s*(?:#.*\n\s*)*[^\s|;&#][^\n|;&]*\|\s*source\s*(?:$|[;&#])", re.MULTILINE)
+_FISH = re.compile(r"\bfish(?:er)?\b", re.IGNORECASE)
 _OTHER_SHELLS = re.compile(r"(?<![\w./-])(?:ba|z)?sh\b(?!\.)", re.IGNORECASE)
 
 
-def in_other_shell(script: str) -> bool:
-    """Whether bash can't run a script, whatever the text around it says: it does nothing but
-    set up zsh, or begins with a pipe into a bare `source`, as only fish can, and has no lines for
-    other shells below it."""
+def in_other_shell(script: str, around: str = "") -> bool:
+    """Whether bash can't run a script: it does nothing but set up zsh, or begins with a pipe into a
+    bare `source`, as only fish can, it or the text around it names fish, and it has no lines for
+    other shells below that. Without fish it's a mistake: bash's `source` needs a file."""
     if _INTO_SOURCE.match(script):
-        return not _OTHER_SHELLS.search(script)
+        return bool(_FISH.search(f"{script}\n{around}")) and not _OTHER_SHELLS.search(script)
     names = {c.name for _, line in commands_by_line(split_lines(script)) for c in line} - {""}
     return bool(names) and names <= _ZSH_COMMANDS
+
+
+def brings_function(script: str, name: str) -> bool:
+    """Whether a script loads a function of this name into fish: `curl ... | source && fisher install x`, or
+    `curl https://x.dev/nvm.fish | source`. Not `demo completion fish | source`, which needs `demo` itself."""
+    m, name = _INTO_SOURCE.match(script), re.escape(name)
+    return m is not None and (re.match(rf"[;&\s]*{name}(?![\w.-])", script[m.end():]) is not None
+                              or re.search(rf"/{name}\.fish\b", m[0]) is not None)
 
 
 def _needs_other_os(command: Simple) -> bool:
@@ -777,7 +787,7 @@ _YOURS = re.compile(
     # "your user", "your name" in Spanish, Portuguese, French, German and Italian
     r"|(?<![a-z])(?:tu|su|seu|votre|ton|dein|ihr|tuo)[-_]?"
     r"(?:usu[a\u00e1]rio|utilisateur|benutzer(?:name)?|utente|(?<=[-_])(?:nombre|nome|nom|name))(?![a-z])"
-    r"|github\.com/(?:username|user|owner)/|(?<![\w.])@(?:some|scope|username|my-?org)/|你的|您的|替换|填入")
+    r"|github\.com/(?:username|user|owner|author)/|(?<![\w.])@(?:some|scope|username|my-?org)/|你的|您的|替换|填入")
 # https://x.dev/USERNAME/, https://x.dev/v/VIDEO_ID, but not https://github.com/NVIDIA/x
 _IN_URL = re.compile(r"(?:-[\w-]+=)?https?://[^\s/]+/(?:[^\s?#]*/)?@?"
                      r"(?:USERNAME|CHANNEL|PAGE|SHORTCODE|(?:[A-Z]+_)+ID)(?![\w.-])")

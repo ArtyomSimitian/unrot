@@ -274,14 +274,15 @@ def prepare_all(blocks: list[Block], markdown: str, exists: Exists | None = None
              and (not_for_us or for_other_os(s.block)) else s for s in steps]
     title = first_heading(markdown, "h1")
     steps = [Step(s.block, None, (), OTHER_SHELL) if s.script is not None and not s.forced
-             and (for_other_shell(s.block, above, title) or in_other_shell(s.script)) else s
+             and (for_other_shell(s.block, above, title) or in_other_shell(
+                 s.script, "\n".join([title, *s.block.headings, s.block.prose_before or ""]))) else s
              for above, s in zip([None, *blocks], steps, strict=False)]
     steps = [_for_this_os(s) for s in _without_uninstalls(
         _without_alternatives(steps, exists, programs), own, programs)]
     lines_md = split_lines(markdown)
     steps = [_with_told_server(s, lines_md) for s in steps]  # server patterns are in prepare()
-    if not any(_ADDRESSES.search(line[:2000]) for line in lines_md):
-        steps = [_with_npm_script(s, lines_md) for s in steps]
+    has_address = any(_ADDRESSES.search(line[:2000]) for line in lines_md)
+    steps = [_with_npm_script(s, lines_md, has_address) for s in steps]
     rules = Rules(blocks, markdown, exists, uses_repo(markdown), own, has_go,
                   None if publishes else sets_up_repo)
     steps = _not_after_another(
@@ -319,7 +320,7 @@ def _with_shown_output(steps: list[Step], lines_md: list[str]) -> list[Step]:
         if step.unverified is not None or step.script is None:
             steps[i + 1] = replace(nxt, skip_reason=f"{shown_from} (not run to the end, not compared)")
             continue
-        if step.background and not step.server_guessed:
+        if step.background and not step.server_guessed and not step.server_may_end:
             steps[i + 1] = replace(nxt, skip_reason=f"{shown_from} (server output, not compared)")
             continue
         lines = step.script.split("\n")
@@ -791,7 +792,8 @@ _ONLY_OR = re.compile(r"[\s*_-]*(?:or|或者?|または)[\s*_:：-]*$", re.IGNOR
 
 # "Or add it to your `requirements.txt`:", "requirements.txt:", above the package's bare name
 _FOR_A_FILE = re.compile(
-    r"(?:^\W*(?:(?:or|in|your|the),? ){0,3}|\b(?:add|put|include|append|insert|list|paste|place)\b[^.:;]*"
+    r"(?:^\W*(?:(?:or|in|your|the),? ){0,3}|\b(?:(?<!\bto )(?:add|put|include|append|insert|list|paste|place)"
+    r"|(?:add|put|include|insert) (?:it|them|this|these))\b[^.:;]*"
     r"\b(?:to|in|into) (?:\w+ ){0,3})[`*_\"'\[]*(?:requirements[\w-]*\.(?:txt|in)|pyproject\.toml|Pipfile"
     r"|setup\.(?:py|cfg))\b(?:\]\([^()\s]*\))?[`*_\"']*(?: file)?\W*$", re.IGNORECASE)
 _PACKAGE = re.compile(r"\s*(?:#.*|[A-Za-z][\w.-]*(?:\[[\w,.-]+\])?)?\s*")
@@ -924,7 +926,10 @@ _NAMED = re.compile(
     r")(?!\S)")
 _TOLD = re.compile(r"(?i)\b(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d|https?://localhost\b")
 # The same, or only a port, anywhere in the README; and what may be said of a server next to its command.
-_ADDRESSES = re.compile(rf"{_TOLD.pattern}|\bport\b\W{{0,3}}(?:is |to )?\d{{2,5}}\b", re.IGNORECASE)
+# Not of a database, which a program that ends may need, too.
+_ADDRESSES = re.compile(
+    r"\b(?:localhost|127\.0\.0\.1|0\.0\.0\.0):(?!(?:5432|3306|6379|27017)\b)\d|https?://localhost\b"
+    r"|\bport\b\W{0,3}(?:is |to )?(?!(?:5432|3306|6379|27017)\b)\d{2,5}\b", re.IGNORECASE)
 _SAYS_SERVER = re.compile(r"server|browser|localhost|\bports?\b|\bweb|\bsite\b|(?:front|back)-?end|\bAPI\b",
                           re.IGNORECASE)
 _NPM_SCRIPT = re.compile(r"(?:[A-Za-z_]\w*=\S*\s+)*(?:npm|yarn|pnpm)\s+(?:run\s+)?(?:dev|start)\b")
@@ -987,8 +992,9 @@ def _with_told_server(step: Step, markdown: list[str]) -> Step:
     return _with_server(step, told=bool(_TOLD.search(_text_below(step, markdown))))
 
 
-def _with_npm_script(step: Step, markdown: list[str]) -> Step:
-    """In a README without the address of a server: note one that may be none (Step.server_may_end)."""
+def _with_npm_script(step: Step, markdown: list[str], has_address: bool) -> Step:
+    """In a README without the address of a server: note one that may be none (Step.server_may_end).
+    Of any other the output goes to its log: nothing to compare."""
     if step.script is None or step.server_line is None or step.server_guessed or (
             step.forced and (step.block.directive or "").strip().lower() == "background"):
         return step
@@ -996,7 +1002,8 @@ def _with_npm_script(step: Step, markdown: list[str]) -> Step:
         return step
     near = "\n".join([*step.block.headings[-1:], step.block.prose_before or "", step.block.text,
                       _text_below(step, markdown)])
-    return replace(step, server_may_end=_SAYS_SERVER.search(near) is None)
+    may_end = not has_address and _SAYS_SERVER.search(near) is None
+    return replace(step, server_may_end=may_end, expected=step.expected if may_end else ())
 
 
 def _text_below(step: Step, markdown: list[str]) -> str:
@@ -1045,6 +1052,7 @@ def _with_server(step: Step, always: bool = False, told: bool = False) -> Step:
                   and not _CLIENTS.match(command) and not _NO_SERVER.match(command)))
     if not always and (not server or detached and not known or _NOT_ALONE.search(command)):
         return step
-    # A server's output goes to its log: nothing to compare.
-    return replace(step, server_line=start, server_guessed=not known, expected=() if known else step.expected,
+    # A server's output goes to its log: nothing to compare. For npm's, see _with_npm_script().
+    drop = known and (always or not _NPM_SCRIPT.match(command))
+    return replace(step, server_line=start, server_guessed=not known, expected=() if drop else step.expected,
                    server_detached=detached is not None)

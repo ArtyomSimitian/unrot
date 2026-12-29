@@ -387,6 +387,9 @@ def test_comments_that_only_mention_a_key_run(comment: str) -> None:
     "X is a Python library, a CLI, and a macOS app for Reminders on macOS.",
     "X is a window manager for Windows, styled after i3.",
     "X builds macOS apps and macOS installers from scripts.",
+    "X is a Swift library for macOS automation, a CLI, and a macOS app.",
+    "X runs small models on Apple Silicon under macOS, with a CPU fallback for Intel Macs.",
+    "X runs small models on Apple Silicon, and there is no CPU fallback.",
 ])
 def test_a_project_for_another_os_has_nothing_to_run(intro: str) -> None:
     [s] = _steps(f"# X\n\n{intro}\n\n## Install\n\n```sh\npip install x\n```\n")
@@ -691,7 +694,8 @@ def test_what_is_only_for_zsh(above: str, code: str, skipped: bool) -> None:
     ("fpath=(~/x $fpath)\nautoload -U compinit && compinit", True), ("setopt x\ndemo init", False),
     ("git clone https://x.dev/a ~/.zsh/a\nautoload -U compinit", False), ("zsh -c 'bindkey x'", False),
     ("curl -sL https://x.dev/sh/a.fish | source && a install b", True),
-    ("# Set it up\ndemo init | source", True),
+    ("# Set it up\ndemo init | source", False),  # a mistake, if nothing names fish
+    ("curl -fsSL https://x.dev/install.sh | source", False), ("# In fish\ndemo init | source", True),
     ("pip install demo\ndemo init | source", False), ("demo init | source /dev/stdin", False),
     ("# Fish\ndemo init fish | source\n# Bash\neval \"$(demo init bash)\"", False),
     ("source <(demo init)", False), ("cat >> ~/x.fish <<EOF\ndemo init | source\nEOF", False),

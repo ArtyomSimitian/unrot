@@ -167,6 +167,13 @@ def test_a_readme_that_installs_the_last_release_says_so() -> None:
     more = "pip install \\\n  my-tool\npip install -r requirements.txt"  # that file is another matter
     assert _released({"my-tool"}, more, Published()) and not _released(
         {"my-tool"}, f"{more}\npip install my-tool==1.0", Published())
+    # The copy took the place of the release.
+    assert _released({"my-tool"}, "pip install my-tool\npip install -e '.[dev]'\npytest", Published()) is None
+    # There is no release that was tested.
+    ask = "pip install My_Tool[cli]"
+    said = _released({"my-tool"}, ask, Published(), not_there=ask)
+    assert said and "PyPI has no my-tool that fits" in said and "last release" not in said
+    assert "last release" in (_released({"my-tool"}, ask, Published(), not_there="pip install x") or "")
 
 
 @pytest.mark.parametrize(("script", "where"), [
@@ -188,7 +195,7 @@ def test_a_readme_that_installs_the_last_release_says_so() -> None:
 def test_which_release_was_tested(script: str, where: str) -> None:
     ours = Published(node={"@me/demo": ["dm"]}, go={"github.com/me/demo": "."}, rust={"demo-rs": ["dm"]})
     said = _released({"demo"}, script, ours, failed=False) or ""
-    assert f"the README installs {where}, so its last release" in said if where else not said
+    assert f"installs {where}, so what uses it ran with its last release" in said if where else not said
 
 
 def test_a_folder_whose_readme_clones_the_repo_says_so(tmp_path) -> None:

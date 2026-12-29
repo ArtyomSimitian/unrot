@@ -349,19 +349,20 @@ swap $'\n[ -z "$PS1" ] && return\n' $'\n[ -z "$PS1${__unrot_terminal-}" ] && ret
 
 
 # The startup files that bash reads in a new terminal, or after a login, and that an earlier block
-# wrote: they are newer than the first block's file, $1, and older than the last one's, $2. Prints
-# them if the command $3 is there in a new shell once it has read them, and not before.
+# wrote: they are newer than the first block's file, $1, and older than this step's first, $2, if that
+# has run. Prints them if a new shell ends reading them, and, if there is a $3, has that command then
+# and not before.
 _NEW_IN_TERMINAL = r"""
 __unrot_files=()
 for f in .bashrc .bash_profile .bash_login .profile; do
   [[ -r ~/$f ]] || continue
-  [[ ! ~/$f -nt $1 || ! ~/$f -ot $2 ]] || __unrot_files+=("$f")
+  [[ ! ~/$f -nt $1 || -n $2 && ! ~/$f -ot $2 ]] || __unrot_files+=("$f")
   [[ $f == .bashrc ]] || break  # of the others, bash reads the first
 done
 ! type -- "$3" >/dev/null 2>&1 || exit 0
 __unrot_terminal=,i
 for __unrot_f in "${__unrot_files[@]}"; do \builtin source ~/"$__unrot_f"; done </dev/null >/dev/null 2>&1
-! \builtin type -- "$3" >/dev/null 2>&1 || \builtin printf '%s\n' "${__unrot_files[@]}"
+[[ -n $3 ]] && ! \builtin type -- "$3" >/dev/null 2>&1 || \builtin printf '%s\n' "${__unrot_files[@]}"
 """
 _STARTUP = (".bashrc", ".bash_profile", ".bash_login", ".profile")
 _ENVIRONMENTS = ("VIRTUAL_ENV", "CONDA_PREFIX")
@@ -433,21 +434,27 @@ while (( $# )); do
   esac
 done
 # A partial-clone filter git accepts; anything else is real git's to judge.
+has() { "$real" show-ref -- "$1" || "$real" rev-parse -q --verify "$1^{commit}"; } >/dev/null 2>&1
 filter_ok() { [[ $1 =~ ^(blob:none|blob:limit=[0-9]+[kKmMgG]?|tree:[0-9]+)$ ]]; }
 # `pip install git+https://.../demo@v1.0` clones into a folder of its own, asks there with `show-ref` for
 # v1.0, and goes to it. What pip has got from GitHub has all tags and branches, and no changes of the user's.
-if [[ $PWD == "${TMPDIR:-/tmp}"/pip-@(req-build|install|wheel|download)-????????* && \
+# Wherever TMPDIR says: `~/tmp/`, or a link. An own folder of the reader's has no such name.
+if [[ $PWD/ =~ /pip-(req-build|install|wheel|download)-[a-z0-9_]{8}/ && \
       ${1-} == @(show-ref|checkout) && \
       $("$real" config --get-all remote.origin.url) == \
       $("$real" --git-dir=/opt/unrot/repo/.git config --get-all remote.origin.url) ]]; then
   if [[ $1 == checkout ]]; then
     "$real" reset -q --hard && "$real" clean -ffdq
-  elif ! { "$real" "$@" || "$real" rev-parse -q --verify "${@: -1}^{commit}"; } >/dev/null 2>&1; then
+  elif ! has "${@: -1}"; then
     whole=()
     [[ $("$real" rev-parse --is-shallow-repository) != true ]] || whole=(--unshallow)
     # Also for a copy that git was told to fetch one branch for only.
     "$real" config --replace-all remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
     "$real" fetch -q --tags --filter=blob:none "${whole[@]}" origin </dev/null >/dev/null 2>&1
+    # A fork often lacks the original's tags, and the README names the original.
+    [[ -z $also ]] || has "${@: -1}" ||
+      "$real" fetch -q --tags "https://github.com/$also" '+refs/heads/*:refs/remotes/origin/*' \
+        </dev/null >/dev/null 2>&1
   fi
 fi
 # Whether `git pull` with these arguments, but for its options, has nothing to get for a reader.
@@ -759,8 +766,8 @@ class BlockResult:
 
     asks_login: bool = False
     """GitHub asked who we are, for a repository that the block gets, and did
-    so again while it served a public one (ShellSession.hides). Or it would, for the
-    repository of a file that pip didn't find."""
+    so again while it served a public one (ShellSession.hides). Or it may, for the
+    repository of a file that pip didn't find (not ShellSession.shows)."""
 
     said_no: bool = False
     """It asked whether to do something, and got Enter or nothing, which is a
@@ -1018,6 +1025,7 @@ class ShellSession:
         self._terminals: dict[int, int] = {}  # the shell of each that got a terminal of its own
         self._written = 0  # files the README shows
         self._first_path = self._path = ""  # the first and the last block's file
+        self._step_path = ""  # the one that the step ran first, before any retry
         self._dead = False
         self._oom_kills = 0
 
@@ -1309,6 +1317,16 @@ class ShellSession:
         self._go(hook)
         return True
 
+    def begin_step(self) -> None:
+        """What runs from now on is another step, not a retry of the last one."""
+        self._step_path = ""
+
+    def open_terminal(self) -> None:
+        """Before a step for which the README has its reader open a new terminal: read what
+        earlier blocks changed, as open_terminal_for() does."""
+        self.begin_step()
+        self.open_terminal_for("")
+
     def open_terminal_for(self, tool: str) -> str | None:
         """If an earlier block changed ~/.bashrc or what bash reads after a login, and a new
         terminal has this tool for that reason: read these files, as for `exec $SHELL`, but keep
@@ -1317,8 +1335,8 @@ class ShellSession:
             return None
         try:
             told = self._docker("exec", self.container_id, "timeout", "-k", "5", "20", "bash", "--noprofile",
-                                "--norc", "-c", _NEW_IN_TERMINAL, "bash", self._first_path, self._path, tool,
-                                timeout=30)
+                                "--norc", "-c", _NEW_IN_TERMINAL, "bash", self._first_path, self._step_path,
+                                tool, timeout=30)
         except SessionError:  # the file doesn't end, or ends the shell
             return None
         files = [file for file in told.split() if file in _STARTUP]  # it may print more when it ends
@@ -1839,6 +1857,7 @@ class ShellSession:
         self._count += 1
         path = self._path = f"{BLOCK_DIR}/block_{self._count}_{secrets.token_hex(4)}.sh"
         self._first_path = self._first_path or path
+        self._step_path = self._step_path or path
         at_last, at_now = f"{BG_DIR}/{self._count}.last", f"{BG_DIR}/{self._count}.at"
         start = time.monotonic()
         self._serves, self._port_since, self._screen_since, self._draws = None, {}, None, False
@@ -2104,6 +2123,18 @@ class ShellSession:
         except SessionError:
             return False
         return re.search(r"^[0-9a-f]{40}\s+HEAD$", public, re.MULTILINE) is not None
+
+    def shows(self, url: str) -> bool:
+        """Whether GitHub surely shows this repository to a stranger. Not if Git can't ask, as when the
+        README has it use SSH for GitHub."""
+        if self._dead or self.container_id is None:
+            raise RuntimeError("session is not running")
+        look = 'GIT_TERMINAL_PROMPT=0 git -c credential.helper= ls-remote "$1" HEAD 2>&1; :'
+        try:
+            told = self._docker("exec", self.container_id, "sh", "-c", look, "sh", url, timeout=60)
+        except SessionError:
+            return False
+        return re.search(r"^[0-9a-f]{40}\s+HEAD$", told, re.MULTILINE) is not None
 
     def lacks_extra(self, name: str, version: str, extra: str) -> bool:
         """Whether this is the newest version on PyPI, and has no such extra.
@@ -3065,7 +3096,7 @@ def _real_errors(script: str, errors: list[tuple[int, bytes]]) -> list[int]:
 
 # As the last command of a line. One that ended with SIGHUP, SIGINT or SIGTERM was told to: a crash
 # has other signals, and so has the kernel when memory runs out.
-_WAITED = re.compile(r"(?:^|[;&{])\s*wait\s[^;&|]*;?[\s}]*$")
+_WAITED = re.compile(r"(?:^|[;&{])\s*wait\s(?:[^;&|]|(?<=>)&|(?<!>)&(?=>))*;?[\s}]*$")
 
 
 def _result(rc: str, script: str, errors: list[tuple[int, bytes]], output: str,
