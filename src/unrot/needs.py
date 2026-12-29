@@ -49,7 +49,9 @@ _PYTHON = re.compile(r"python3\.\d{1,2}")
 
 _STAY = {"watch", "monitor", "daemon", "tui"}
 _SAYS_IT_STAYS = re.compile(r"\bctrl[-+ ]?c\b.{0,20}\b(?:stop|quit|exit|end)\b|"
-                            r"\b(?:stop|quit|exit|end)\b.{0,20}\bctrl[-+ ]?c\b", re.IGNORECASE)
+                            r"\b(?:stop|quit|exit|end)\b.{0,20}\bctrl[-+ ]?c\b"
+                            # tsc, rollup and `node --watch`; not nodemon's "app crashed - waiting for ..."
+                            r"|^(?!.*\bcrash).*\b(?:watch|wait)ing for (?:file )?changes\b", re.IGNORECASE)
 # A command that hangs often says for what.
 _WENT_WRONG = re.compile(
     r"\b(?:error|exception|traceback|fatal|failed|failure|cannot|can't|could not|unable|not found|no such"
@@ -81,6 +83,34 @@ def stays(script: str, at: int | None, output: list[str], full_screen: bool) -> 
         return False
     return full_screen or _goes_on(last) or all(map(prepares, commands_in("\n".join(lines[:first])))) and any(
         _SAYS_IT_STAYS.search(ln[:500]) for ln in output)
+
+
+_FEW_SECONDS = re.compile(r"(?:[1-5]?\d|60)(?:\.\d+)?s?")
+# What should be done by then, or waits for something that didn't come.
+_SHOULD_END = re.compile(r"wait|\b(?:until|ready|health\w*|tests?|\w*test|build|make|install|check|lint|git"
+                         r"|curl|wget|ssh|nc|docker|ping)\b", re.IGNORECASE)
+
+
+def ended_as_asked(script: str, at: int | None, output: list[str]) -> bool:
+    """Whether the command on 1-based script line `at`, which ended with 124, is one that the README
+    itself stops after some seconds: `timeout 5 demo`. As in stays(), it must have started, with no
+    word of anything that went wrong, and no commands may come after it."""
+    found = command_from(script, at)
+    if found is None or went_wrong(output):
+        return False
+    first, end = found
+    lines = script.split("\n")
+    *before, last = commands_in("\n".join(lines[first:end]))
+    args = last.args()
+    limit = next((i for i, arg in enumerate(args) if not arg.startswith("-")
+                  and args[max(i - 1, 0)] not in ("-k", "-s")), 0)
+    timed = Simple(words=last.words[limit + 2:])
+    if last.name != "timeout" or not timed.words or not _FEW_SECONDS.fullmatch(args[limit]) or (
+            _SHOULD_END.search(" ".join(w.text for w in timed.words))) or not all(map(prepares, before)) or (
+            commands_in("\n".join(lines[end:]))):
+        return False
+    return runs_server([timed]) or any(ln.strip() for ln in output) and all(
+        map(prepares, commands_in("\n".join(lines[:first]))))
 
 
 def _goes_on(c: Simple) -> bool:

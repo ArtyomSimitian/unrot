@@ -275,6 +275,8 @@ _WINDOWS_ONLY = re.compile(r"(?:win32\w*|pythoncom|pywintypes|comtypes|winreg|wi
 # Ubuntu has them ready-made for its own Python; the image's Python has to build them.
 _FROM_APT = re.compile(r"\bpython3-(?:gi|gobject|cairo|dbus|pyqt\w{1,20})\b", re.IGNORECASE)
 _BUILDS_APTS = re.compile(r"\b(?:pygobject|pycairo|dbus-python|pyqt\w*)\b", re.IGNORECASE)
+_IN_AN_ENVIRONMENT = re.compile(
+    r"(?<!python3-)\b(?:venv|virtualenv|activate|conda|mamba|pipenv|poetry|pdm|hatch|uv|pipx|tox|nox)\b")
 # A module's package has another name often enough to matter here.
 _PACKAGE_OF = {"cv2": "opencv-python", "PIL": "pillow", "yaml": "pyyaml", "sklearn": "scikit-learn"}
 _TESTS = re.compile(r"(?:^|[\s/])(?:pytest|unittest|tox|nox|mypy|ruff|pre-commit|tests?/\S+"
@@ -492,6 +494,22 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
     if kind is PACKAGE and _PIP_FINDS_NONE.search(text):
         return NOT_ON_PYPI
     return NO_OPTION if kind is OPTION and _NO_SUCH_OPTION.search(text) else kind
+
+
+def only_apts_python_has(output: list[str], commands: str) -> str | None:
+    """The module that an import failed for, if the `commands` up to there installed it with apt:
+    `sudo apt install python3-bs4`. That is for Ubuntu's own Python, which is `python3` on a reader's
+    machine, but not in unrot's image. In an environment it isn't there for a reader either."""
+    m = _MODULE.search("\n".join(output[-_NEAR_END:]))
+    if m is None or "." in m[1] or (
+            _IN_AN_ENVIRONMENT.search(commands) and "--system-site-packages" not in commands):
+        return None
+    name = {"cv2": "opencv"}.get(m[1], m[1].lower().replace("_", "-"))
+    # `python3-gi-cairo` needs `python3-gi`.
+    installed = re.compile(
+        rf"\bapt(?:-get)? (?:[^;&|#\n]* )?install (?:[^;&|#\n]* )?python3-{re.escape(name)}(?!\w)")
+    lines = re.sub(r"\\\n\s*", " ", commands).split("\n")
+    return m[1] if any(installed.search(ln) for ln in lines if not ln.lstrip().startswith("#")) else None
 
 
 def _only_their_channels(command: str) -> bool:

@@ -480,7 +480,10 @@ shell, so this one takes over its environment and the settings of its `.env` ins
 
 How a block runs (accepted Dec 21, revised after the second audit):
 
-1. The container is started with `sleep`, its entrypoint cleared and its
+1. The container's first process is a small shell loop that sleeps until the container's time is up
+   and collects the processes whose parent has gone, as on any machine: a stop script that waits for its
+   server would never end if they stayed as zombies. Not `docker run --init`, which podman can only do with one more
+   program, and where a README's `killall sleep` would end the container. Its entrypoint is cleared and its
    log driver off; one `bash --noprofile --norc` is attached with
    `docker exec -i` and lives for the whole run. Decided (Dec 22): it has
    limits, so a runaway README can't take the machine down: 8 GB of memory
@@ -490,7 +493,8 @@ How a block runs (accepted Dec 21, revised after the second audit):
    its timeout, and Docker refuses more CPUs than there are. `--runtime runsc` runs it
    on gVisor, where that is installed; its runtime needs `--allow-suid`, or
    `sudo` fails. unrot sets no disk limit itself: gVisor has one,
-   `--overlay2=root:self,size=35g` in the runtime's arguments.
+   `--overlay2=root:self,size=35g` in the runtime's arguments. `/dev/shm` may take as much as the memory, and
+   counts as such: with Docker's own 64 MB, a program that shares memory dies of a "Bus error".
    On gVisor, running out of memory ends the whole container and not only one
    process. unrot learns the cause from Docker's events, and the later blocks
    are `not reached`.
@@ -555,6 +559,8 @@ How a block runs (accepted Dec 21, revised after the second audit):
    reported as a failure with `shell exited` (a user's terminal would close
    too); `extdebug` with a DEBUG trap that returns non-zero hangs the
    shell until the block timeout.
+   `wait $PID` that says how a job ended by a signal that someone sent it (129, 130 or 143, as after `kill $PID`) is no
+   failure, but a crash or a `kill -9`, which the kernel also sends when memory runs out, is, and so is any with `set -e`.
 6. Output is stdout and stderr merged; the last 64 KB of each block is
    kept, and a background process can't fill the host's memory.
 7. Timeout per block (default 10 min) and per README (default 30 min),
@@ -701,7 +707,8 @@ repo npm would also install all that its `package.json` lists and make x fit wit
 that the shell is in, and cargo can't tell which crate gets it. In a workspace
 (top `package.json`) x can also be a neighbour of the README's package, as npm would link that, unbuilt; not in an example or a private app. The same goes for
 `cargo add demo` in a library of demo's Cargo workspace (`demo-derive`), as cargo would refuse the cycle. The project is made as its reader would
-(`npm init -y`, `go mod init`, `cargo init`). A block stays in the repo if another line of it needs that ("or from
+(`go mod init`, `cargo init`, and `npm init -y` without the `"type": "commonjs"` that it adds: with only `npm install x`
+the reader has none, and `import` works in a `.js` file). A block stays in the repo if another line of it needs that ("or from
 source": `npm run build`, `pip install -e .`, `maturin develop`), or if it adds to projects in two languages. A later step
 goes back to the repo unless it uses what is in `~/my-project`: a file that the README wrote there, a package
 (`npx x`, `node -e`), or the project itself, by adding to it (`npm install y`). After `uv add x` too, `npm install`
@@ -776,8 +783,17 @@ missing-tool rule applies) or no port shows up within 5 minutes (`npm run dev`
 may install or compile first; it was 60 s until the first full run; "server never
 listened", exit code 1), with the tail of its log; what is left of its
 process group is then killed. The server keeps running for later blocks
-like `curl localhost:8000` and dies with the container. Output the README
+like `curl localhost:8000` and dies with the container. It isn't a job of the shell any more, as a
+reader has it in another terminal: a later `wait` isn't for it. Output the README
 shows for a block whose server came up isn't compared.
+
+gunicorn listens first and loads the app after that, so it must stay up for 10 s, as a guessed server (below).
+Known gap: an app that takes longer to fail passes.
+
+`npm start` and `npm run dev` (yarn, pnpm) may also be a program that ends, or a watcher. If the README gives no address or
+port of a server, and the text next to the command doesn't speak of one (`server`, `browser`, `web`, ...), such a
+script passes when it ends with 0, as any command does, unless it printed an error. If it never listens, it is
+`timed out` after the same 5 minutes, or `runs until stopped` (below).
 
 A server that only a port or an address points to (3.2, rule 6) is a guess:
 `python seed.py --port 5432` isn't one. If it exits with 0 without listening,
@@ -827,11 +843,15 @@ the exported variables as they were before the loop.
 Some are meant to go on, and only their user ends them: a full-screen program, which is one that switches
 the terminal to its second screen (unrot stops it after 30 s without any output, or after 60 s if it goes on
 drawing there and installs nothing), and a watcher
-(`demo watch`, `demo daemon`, `--watch`, `tail -f`, or a program that says "Press Ctrl+C to stop", if
-nothing before it in the block could have said that). If the output has no word of an error or of waiting for
+(`demo watch`, `demo daemon`, `--watch`, `tail -f`, or a program that says "Press Ctrl+C to stop" or "Watching for
+file changes", if nothing before it in the block could have said that). If the output has no word of an error or of waiting for
 something, and nothing comes after the command in its block, those are `couldn't-verify: runs until
 stopped`: they started, and the rest is for the reader to try. Commands after it didn't run, so the
 README can't come to `works-so-far` on them. With `--strict` they are `timed out`, like any other.
+A command that the README itself stops after at most a minute (`timeout 5 demo`, exit 124) is `runs until stopped` too, also with
+`--strict`, on the same conditions, if it printed something or is a server by its name, and isn't a test, a build, a
+download or something that waits. Known gap: if commands come after it in its block, they don't run, and it is
+unclear.
 A Python program that has loaded SDL (pygame, most games) where there is no display draws to nothing, for ever.
 After 60 s without output it is stopped, `couldn't-verify: display`, and the run goes on.
 Not any other program, nor one with FFmpeg's libraries, which may be at work on a film.
@@ -1344,6 +1364,8 @@ each `fail` says whether its error shows what's wrong with the README:
   macOS or Windows and it never names Linux, or it says "This package can only be installed on z/OS" (or "Requires Windows",
   if that isn't about one feature), nor a build in "the virtual environment of your Demo Server", nor a missing module whose extra a comment at the command
   names ("needs the [plot] extra"), nor a crash while the program handles that a file from the command isn't there,
+  nor a module that the README installs with apt (`python3-bs4`) for Ubuntu's own Python, which isn't the image's
+  (`couldn't-verify`, also with `--strict`, but not in a virtual environment, where a reader lacks it too),
   nor a package from apt under "Ubuntu 26.04", nor one that the
   README has the reader make themselves. Not a build that stops for want of a
   program that the README's text says is needed. Not under a heading for contributors, unless the

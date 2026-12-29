@@ -1370,6 +1370,38 @@ def test_a_server_of_its_own_that_does_not_answer() -> None:
         assert r.blocks[2].reason == reason
 
 
+@pytest.mark.parametrize("strict", [False, True])
+def test_a_timeout_of_the_readmes_own(strict: bool) -> None:
+    md = f"{FIRST}```sh\ntimeout 5 demo\n```\n\n```sh\ndemo list\n```\n"
+    r = _judged(md, GOOD, BlockResult(124, "tick\n", 1, 5.0), GOOD, strict=strict)
+    assert (r.verdict, r.blocks[1].reason) == ("works-so-far", "runs until stopped")
+    assert r.blocks[1].detail == "runs until stopped: the README's own `timeout` ended it at line 10"
+    r = _judged(md, GOOD, BlockResult(124, "Error: no config\n", 1, 5.0), GOOD, strict=strict)
+    assert r.blocks[1].reason == ("exit code" if strict else "unclear error")
+
+
+@pytest.mark.parametrize(("commands", "module", "ours"), [
+    ("sudo apt install -y python3-bs4\npython3 tool.py", "bs4", True),
+    ("sudo apt-get install \\\n  git \\\n  python3-opencv\n./tool.py", "cv2", True),
+    ("apt install python3-gi-cairo python3-venv\n./tool.py", "gi", True),
+    ("sudo apt install python3-bs4\npython3 -m venv --system-site-packages v\n. v/bin/activate\n./tool.py",
+     "bs4", True),
+    # A reader doesn't have these either.
+    ("sudo apt install python3-bs4\npython3 tool.py", "yaml", False),
+    ("sudo apt install python3-yamllint\npython3 tool.py", "yaml", False),
+    ("# apt install python3-bs4\npython3 tool.py", "bs4", False),
+    ("sudo apt install python3-bs4\npython3 -m venv v\n. v/bin/activate\npython tool.py", "bs4", False),
+    ("sudo apt install python3-bs4\nuv run tool.py", "bs4", False),
+])
+def test_a_module_that_apt_installed_for_ubuntus_python(commands: str, module: str, ours: bool) -> None:
+    error = (f'Traceback (most recent call last):\n  File "/home/ubuntu/demo/tool.py", line 2, in <module>\n'
+             f"    import {module}\nModuleNotFoundError: No module named '{module}'\n")
+    md = f"# Demo\n\n```sh\n{commands}\n```\n"
+    for strict in (False, True):
+        [b] = _judged(md, BlockResult(1, error, commands.count("\n") + 1, 0.1), strict=strict).blocks
+        assert (b.status, "Ubuntu's own Python" in b.detail) == ("couldn't-verify" if ours else "fail", ours)
+
+
 def test_what_runs_until_it_is_stopped_is_left_to_the_reader() -> None:
     md = (f"{FIRST}```sh\ndemo sync\ncd web && demo watch\n```\n\nThen:\n\n"
           "```sh\npip install demo-extras\n```\n")
