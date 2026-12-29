@@ -97,7 +97,8 @@ something), 30 minutes in total and 8 GB of memory.
 - **Steps that need Docker, a GPU, a screen or an account.** They come out as
   `couldn't-verify`. unrot never passes your API keys on to a README.
 - **A repo that isn't public yet**, except your own: if the README clones the repo that is the folder's
-  `origin`, it gets your copy, with what you haven't pushed. A `git pull` leaves that as it is.
+  `origin`, it gets your copy, with what you haven't pushed. A `git pull` leaves that as it is. A clone with
+  `sudo` or of another branch comes from GitHub, and so does `git+https://...` with uv. A note then says so.
 - **Output that the README shows** for a block that installs something, in a comment, or as JSON.
 - **Code that isn't a shell command**, such as a Python example, and commands inside a sentence,
   except an install command if no code block has one.

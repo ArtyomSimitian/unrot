@@ -1,5 +1,5 @@
-"""The script that scrubs credentials from the repo copy, run on the host
-without Docker. test_runner.py checks that a session really runs it."""
+"""The scripts that scrub credentials from the repo copy and make it like a new clone, run on the
+host without Docker. test_runner.py checks that a session really runs it."""
 
 from __future__ import annotations
 
@@ -10,7 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from unrot.runner import _SANITIZE_GIT_CONFIG
+from tests.test_checkout import _git, _make_repo
+from unrot.runner import _AS_NEW_CLONE, _SANITIZE_GIT_CONFIG
 
 TOKEN = "s3cr3tvalue"
 
@@ -154,6 +155,53 @@ def test_the_objects_of_a_submodule_called_logs_are_not_touched(tmp_path: Path, 
     pack.write_text(f"https://me:{TOKEN}@github.com/x")
     _sanitize(tmp_path / "repo", path)
     assert pack.read_text() == f"https://me:{TOKEN}@github.com/x"
+
+
+def _as_new_clone(repo: Path, public: str = "") -> None:
+    subprocess.run(["sh", "-c", _AS_NEW_CLONE, "sh", str(repo), public], check=True, capture_output=True)
+
+
+def test_the_users_settings_for_the_repo_are_not_in_a_new_clone(tmp_path: Path) -> None:
+    repo = _make_repo(tmp_path)
+    for key, value in (("branch.main.remote", "origin"), ("branch.main.merge", "refs/heads/main"),
+                       ("submodule.lib.url", "https://github.com/a/lib"), ("core.eol", "lf")):
+        _git(repo, "config", key, value)
+    before = _git(repo, "config", "--local", "--list")
+    for key, value in (("filter.nb.clean", "/home/me/nb"), ("filter.nb.required", "true"),
+                       ("diff.nb.textconv", "nb"), ("commit.gpgSign", "true"), ("gpg.format", "ssh"),
+                       ("user.signingKey", "/home/me/id.pub"), ("user.name", "Me"), ("core.pager", "delta"),
+                       ("core.hooksPath", "/home/me/hooks"), ("core.fsmonitor", "true"),
+                       ("http.https://X.example/a.b.sslVerify", "false")):
+        _git(repo, "config", key, value)
+    (repo / ".git" / "info" / "attributes").write_text("*.txt filter=nb\n")
+    _as_new_clone(repo)
+    assert _git(repo, "config", "--local", "--list") == before
+    (repo / "hello.txt").write_text("more\n")
+    _git(repo, "commit", "-qam", "more")  # neither a filter nor a key
+
+
+@pytest.mark.parametrize("url", [
+    "git@github.com:me/demo.git", "ssh://git@ssh.github.com:443/me/demo", "gh:me/demo"])
+def test_an_ssh_origin_gets_the_address_that_everybody_can_read(tmp_path: Path, url: str) -> None:
+    public = tmp_path / "public"
+    public.mkdir()
+    _git(_make_repo(public), "tag", "v1")
+    repo = _make_repo(tmp_path)
+    _git(repo, "remote", "set-url", "origin", url)
+
+    def origin() -> str:
+        return _git(repo, "config", "remote.origin.url").strip()
+    _as_new_clone(repo)  # not known to be at GitHub
+    assert origin() == url
+    _as_new_clone(repo, str(public / "gone"))  # private, or not there yet: the user needs the key
+    assert origin() == url
+    _as_new_clone(repo, str(public / "demo"))
+    assert origin() == str(public / "demo")
+    _git(repo, "fetch", "-q", "--tags")
+    assert _git(repo, "tag").split() == ["v1"]
+    _git(repo, "remote", "set-url", "origin", "https://gitlab.com/me/demo")
+    _as_new_clone(repo, str(public / "demo"))
+    assert origin() == "https://gitlab.com/me/demo"
 
 
 @pytest.mark.parametrize("name", ["x.git", ".bare", "."])

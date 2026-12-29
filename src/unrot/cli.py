@@ -32,8 +32,8 @@ from unrot.annotate import command
 from unrot.checkout import (COPY, NEW_CLONE, Checkout, CheckoutError, Copy, clone, clone_folder,
                             cloned_slugs, clones_another, clones_into, clones_itself, copy_size,
                             enters_from_above, from_local, git_parts, github_page, github_path, has_remote,
-                            hidden_beside, left_alone, makes_branches, makes_repo, new_beside, not_its_repo,
-                            shares_history, state_matters, top_folder)
+                            hidden_beside, lacks_parts, left_alone, makes_branches, makes_repo, new_beside,
+                            not_its_repo, past_the_copy, shares_history, state_matters, top_folder)
 from unrot.image import IMAGE_PYTHON, ImageError, ensure_image, find_docker, still
 from unrot.installs import (adds_to_project, block_for_contributors, for_a_project_of, for_contributors,
                             said_for_contributors)
@@ -43,7 +43,7 @@ from unrot.runner import (DEFAULT_LIFETIME, DEFAULT_MEMORY, DEFAULT_PIDS, BlockR
                           ShellSession)
 from unrot import report, summary
 from unrot.check import Mismatch, compare, compare_help, only_asks_help, package_name
-from unrot.evidence import NO_REPO, allows, pip_installs, python_for
+from unrot.evidence import LINK, NO_REPO, allows, pip_installs, python_for
 from unrot.needs import ONLY_THE_READER, missing_need
 from unrot.planner import COULDNT_VERIFY, Step, apt_without_update, prepare_all
 from unrot.rules import commands_by_line, paths_here, written_by
@@ -454,6 +454,19 @@ def _as_cloned(checkout: Checkout, steps: list[Step]) -> tuple[Checkout, str | N
     return replace(checkout, also=slug) if checkout.slug else replace(checkout, slug=slug), slug, False
 
 
+_CD = re.compile(r"\s*cd\s+(?:\./)?([\w.-]+)")
+
+
+def _named_by_readme(checkout: Checkout, steps: list[Step]) -> Checkout:
+    """The checkout under the name that a clone gets, if a step goes there (`cd demo`) and none to the name
+    that the user's folder has: /workspace, say, or demo-fix."""
+    here, name = checkout.top_name or checkout.name, checkout.github_name
+    entered = {m[1] for s in steps if (m := _CD.match(s.script or ""))}
+    if name not in entered or here in entered:
+        return checkout
+    return replace(checkout, top_name=name) if checkout.top else replace(checkout, name=name)
+
+
 class _Loaded(NamedTuple):
     """What `plan` and `run` both start from."""
     checkout: Checkout
@@ -520,6 +533,8 @@ def _load(args: argparse.Namespace, tmp: str) -> _Loaded:
     target = report.Target(kind="github" if cloned else "local", slug=checkout.slug,
                            path=None if cloned else str(checkout.path), ref=args.ref,
                            sha=checkout.sha)
+    if not cloned:
+        checkout = _named_by_readme(checkout, steps)
     tested, other, behind = _as_cloned(checkout, steps)
     mine = f"the copy of {checkout.slug}" if cloned else "your copy"
     note = None if other is None else (
@@ -562,6 +577,28 @@ def _left_behind(checkout: Checkout) -> str | None:
     if not names:
         return None
     return f"left out what git ignores in your folder, as a new user doesn't have it: {_some(names)}"
+
+
+def _from_github(checkout: Checkout, ran: list[Step], shell: ShellSession) -> str | None:
+    """What to know if one of the steps that ran got the project from GitHub itself."""
+    slugs = {checkout.slug, checkout.also}
+    if not any(past_the_copy(s.script or "", slugs, "") for s in ran):
+        return None
+    branch = shell.copy_branch()
+    lines = [str(s.block.start_line) for s in ran if past_the_copy(s.script or "", slugs, branch)]
+    if not lines:
+        return None
+    return (f"the step{'s' * (len(lines) > 1)} at line{'s' * (len(lines) > 1)} {', '.join(lines)} "
+            f"get{'s' * (len(lines) == 1)} this project from GitHub, not your copy (unrot only stands in for "
+            "a plain `git clone` and pip): what you haven't pushed isn't tested there")
+
+
+def _links_to_github(checkout: Checkout, step: Step) -> bool:
+    """Whether a step downloads a file of this project from GitHub."""
+    script = (step.script or "").lower()
+    return checkout.slug is not None and re.search(
+        rf"raw\.githubusercontent\.com/{re.escape(checkout.slug)}/|github\.com/{re.escape(checkout.slug)}/"
+        r"(?:raw|archive|tarball|zipball)/", script) is not None
 
 
 def _some(names: list[str]) -> str:
@@ -695,7 +732,7 @@ def _plan(args: argparse.Namespace) -> int:
         more = advice + [note for note in (
                                   _shown_on_github(loaded.checkout, args.file),
                                   _clones_the_original(loaded.checkout, loaded.steps),
-                                  _left_behind(loaded.checkout),
+                                  _left_behind(loaded.checkout), lacks_parts(loaded.checkout.path),
                                   _not_copied(loaded.checkout, loaded.steps), loaded.clone_note) if note]
         if args.json:
             report.print_json(report.plan_json(loaded.rel, loaded.steps, loaded.target, loaded.start_in_repo,
@@ -798,12 +835,21 @@ def _run(args: argparse.Namespace) -> int:
                                f"work{'s' * (len(as_root) == 1)} as root: unrot put `sudo` in front")
             r.notes += [note for note in (
                     _shown_on_github(checkout, args.file), inside, _left_behind(checkout),
-                    _not_copied(checkout, runnable), _metadata_open(shell)) if note]
+                    lacks_parts(checkout.path), _not_copied(checkout, runnable),
+                    _metadata_open(shell)) if note]
             if r.failed and target.kind == "local" and not old_release and (
                     released := _released(own, "\n".join(
                         s.script or "" for s, b in zip(steps, r.blocks, strict=True)
                         if b.status not in ("skipped", "not reached")))):
                 r.notes.append(released)
+            if target.kind == "local" and shell is not None and (past := _from_github(
+                    checkout, [s for s in runnable if s.block.index in results], shell)):
+                r.notes.append(past)
+            if target.kind == "local" and any(
+                    b.status == "fail" and b.evidence_reason == LINK.what and _links_to_github(checkout, s)
+                    for s, b in zip(steps, r.blocks, strict=True)):
+                r.notes.append(f"if {checkout.slug} isn't public yet, or you haven't pushed that file, the "
+                               "link to it works once you have")
             if target.kind == "local" and not (checkout.slug or checkout.inside) and any(
                     b.status == "fail" and b.evidence_reason == NO_REPO.what for b in r.blocks):
                 r.notes.append("if that repository is this project and isn't public yet, set it as the "

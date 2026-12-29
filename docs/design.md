@@ -615,12 +615,21 @@ so the README is tested at the pinned commit without cloning it again. It
 accepts git's `-C dir` and `-c k=v` options (as separate words, like git)
 and the clone options that don't change what lands on disk (`--depth`,
 `-q`, `--single-branch`, `--filter blob:none`, `-j N`, ...), and names the
-folder the way git does (`Demo.GIT` stays `Demo.GIT`). Anything else
-(other repos, `-b`, SSH or `git://` URLs, unknown or malformed options)
+folder the way git does (`Demo.GIT` stays `Demo.GIT`). `-b main` gets the copy too, if that is the branch
+that the copy is on and GitHub doesn't say that it has none of that name. Anything else
+(other repos or branches, SSH or `git://` URLs, unknown or malformed options)
 runs the real git. With `--recursive`, the submodules are then fetched by
 the real git, over the network, at the commits the pinned repo records,
 as they would be for a new user. `sudo git clone` also gets the real git,
-because sudo's `PATH` leaves the wrapper out.
+because sudo's `PATH` leaves the wrapper out. For a local folder, a note names the steps that got the project from GitHub itself:
+such a clone, one of another branch, and `git+https://...` with uv or cargo, which don't use `git clone`.
+`pip install git+https://.../demo` does, so it installs the copy. For `...@v1.0` pip goes to that tag in its own
+temporary folder; there, and only there, the wrapper first drops the user's changes, which would stop git, and fetches
+the tags and branches if the copy lacks that one, as after `actions/checkout`.
+
+What `origin` is, the user's own git and ssh say, if it isn't a GitHub address as it is: `gh:me/demo` (`insteadOf`),
+`git@github.com-work:me/demo.git` (a host in `~/.ssh/config`). If the user's folder has another name than the repo, the copy gets
+the repo's if a block begins with `cd` to that, and none goes to the folder's own name.
 
 **Your copy is not a new clone.** It has changes that aren't committed, a branch of its own, and may be
 behind GitHub. Git then refuses what works for a reader who has just cloned, and the README isn't to blame:
@@ -634,6 +643,12 @@ behind GitHub. Git then refuses what works for a reader who has just cloned, and
   from `origin/main` or `origin/master` if there is only one. After `actions/checkout` git has neither, and the copy stays on its own.
 - The container's copy has none of the user's hooks (`.git/hooks`, `core.hooksPath`), no remote but
   `origin`, if there is one, no other worktrees, no stashes, and no rebase or merge that isn't done.
+- Of the settings in `.git/config` only those stay that git writes into a new clone itself, and those for line ends. A filter
+  (nbstripout) or a key to sign with isn't there in the container, and git would stop.
+- An `origin` over SSH becomes the https address of the same GitHub repo if that can be read without a login, for `git fetch`
+  and submodules with a relative address. A private one stays, and such a step `needs an SSH key`.
+- A sparse checkout, or a clone that borrows another one's history (`--shared`), is copied as it is, and a note says what is
+  missing.
 - What is left is `your copy`, and couldn't be verified, with `--strict` too: git stops at a file that has
   changes in the user's folder (not if only the README's steps changed it), at a branch that the user has already, or at a
   conflict with commits that the copy may lack, but not of branches that the README's own steps make. Never in a clone of the default branch that unrot made itself, nor if the
