@@ -54,7 +54,7 @@ def test_ordinary_text_and_code_blocks_are_not(md: str) -> None:
 
 
 def test_python_before_an_environment_is_noted() -> None:
-    both = "```sh\npython -m venv .venv\nsource .venv/bin/activate  # Windows: .venv\\Scripts\\activate\n```\n"
+    both = "```sh\npython -m venv .venv\nsource .venv/bin/activate  # or .venv\\Scripts\\activate\n```\n"
     assert len(_python(both)) == 1
     md = "```sh\n# Create and activate it\npython -m venv .venv\nsource .venv/bin/activate\n```\n"
     assert _python(md) == [
