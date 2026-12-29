@@ -225,6 +225,9 @@ def test_nothing_shown_is_nothing_to_check() -> None:
         "uv sync",
         "uv pip install x",
         "poetry install",
+        "pipenv install x",
+        "pdm add x",
+        "vlt install x",
         "cd app && npm ci",
         "PIP_NO_CACHE=1 pip install x",
     ],
@@ -234,7 +237,7 @@ def test_installers(cmd: str) -> None:
 
 
 @pytest.mark.parametrize("cmd", ["python app.py", "npm test", "npm run build", "go build ./...", "pip list",
-                                 "echo pip install x", "cargo run"])
+                                 "echo pip install x", "cargo run", "pdm run x", "pipenv shell"])
 def test_not_installers(cmd: str) -> None:
     assert not is_installer(cmd)
 

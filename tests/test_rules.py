@@ -381,6 +381,12 @@ def test_comments_that_only_mention_a_key_run(comment: str) -> None:
     "[![Build](https://x.dev/a.svg)](https://x.dev)\nJust another guided "
     "[Arch Linux](https://archlinux.org) installer with a twist.",
     "<p>English | <a href='x'>Deutsch</a></p>\n\n**X** lets agents control the Windows operating system.",
+    "X is a fast clipboard manager designed for macOS.",
+    "Fast training for small models, optimized for Apple Silicon.",
+    "X writes Raspberry Pi images to a card on macOS.", "X turns any website into a macOS app of its own.",
+    "X is a Python library, a CLI, and a macOS app for Reminders on macOS.",
+    "X is a window manager for Windows, styled after i3.",
+    "X builds macOS apps and macOS installers from scripts.",
 ])
 def test_a_project_for_another_os_has_nothing_to_run(intro: str) -> None:
     [s] = _steps(f"# X\n\n{intro}\n\n## Install\n\n```sh\npip install x\n```\n")
@@ -392,6 +398,11 @@ def test_a_project_for_another_os_has_nothing_to_run(intro: str) -> None:
     "X is a fast window manager library for Python with sliding windows.",
     "X is a small package for training models.\n\nThe demo app was tested on Windows only so far.",
     "X is a small package for training models.\n\n## Notes\n\nFirst written for macOS users.",
+    "X makes pictures from text, optimized for Apple Silicon (Metal) with a CPU fallback.",
+    "X has controls styled after Microsoft's design for Windows, and its icons.",
+    "X is a small assistant for Windows 10/11 PCs and Raspberry Pi 4.",
+    "X is a migration engine, CLI, Python library, and Windows desktop studio.",
+    "X turns your Python script into macOS apps and Windows installers.",
 ])
 def test_projects_for_us_too_run(intro: str) -> None:
     [s] = _steps(f"# X\n\n{intro}\n\n```sh\npip install x\n```\n")
@@ -655,7 +666,7 @@ def test_a_subshell_keeps_its_folder() -> None:
     ("### Fish\n\nIn bash:", False), ("Now start your shell again:", False), ("### fish.py", False),
 ])
 def test_blocks_for_another_shell(above: str, skipped: bool) -> None:
-    md = f"# Demo\n\n{above}\n\n```sh\ndemo init | source\n```\n".replace("\n\n```sh", "\n\n```sh")
+    md = f"# Demo\n\n{above}\n\n```sh\ndemo init\n```\n"
     [s] = _steps(md)
     assert (s.reason == "other shell") is skipped
     assert _steps(md.replace("```sh", "<!-- unrot: run -->\n```sh"))[0].action == "run"
@@ -673,6 +684,24 @@ def test_blocks_for_another_shell(above: str, skipped: bool) -> None:
 def test_what_is_only_for_zsh(above: str, code: str, skipped: bool) -> None:
     [s] = _steps(f"# Demo\n\n{above}\n\n```sh\n{code}\n```\n")
     assert (s.reason == "other shell") is skipped
+
+
+@pytest.mark.parametrize(("code", "skipped"), [
+    ("bindkey '^ ' accept", True), ("# Off\nzstyle ':x' aliases no\n\nzstyle ':x' mode auto  # on", True),
+    ("fpath=(~/x $fpath)\nautoload -U compinit && compinit", True), ("setopt x\ndemo init", False),
+    ("git clone https://x.dev/a ~/.zsh/a\nautoload -U compinit", False), ("zsh -c 'bindkey x'", False),
+    ("curl -sL https://x.dev/sh/a.fish | source && a install b", True),
+    ("# Set it up\ndemo init | source", True),
+    ("pip install demo\ndemo init | source", False), ("demo init | source /dev/stdin", False),
+    ("# Fish\ndemo init fish | source\n# Bash\neval \"$(demo init bash)\"", False),
+    ("source <(demo init)", False), ("cat >> ~/x.fish <<EOF\ndemo init | source\nEOF", False),
+    ("echo 'demo init | source' >> ~/x.fish", False), ("X=1", False),
+])
+def test_what_no_bash_can_run_is_for_another_shell(code: str, skipped: bool) -> None:
+    [s] = _steps(f"# Demo\n\nNow set it up.\n\n```sh\n{code}\n```\n")
+    assert (s.reason == "other shell") is skipped
+    assert _one(code).block.text and _steps(
+        f"<!-- unrot: run -->\n```sh\n{code}\n```\n")[0].reason == "directive: run"
 
 
 @pytest.mark.parametrize("shell", ["Zsh", "Fish"])

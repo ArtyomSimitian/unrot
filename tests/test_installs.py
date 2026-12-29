@@ -127,6 +127,43 @@ def test_later_option_runs_where_the_block_needs_it() -> None:
     assert steps[1].script == "pip install foo\n"
 
 
+@pytest.mark.parametrize(("between", "before", "moved"), [
+    ("", "", True), ("", "sudo apt update", True), ("", "git clone https://x.dev/a\ncd a", True),
+    ("curl https://x.dev/i.sh | sh", "", True),
+    ("", "echo 'deb https://x.dev /' | sudo tee /etc/apt/sources.list.d/x.list\nsudo apt update", False),
+    ("", "sudo add-apt-repository -y ppa:me/foo", False),
+    ("", "curl https://x.dev/repo | sudo -E bash -", False),
+    ("", "wget https://x.dev/repo.deb\nsudo dpkg -i repo.deb", False),
+    ("sudo add-apt-repository ppa:me/foo", "sudo apt update", False),
+])
+def test_an_apt_install_stays_below_what_adds_its_repository(between: str, before: str, moved: bool) -> None:
+    last = f"{before}\nsudo apt install foo".strip()
+    steps = _steps(_sh("brew install foo\nfoo backup", *filter(None, [between]), last))
+    assert (steps[0].script == "sudo apt install foo\nfoo backup\n") is moved
+    assert steps[-1].script == f"{last}\n"
+
+
+@pytest.mark.parametrize(("above", "install", "runs"), [
+    ("To install a specific version:", "pip install foo==1.2", False),
+    ("Install a specific version:", "pip install 'foo[x]==1.2'", True),  # with an extra it is something else
+    ("Or, if you need an older version of it, run", "pip install foo==1.2", False),
+    ("It is on PyPI. You can also install a specific version:", "uv pip install foo==1.2", False),
+    ("### Installing older versions", "pip install foo==1.2", False),
+    ("To install a specific version:", "pip install foo", True), ("Then:", "pip install foo==1.2", True),
+    ("To install a specific version:", "pip install foo==1.2\nfoo init", True),
+    ("To install a specific version of bar:", "pip install bar==1.2", True),
+    ("You need to install a specific version of foo:", "pip install foo==1.2", True),
+    ("The examples need an older version:", "pip install foo==1.2", True),
+    ("Install a specific version of foo for the examples:", "pip install foo==1.2", True),
+    ("To install the exact version that we use:", "pip install foo==1.2", True),
+])
+def test_another_version_of_what_is_installed(above: str, install: str, runs: bool) -> None:
+    md = "# T\n\n## Install\n\n" + _sh("pip install foo") + f"\n{above}\n\n" + _sh(install, "foo --go")
+    assert _runs(md) == [True, runs, True]
+    only = f"# T\n\n## Install\n\n{above}\n\n" + _sh(install)
+    assert _runs(only) == [True]  # the only way
+
+
 def test_output_of_a_command_left_out_goes_with_it() -> None:
     [step] = _steps("```console\n$ pip install foo\n$ foo\nhi\n$ uv add foo\n$ uv run foo\nbye\n```\n")
     assert step.script == "pip install foo\nfoo\n"
@@ -1764,7 +1801,7 @@ def test_a_clone_with_githubs_own_program() -> None:
     ("npm install -g cowsay", "deno install -g npm:cowsay"),
     ("npm install -g cowsay", "mise use -g npm:cowsay"),
     ("npm install -g cowsay", "volta install cowsay"), ("cargo install hexyl", "cargo binstall hexyl"),
-    ("npm install @a/b", "deno add npm:@a/b@1"),
+    ("npm install @a/b", "deno add npm:@a/b@1"), ("npm install @a/b", "vlt install @a/b@1"),
 ])
 def test_other_tools_that_install_the_same(first: str, second: str) -> None:
     assert _reasons(_INSTALL + _sh(first, second)) == ["run", "alternative to line 6"]

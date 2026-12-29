@@ -78,8 +78,8 @@ _PROGRESS = re.compile(
 _INSTALLER = re.compile(
     r"^(?:sudo\s+(?:-\S+\s+)*)?(?:\w+=\S*\s+)*"
     r"(?:python[\d.]*\s+-m\s+)?"
-    r"(?:pip[\d.]*|pipx|npm|yarn|pnpm|bun|apt|apt-get|brew|cargo|go|gem|conda|mamba|micromamba|poetry|uv|"
-    r"composer|bundle|dnf|yum|apk|pacman|choco|winget)"
+    r"(?:pip[\d.]*|pipx|pipenv|pdm|npm|yarn|pnpm|bun|vlt|apt|apt-get|brew|cargo|go|gem|conda|mamba|micromamba|"
+    r"poetry|uv|composer|bundle|dnf|yum|apk|pacman|choco|winget)"
     r"(?:\s+(?:pip|tool|global))?\s+(?:-\S+\s+)*"
     r"(?:install|i|add|sync|ci|update|upgrade|get|-S|bootstrap|env\s+create|(?<=conda\s|mamba\s)create)\b"
 )

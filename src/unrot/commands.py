@@ -99,13 +99,16 @@ def looks_like_commands(lines: Iterable[str], names: Collection[str] = (),
 # 'requests{code="200"} 3'), and an image name on its own ("host/app:1.0").
 # Python's text over several lines or list ('"""Hi', "[1, 2]"), and a line of
 # /etc/hosts ("127.0.0.1 localhost"). JSON on one line, and a URL on its own.
-# A line of a requirements.txt ("x==1.0"), and Python's imports and calls
+# A line of a requirements.txt ("x==1.0", "x @ https://x.dev/x.whl"), a value that bash
+# itself sets ('"$OSTYPE"'), and Python's imports and calls
 # ("f(x)"): not `import shot.png`, which takes a screenshot. An API's "GET /users".
 # A log's "(/home/me/x.py, line 3)", and a section of an RPM spec ("%prep").
 _NOT_A_COMMAND = re.compile(r"""
     [A-Za-z][\w()/-]*(?:[ ][\w()/]+){0,4}:(?:\s|$) | \w[\w.-]*/$ | @\w+\{ | \w+\{\w+=
     | \w[\w.-]*(?:/[\w.-]+)+:[\w.-]+$
-    | [\w.-]+(?:\[[\w,.-]+\])?==\d[\w.]*$
+    | [\w.-]+(?:\[[\w,.-]+\])?(?:==\d[\w.]*$|[ ]@[ ](?:\w+\+)?\w+://)
+    | \"\$\{?(?:OSTYPE|HOSTTYPE|MACHTYPE|HOSTNAME|PWD|SECONDS|S?RANDOM|FUNCNAME|BASH_VERS\w+)
+        (?:\[[@*\d]\])?\}?\"$
     | (?:GET|POST|PUT|PATCH|DELETE)[ ]+/ | \(/\S+(?:,|\)[ ]?[\[:]) | %[a-z]+(?:\(|$)
     | import[ ]\w+$ | import[ ][\w.]+[ ]as[ ]\w+$ | from[ ][\w.]+[ ]import[ ] | \w+(?:\.\w+)*\([^\s)]
     | \"{3} | '{3} | \[{1,2}[^\s\[] | \d{1,3}(?:\.\d{1,3}){3}\s
@@ -335,19 +338,19 @@ def is_shown_output(lines: Iterable[str], lead_in: str, commands: Collection[str
         and re.search(r"^-|[/=]|\.\w", words[1]) is None)
 
 
-# `tool [options] FILE`, `<command> | tool`, `--size <s | m | l>`: how to
+# `tool [options] FILE`, `tool [+I x ...]`, `<command> | tool`, `--size <s | m | l>`: how to
 # call something, not a command to type. `[--flag]` alone isn't enough: the
 # rest may well be the command. Nor do `tr [a-z] [A-Z]` and `sort <in.txt | uniq> out.txt`.
 _USAGE = re.compile(r"""
     (?<=[^\s])[ \t]+\[(?![A-Za-z]-[A-Za-z][^\s\]]*\] | (?:INFO|WARN|ERROR|DEBUG|OK)\])
         (?:\.\.\.[ ]?)?[A-Za-z][^\]\[\n,=]*\](?=[\s:]|$)
-    | [ \t]\[[a-z][\w ]*[ ]?\.\.\.\](?=\s|$)
+    | [ \t]\[[a-z][\w ]*[ ]?\.\.\.\](?=\s|$) | [ \t]\[\+[A-Za-z][^\[\]\n]*[ ]\.\.\.\](?=\s|$)
     | <(?![\w./-]*\.\w+[ ]*\|)\w[^<>\n&;()|]*\|[^<>\n&;()]*\w>(?=\s|$) | ^[ \t]*<\w[\w -]*>(?=\s)
 """, re.VERBOSE | re.MULTILINE)
 # `--target greatest|newest|minor`, unless a part is a command to pipe into.
 _CHOICE = re.compile(r"\s--[\w-]+[ =]([a-z][\w-]*(?:\|[a-z][\w-]*){2,})(?=\s|$)")
 _FILTERS = KNOWN | {"cut", "head", "jq", "less", "more", "sort", "tail", "tr", "uniq", "wc", "xargs"}
-_BLANK = re.compile(r"[\[<][\w.|-]")
+_BLANK = re.compile(r"[\[<][\w.|+-]")
 _QUOTED = re.compile(r"\"[^\"]*\"|'[^']*'")
 _SAYS = re.compile(r"(?:^|(?<=[;&|]))([ \t]*(?:echo|printf))[ \t][^\n;&|]*", re.MULTILINE)
 _COMMENT = re.compile(r"(?:^|(?<=\s))#.*", re.MULTILINE)

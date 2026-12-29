@@ -462,6 +462,15 @@ def _is_only_for_other_os(comment: str) -> bool:
 _ONLY_OS = r"(?:macOS|Mac OS X|OS X|Apple [Ss]ilicon|Windows|Arch Linux|Fedora|NixOS|FreeBSD)"
 _ONLY = re.compile(
     rf"\b(?:on|for|under) (?:the )?{_ONLY_OS}\b|\b{_ONLY_OS} (?:operating system|installer|desktop|apps?\b)")
+# But not "optimized for Apple Silicon with a CPU fallback", "styled after a design for Windows",
+# "for Windows PCs and Raspberry Pi 4", "a CLI, a library, and a Windows desktop studio", and "turns
+# a script into macOS apps and Windows installers".
+_NOT_ONLY = re.compile(
+    rf"\bApple [Ss]ilicon\b.*\bCPU fallback\b|\bstyled (?:after|like) [^,;]*\bfor {_ONLY_OS}\b"
+    rf"|\b{_ONLY_OS}\b[\w ./]{{0,20}}(?:,|/|&|\band|\bor) (?:the |an? )?Raspberry Pi\b"
+    rf"|\b[Ll]ibrary\b[^;:]*, and (?:an? )?{_ONLY_OS} (?:desktop|apps?\b)"
+    rf"|\binto (?:an? )?(?P<one>{_ONLY_OS}) (?:apps?|installers?) and (?:an? )?"
+    rf"(?!(?P=one)){_ONLY_OS} (?:apps?|installers?)\b")
 _MARKUP = re.compile(r"!?\[([^\[\]\n]{0,300})\]\([^()\n]{0,500}\)|<[^<>\n]{1,500}>")
 
 
@@ -486,7 +495,7 @@ def project_for_other_os(markdown: str) -> bool:
         sentence = re.split(r"[.!?](?:\s|$)", " ".join(prose))[0]
         if len(re.findall(r"[^\W\d_]{2,}", sentence)) >= 6:
             # Several systems is a list of what works, not a limit.
-            return bool(_ONLY.search(sentence)) and not names_ours(sentence)
+            return bool(_ONLY.search(_NOT_ONLY.sub("", sentence))) and not names_ours(sentence)
     return False
 
 
@@ -605,6 +614,23 @@ def for_other_shell(block: Block, above: Block | None = None, title: str = "") -
         if speaks and len(text) <= 60 and (_SHELL_LABEL.match(text) or _SHELL_LAST.search(text)):
             return _is_for(text, block)
     return False
+
+
+# Neither bash nor a program has these.
+_ZSH_COMMANDS = {"autoload", "bindkey", "compdef", "compinit", "setopt", "unsetopt", "zle", "zmodload",
+                 "zstyle"}
+_INTO_SOURCE = re.compile(r"\s*(?:#.*\n\s*)*[^\n|;&]+\|\s*source\s*(?:$|[;&#])", re.MULTILINE)
+_OTHER_SHELLS = re.compile(r"(?<![\w./-])(?:ba|z)?sh\b(?!\.)", re.IGNORECASE)
+
+
+def in_other_shell(script: str) -> bool:
+    """Whether bash can't run a script, whatever the text around it says: it does nothing but
+    set up zsh, or begins with a pipe into a bare `source`, as only fish can, and has no lines for
+    other shells below it."""
+    if _INTO_SOURCE.match(script):
+        return not _OTHER_SHELLS.search(script)
+    names = {c.name for _, line in commands_by_line(split_lines(script)) for c in line} - {""}
+    return bool(names) and names <= _ZSH_COMMANDS
 
 
 def _needs_other_os(command: Simple) -> bool:

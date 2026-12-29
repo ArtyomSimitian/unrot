@@ -21,7 +21,7 @@ from unrot.installs import (Candidate, LeftOut, alternatives, block_for_contribu
 from unrot.parser import Block, first_heading, inline_code
 from unrot.rules import (OTHER_OS, OTHER_SHELL, OTHER_SHELL_LANGS, WINDOWS_LANGS, Exists, Rules, Simple,
                          as_on_unix, commands_by_line, for_other_os, for_other_shell, for_this_os,
-                         project_for_other_os, split_by_os, unix_venvs)
+                         in_other_shell, project_for_other_os, split_by_os, unix_venvs)
 from unrot.script import (PROMPT_LANGS, SHELL_LANGS, Scanner, fence_language, from_prompts, language, prompt,
                           split_lines, statements, with_dollars)
 from unrot.shown import ShownFile
@@ -263,9 +263,10 @@ def prepare_all(blocks: list[Block], markdown: str, exists: Exists | None = None
              and (not_for_us or for_other_os(s.block)) else s for s in steps]
     title = first_heading(markdown, "h1")
     steps = [Step(s.block, None, (), OTHER_SHELL) if s.script is not None and not s.forced
-             and for_other_shell(s.block, above, title) else s
+             and (for_other_shell(s.block, above, title) or in_other_shell(s.script)) else s
              for above, s in zip([None, *blocks], steps, strict=False)]
-    steps = [_for_this_os(s) for s in _without_uninstalls(_without_alternatives(steps, exists, programs))]
+    steps = [_for_this_os(s) for s in _without_uninstalls(
+        _without_alternatives(steps, exists, programs), own, programs)]
     lines_md = split_lines(markdown)
     steps = [_with_told_server(s, lines_md) for s in steps]  # server patterns are in prepare()
     if not any(_ADDRESSES.search(line[:2000]) for line in lines_md):
@@ -360,31 +361,43 @@ def _without_alternatives(steps: list[Step], exists: Exists | None, programs: Co
 
 
 _UNINSTALL = re.compile(
-    r"(?:sudo )?(?:(?:python[\d.]* -m |uv )?pip3?|pipx|uv tool) uninstall(?P<what>(?:\s+[^\s&|;<>()]+)+)")
+    r"(?:sudo )?(?:(?:(?:python[\d.]* -m |uv )?pip3?|pipx|uv tool) uninstall"
+    r"|(?P<tool>npm|pnpm|yarn|bun|cargo)(?: global)?(?: -g| --global)? (?:uninstall|remove|rm))"
+    r"(?P<what>(?:\s+[^\s&|;<>()]+)+)")
 
 
-def _without_uninstalls(steps: list[Step]) -> list[Step]:
+def _without_uninstalls(steps: list[Step], own: Collection[str], programs: Collection[str]) -> list[Step]:
     """"Uninstall: `pip uninstall demo`", above steps that run `demo`: nobody
-    does that in the order of the README, unless they install it again."""
+    does that in the order of the README, unless they install it again. Nor is the
+    project uninstalled as the last step: what the README shows of it is checked after that."""
     out = list(steps)
-    if not any("uninstall" in (s.script or "") for s in steps):
+    if not any(_UNINSTALL.search(s.script or "") for s in steps):
         return out
+    ours = {*map(_plain, own)}
     runs = [[c for _, commands in commands_by_line(split_lines(s.script or "")) for c in commands]
             for s in steps]
-    for i, s in enumerate(steps):
+    for i, s in reversed([*enumerate(steps)]):
         lines = [ln.strip() for ln in (s.script or "").replace("\\\n", " ").split("\n")]
         lines = [re.sub(r"\s+#.*", "", ln) for ln in lines if ln and not ln.startswith("#")]
         if s.forced or not lines or not all(map(_UNINSTALL.fullmatch, lines)):
             continue
-        names = {_plain(w) for ln in lines if (m := _UNINSTALL.fullmatch(ln))
-                 for w in m["what"].split() if w[0].isalnum()}
-        if _runs_next(names, (c for commands in runs[i + 1:] for c in commands)):
+        found = [m for ln in lines if (m := _UNINSTALL.fullmatch(ln))]
+        names = {_plain(w.rpartition("/")[2]) for m in found for w in m["what"].split()
+                 if w[0].isalnum() or w[0] == "@"}
+        later = [c for step, run in zip(out[i + 1:], runs[i + 1:], strict=True) if step.script for c in run]
+        last = names and names <= ours and any(runs[:i]) and not later
+        if names & ours:
+            names |= {*map(_plain, programs)}  # HTTPie's is `http`
+        if _runs_next(names, later, {m["tool"] for m in found}):
             out[i] = Step(s.block, None, (), "uninstalls what later steps use")
+        elif last:
+            out[i] = Step(s.block, None, (), "uninstalls the project")
     return out
 
 
-def _runs_next(names: Collection[str], commands: Iterator[Simple]) -> bool:
-    """Whether one of the programs is run before it's installed."""
+def _runs_next(names: Collection[str], commands: Iterable[Simple], tools: Collection[str | None]) -> bool:
+    """Whether one of the programs is run before it's installed. `tools`, npm and the like, don't
+    install a program that another package has put there: after one of their installs, nobody knows."""
     for c in commands:
         words = [c.name, *c.args()]
         if words[:2] in (["uv", "run"], ["poetry", "run"]):
@@ -393,8 +406,8 @@ def _runs_next(names: Collection[str], commands: Iterator[Simple]) -> bool:
             words = words[2:]
         if words and _plain(words[0]) in names:
             return True
-        if {"install", "add"} & {*words[:4]} and any(
-                _plain(re.split(r"[\[<>=~!@]", w)[0]) in names for w in words):
+        if {"install", "add", "i"} & {*words[:4]} and (words[0] in tools or any(
+                _plain(re.split(r"[\[<>=~!@]", w.rpartition("/")[2])[0]) in names for w in words)):
             return False
     return False
 
@@ -765,6 +778,14 @@ def without_optional(script: str) -> str:
 _ONLY_OR = re.compile(r"[\s*_-]*(?:or|或者?|または)[\s*_:：-]*$", re.IGNORECASE)
 
 
+# "Or add it to your `requirements.txt`:", "requirements.txt:", above the package's bare name
+_FOR_A_FILE = re.compile(
+    r"(?:^\W*(?:(?:or|in|your|the),? ){0,3}|\b(?:add|put|include|append|insert|list|paste|place)\b[^.:;]*"
+    r"\b(?:to|in|into) (?:\w+ ){0,3})[`*_\"'\[]*(?:requirements[\w-]*\.(?:txt|in)|pyproject\.toml|Pipfile"
+    r"|setup\.(?:py|cfg))\b(?:\]\([^()\s]*\))?[`*_\"']*(?: file)?\W*$", re.IGNORECASE)
+_PACKAGE = re.compile(r"\s*(?:#.*|[A-Za-z][\w.-]*(?:\[[\w,.-]+\])?)?\s*")
+
+
 def prepare(block: Block, names: frozenset[str] = frozenset(), programs: Collection[str] = ()) -> Step:
     """One block on its own. `names`: commands this README is known to use,
     for blocks with no language to go by (commands.readme_commands). `programs`:
@@ -804,7 +825,8 @@ def prepare(block: Block, names: frozenset[str] = frozenset(), programs: Collect
     # No shell language, or console without prompts: may be output or prose.
     prompts = lang in PROMPT_LANGS and any(map(prompt, lines))
     if not forced and not prompts and (not lang or lang in PROMPT_LANGS) \
-            and not looks_like_commands(lines, names, programs):
+            and (not looks_like_commands(lines, names, programs) or not lang and _FOR_A_FILE.search(
+                (block.prose_before or "")[-300:]) and all(map(_PACKAGE.fullmatch, lines))):
         what = "indented block" if block.indented else "no prompts" if lang else "no language tag"
         return Step(block, None, (), f"{what}, not commands")
     if all(not ln.strip() or ln.lstrip().startswith("#") for ln in lines) and not prompts:
