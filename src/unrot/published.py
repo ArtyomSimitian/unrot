@@ -40,6 +40,8 @@ class Published:
     python: Mapping[str, Collection[str]] = field(default_factory=dict, compare=False)
     """Its folders with a Python project ("." for itself), and the extras that each names. An empty one
     is a submodule that isn't here."""
+    has: Mapping[str, Collection[str]] = field(default_factory=dict, compare=False)
+    """Its folders with a package.json or a pyproject.toml, and the scripts, extras and groups of each."""
     maybe_more: bool = False
     """It has a file of a Python package, which may be published, or more files than were read."""
 
@@ -57,6 +59,7 @@ def published(root: Path) -> Published:
     rust: dict[str, Collection[str]] = {}
     programs: set[str] = set()
     python: dict[str, set[str]] = {}
+    asked_for: dict[str, set[str]] = {}
     has_python = False
     folders = files = size = 0
     for folder, below, names in os.walk(root):  # follows no links
@@ -70,16 +73,22 @@ def published(root: Path) -> Published:
             text = _text(path)
             files, size = files + 1, size + len(text)
             if files > _MOST_FILES or size > _MOST_BYTES:
-                return Published(node, go, rust, frozenset(programs), python, maybe_more=True)
+                return Published(node, go, rust, frozenset(programs), python, asked_for, maybe_more=True)
             if name == "go.mod":
                 if m := _MODULE.search(text):
                     go.setdefault(m[1], here)
             elif name in _PYTHON:
                 has_python = True
                 python.setdefault(here, set()).update(_extras(name, text))
+                if name == "pyproject.toml":
+                    groups = _settings(name, text).get("dependency-groups")
+                    asked_for.setdefault(here, set()).update(
+                        _extras(name, text), groups if isinstance(groups, dict) else ())
                 programs |= _python_commands(name, text)
             elif name == "package.json":
                 it = _settings(name, text)
+                scripts = it.get("scripts")
+                asked_for.setdefault(here, set()).update(scripts if isinstance(scripts, dict) else ())
                 if isinstance(own := it.get("name"), str):
                     has = _commands(own, it.get("bin"))
                     programs.update(has)
@@ -98,7 +107,7 @@ def published(root: Path) -> Published:
                         rust.setdefault(own.lower().replace("_", "-"), has)
         if folders >= _MOST_FOLDERS:
             break
-    return Published(node, go, rust, frozenset(programs), python,
+    return Published(node, go, rust, frozenset(programs), python, asked_for,
                      maybe_more=has_python or folders >= _MOST_FOLDERS)
 
 

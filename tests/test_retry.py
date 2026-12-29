@@ -50,6 +50,9 @@ class FakeShell:
     def commands_of(self, names: Collection[str]) -> tuple[str, ...]:
         return ()
 
+    def hides(self, url: str) -> bool:
+        return url == "https://github.com/jane/private"
+
     def packages_of(self, names: Collection[str]) -> tuple[str, ...]:
         return tuple(names)
 
@@ -529,6 +532,7 @@ _ONLY = "demo-aarch64.tgz is only there for another kind of processor (x86_64) t
 @pytest.mark.parametrize(("script", "build"), [
     ("curl -fLO https://x.dev/demo-$(uname -m).tgz", _ONLY),
     ('A=$(uname -m)\ncurl -fLO "https://x.dev/demo-$A.tgz"', _ONLY),
+    ("pip install https://x.dev/demo-$(uname -m).tgz", _ONLY),
     ("curl -fLO https://x.dev/gone-$(uname -m).tgz", ""),  # nor is it there for x86_64
     ("curl -fLO https://x.dev/demo-arm64.tgz", ""),  # the README says that it is
     ("curl -fLO 'https://x.dev/demo-$(uname -m).tgz'", ""),
@@ -536,10 +540,18 @@ _ONLY = "demo-aarch64.tgz is only there for another kind of processor (x86_64) t
     ("uname -m\ncurl -fLO https://x.dev/demo.tgz -o $HOME/x", ""),
 ])
 def test_a_download_that_is_only_there_for_x86_64(monkeypatch, script: str, build: str) -> None:
-    failed = BlockResult(22, _GONE, script.count("\n") + 1, 0.1)
+    gone = "  ERROR: HTTP error 404 while getting https://x.dev/demo.tgz\n" if "pip" in script else _GONE
+    failed = BlockResult(22, gone, script.count("\n") + 1, 0.1)
     assert not _run(script, failed)[1].result.no_build  # on x86_64 the link is dead
     monkeypatch.setattr(FakeShell, "ours", "arm64")
     assert _run(script, failed)[1].result.no_build == build
+
+
+def test_a_file_of_a_repository_that_github_hides() -> None:
+    for repo, hidden in (("private", True), ("demo", False)):
+        command = f"pip install https://github.com/jane/{repo}/archive/main.zip"
+        failed = BlockResult(1, f"  ERROR: HTTP error 404 while getting {command.split()[-1]}\n", 1, 0.1)
+        assert _run(command, failed)[1].result.asks_login is hidden
 
 
 @pytest.mark.parametrize("script", ["pipenv shell", "cd app && pipenv shell  # activates it",

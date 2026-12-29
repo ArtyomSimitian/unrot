@@ -115,7 +115,8 @@ def clue(output: str) -> Clue | None:
 # How a README finds out what to download, or a script of its own.
 _ASKS = re.compile(r"\buname -[mpa]\b|\bdpkg --print-architecture\b|\barch\b|\bHOSTTYPE\b")
 _NOT_THERE = re.compile(
-    r"^curl: \(22\) [^\n]* 404$|^\S*(?: [\d: -]*)?ERROR 404: Not Found\.$", re.MULTILINE)
+    r"^curl: \(22\) [^\n]* 404$|^\S*(?: [\d: -]*)?ERROR 404: Not Found\.$"
+    r"|^ *ERROR: HTTP error 404 while getting ", re.MULTILINE)
 # Nothing else that would run again: only a variable, or what tells the system and its processor.
 _ADDRESS = re.compile(r"""(?<![^\s"'=])(["']?)(https?://(?:[^\s"'`\\()|;&<>$]"""
                       r"""|\$(?:\((?:uname -[smp]|arch|dpkg --print-architecture)\)|(?!\()))+)"""

@@ -22,7 +22,7 @@ them in.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Collection, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import NamedTuple
 from functools import lru_cache
@@ -167,7 +167,7 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".j
     (NO_REPO, (_LOGIN,)),
     (LINK, (
         r"^curl: \(22\) [^\n]* 404$|^\S*(?: [\d: -]*)?ERROR 404: Not Found\.$",
-        r"^ERROR: HTTP error 404 while getting ",
+        r"^ *ERROR: (?:HTTP error 404 while getting |404 Client Error: Not Found for url: )",  # pip's
         r"^fatal: Remote branch [^\n]+ not found in upstream origin$",
         r"^Error: File not found in (?:model|dataset|space) '",
     )),
@@ -308,6 +308,8 @@ def in_other_folder(lead_in: str, above: str) -> bool:
     return _IN_FOLDER.search(lead_in) is not None and _GOES.search(above) is None
 
 
+_PIPS_OWN = re.compile(r"^no such option: -|^ERROR: unknown command \"", re.MULTILINE)
+_NAMES_PIP = re.compile(r"\bpip`?(?: version)?[ (]*(?:[>=\u2265~]+ ?)?v?\d\d\.?\d?", re.IGNORECASE)
 _LEADS_TO = r"\b(?:in|inside|within|from|under|into|(?:go|change|switch|move) to) (?:the |your )?"
 _LED_TO = re.compile(_LEADS_TO + r"[`'\"*\[]*(?:\./)?([\w.-]*\w(?:/[\w.-]*\w)*)", re.IGNORECASE)
 
@@ -320,6 +322,19 @@ def names_folder(text: str, heading: str, above: str, projects: Collection[str])
         return False
     words = {name.lower() for name in (*_LED_TO.findall(text), *re.findall(r"\w[\w-]*", heading))}
     return any(words & {f.lower(), f.lower().rpartition("/")[2]} for f in projects if f != ".")
+
+
+_LACKED = re.compile(r'^npm (?:ERR!|error) Missing script: "([^"\n]+)"|^error: (?:Extra|Group) `([^`\n]+)`',
+                     re.MULTILINE)
+
+
+def is_in_named_folder(output: list[str], text: str, heading: str, above: str,
+                       folders: Mapping[str, Collection[str]]) -> bool:
+    """Whether the script, extra or group that isn't there is in one of the repo's `folders`, by what each
+    has, which the README names above the block but no command goes to."""
+    lacked = {a or b for a, b in _LACKED.findall("\n".join(error_lines(output)))}
+    return any(lacked & {*has} and names_folder(text, heading, above, [folder])
+               for folder, has in folders.items())
 
 
 def clear_error(output: list[str], command: str, above: str = "", readme: str = "",
@@ -408,6 +423,8 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
     if kind is BUILD and any(m[0] not in f"{ran}\n{above}\n{command}"
                              for m in _GETS_HEADERS.finditer(readme)):
         return None  # "On Linux, install PortAudio headers before installing the package", further down
+    if kind is PACKAGE and _from_another_index(text, command, readme, f"{ran}\n{above}"):
+        return None
     if kind is PACKAGE and (_APT.search(text) and _newer_release(lead_in)
                             or _UNPUBLISHED.search(f"{lead_in}\n{above}")):
         return None
@@ -418,6 +435,8 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
             _only_their_channels(command)
             or (lacks := _NOT_FOUND.findall(near, m.end())) and all("::" in name for name in lacks))):
         return None  # Anaconda's own channel, which unrot doesn't use by itself, may have it
+    if kind is OPTION and _PIPS_OWN.search(text) and _NAMES_PIP.search(readme):
+        return None  # "You need pip 25.1 or newer": this machine's may be older
     if kind is OPTION and _SAMPLE_COMMAND.search(text):
         return None  # `demo COMMAND --help`
     if kind is BUILD and _named_as_needed("\n".join(output), readme):
@@ -878,6 +897,16 @@ def wants_login(output: str, script: str) -> str | None:
     return found[0] if len(found) == 1 else None
 
 
+_PIP_404 = re.compile(r"^ *ERROR: (?:HTTP error 404 while getting |404 Client Error: Not Found for url: )"
+                      r"https://(?:raw\.githubusercontent|github)\.com/([\w.-]+/[\w.-]+)", re.MULTILINE)
+
+
+def repo_of_link(output: str) -> str | None:
+    """The repository of a file on GitHub that pip didn't find: GitHub says the same of one that it hides."""
+    m = _PIP_404.search(output)
+    return m and f"https://github.com/{m[1]}"
+
+
 def _line(text: str, at: int) -> str:
     return text[text.rfind("\n", 0, at) + 1:].split("\n", 1)[0]
 
@@ -1146,6 +1175,25 @@ def comes_otherwise(tool: str, readme: str, ran: str = "") -> bool:
                rf"|/bin/{name}(?![\w-])|\s-\w*o ?\S{{0,100}}{name}(?![\w.-])")
     return installs(tool, rest) or re.search(
         f"{_ANOTHER_WAY}|{by_other}|{defined}", rest, re.IGNORECASE) is not None
+
+
+# What `.npmrc` and pip.conf say: "@demo:registry=https://npm.pkg.github.com", "extra-index-url = https://...".
+# A mirror of the public one has no more than that.
+_OTHER_INDEX = re.compile(
+    r"(?:(?<![\w.-])(?P<scope>@[\w.-]+):registry|^[ \t]*(?:(?P<npm>registry)|(?:extra-)?index-url))"
+    r" ?= ?[\"']?https?://(?!\S*(?:\bpypi\.org|\bnpmjs\.org|mirror|tuna))", re.MULTILINE)
+_NPM_FINDS_NONE = re.compile(r"^npm (?:ERR!|error) code E404$", re.MULTILINE)
+
+
+def _from_another_index(text: str, command: str, readme: str, ran: str) -> bool:
+    """Whether npm or pip may not find a package because the README shows a setting for them, with the
+    index that has it, that none of the commands which `ran` has made."""
+    by_npm = _NPM_FINDS_NONE.search(text)
+    if by_npm is None and _PIP_FINDS_NONE.search(text) is None:
+        return False
+    return any(m[0] not in ran and (f"{m['scope']}/" in f"{command}\n{text}" if m["scope"]
+                                    else (m["npm"] is None) == (by_npm is None))
+               for m in _OTHER_INDEX.finditer(readme))
 
 
 _GETS_HEADERS = re.compile(r"\bapt(?:-get)? (?:-\S+ ){0,3}install [^\n;&|`]{0,300}-dev\b")
@@ -1961,8 +2009,12 @@ _BY_ANOTHER = re.compile(
     r"\s*(?:Collecting|Requirement already satisfied:) ([\w.-]+)\[([\w., -]+)\].* \(from (?!-[rc] )")
 _NO_FILE = re.compile(r"(?:cat|find): ['\u2018]?(.+?)['\u2019]?: No such file or directory$")
 _FATAL = re.compile(r"fatal: ")
+# What Express, FastAPI and Go's net/http say by themselves of a route that isn't there.
+NO_ROUTE = re.compile(r"<pre>Cannot (?:GET|POST|PUT|PATCH|DELETE) /[^<]*</pre>$"
+                      r'|\{"detail": ?"Not Found"\}|404 page not found$')
 # With curl in the block: its own message, a page's title, GitHub's plain "404: Not Found".
-_HTTP_ERROR = re.compile(r"curl: \(22\) |\s*(?:<head>\s*)?<title>[45]\d\d\b|404: Not Found$")
+_HTTP_ERROR = re.compile(r"curl: \(22\) |\s*(?:<head>\s*)?<title>[45]\d\d\b|404: Not Found$"
+                         rf"|{NO_ROUTE.pattern}")
 _CURL = re.compile(r"(?:^|[\s|;&(])curl\s", re.MULTILINE)
 # curl and wget where nobody is at an address. What they are piped into then runs nothing, and exits 0.
 _NO_HOST = re.compile(r"curl: \([67]\) (?:Could not resolve host: |Failed to connect to )(\S+)"

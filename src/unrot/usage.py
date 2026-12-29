@@ -113,6 +113,9 @@ for name in sys.argv[1:]:
     if module is None: continue
     try: importlib.import_module(module)
     except BaseException as e:
+        django = sys.modules.get("django.conf")
+        if django and not django.settings.configured and not isinstance(e, ImportError):
+            break  # the reader's project has them
         lines = str(e).strip().splitlines() or [""]
         say(module, (type(e).__name__ + ": " + lines[0]).strip(" :"))
     say(module)

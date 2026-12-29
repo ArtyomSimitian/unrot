@@ -759,7 +759,8 @@ class BlockResult:
 
     asks_login: bool = False
     """GitHub asked who we are, for a repository that the block gets, and did
-    so again while it served a public one (ShellSession.hides)."""
+    so again while it served a public one (ShellSession.hides). Or it would, for the
+    repository of a file that pip didn't find."""
 
     said_no: bool = False
     """It asked whether to do something, and got Enter or nothing, which is a

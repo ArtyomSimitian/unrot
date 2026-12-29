@@ -49,6 +49,10 @@ def _what(output: str, command: str = "x", **kw) -> str | None:
     ("ERROR: Package 'x' requires a different Python: 3.12.13 not in '<3.12,>=3.8'",
      "needs another Python version, which the README doesn't say"),
     ("curl: (22) The requested URL returned error: 404", "dead link"),
+    ("  ERROR: HTTP error 404 while getting https://x.dev/a.whl\nERROR: Could not install requirement a from "
+     "https://x.dev/a.whl because of HTTP error 404 Client Error: Not Found for url: https://x.dev/a.whl",
+     "dead link"),
+    ("ERROR: 404 Client Error: Not Found for url: https://x.dev/requirements.txt" + NOTICE, "dead link"),
     ("demo: error: unrecognized arguments: --fast", "no such option or command"),
     ("ImportError: libGL.so.1: cannot open shared object file: No such file or directory",
      "a system library is missing"),
@@ -159,6 +163,22 @@ def test_a_folder_that_only_the_text_names(lead_in, script, status, command, err
     script = script.format(command)
     failed = BlockResult(1, error, len(script.split("\n")), 0.1)
     assert _build(f"{lead_in}\n\n{_sh(script)}", failed).blocks[0].status == status
+
+
+@pytest.mark.parametrize(("lead_in", "has", "status"), [
+    ("In `web`:", {"web": {"dev"}}, "couldn't-verify"),
+    ("From `apps/web`, run:", {"apps/web": {"dev"}}, "couldn't-verify"),
+    ("## Web app", {"web": {"dev"}}, "couldn't-verify"),
+    ("In `web`:", {"web": {"start"}}, "fail"),  # it isn't there either
+    ("In `web`:", {"api": {"dev"}}, "fail"), ("Then:", {"web": {"dev"}}, "fail"),
+    ("In `package.json` is what this runs:", {"web": {"dev"}}, "fail"), ("In `web`:", {}, "fail")])
+@pytest.mark.parametrize(("command", "error"), [
+    ("npm run dev", 'npm error Missing script: "dev"'),
+    ("uv sync --extra dev", "error: Extra `dev` is not defined in the `optional-dependencies` table for `x`"),
+    ("uv sync --group dev", "error: Group `dev` is not defined in the project's `dependency-groups` table")])
+def test_a_folder_of_the_repo_that_has_what_is_missing(lead_in, has, status, command, error) -> None:
+    failed = BlockResult(1, error, 1, 0.1)
+    assert _build(f"{lead_in}\n\n{_sh(command)}", failed, folders=has).blocks[0].status == status
 
 
 def test_a_missing_script_is_clear_for_npms_own_tests_only() -> None:
@@ -767,6 +787,34 @@ def test_a_block_that_only_printed_something_else_left_nothing_undone() -> None:
     assert [b.status for b in r.blocks] == ["couldn't-verify", "fail"]
 
 
+@pytest.mark.parametrize(("setting", "command", "clear"), [
+    ("@acme:registry=https://npm.pkg.github.com", "npm install @acme/ui", False),
+    ("registry=https://npm.acme.dev/", "npm install acme-ui", False),
+    ("[global]\nextra-index-url = https://pypi.acme.dev/simple", "pip install acme-ui", False),
+    ("@acme:registry=https://npm.pkg.github.com", "npm install @acne/ui", True),
+    ("registry=https://registry.npmjs.org/", "npm install acme-ui", True),
+    ("index-url = https://pypi.tuna.tsinghua.edu.cn/simple", "pip install acme-ui", True),
+    ("registry=https://npm.acme.dev/", "pip install acme-ui", True),
+    ("index-url = https://pypi.acme.dev/simple", "npm install acme-ui", True),
+])
+def test_a_package_from_an_index_that_only_a_setting_names(setting, command, clear) -> None:
+    error = ["npm error code E404", f"npm error 404  '{command.split()[-1]}@*' is not in this registry."] if (
+        "npm" in command) else ["ERROR: No matching distribution found for acme-ui"]
+    readme = f"Add this:\n\n```ini\n{setting}\n```\n"
+    assert (clear_error(error, command, readme=readme) is not None) is clear
+    assert clear_error(error, command, readme=readme, ran=setting) is not None  # and it isn't there
+
+
+def test_an_option_of_the_pip_that_the_readme_asks_for() -> None:
+    error = ["Usage: pip install [options] ...", "", "no such option: --group"]
+    for said in ("You need pip 25.1 or newer.", "- Python 3.10+, `pip` >= 25.1", "Needs pip (25.1+)"):
+        assert clear_error(error, "pip install --group cli", readme=said) is None, said
+    for said in ("You need Python 3.10.", "Install it with pip:", "pip install demo==2.10"):
+        assert clear_error(error, "pip install --group cli", readme=said) is not None, said
+    other = ["Error: No such option '--group'."]
+    assert clear_error(other, "demo --group cli", readme="Needs pip 25.1.") is not None
+
+
 def test_another_python_doesnt_excuse_npm_or_apt() -> None:
     md = "Needs Python 3.8 - 3.11.\n\n" + _sh("npm install x")
     assert _build(md, BlockResult(1, "npm error code E404", 1, 0.1), python=12).blocks[0].status == "fail"
@@ -798,6 +846,12 @@ CRASH = "Traceback (most recent call last):\n  File \"x.py\", line 1, in <module
     ("curl x.org/a", "<html>\n<title>500 Internal Server Error</title>",
      "<title>500 Internal Server Error</title>"),
     ("curl https://x.org/a", "404: Not Found", "404: Not Found"),
+    ("curl localhost:3000/a", "<body>\n<pre>Cannot GET /a</pre>\n</body>", "<pre>Cannot GET /a</pre>"),
+    ("curl -s localhost:8000/a", '{"detail":"Not Found"}', '{"detail":"Not Found"}'),
+    ("curl localhost:8080/a", "404 page not found", "404 page not found"),
+    ("curl localhost:8000/a", '{"detail":"Item not found"}', None),
+    ("curl localhost:8000/a", '{"detail":[],"note":"404 page not found"}', None),
+    ("demo routes", "404 page not found", None),
     ("x docs", "<title>404 page</title>", None),
     ("x", "ERROR: pip's dependency resolver does not currently take into account ...", None),
     ("pnpm --filter @x/web dev", 'No projects matched the filters in "/home/ubuntu/x"',
@@ -1051,6 +1105,17 @@ def test_only_a_repository_that_github_hides_twice_is_a_clear_failure() -> None:
     for result, status in ((asked, "couldn't-verify"), (replace(asked, asks_login=True), "fail")):
         r = report.build("README.md", prepare_all(parse(md), md), {0: result}, markdown=md)
         assert r.blocks[0].status == status
+
+
+def test_a_file_that_github_may_only_hide() -> None:
+    error = "  ERROR: HTTP error 404 while getting https://github.com/jane/demo/releases/download/v1/demo.whl\n"
+    assert evidence.repo_of_link(error) == "https://github.com/jane/demo"
+    raw = "ERROR: 404 Client Error: Not Found for url: https://raw.githubusercontent.com/jane/demo/main/a.txt"
+    assert evidence.repo_of_link(raw) == "https://github.com/jane/demo"
+    assert evidence.repo_of_link(error.replace("github.com", "x.dev")) is None
+    gone = BlockResult(1, error, 1, 0.1)
+    for result, status in ((gone, "fail"), (replace(gone, asks_login=True), "couldn't-verify")):
+        assert _build(_sh("pip install demo.whl"), result).blocks[0].status == status
 
 
 @pytest.mark.parametrize(("output", "script", "url"), [

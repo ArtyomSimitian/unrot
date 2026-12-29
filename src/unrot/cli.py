@@ -789,7 +789,7 @@ def _run(args: argparse.Namespace) -> int:
             with _judging():
                 r = report.build(rel, steps, results, out_of_time, args.total_timeout, mismatches, markdown,
                                  own, python, args.strict, copy, lacking, ours.programs, lacks_python,
-                                 _publishes(checkout, ours), builds=builds)
+                                 _publishes(checkout, ours), builds=builds, folders=ours.has)
             if shell is not None and (tools := report.tools_for_your_files(steps, markdown)):
                 report.without_tools(r, tools, shell.lacks(tools.values()))
             with contextlib.suppress(UnrotError), _judging():
@@ -919,7 +919,7 @@ def _run(args: argparse.Namespace) -> int:
                 with _judging():
                     r = report.build(rel, steps, results, mismatches=mismatches, markdown=markdown, own=own,
                                      python=python, strict=args.strict, copy=copy, lacking=lacking,
-                                     programs=ours.programs, lacks_python=lacks_python)
+                                     programs=ours.programs, lacks_python=lacks_python, folders=ours.has)
                 return {b.index: b for b in r.blocks}
 
             in_project: str | None = None  # the tool whose project of the reader's the shell went to
@@ -1017,7 +1017,7 @@ def _run(args: argparse.Namespace) -> int:
                     so_far = report.build(
                         rel, steps, results, mismatches=mismatches, markdown=markdown, own=own,
                         python=python, strict=args.strict, copy=copy, lacking=lacking,
-                        programs=ours.programs, lacks_python=lacks_python)
+                        programs=ours.programs, lacks_python=lacks_python, folders=ours.has)
                 b = next(b for b in so_far.blocks if b.index == step.block.index)
                 b = b.supplied or b
                 if (b.status != COULDNT_VERIFY or result.shell_exited

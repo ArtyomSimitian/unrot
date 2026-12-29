@@ -11,7 +11,8 @@ from unrot import report
 from unrot.cli import EXIT_FAIL, EXIT_PASS, main
 from unrot.needs import (by_hand, doesnt_answer, ended_as_asked, enter_is_no, file_not_found, for_windows,
                          lacks_config, lacks_program, lacks_same_file, made_above, may_have_made,
-                         missing_need, needs_first_shell, not_set_up, only_given, readers_file, refuses_key,
+                         missing_need, needs_first_shell, not_set_up, only_given, own_output, readers_file,
+                         refuses_key,
                          stand_in, starts_own_project, stays, unset_setting, waits_for)
 from unrot.parser import parse
 from unrot.planner import prepare_all
@@ -1323,6 +1324,56 @@ def test_a_key_that_is_refused_is_the_readers(output: str, command: str, readme:
     ("root", "dpkg: error: requested operation requires superuser privilege")])
 def test_more_needs(need: str, output: str) -> None:
     assert missing_need(output.split("\n")) == need
+
+
+DOCTOR = ["docker not found", "OPENAI_API_KEY: not set", "Run `demo login` first."]
+
+
+@pytest.mark.parametrize(("before", "command", "error"), [
+    ("npm install\nnpm run doctor", "npm run biuld", 'npm error Missing script: "biuld"'),
+    ("make doctor", "make instal", "make: *** No rule to make target 'instal'.  Stop."),
+    ("demo doctor", "bash scripts/build.sh", "bash: scripts/build.sh: No such file or directory"),
+    ("demo doctor", "sh ./build.sh", "sh: 0: cannot open ./build.sh: No such file"),
+    ("demo doctor", "demo check && ./build.sh", "/tmp/b/0.sh: line 2: ./build.sh: No such file or directory"),
+    ("demo doctor", "python3 app.py", "python3: can't open file '/home/x/app.py': [Errno 2] No such file"),
+])
+def test_what_an_earlier_command_printed_is_no_excuse(before, command, error) -> None:
+    tips = ["npm error To see a list of scripts, run:", "npm error   npm run"]
+    assert missing_need(own_output([*DOCTOR, error, *tips], command, before)) is None
+    # Not if that one may have been to make what is missing, or the command's own words come first.
+    for made in ("demo init", "./configure", "cmake -B build", "npm run generate", "bash setup.sh"):
+        assert missing_need(own_output([*DOCTOR, error], command, made)) is not None, made
+    assert missing_need(own_output([*DOCTOR, error], f"{command} && demo", before)) is not None
+    assert missing_need(own_output([*DOCTOR, "Error: it failed"], command, before)) is not None
+
+
+@pytest.mark.parametrize(("command", "output", "need"), [
+    ("npm run up", "> up\n\ndocker: Cannot connect to the Docker daemon at unix:///x. Is the docker daemon "
+     'running?\nnpm error Missing script: "down"\nnpm error A complete log', "needs Docker"),
+    ("make image", "docker is required\nmake: *** [Makefile:3: image] Error 1", "needs Docker"),
+    ("make image", "docker is required\nmake[1]: *** No rule to make target 'x'.  Stop.\n"
+     "make: *** [Makefile:3: image] Error 2", "needs Docker"),
+    ("bash run.sh conf.env", "OPENAI_API_KEY is not set\nrun.sh: line 3: conf.env: No such file or directory",
+     "secret"),
+    ("./run.sh conf.env", "No GPU found\n./run.sh: line 3: conf.env: No such file or directory\nBye",
+     "GPU"),
+    ("python3 app.py", "ValueError: OPENAI_API_KEY is not set\nSee https://x.dev\nBye", "secret"),
+])
+def test_what_the_command_itself_needs_whatever_it_says_next(command, output, need) -> None:
+    assert missing_need(own_output(output.split("\n"), command, "pip install demo\ndemo doctor")) == need
+
+
+def test_a_file_that_an_earlier_command_was_to_get() -> None:
+    output = [*DOCTOR, "bash: tools/x.sh: No such file or directory"]
+    assert missing_need(own_output(output, "bash tools/x.sh", "demo fetch tools/x.sh")) is not None
+
+
+def test_a_node_menu_that_nobody_answers() -> None:
+    warns = "Warning: Detected unsettled top-level await at file:///x/create-config.js:67"
+    menu = ["? What do you want to lint?", "\u25c9 JavaScript", f"\u25ef Dockerfiles{warns}",
+            *["npm error code 13"] * 20]
+    assert missing_need(menu) == "prompt"
+    assert missing_need(["Done", warns, "npm error code 13"]) is None
 
 
 def test_a_program_that_goes_on_without_docker() -> None:
