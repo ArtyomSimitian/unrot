@@ -1096,6 +1096,9 @@ class FakeShell:
     stops = False
     commands: tuple[str, ...] = ()
     copy = Copy()
+    at = "/home/ubuntu/demo"
+    startup: set[str] = set()  # the tools that a new terminal has
+    around: set[str] = set()  # what is where an earlier step began, and not where the shell is
 
     def __init__(self, *args, **kwargs) -> None:
         pass
@@ -1125,6 +1128,18 @@ class FakeShell:
 
     def leave_for(self, name: str, needs: list[str], up: int = 1) -> None:
         self.calls.append(("leave_for", name, *needs, *["up"] * (up - 1)))
+
+    def folder(self) -> str:
+        return self.at
+
+    def back_to(self, folders: list[str], needs: list[str], anyway: bool = False) -> bool:
+        if not folders or not (anyway or self.around & set(needs)):
+            return False
+        self.calls.append(("back_to", *folders, *needs))
+        return True
+
+    def open_terminal_for(self, tool: str) -> str | None:
+        return ".bashrc" if tool in self.startup else None
 
     def enter_project(self) -> None:
         self.calls.append(("enter_project",))
@@ -1797,6 +1812,8 @@ def test_nothing_runs_once_the_container_is_out_of_memory(tmp_path, monkeypatch,
         def __enter__(self):
             return self
         def __exit__(self, *exc) -> None: ...
+        def folder(self) -> str:
+            return ""
         def run(self, script: str, timeout: float, install_timeout: float | None) -> BlockResult:
             ran.append(script)
             return BlockResult(128, "", None, 0.1, shell_exited=True, out_of_memory=True)
@@ -1930,6 +1947,94 @@ def test_cd_into_the_repo_after_a_block_that_worked_in_it(fake_run) -> None:
                           ("cd demo\ncat hello.txt", ("app.py",))):
         _, _, calls = fake_run(f"```sh\n{before}\n```\n\n{then}", OK, OK)
         assert [c for c in calls if c[0] == "leave_for"][-1] == ("leave_for", "demo", *needs), before
+
+
+@pytest.mark.parametrize(("script", "needs"), [
+    ("# The web app\ncd web && npm start", ["web/"]), ("cd ./web/", ["./web/"]), ("(cd web; make)", ["web/"]),
+    ("mkdir build\ncd build\n../configure --prefix=/usr\nmake", ["configure"]),
+    ("mkdir -p build && cd build && cmake -DX=../y .. && make", ["CMakeLists.txt"]),
+    ("rm -rf out/a; mkdir out/a; cd out/a; cmake ../..; ../../run.sh", ["CMakeLists.txt", "run.sh"]),
+    # It may mean a folder in the one where the shell is.
+    ("mkdir demo\ncd demo\ntouch __init__.py", []), ("mkdir a && cd a && cd .. && cat ../b.txt", []),
+    ("mkdir a b\ncd a\ncat ../c.txt", []), ("mkdir a\ncat ../c.txt", []), ("mkdir a\ncd a\nls ..", []),
+    ("cat a.txt\ncd web", []), ("cd", []), ("mkdir\ncd", []), ("cd ..", []), ("cd ~/web", []),
+    ("cd $WEB", []), ("cd /srv", []), ("cd -", []), ("", []),
+])
+def test_where_a_step_begins_that_goes_to_another_folder(script: str, needs: list[str]) -> None:
+    assert cli._begins_where(script) == needs
+
+
+@pytest.mark.parametrize(("script", "back"), [
+    ("cd web\n./x\ncd ..", True), ("cd a/b; ./x; cd ../..", True), ("cd a; cd ../b; ./x; cd ../", True),
+    ("cd web\n./x", False), ("cd ..\n./x\ncd web", False), ("cd /web\n./x\ncd ..", False), ("./x", False),
+    ("cd $WEB\n./x\ncd ..", False), ("cd web\n./x\ncd -", False), ("(cd web; ./x)\ncd ..", False),
+])
+def test_a_step_that_ends_where_it_began(script: str, back: bool) -> None:
+    assert cli._comes_back(script) is back
+
+
+def test_the_steps_of_a_second_section_begin_where_the_first_did(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    repo, top = _make_repo(tmp_path), FakeShell.at
+    build = "```sh\nmkdir build\ncd build\n../configure\n```\n"
+
+    def run(readme: str, *results: BlockResult,
+            around: set[str]) -> tuple[list[tuple[object, ...]], list[str]]:
+        FakeShell.results, FakeShell.calls = list(results), []
+        monkeypatch.setattr(FakeShell, "around", around)
+        _write(repo, readme)
+        assert main(["run", str(repo), "--json"]) == EXIT_PASS
+        notes = [n for n in json.loads(capsys.readouterr().out)["notes"] if "went back" in n]
+        return FakeShell.calls, notes
+
+    calls, notes = run(f"{build}\nOr:\n\n{build}", OK, OK, around={"configure"})
+    again = "mkdir build\ncd build\n../configure\n"
+    assert calls == [("run", again), ("back_to", top, "configure"),
+                     ("run", again.replace("mkdir", "mkdir -p"))]
+    assert len(notes) == 1 and notes[0].startswith("line 10: ") and "a `cd` back is missing" in notes[0]
+    # What another step needs may be there by mistake: the README forgot a `cd ..`.
+    calls, notes = run("```sh\ncd web\n```\n\n```sh\npython a.py\n```\n", OK, OK, around={"a.py"})
+    assert [c[0] for c in calls] == ["run", "run"] and not notes
+    # One that failed before its own `cd ..` ends there all the same.
+    failed = BlockResult(1, "Error: OPENAI_API_KEY is not set\n", 2, 0.1)
+    calls, notes = run("```sh\ncd web\n./x\ncd ..\n```\n\n```sh\nls\n```\n", failed, OK, around=set())
+    assert [c[0] for c in calls] == ["run", "back_to", "run"] and not notes
+
+
+def test_what_only_the_top_has_after_a_step_that_failed_below_it(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    folders = iter(["/demo", "/demo/web", "/demo/web", "/demo"])
+    monkeypatch.setattr(FakeShell, "folder", lambda self: next(folders))
+    monkeypatch.setattr(FakeShell, "around", {"a.py"})
+    failed = BlockResult(1, "Error: OPENAI_API_KEY is not set\n", 2, 0.1)
+    FakeShell.results, FakeShell.calls = [failed, OK], []
+    repo = _make_repo(tmp_path)
+    _write(repo, "```sh\ncd web\n./x\n```\n\n```sh\npython a.py\n```\n")
+    assert main(["run", str(repo), "--json"]) == EXIT_PASS
+    assert [c for c in FakeShell.calls if c[0] == "back_to"] == [("back_to", "/demo", "a.py")]
+    assert any(n.startswith("line 7: ") for n in json.loads(capsys.readouterr().out)["notes"])
+
+
+@pytest.mark.parametrize(("says", "note"), [
+    ("It adds a line to your shell configuration, for a new shell-like tool.", True),
+    ("Then open a new terminal.", False), ("Restart your shell:", False),
+    ("Close and reopen the terminal.", False), ("Run `source ~/.bashrc`.", False),
+    ("Log out and back in.", False), ("An open source terminal game.", True),
+])
+def test_a_tool_that_only_a_new_terminal_has(tmp_path, monkeypatch, capsys, says: str, note: bool) -> None:
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    monkeypatch.setattr(FakeShell, "startup", {"thing"})
+    missing = BlockResult(127, "bash: thing: command not found\n", 1, 0.1)
+    FakeShell.results, FakeShell.calls = [OK, missing, OK], []
+    repo = _make_repo(tmp_path)
+    _write(repo, f"```sh\n./install.sh\n```\n\n{says}\n\n```sh\nthing run\n```\n")
+    assert main(["run", str(repo), "--json", "--strict"]) == EXIT_PASS
+    told = json.loads(capsys.readouterr().out)
+    assert [b["status"] for b in told["blocks"]] == ["pass", "pass"]
+    assert any("line 8 uses thing, which is only there in a new terminal" in n for n in told["notes"]) is note
 
 
 @pytest.mark.parametrize(("origin", "cloned", "package", "shares", "slug", "also", "said"), [

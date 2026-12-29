@@ -503,6 +503,11 @@ How a block runs (accepted Dec 21, revised after the second audit):
    ~/.bashrc` and `~/.profile` then set what an installer has put there, and whatever their last line returns,
    the step doesn't fail for it. `exec $SHELL` and `exec bash`, which would end the shell, read these files again
    instead (`_as_in_a_terminal`). Known gap: variables that aren't exported, functions and aliases survive that.
+   An installer often changes `~/.bashrc` and says that a new terminal is needed; the README may not. So if a step
+   fails for want of a tool, an earlier step has changed `~/.bashrc` or what bash reads after a login, and a new shell has
+   the tool once it has read these files, and only then, unrot reads them in the README's shell and runs the step again from there
+   (`open_terminal_for`). The folder, the variables and an active environment stay. A note says that the README should
+   mention it, unless it does. Not within one block: whoever pastes that gets the error. Changes to zsh's or fish's files do nothing.
 2. Each block is written as root to `/tmp/unrot/block_<n>_<random>.sh`,
    mode 0444, in a root-owned directory, so a block can't replace a later
    block's file (a FIFO or a link to `/dev/null` would hang it or fake a
@@ -684,6 +689,17 @@ sections later, that expects to be inside. So a later block starts in the
 clone if it names a file or folder, or uses a project file, that is in the
 clone and not where the shell stands. Within one block, unrot runs what is
 written: a missing `cd` there is the README's mistake.
+A second section often begins where the first one did, not where it ended: `cd web` in both, or `cd api` after `cd web`.
+So if a block begins with `cd x` and there is no `x` where the shell stands, it goes back to the nearest folder around it
+in which an earlier block began and that has an `x`. The same goes for `mkdir build`, `cd build` and then `cmake ..` or
+`../configure`, if only the folder further back has the `CMakeLists.txt` or the `configure`; the `mkdir` is a `mkdir -p`
+then, as a reader goes on when the folder is there. Without such a file it stays: `mkdir demo`, `cd demo` twice may mean
+a folder in a folder. Each time a note says so, as in one terminal a `cd` back is missing. What a later block needs
+in any other way is no reason to go back (`cd web`, then `python app.py` in the next block, with an `app.py` only at the top):
+the README forgot something. But a block that failed may not have come to its end. If it has a `cd ..` further down, the shell goes there,
+and if not, back to where the block began once a later one needs what only that folder has, with the same note.
+Known gaps: a clone and a `cd` to a folder in it in one block, where no block began in between, and after a block that
+failed, a file that both folders have (`Makefile`).
 A block that begins with `cd <repo>` and has no clone before it starts in
 the folder above, if the repo has nothing of that name, or only a folder (its package, often) without
 any of the files that the block needs, while the repo itself has one: `cd demo`, then `pip install -e .`. What the block writes there isn't needed, and

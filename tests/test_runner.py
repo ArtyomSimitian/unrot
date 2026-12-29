@@ -1431,6 +1431,36 @@ def test_entering_the_clone_that_has_what_a_block_needs(base_image: str) -> None
         assert shell.run("cd ..; touch 'de mo/de mo'\n").ok and where("de mo") == "/home/ubuntu/de mo"
 
 
+def test_going_back_to_where_an_earlier_block_began(base_image: str) -> None:
+    with ShellSession(base_image) as shell:
+        def back(*needs: str, anyway: bool = False) -> tuple[bool, str]:
+            went = shell.back_to(["/home/ubuntu", top, "/home/ubuntu/de"], needs, anyway)
+            return went, shell.run("\\builtin pwd; cd ~/'de mo'/web\n").output.strip()
+        top = "/home/ubuntu/de mo"
+        web = f"{top}/web"
+        assert shell.run("mkdir -p 'de mo/web/in' 'de mo/api' api; cd 'de mo/web'\n"
+                         "touch a.txt ../b.txt ../f\n").ok
+        assert shell.folder() == web
+        assert back("api/") == (True, top)  # the nearest
+        assert back("b.txt") == back("nowhere", "b.txt") == (True, top)
+        for needs in (("in/",), ("a.txt", "b.txt"), ("nowhere",), ("f/",), ()):
+            assert back(*needs) == (False, web)
+        assert back(anyway=True) == (True, top)
+        assert shell.run("cd() { return 1; }; \\builtin cd /tmp\n").ok
+        assert not shell.back_to([top], ["b.txt"]) and shell.folder() == "/tmp"
+
+
+def test_a_new_terminal_for_what_an_installer_put_there(base_image: str) -> None:
+    with ShellSession(base_image) as shell:
+        assert shell.run("mkdir -p .demo work; echo 'echo works' >.demo/demo; chmod +x .demo/demo\n").ok
+        assert shell.open_terminal_for("demo") is None
+        assert shell.run("echo 'export PATH=~/.demo:$PATH' >>~/.bashrc; export A=1; cd work\n").ok
+        assert shell.open_terminal_for("demo") is None  # by the last block itself
+        assert shell.run("demo\n").exit_code == 127
+        assert shell.open_terminal_for("other") is None and shell.open_terminal_for("demo") == ".bashrc"
+        assert shell.run("demo; echo $A $PWD\n").output == "works\n1 /home/ubuntu/work\n"
+
+
 def test_a_repo_with_a_folder_of_its_own_name(base_image: str, tmp_path) -> None:
     repo = _repo(tmp_path)
     (tmp_path / "demo" / "demo").mkdir()

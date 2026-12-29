@@ -348,6 +348,25 @@ swap $'\n[ -z "$PS1" ] && return\n' $'\n[ -z "$PS1${__unrot_terminal-}" ] && ret
 ) 2>/dev/null || :"""
 
 
+# The startup files that bash reads in a new terminal, or after a login, and that an earlier block
+# wrote: they are newer than the first block's file, $1, and older than the last one's, $2. Prints
+# them if the command $3 is there in a new shell once it has read them, and not before.
+_NEW_IN_TERMINAL = r"""
+__unrot_files=()
+for f in .bashrc .bash_profile .bash_login .profile; do
+  [[ -r ~/$f ]] || continue
+  [[ ! ~/$f -nt $1 || ! ~/$f -ot $2 ]] || __unrot_files+=("$f")
+  [[ $f == .bashrc ]] || break  # of the others, bash reads the first
+done
+! type -- "$3" >/dev/null 2>&1 || exit 0
+__unrot_terminal=,i
+for __unrot_f in "${__unrot_files[@]}"; do \builtin source ~/"$__unrot_f"; done </dev/null >/dev/null 2>&1
+! \builtin type -- "$3" >/dev/null 2>&1 || \builtin printf '%s\n' "${__unrot_files[@]}"
+"""
+_STARTUP = (".bashrc", ".bash_profile", ".bash_login", ".profile")
+_ENVIRONMENTS = ("VIRTUAL_ENV", "CONDA_PREFIX")
+
+
 # One block, as sent to the control shell. The block's file is first checked
 # with `bash -n` (with extglob, which a block may turn on before using it),
 # so a syntax error fails clearly and nothing in the block runs.
@@ -993,7 +1012,7 @@ class ShellSession:
         self._servers: dict[int, str] = {}  # process group of each server that a block started, by port
         self._terminals: dict[int, int] = {}  # the shell of each that got a terminal of its own
         self._written = 0  # files the README shows
-        self._path = ""  # the last block's file
+        self._first_path = self._path = ""  # the first and the last block's file
         self._dead = False
         self._oom_kills = 0
 
@@ -1285,6 +1304,23 @@ class ShellSession:
         self._go(hook)
         return True
 
+    def open_terminal_for(self, tool: str) -> str | None:
+        """If an earlier block changed ~/.bashrc or what bash reads after a login, and a new
+        terminal has this tool for that reason: read these files, as for `exec $SHELL`, but keep
+        the folder and the environment. Which file it was, None if there is no such reason."""
+        if self._dead or self.container_id is None:
+            return None
+        try:
+            told = self._docker("exec", self.container_id, "timeout", "-k", "5", "20", "bash", "--noprofile",
+                                "--norc", "-c", _NEW_IN_TERMINAL, "bash", self._first_path, self._path, tool,
+                                timeout=30)
+        except SessionError:  # the file doesn't end, or ends the shell
+            return None
+        files = [file for file in told.split() if file in _STARTUP]  # it may print more when it ends
+        if files:
+            self._go(_reread(files))
+        return files[0] if files else None
+
     def use_python(self, minor: int) -> bool:
         """Before the first block: give the container the Python that the
         README asks for; whether that worked."""
@@ -1540,6 +1576,34 @@ class ShellSession:
                  rf"&& ! -L {shlex.quote(name)} || ( {here} ) && ! ( {there} ) ) ]]; then "
                  rf"\builtin cd {above}; fi 2>/dev/null")
 
+    def folder(self) -> str:
+        """Where the shell is, "" if it is gone."""
+        if self._dead:
+            return ""
+        try:
+            return _decode(self._ask(r'\builtin printf %s "$PWD"')[1])
+        except _ShellGone:
+            return ""
+
+    def back_to(self, folders: Collection[str], needs: Collection[str], anyway: bool = False) -> bool:
+        """Go back to the nearest of these folders around the shell's that has one of the paths in
+        `needs`, if the shell's has none of them, or `anyway`; whether it did."""
+        paths = [shlex.quote(p) for p in dict.fromkeys(needs)][:_MAX_NEEDS]
+        if self._dead or not folders or not (paths or anyway):
+            return False
+        here = " || ".join(f"-e {p}" for p in paths) if not anyway else "-n ''"
+        there = " || ".join(f"-e $__unrot_d/{p}" for p in paths) if not anyway else "-z ''"
+        nearest = " ".join(map(shlex.quote, sorted(set(folders), key=len, reverse=True)))
+        try:
+            _, out = self._ask(
+                rf"{{ [[ {here} ]] || for __unrot_d in {nearest}; do "
+                rf'if [[ $PWD == "$__unrot_d"/* && ( {there} ) ]]; then '
+                r'\builtin cd -- "$__unrot_d" && \builtin echo went; \builtin break; fi; done; '
+                r"\builtin unset __unrot_d; } 2>/dev/null")
+        except _ShellGone:
+            return False
+        return "went" in _decode(out).split()
+
     def enter_project(self) -> None:
         """Go to a new, empty Python project if the shell is in the repo, or
         in a folder that is no project: where a reader runs `uv add x`."""
@@ -1769,6 +1833,7 @@ class ShellSession:
             raise RuntimeError("session is not running")
         self._count += 1
         path = self._path = f"{BLOCK_DIR}/block_{self._count}_{secrets.token_hex(4)}.sh"
+        self._first_path = self._first_path or path
         at_last, at_now = f"{BG_DIR}/{self._count}.last", f"{BG_DIR}/{self._count}.at"
         start = time.monotonic()
         self._serves, self._port_since, self._screen_since, self._draws = None, {}, None, False
@@ -2731,6 +2796,18 @@ def _sourced(file: str) -> str:
     return ("{ if { [[ -o nounset ]]; } 2>/dev/null; then \\builtin set +u; "
             f"\\builtin source {file} || \\builtin :; \\builtin set -u; "
             f"else \\builtin source {file} || \\builtin :; fi; }}")
+
+
+def _reread(files: Collection[str]) -> str:
+    """Reads these startup files again. What was exported stays as it was, apart from the PATH,
+    on which the environment that is active stays first."""
+    active = "".join(rf'[[ -z ${{{name}-}} || :$PATH: != *:"${name}/bin":* ]] || '
+                     rf"__unrot_path+=${name}/bin:; " for name in _ENVIRONMENTS)
+    read = " ".join(_sourced(f"~/{file}") + ";" for file in files)
+    return (rf"{{ __unrot_env=$(\builtin export -p) __unrot_here=$PWD __unrot_path=; {active}{read} "
+            r'__unrot_path+=$PATH; \builtin eval "$__unrot_env"; \builtin export PATH="$__unrot_path"; '
+            r'\builtin cd -- "$__unrot_here"; \builtin unset __unrot_env __unrot_here __unrot_path; '
+            "} </dev/null >/dev/null 2>&1")
 
 
 def _is_command(before: str) -> bool:

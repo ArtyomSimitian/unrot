@@ -68,6 +68,8 @@ class Ran:
     since: int = 0
     """The README line where it was run again last: the result only has the
     output from there on."""
+    new_terminal: tuple[str, str] | None = None
+    """A tool that was only there as in a new terminal, and the startup file that has it."""
 
 
 def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget, markdown: str,
@@ -82,6 +84,7 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
     rest: tuple[str, int] | None = None
     earlier = "\n".join(s.script or "" for s in steps if s.block.index < step.block.index)
     asked: tuple[BlockResult, int, int] | None = None  # as it was when the script itself asked
+    new_terminal: tuple[str, str] | None = None
     for _ in range(_MAX_TRIES):
         if result.ok or result.shell_exited or result.timed_out or budget.left() <= 0:
             break
@@ -126,6 +129,12 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
                 break
             result = answered
             continue
+        elif new_terminal is None and (lack := _lacks(step, steps, result, markdown, own, True)) and (
+                rest := from_failure(step, replace(result, failed_line=lack[1]), lack[0])) and (
+                file := shell.open_terminal_for(lack[0])) is not None:
+            new_terminal = lack[0], file
+            print(f"unrot: {report.clean(lack[0])} needs a new terminal; again, as in one ...",
+                  file=sys.stderr)
         elif (lack := _lacks(step, steps, result, markdown, own)) and lack[0] not in tried and (
                 rest := from_failure(step, replace(result, failed_line=lack[1]), lack[0])):
             if install_command(lack[0]) is None:
@@ -210,7 +219,7 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
     if as_root and not got_to and result.exit_code is not None and not result.shell_exited:
         got_to = statements(step.script or "")[-1][0] + 1  # bash names no line for its last command
     worked = tuple(step.readme_line(at + 1) for at, end in as_root if result.ok or got_to > end)
-    return Ran(result, lacked, worked, since)
+    return Ran(result, lacked, worked, since, new_terminal)
 
 
 def _answered(shell: ShellSession, step: Step, result: BlockResult, line: int,
@@ -498,16 +507,17 @@ def _run(shell: ShellSession, step: Step, script: str, budget: Budget) -> BlockR
 
 
 def _lacks(step: Step, steps: list[Step], result: BlockResult, markdown: str,
-           own: Collection[str]) -> tuple[str, int | None] | None:
+           own: Collection[str], installed: bool = False) -> tuple[str, int | None] | None:
     """The tool a block failed without and the script line that needs it, if
-    none of the README's commands installs it. One that did,
+    none of the README's commands installs it, or also if one did (`installed`). One that did,
     and still left the tool missing, may be the README's mistake."""
     if result.ok or result.shell_exited or result.timed_out:
         return None
     b = report.lacking_report(step, steps, result, markdown, own)
     if b.missing_tool is None:
         return None
-    if b.reason != "assumes a tool" and installs(b.missing_tool, "\n".join(s.script or "" for s in steps)):
+    if not installed and b.reason != "assumes a tool" and installs(
+            b.missing_tool, "\n".join(s.script or "" for s in steps)):
         return None
     earlier = result.earlier_error
     again = bool(earlier) and b.line != step.readme_line(earlier)
