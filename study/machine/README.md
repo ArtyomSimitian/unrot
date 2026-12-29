@@ -9,7 +9,7 @@ Cloud Shell forgets the project and zone when its tab closes. **In every new tab
 paste this first**, with the zone the machine was created in:
 
 ```
-gcloud config set project unrot-518621
+gcloud config set project YOUR-PROJECT-ID
 gcloud config set compute/zone us-central1-a
 ```
 
@@ -136,5 +136,5 @@ gcloud compute instances delete unrot-study --delete-disks=all
 gcloud compute disks list
 ```
 
-The list should be empty. `gcloud projects delete unrot-518621` then removes the
+The list should be empty. `gcloud projects delete YOUR-PROJECT-ID` then removes the
 project itself.
