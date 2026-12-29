@@ -435,7 +435,7 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
     if kind is PACKAGE and _from_another_index(text, command, readme, f"{ran}\n{above}"):
         return None
     if kind is PACKAGE and (_APT.search(text) and _newer_release(lead_in)
-                            or _UNPUBLISHED.search(f"{lead_in}\n{above}")):
+                            or _UNPUBLISHED.search(f"{lead_in}\n{above}\n{command}")):
         return None
     if kind is PACKAGE and (m := _PIP_FINDS_NONE.search(text)) and _shown_as_yours(
             re.split(r"[^\w.-]", text[m.end():], maxsplit=1)[0], readme, own):
@@ -1223,8 +1223,8 @@ def _from_another_index(text: str, command: str, readme: str, ran: str) -> bool:
 
 _GETS_HEADERS = re.compile(r"\bapt(?:-get)? (?:-\S+ ){0,3}install [^\n;&|`]{0,300}-dev\b")
 _UNPUBLISHED = re.compile(
-    r"\bnot (?:yet )?(?:published|(?:available )?on PyPI)\b|\bnot yet released\b|\bcoming soon\b"
-    r"|\bonce (?:it's |it is |the package is )?(?:published|released)\b", re.IGNORECASE)
+    r"\bnot (?:yet )?(?:published|(?:available )?on (?:the )?(?:public )?PyPI)\b|\bnot yet released\b"
+    r"|\bcoming soon\b|\bonce (?:it's |it is |the package is )?(?:published|released)\b", re.IGNORECASE)
 
 
 # "Or `pip install` inside a venv": of what the line is about.
@@ -2082,6 +2082,23 @@ def _lacking(output: list[str], script: str) -> Iterator[tuple[str, MissingExtra
 def missing_extras(output: list[str], script: str) -> list[tuple[str, MissingExtra]]:
     """Each extra that the script asks for and an installer says isn't there, with its line."""
     return [(line, lack) for line, lack in _lacking(output, script) if not _ANY_EXTRA.fullmatch(lack.extra)]
+
+
+def beside_extras(output: list[str], script: str, line: str) -> str:
+    """What to say of a line that asks for several extras of a package that has only some of them, so that
+    pip installs the rest; "" if it has none of them. `line`: what the installer says of the first one."""
+    said = [lack for _, lack in _lacking(output, script)]
+    first = next((lack for at, lack in _lacking([line], script)), None)
+    if first is None:
+        return ""
+    lacks = {_plain(lack.extra) for lack in said if _plain(lack.package) == _plain(first.package)}
+    asked = [_extras(m[2]) for text in script.split("\n") for m in _ASKS_EXTRAS.finditer(text)
+             if _plain(first.extra) in _extras(m[2])]
+    if _plain(first.extra) not in lacks or not asked or not all(extras - lacks for extras in asked):
+        return ""
+    gone = sorted(lacks.intersection(*asked))
+    return (f"{first.package} has no extra{'s' * (len(gone) > 1)} {', '.join(f'`{e}`' for e in gone)}: the "
+            "installer only warns, and brings the others")
 
 
 def no_such_extra(output: list[str], script: str) -> str | None:

@@ -453,6 +453,12 @@ def test_output_that_the_first_lines_tell(text: str, is_output: bool) -> None:
     ("This is what should be output if successful:", "demo ./ --fast", False),
     ("Start it:", "Starting up demo, serving ./", False), ("Write the output:", "Rscript out.R", False),
     ("Write the output:", "Rscript run.R --out out.txt", False),
+    ("Run `x diff`, which should look similar to:", "Resources\n[-] A::B x/y destroy", True),
+    ("Run `x diff`, which will show an output like this:", "Resources\n[~] A\n├─ [-] b", True),
+    ("Your command should look like:", "acme one two", False),
+    ("Run this, it looks like:", "pip install x\n[-] y", False), ("Run:", "Resources\n[-] A::B", False),
+    ("A session looks like this:", "# upload\nacme send x", False),
+    ("Search for it, or run:", "ext install me.demo", True), ("Run:", "ext install demo", False),
 ])
 def test_shown_output_tagged_as_shell(lead_in: str, text: str, skipped: bool) -> None:
     [step] = _steps(f"{lead_in}\n\n```sh\n{text}\n```\n")

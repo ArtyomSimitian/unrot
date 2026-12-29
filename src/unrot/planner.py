@@ -372,6 +372,7 @@ def _without_alternatives(steps: list[Step], exists: Exists | None, programs: Co
     return [_leave_out(s, left_out[i]) if i in left_out and not s.forced else s for i, s in enumerate(steps)]
 
 
+UNINSTALLS = "uninstalls what later steps use"
 _UNINSTALL = re.compile(
     r"(?:sudo )?(?:(?:(?:python[\d.]* -m |uv )?pip3?|pipx|uv tool) uninstall"
     r"|(?P<tool>npm|pnpm|yarn|bun|cargo)(?: global)?(?: -g| --global)? (?:uninstall|remove|rm))"
@@ -389,22 +390,50 @@ def _without_uninstalls(steps: list[Step], own: Collection[str], programs: Colle
     runs = [[c for _, commands in commands_by_line(split_lines(s.script or "")) for c in commands]
             for s in steps]
     for i, s in reversed([*enumerate(steps)]):
+        below = [c for step, run in zip(out[i + 1:], runs[i + 1:], strict=True) if step.script for c in run]
+        out[i] = s = _without_last_uninstalls(s, below, ours, programs)
         lines = [ln.strip() for ln in (s.script or "").replace("\\\n", " ").split("\n")]
-        lines = [re.sub(r"\s+#.*", "", ln) for ln in lines if ln and not ln.startswith("#")]
+        lines = [re.sub(r"(?<!\s)\s+#.*", "", ln) for ln in lines if ln and not ln.startswith("#")]
         if s.forced or not lines or not all(map(_UNINSTALL.fullmatch, lines)):
             continue
         found = [m for ln in lines if (m := _UNINSTALL.fullmatch(ln))]
-        names = {_plain(w.rpartition("/")[2]) for m in found for w in m["what"].split()
-                 if w[0].isalnum() or w[0] == "@"}
-        later = [c for step, run in zip(out[i + 1:], runs[i + 1:], strict=True) if step.script for c in run]
-        last = names and names <= ours and any(runs[:i]) and not later
+        names = _uninstalled(found)
+        last = names and names <= ours and any(runs[:i]) and not below
         if names & ours:
             names |= {*map(_plain, programs)}  # HTTPie's is `http`
-        if _runs_next(names, later, {m["tool"] for m in found}):
-            out[i] = Step(s.block, None, (), "uninstalls what later steps use")
+        if _runs_next(names, below, {m["tool"] for m in found}):
+            out[i] = Step(s.block, None, (), UNINSTALLS)
         elif last:
             out[i] = Step(s.block, None, (), "uninstalls the project")
     return out
+
+
+def _without_last_uninstalls(step: Step, later: list[Simple], ours: Collection[str],
+                             programs: Collection[str]) -> Step:
+    """"Upgrading and removing": `pip install -U demo`, then `pip uninstall demo`, above steps that run it.
+    A reader does the first. Only the uninstalls that end a block: what comes after one may need it."""
+    lines = split_lines(step.script or "")
+    at = [n for n, line in enumerate(lines) if line.strip() and not line.lstrip().startswith("#")]
+    gone: list[int] = []
+    while at and not step.forced and (
+            m := _UNINSTALL.fullmatch(re.sub(r"(?<!\s)\s+#.*", "", lines[at[-1]].strip()))) and (
+            len(at) == 1 or not lines[at[-2]].rstrip().endswith(("\\", "&&", "|"))):
+        names = _uninstalled([m])
+        if names & {*ours}:
+            names |= {*map(_plain, programs)}
+        if not _runs_next(names, later, {m["tool"]}):
+            return step
+        gone.append(at.pop())
+    if not at or not gone:
+        return step  # all of it: _without_uninstalls sees to that
+    rest = _only(step, [n for n in range(len(lines)) if n not in gone])
+    return _with_server(replace(rest, left_out=step.left_out + tuple(
+        (step.line_map[n], UNINSTALLS) for n in reversed(gone))))
+
+
+def _uninstalled(found: list[re.Match[str]]) -> set[str]:
+    return {_plain(w.rpartition("/")[2]) for m in found for w in m["what"].split()
+            if w[0].isalnum() or w[0] == "@"}
 
 
 def _runs_next(names: Collection[str], commands: Iterable[Simple], tools: Collection[str | None]) -> bool:
@@ -786,8 +815,10 @@ def without_optional(script: str) -> str:
     return "\n".join(lines)
 
 
-# "OR" on a line of its own between two commands.
-_ONLY_OR = re.compile(r"[\s*_-]*(?:or|或者?|または)[\s*_:：-]*$", re.IGNORECASE)
+# "OR" on a line of its own between two commands. Or a note there that lacks its "#": "or from a
+# clone:", "// or with pip".
+_ONLY_OR = re.compile(r"[\s*_-]*(?:or|或者?|または)[\s*_:：-]*$"
+                      r"|\s*or [^\n\"'`$|&;=]{1,80}:\s*$|\s*//\s", re.IGNORECASE)
 
 
 # "Or add it to your `requirements.txt`:", "requirements.txt:", above the package's bare name

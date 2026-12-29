@@ -755,6 +755,22 @@ def test_an_uninstall_above_the_steps_that_use_it(remove: str, later: str, skipp
     assert (step.skip_reason == "uninstalls what later steps use") is skipped and use.script is not None
 
 
+@pytest.mark.parametrize(("block", "later", "left"), [
+    ("pip install -U my-demo\npip uninstall my-demo", "my-demo run", "pip install -U my-demo\n"),
+    ("my-demo stop  # it\npip uninstall my-demo  # gone\n", "python -m my_demo", "my-demo stop  # it\n"),
+    ("pip uninstall my-demo\npip install 'my-demo[gpu]'", "my-demo run", None),
+    ("my-demo stop\npip uninstall my-demo\nrm -r ~/.my-demo", "my-demo run", None),
+    ("my-demo stop\npip uninstall my-demo", "pip install my-demo\nmy-demo run", None),
+    ("my-demo stop\npip uninstall my-demo other", "other run", "my-demo stop\n"),
+    ("my-demo stop\npip uninstall old-demo", "my-demo run", None),
+    ("my-demo stop &&\npip uninstall my-demo", "my-demo run", None),
+])
+def test_an_uninstall_at_the_end_of_a_block(block: str, later: str, left: str | None) -> None:
+    step, use = _plan(f"```sh\n{block}\n```\n\n```sh\n{later}\n```\n")
+    assert use.script is not None and (step.script or "").strip() == (left or block).strip()
+    assert [why for _, why in step.left_out] == ["uninstalls what later steps use"] * (left is not None)
+
+
 def test_an_uninstall_of_a_project_whose_program_has_another_name() -> None:
     def skipped(remove: str) -> bool:
         md = "".join(f"```sh\n{x}\n```\n\n" for x in ("pip install my-demo", remove, "mydm run"))

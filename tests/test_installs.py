@@ -6,8 +6,8 @@ import pytest
 from tests.test_checkout import _make_repo
 from tests.timing import cpu_limit
 from unrot.cli import EXIT_PASS, main
-from unrot.installs import (Install, _words, block_for_contributors, for_a_project_of, for_contributors,
-                            installs_into_active, own_programs, parse_install)
+from unrot.installs import (Install, _words, block_for_contributors, example_for_users, for_a_project_of,
+                            for_contributors, installs_into_active, own_programs, parse_install)
 from unrot.parser import inline_code, parse
 from unrot.planner import Step, notes, prepare_all
 from unrot.published import Published
@@ -1419,10 +1419,55 @@ def test_sections_for_contributors(headings: tuple[str, ...], expected: bool) ->
     *((f"## {h}", "pip install -r requirements-dev.txt", False)
       for h in ("How to use", "Tutorial", "Instalación", "安装")),
     ("## Installation", "pip install -r requirements-dev.txt", False),
+    ("## Documentation", "cd docs\nnpm install\nnpm run dev", True),
+    ("## Documentation", "sphinx-build docs out/html\nxdg-open out/html/index.html", True),
+    ("## Usage\n\nShow the docs:", "pip install mkdocs 'x[python]'\nmkdocs serve   # here", True),
+    ("## Usage\n\nBuild your docs:", "mkdocs build", False), ("## Usage", "cd docs", False),
+    ("## Usage", "pip install demo\nmkdocs build", False), ("## Usage", "demo docs", False),
+    ("## Usage", "black src/ tests/   # format\nuv run mypy src\npytest tests/", True),
+    ("## Usage", "ruff check src\ndemo", False), ("## Usage\n\nLint your code:", "ruff check src", False),
+    ("## Code style", "pip install pre-commit\npre-commit install", True),
+    ("## Usage", "pre-commit install", False),
+    ("## Making a release\n\n### Steps", "towncrier build", True),
+    ("## Install with Poetry (for maintainers)", "poetry shell", True),
+    ("## Making a release", "demo release", False),
+    ("## Usage", "git tag v1.2.0\ngit push origin v1.2.0", True),
+    ("## Usage\n\nTag your release:", "git tag v1.2.0\ngit push origin v1.2.0", False),
+    ("## Dev setup", "uv sync", True), ("## Desarrollo y compilación local", "pip install -e .", True),
+    ("## Работа над исходным кодом", "pipenv install", True),
+    ("## Usage\n\nTo work on the code in a folder, run:", "python x.py", False),
+    ("## Start a dev environment", "acme up", False),
+    ("## Getting Started for Developers", "make hooks", True),
+    ("## Install\n\nTo work on the code, use a clone:", "uv sync", True),
+    # What was released is for users, and so is a start for those who write programs.
+    ("## Development", "pip install demo", False), ("## Development", "pip install demo[dev]", True),
+    ("## Development", "pip install demo\npytest", True), ("## Development", "pip install acme", True),
+    ("## Quickstart & Developer Setup", "demo run", False), ("## Python Developers", "demo run", False),
+    ("## Developer Experience", "demo run", False), ("## Developer Quickstart", "demo run", True),
 ])
 def test_blocks_for_contributors(above: str, code: str, expected: bool) -> None:
     [block] = parse(f"# Demo\n\n{above}\n\n{_sh(code)}")
     assert block_for_contributors(block) is expected
+
+
+@pytest.mark.parametrize(("title", "code", "expected"), [
+    ("# Demo for MkDocs\n\n", "mkdocs serve", False), ("# Demo Lint\n\n", "ruff check src", False),
+    # Without a title: only what the project has a task for.
+    ("", "mkdocs serve", False), ("", "make docs-serve", True),
+    ("# Publishing a New Release\n\n", "python x.py", True),
+])
+def test_a_tool_for_docs_or_checks_shows_them_to_its_users(title: str, code: str, expected: bool) -> None:
+    [block] = parse(f"{title}## Documentation\n\n{_sh(code)}")
+    assert block_for_contributors(block) is expected
+
+
+@pytest.mark.parametrize(("above", "expected"), [
+    ("## Usage", True), ("## Development", False), ("## Quick Start\n\n### For Python Developers", True),
+    ("## Contributing\n\n### Quick Start", False), ("## Quickstart for contributors", False),
+])
+def test_examples_for_users(above: str, expected: bool) -> None:
+    [block] = parse(f"# Demo\n\n{above}\n\n```python\nimport demo\n```\n")
+    assert example_for_users(block) is expected
 
 
 def test_a_plugin_for_a_test_tool_runs_tests_for_its_users() -> None:
@@ -1703,7 +1748,10 @@ def test_an_install_is_shell_whatever_its_fence_says(info: str, code: str, runs:
 def test_or_between_two_commands_is_no_command() -> None:
     [step] = _steps(_sh("demo a\nOR\ndemo b\n或者\ndemo c\nor x"))
     assert step.script == "demo a\n# OR\ndemo b\n# 或者\ndemo c\nor x\n"
-    for text in ('demo "a = 1\nOR\nb = 2" --csv\n', "cat <<X\na\nOR\nX\n", "demo a \\\nor\n"):
+    [step] = _steps(_sh("demo a\n\nor from a clone:\n\ndemo b\n// or with c\ndemo c"))
+    assert step.script == "demo a\n\n# or from a clone:\n\ndemo b\n# // or with c\ndemo c\n"
+    for text in ('demo "a = 1\nor b:\n// c" --csv\n', "cat <<X\nor b:\n// c\nX\n",
+                 'demo "a = 1\nOR\nb = 2" --csv\n', "cat <<X\na\nOR\nX\n", "demo a \\\nor\n"):
         [step] = _steps(_sh(text.rstrip("\n")))
         assert step.script == text
 

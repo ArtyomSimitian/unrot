@@ -15,6 +15,7 @@ Pure functions only; report.py wires them in.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from functools import lru_cache
 from itertools import pairwise, takewhile
 from textwrap import dedent
@@ -330,7 +331,9 @@ def readers_file(command: str, output: list[str], in_repo: bool = True, above: s
                 if "." in base and not (data or _THEIRS.match(base)):
                     continue
                 named = re.compile(rf"(?<![\w-]){re.escape(name)}(?![\w-])")
-                if any(named.search(line) and _OF_A_FILE.search(line) for line in errors):
+                # "x.xlsx not found", "./site does not exist": its name says that it is a file.
+                a_file = path[0] in "./" or _DATA.match(base)
+                if any(named.search(line) and (a_file or _OF_A_FILE.search(line)) for line in errors):
                     return path
     return None
 
@@ -1546,6 +1549,78 @@ def unset_setting(undone: str, output: list[str], ran: str) -> bool:
         return True
     of = {name.partition("_")[0] for name in sets if name.endswith("_TOKEN")}  # "GitHub token": GITHUB_TOKEN
     return _NO_TOKEN.match(last) is not None and not of.isdisjoint(re.findall(r"\w+", last.upper()))
+
+
+def named_setting(output: list[str], readme: str, ran: str) -> str | None:
+    """The variable that a failed command ends by saying it lacks ("DEMO_URL is not set"), if a table of
+    the README lists it as one to set, and no command that `ran` sets it."""
+    said = [line[:_LINE_CHARS] for line in error_lines(output) if re.search(r"\w", line)]
+    for line in reversed(said[-4:]):  # a box or JSON goes on below it
+        names = _SETTING.findall(line)
+        if names and _ISNT_SET.search(line) and not _NOT_IT.search(line):
+            told = [row for row in _rows(readme) if names[0] in _SETTING.findall(row)]
+            return names[0] if told and not any(map(_MAY_STAY_UNSET.search, told)) and (
+                re.search(rf"\b{names[0]}=", ran) is None) else None
+        if _ERROR_LINE.match(line):
+            return None
+    return None
+
+
+_MAY_STAY_UNSET = re.compile(r"\b(?:optional|default)|\|[^\w|]*(?:no|\N{CROSS MARK})[^\w|]*\|", re.IGNORECASE)
+
+
+def _rows(readme: str) -> Iterator[str]:
+    """The rows of its tables, with the word after one that has a value under "Default"."""
+    head, at = False, None
+    for line in split_lines(readme):
+        cells = [c.strip(" `*_()").lower() for c in line.strip().strip("|").split("|")]
+        if not (row := line.lstrip().startswith("|")) or not head:
+            head, at = row, next((n for n, c in enumerate(cells) if c.startswith("default")), None)
+            continue
+        value = cells[at] if at is not None and at < len(cells) else ""
+        yield line + (" default" if re.search(r"\w", value) and not _NO_VALUE.fullmatch(value) else "")
+
+
+_NO_VALUE = re.compile(r"none|null|unset|empty|required|not set|n/a|yes", re.IGNORECASE)
+
+
+_ERROR_LINE = re.compile(r"\W*(?:error|fatal)\b", re.IGNORECASE)
+# Who answers at a port of this machine, unless told otherwise.
+_AT_PORTS = {"5432": "PostgreSQL", "3306": "MySQL", "6379": "Redis", "27017": "MongoDB", "5672": "RabbitMQ",
+             "9200": "Elasticsearch", "6333": "Qdrant", "8123": "ClickHouse", "11434": "Ollama",
+             "9092": "Kafka", "7687": "Neo4j", **{str(5900 + n): "VNC" for n in range(100)}}
+_ASKED_AT = re.compile(r"\b(?:localhost|127\.0\.0\.1|0\.0\.0\.0)\b(?:[:, '\")]|port[ =])*(\d{4,5})\b"
+                       r"|--port[= ](\d{4,5})\b")
+_NOBODY_THERE = re.compile(rf"{_NOBODY_ANSWERS.pattern}|\bconnect call failed\b|\bECONNREFUSED\b",
+                           re.IGNORECASE)
+
+
+def absent_server(command: str, output: list[str], commands: str) -> str | None:
+    """The well-known server that a failed command found nobody of at its port on this machine, if none
+    of the README's `commands` starts one."""
+    said = "\n".join(line[:_LINE_CHARS] for line in error_lines(output))
+    if not _NOBODY_THERE.search(said):
+        return None
+    port, name = next(((p, _AT_PORTS[p]) for m in _ASKED_AT.finditer(f"{said}\n{command}")
+                       if (p := m[1] or m[2]) in _AT_PORTS), ("", ""))
+    if not name:
+        return None
+    stem = re.sub("(?:ql|db)$", "", name.lower())
+    called = re.compile(rf"(?<![\w-]){stem}(?:ql|db)?(d|-?server)?(?![\w-])")
+    for c in commands_in(commands):
+        said = " ".join(w.text.lower() for w in c.words)
+        it = called.search(said)
+        if "docker" in c.name or "podman" in c.name:
+            brings = "up" in c.args() or "run" in c.args() and (it is not None or port in said)
+        else:  # `make services`, `demo db start`, `./start-db.sh`, `mongod`, `ollama serve`
+            brings = _STARTS.search(" ".join(starts(c)[:4])) is not None or it is not None and (
+                it[1] is not None or re.search(r"\b(?:run|serve)\b", said) is not None)
+        if brings:
+            return None
+    return name
+
+
+_STARTS = re.compile(r"(?:^|[ /])(?:up|start|services?|port-forward)(?![^\W_]|/)")
 
 
 def error_lines(lines: list[str]) -> list[str]:

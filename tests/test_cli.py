@@ -22,7 +22,9 @@ from unrot.checkout import Checkout, Copy, from_local, top_folder
 from unrot.cli import EXIT_ERROR, EXIT_FAIL, EXIT_PASS, main
 from unrot.parser import parse
 from unrot.planner import prepare_all
+from unrot.refused import Call, Refusal
 from unrot.usage import Example, Import, OldRelease, Release, Start, read_starts, start_command
+from unrot.retry import UV_PIP
 from unrot.runner import BlockResult, SessionError, ShellSession
 from unrot.shown import ShownFile
 
@@ -1102,6 +1104,8 @@ class FakeShell:
     metadata_open: str | None = None
     newest = False
     starts: list[Start] = []
+    registries = ""  # what they say
+    container_id: str | None = "x"
     old: OldRelease | None = None
     asked: list[str] = []
     misfits = ""
@@ -1164,6 +1168,16 @@ class FakeShell:
     def open_terminal(self) -> None:
         self.calls.append(("open_terminal",))
 
+    in_venv: set[str] = set()  # the programs in uv's `.venv`
+
+    def enter_venv_with(self, program: str = "", module: str = "") -> bool:
+        return (program or module) in self.in_venv
+
+    def make_venv(self) -> bool:
+        return True
+
+    def leave_venv(self) -> None: ...
+
     def enter_project(self) -> None:
         self.calls.append(("enter_project",))
 
@@ -1203,6 +1217,10 @@ class FakeShell:
     def try_import(self, names: set[str]) -> Import | None:
         return self.imported
 
+    def ask_registries(self, questions: list[str]) -> str:
+        self.calls.append(("ask_registries", *questions))
+        return self.registries
+
     def try_start(self, names: set[str], programs: list[str], modules: dict[str, int], timeout: float,
                   package: str = "") -> list[Start]:
         self.calls.append(("try_start", *programs, *modules, *[package] * (package != "")))
@@ -1223,7 +1241,11 @@ class FakeShell:
     def lacks(self, names: Collection[str]) -> set[str]:
         return self.absent & set(names)
 
-    def commands_of(self, names: set[str]) -> tuple[str, ...]:
+    def refusals(self, asked: list[Call], timeout: float) -> list[Refusal]:
+        self.calls.append(("refusals", *(c.line for c in asked)))
+        return [Refusal(c, "command", c.args[0], "go") for c in asked if c.args[0] == "gone"]
+
+    def commands_of(self, names: set[str], in_folder: bool = False) -> tuple[str, ...]:
         return self.commands
 
     def copy_branch(self) -> str:
@@ -1345,6 +1367,11 @@ def test_a_server_found_when_time_is_up_ends_the_run_without_a_failure(fake_run)
         EXIT_PASS, "couldn't-verify", "still serving", 7860)
     assert block["detail"] == "still serving on port 7860 after 600s" and block["timed_out"]
     assert after["status"] == "not reached" and len(calls) == 1
+    # With a new shell for them, the next blocks run.
+    _, [block, after], _ = fake_run(
+        "```sh\npython3 -m demo\n```\n\n```sh\necho hi\n```\n",
+        BlockResult(None, "Running", None, 600.0, timed_out=True, port=7860, went_on=True), OK)
+    assert (block["reason"], after["status"]) == ("still serving", "pass")
 
 
 def test_a_step_that_the_total_time_cuts_off_ends_the_run(fake_run, monkeypatch) -> None:
@@ -1875,12 +1902,13 @@ def test_nothing_runs_once_the_container_is_out_of_memory(tmp_path, monkeypatch,
             return self
         def __exit__(self, *exc) -> None: ...
         def begin_step(self) -> None: ...
+        def leave_venv(self) -> None: ...
         def folder(self) -> str:
             return ""
         def run(self, script: str, timeout: float, install_timeout: float | None) -> BlockResult:
             ran.append(script)
             return BlockResult(128, "", None, 0.1, shell_exited=True, out_of_memory=True)
-        def commands_of(self, names: set[str]) -> tuple[str, ...]:
+        def commands_of(self, names: set[str], in_folder: bool = False) -> tuple[str, ...]:
             return ()
     monkeypatch.setattr(cli, "ShellSession", Shell)
     monkeypatch.setattr(cli, "ensure_image", lambda image: "img")
@@ -2174,6 +2202,38 @@ def test_a_tool_that_only_a_new_terminal_has(tmp_path, monkeypatch, capsys, says
     told = run(f"{install}\n{use}\n{says}\n")
     assert told["blocks"][1]["status"] == ("fail" if note and strict else "pass")
     run(f"{install}\n{use}\n## More\n\n{says}\n", fails=strict)
+
+
+@pytest.mark.parametrize(("says", "note"), [
+    ("Use it:", True), ("With `uv run` it works, too.", True), ("Once the environment is active:", False),
+    ("The `X` environment variable activates logging.", True),
+    ("Activate the environment:", False), ("Inside your virtualenv:", False),
+    ("Then `source .venv/bin/activate`.", False),
+])
+@pytest.mark.parametrize("strict", [False, True])
+def test_what_only_works_in_a_virtual_environment(tmp_path, monkeypatch, capsys, says: str, note: bool,
+                                                  strict: bool) -> None:
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    monkeypatch.setattr(FakeShell, "in_venv", {"thing"})
+    missing = BlockResult(127, "bash: thing: command not found\n", 1, 0.1)
+    no_venv = BlockResult(2, "error: No virtual environment found; run `uv venv`\n", 1, 0.1)
+    repo = _make_repo(tmp_path)
+    for install, use, results, said in (
+            ("git --version", "thing run", [OK, missing, OK, missing, OK],
+             "lines 8, 12: thing is only in the project's virtual environment"),
+            ("git --version", "uv pip install x", [OK, no_venv, OK, OK],
+             "line 8: `uv pip` needs a virtual environment")):
+        FakeShell.results, FakeShell.calls = [*results], []
+        _write(repo, f"```sh\n{install}\n```\n\n{says}\n\n```sh\n{use}\n```\n\n```sh\n{use} -v\n```\n")
+        assert main(["run", str(repo), "--json", *["--strict"] * strict]) == int(note and strict)
+        told = json.loads(capsys.readouterr().out)
+        assert any(n.startswith(said) for n in told["notes"]) is (note and not strict), told["notes"]
+        if note and strict:
+            b = told["blocks"][1]
+            assert "needs an active virtual environment, which the README doesn't mention" in b["detail"]
+            assert (b["status"], b["reason"], b["supplied"]["status"]) == (
+                "fail", "needs an active virtual environment", "pass")
 
 
 @pytest.mark.parametrize(("text", "says"), [
@@ -2577,7 +2637,7 @@ def test_a_program_that_no_step_ran_is_loaded(tmp_path, monkeypatch, capsys) -> 
     assert run("uvx demo --token your-token") == ("fail", True)
     assert run("demo --token your-token", says="Get x.y first.") == ("works-so-far", True)
     assert run("demo") == ("pass", False)
-    assert run("other --token your-token") == ("works-so-far", False)
+    assert run("other --token your-token") == ("works-so-far", True)  # no more than a note
     # Only contributors are told to run it.
     assert run("other --token your-token\n```\n\n## Contributing\n\nCall `demo --x`.\n\n"
                "```sh\ndemo --token your-token") == ("works-so-far", False)
@@ -2619,6 +2679,108 @@ def test_a_program_that_no_step_ran_is_loaded(tmp_path, monkeypatch, capsys) -> 
         FakeShell.results = [OK, OK]
         main(["run", str(repo), "--json"])
         assert json.loads(capsys.readouterr().out)["verdict"] == verdict
+
+
+def test_the_registries_are_asked_for_what_did_not_run(fake_run, monkeypatch) -> None:
+    md = "```sh\npip install demo\n```\n\n```sh\ncat mine.txt\npipx install demo-pro\n```\n"
+    lost = BlockResult(1, "cat: mine.txt: No such file or directory\n", 1, 0.1)
+    ask = ("ask_registries", "pypi:demo-pro")
+    for says, status in ("gone pypi:demo-pro\n", "fail"), ("", "couldn't-verify"):
+        monkeypatch.setattr(FakeShell, "registries", says)
+        _, blocks, calls = fake_run(md, OK, lost, strict=False)
+        assert blocks[1]["status"] == status and ask in calls
+    # A step that ran out of time took the container with it.
+    began: list[object] = []
+    monkeypatch.setattr(FakeShell, "registries", "gone pypi:demo-pro\n")
+    monkeypatch.setattr(FakeShell, "container_id", None)
+    monkeypatch.setattr(FakeShell, "__init__", lambda self, *args, **more: began.append(more.get("checkout")))
+    slow = BlockResult(None, "", 1, 180.0, timed_out=True)
+    _, blocks, calls = fake_run(md, OK, slow, strict=False)
+    assert blocks[1]["status"] == "fail" and ask in calls and len(began) == 2 and began[1] is None
+    # Not if all ran.
+    _, blocks, calls = fake_run(md, OK, OK, strict=False)
+    assert blocks[1]["status"] == "pass" and ask not in calls
+
+
+@pytest.mark.parametrize("says", ["`uv sync` makes a virtual environment.", "Or use `uv venv`."])
+def test_a_virtual_environment_that_nobody_is_told_to_activate(says: str) -> None:
+    [step] = prepare_all(parse(md := f"{says}\n\n```sh\nthing run\n```\n"), md)
+    assert not cli._says_venv(step, md, "thing") and cli._says_venv(step, md, UV_PIP)
+
+
+@pytest.mark.parametrize(("makes", "says"), [
+    ("uv venv", True), ("uv venv .venv", True), ("uv venv --python 3.12", True), ("uv venv env", False),
+    ("python3 -m venv env", False), ("uv venv env && source env/bin/activate", True)])
+def test_uv_finds_only_a_virtual_environment_with_the_usual_name(makes: str, says: bool) -> None:
+    [step] = prepare_all(parse(md := f"Virtual environment:\n\n```sh\n{makes}\nuv pip install x\n```\n"), md)
+    assert cli._says_venv(step, md, UV_PIP) is says
+
+
+def test_a_module_that_starts_in_the_readers_uv_project(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    lost = Start("", "demo.main", "ModuleNotFoundError: No module named 'no_such'", "no_such")
+    repo = _make_repo(tmp_path)
+    (repo / "pyproject.toml").write_text('[project]\nname = "demo"\n')
+    for has, there, verdict in ((set(), [], "fail"), ({"demo"}, [], "pass"), ({"demo"}, [lost], "fail")):
+        _write(repo, "```sh\npip install demo\n```\n\n```sh\nuv add demo x\n```\n\n"
+                     "```python\nfrom demo.main import run\n```\n")
+        answers = iter([[lost], there])
+        monkeypatch.setattr(FakeShell, "in_venv", has)
+        monkeypatch.setattr(FakeShell, "try_start", lambda self, *asked, a=answers: next(a))
+        FakeShell.results = [OK, OK]
+        main(["run", str(repo), "--json"])
+        assert json.loads(capsys.readouterr().out)["verdict"] == verdict, (has, there)
+
+
+def test_a_line_that_the_programs_own_parser_refuses(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    monkeypatch.setattr(FakeShell, "commands", ("demo",))
+    repo = _make_repo(tmp_path)
+
+    def run(use: str, *results: BlockResult, more: str = "") -> tuple[str, list[int]]:
+        _write(repo, f"```sh\npip install demo\n```\n\n```sh\n{use}\n```\n{more}")
+        FakeShell.results, FakeShell.calls = [OK, *results], []
+        main(["run", str(repo), "--json"])
+        data = json.loads(capsys.readouterr().out)
+        return data["verdict"], [b["line"] for b in data["blocks"] if b["status"] == "fail"]
+
+    blank = "demo go --key your-key\n"
+    assert run(blank) == ("works-so-far", [])
+    assert run(f"{blank}demo gone x.csv") == ("fail", [7])
+    assert run("demo gone --gpus all") == ("fail", [6])
+    # That it went wrong for something else first doesn't help it.
+    assert run("demo gone x", BlockResult(1, "odd\n", 1, 0.1)) == ("fail", [6])
+    # Nobody knows what a plugin adds, a contributor may have another version, and settings have aliases.
+    assert run(f"pip install <your-plugin>\n{blank}demo gone x") == ("works-so-far", [])
+    assert run(blank, OK, more="\n## Contributing\n\n```sh\ndemo gone --key your-key\n```\n")[0] != "fail"
+    assert run(f"{blank}demo gone x", more='\n```json\n{"gone": "go --all"}\n```\n') == ("works-so-far", [])
+    # An extra that couldn't be installed may bring it.
+    more = "pip install 'demo[more]'\n```\n\n```sh\ndemo gone x"
+    assert run(more, BlockResult(1, "odd\n", 1, 0.1), BlockResult(2, "odd\n", 1, 0.1))[1] == []
+    assert run(more, OK, BlockResult(2, "odd\n", 1, 0.1))[1] == [10]
+    # The project itself is there already.
+    assert run(f"pip install git+https://github.com/o/demo@<tag>\n{blank}demo gone x") == ("fail", [8])
+    # What passed isn't asked about.
+    run("demo gone x", OK)
+    assert "refusals" not in [c[0] for c in FakeShell.calls]
+
+
+def test_a_program_that_the_readme_never_runs_is_only_a_note(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    monkeypatch.setattr(FakeShell, "commands", ("demo-srv",))
+    monkeypatch.setattr(FakeShell, "starts", [
+        Start("demo-srv", "demo.cli", "ModuleNotFoundError: No module named 'x.y'", "x", "x", "2.1")])
+    repo = _make_repo(tmp_path)
+    _write(repo, "```sh\npip install demo\n```\n")
+    FakeShell.results = [OK]
+    assert main(["run", str(repo), "--json"]) == EXIT_PASS
+    data = json.loads(capsys.readouterr().out)
+    assert data["wont_start"] is None and (
+        "the README installs a program that it never has anyone run, `demo-srv`, and that can't start: it "
+        "needs `x.y`, which the installed x 2.1 doesn't have") in data["notes"]
 
 
 _SETTINGS = '```json\n{"command": "demo-x"}\n```\n'

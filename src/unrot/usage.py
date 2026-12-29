@@ -21,12 +21,13 @@ import sys
 import warnings
 from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from importlib.resources import files
 from shlex import quote
 from textwrap import dedent
 
 from unrot.check import is_installer, package_name
-from unrot.examples import MARK, stored
+from unrot.examples import DEFINES, MARK, stored
 from unrot.parser import Block, InlineCode
 from unrot.rules import READERS_FOLDER, Simple, commands_by_line
 from unrot.script import SHELL_LANGS, language, split_lines
@@ -147,19 +148,31 @@ for name in sys.argv[1:]:
 _BRIEFLY = r"\builtin command -p timeout -k 1"
 
 
-def commands_command(names: Collection[str]) -> str:
-    """For the README's shell: which commands these packages have."""
-    return (f"{_BRIEFLY} 10 python -c "
-            f"{quote(_COMMANDS_SCRIPT)} {' '.join(map(quote, sorted(names)))} </dev/null 2>/dev/null")
+def _of_its_own(name: str) -> str:
+    """For the shell: the Pythons that pipx and `uv tool` have made for this package."""
+    return " ".join(f'"$HOME/.local/share/{at}/{package_name(name)}/bin/python"'
+                    for at in ("pipx/venvs", "uv/tools"))
+
+
+def commands_command(names: Collection[str], in_folder: bool = False) -> str:
+    """For the README's shell: which commands these packages have, also if pipx or `uv tool` installed them.
+    `in_folder`: or `uv sync`, which puts them where the shell doesn't look."""
+    pythons = " ".join(["python", *(['"$PWD/.venv/bin/python"'] if in_folder else []),
+                        *map(_of_its_own, sorted({*map(package_name, names)}))])
+    return (f"( for p in {pythons}; do {_BRIEFLY} 10 \"$p\" -c "
+            f"{quote(_COMMANDS_SCRIPT)} {' '.join(map(quote, sorted(names)))} </dev/null 2>/dev/null; "
+            r"done; \builtin true )")
 
 
 def read_commands(output: str) -> tuple[str, ...]:
-    return tuple(line.partition("\t")[2] for line in output.split("\n") if line.startswith("unrot-command\t"))
+    return tuple(dict.fromkeys(
+        line.partition("\t")[2] for line in output.split("\n") if line.startswith("unrot-command\t")))
 
 
 def read_packages(output: str) -> tuple[str, ...]:
     """Those of the packages that are installed, from the same output."""
-    return tuple(line.partition("\t")[2] for line in output.split("\n") if line.startswith("unrot-package\t"))
+    return tuple(dict.fromkeys(
+        line.partition("\t")[2] for line in output.split("\n") if line.startswith("unrot-package\t")))
 
 
 def read_import(output: str) -> Import | None:
@@ -364,7 +377,8 @@ _OTHER_SYSTEM = re.compile(
     r"|(?i:(?<![a-z])win(?:32|_|dows|dll)|darwin|macos|osx)")
 # What only another program or a system package brings, whatever a README calls that.
 _OF_A_HOST = re.compile(r"rospy|rclpy|\w+_msgs|bpy|hou|maya|pcbnew|idaapi|arcpy|qgis|RPi|osgeo|gi|wx|MySQLdb")
-_READERS_SETTINGS = re.compile(r"(?:.*_)?(?:settings|config|conf|secrets?|credentials|local)$")
+_READERS_SETTINGS = re.compile(
+    r"(?!pydantic_settings$)(?:.*_)?(?:settings|config|conf|secrets?|credentials|local)$")
 # How a README may call what brings a module. A `py` or `python-` in front needs no entry.
 _CALLED = {"cv2": "opencv", "PIL": "pillow", "bs4": r"beautiful ?soup4?", "sklearn": "scikit[- ]learn",
            "attr": "attrs", "fitz": "mupdf", "skimage": "scikit[- ]image", "Crypto": "cryptodome",
@@ -439,13 +453,14 @@ _NOT_NOW = re.compile(
     r"|❌|[<≤]=? ?v?\d+\.\d",
     re.IGNORECASE)
 # "demo 1.2 has no `demo.NewProvider`", or `demo.some_function`: what a reader is to write.
-_READERS_OWN = re.compile(r"has no `[\w.]*\.(?:(?:New|My|Your|Some)[A-Z]|(?:new|my|your|some)_"
+_READERS_OWN = re.compile(r"has no `[\w.]*\.(?:(?:New|My|Your|Some)[A-Z]|(?:new|my|your|some)_|my(?!sql)[a-z]"
                           r"|(?:Class|Function|Module)Name\b|(?:class|function|module)_name\b)")
 
 
 # An example that shows an error on purpose, or looks first.
 _SHOWS_ERROR = re.compile(r"Traceback \(|\b(?:raises|suppress|hasattr)\(|^[\w.]*Error\b"
-                          r"|#[^#\n]*\b(?:Import|ModuleNotFound|Attribute|Type)Error\b", re.MULTILINE)
+                          r"|#[^#\n]*\b(?:Import|ModuleNotFound|Attribute|Type)Error\b"
+                          r"|^-.*\n\+", re.MULTILINE)  # or a diff
 
 
 # "New in 2.1", though 2.0 is installed.
@@ -466,7 +481,7 @@ def _python(text: str, all_of_it: bool) -> str:
     if any(line.startswith(">>> ") for line in lines):
         lines = [line[4:] if line.startswith((">>> ", "... ")) else "" for line in lines]
     lines = ["" if line.startswith(("!", "%")) else line for line in lines]
-    for _ in range(2):
+    for again in range(3):
         try:
             _parse("\n".join(lines))
             return "\n".join(lines)
@@ -474,6 +489,8 @@ def _python(text: str, all_of_it: bool) -> str:
             if all_of_it or not e.lineno:
                 return ""
             lines = lines[:e.lineno - 1]
+            if again:  # the mistake is within a class or a call: go back to where that begins
+                lines = lines[:max((n for n, ln in enumerate(lines) if re.match(r"[\w@]", ln)), default=0)]
         except (ValueError, RecursionError, MemoryError):
             return ""
     return ""
@@ -493,6 +510,12 @@ class Example:
 def _about(block: Block) -> str:
     comments = re.findall(r"^[ \t]*#.*", block.text, re.MULTILINE)
     return " ".join((*block.headings, block.prose_before or "", *block.summary, *comments))
+
+
+def for_another_version(block: Block) -> bool:
+    """Whether a block may not be for the package as it is now, or shows a mistake."""
+    about = _about(block)
+    return _NOT_NOW.search(about) is not None or _ON_PURPOSE.search(about) is not None
 
 
 def python_examples(blocks: Iterable[Block]) -> list[Example]:
@@ -544,15 +567,17 @@ def examples_command(names: Collection[str], examples: Iterable[Example], timeou
 def examples_notes(output: str, examples: Iterable[Example], readme: str) -> list[str]:
     """For the report, from what examples_command() printed: a line for each finding, but not for what the
     README says isn't there yet, or comes in another way."""
-    lines, said = split_lines(readme), []
+    lines, said, imported = split_lines(readme), [], _import_words(readme)
     about = {x.line: x.about for x in examples}
     for first, last, module, name, what in re.findall(
             rf"^{MARK}\t(\d{{1,9}})\t(\d{{1,9}})\t([\w.]*)\t(\w*)\t(.{{1,300}})$", output, re.MULTILINE):
         above = about.get(max((n for n in about if n <= int(first)), default=0), "")
-        has = re.search(r" (\d\S*) (?:has|takes|needs) ", what)
+        has = re.search(r" (\d[^\s,]*),? (?:has|takes|needs|which|isn't) ", what)
         newer = has and any(_number(v) > _number(has[1]) for v in _VERSION.findall(above))
         comments = " ".join(ln.partition("#")[2] for ln in lines[int(first) - 1:int(last)])
-        if not (newer or _READERS_OWN.search(what) or _NOT_NOW.search(comments)
+        known = what.endswith("isn't imported") and any(
+            imported.get(word, int(first)) < int(first) for word in (name, "*"))
+        if not (newer or known or _READERS_OWN.search(what) or _NOT_NOW.search(comments)
                 or module and _comes_otherwise(module, name, readme, own=what.split(" ")[0])):
             said.append(f"line {first}: {what}")
     more = len(said) - 3
@@ -573,10 +598,50 @@ _SLIP = re.compile(r"""
                   | \.?(?:\w+,\ )*[A-Za-z_][\w.]* (?:\[[^]]*\])? (?:\(|\ ?[-+*/|]?=(?!=)) ))""", re.VERBOSE)
 _BLANK = re.compile(r"\.\.\.|…|<[\w -]+>|<\w+ '|\{\{|\bt[\"']")  # to fill in, or for a newer Python
 _ON_PURPOSE = re.compile(r"\b(?:wrong|incorrect|invalid|bad|broken|undefined|missing|mistakes?|E999|fails"
-                         r"|not work|(?:don|won|doesn)['’]t|(?:Syntax|Name|Indentation) ?Error|Python ?2"
+                         r"|not work|(?:not |un)supported|(?:don|won|doesn)['’]t"
+                         r"|(?:Syntax|Name|Indentation) ?Error|Python ?2"
                          r"|(?:with|has|is|raises|gives) (?:an? )?errors?|before(?! \w+ \w))\b|[❌✗🚫]",
                          re.IGNORECASE)
+_SIGNATURE = re.compile(r"(?!\s*(?:async )?def ).*\) *-> *[\w.\[\], |]+$")  # `Demo.run(x: int)) -> str`
 _LONG = re.compile(r".{2001}")  # Python itself can take many seconds for such a line
+
+
+def _mend(line: str, why: str, column: int) -> str:
+    """The line with a small repair where Python stops, or the same line."""
+    before, after = line[:column - 1], line[column - 1:]
+    if why.startswith("expression expected after dictionary key"):  # `"decks": ,`
+        return re.sub(r":(?=\s*(?:,|\}|#|$))", ": None", line)
+    if why.startswith("leading zeros in decimal"):  # `[2024-06-25]`
+        return re.sub(r"(?<![\w.\"'])\d+(?:[-/:.]\d+)+", "None", line)
+    if why == "a comma may be missing":  # at the end of the line
+        return re.sub(r"(?<=[)\]}\"'])\s*(?:#[^\"']*)?$", ",", line, count=1)
+    if why == "expected ':'":
+        return f"{before.rstrip()}:{after}"
+    if why == "invalid syntax" and re.match(r"\s*(?:async )?def ", line):  # `def on_change(player.volume):`
+        return re.sub(r"\.(?=\w+(?:, \w+)*\):)", "_", line)
+    return line
+
+
+def _slipped(error: SyntaxError, lines: list[str]) -> bool:
+    """Whether small repairs where Python stops, all of one kind, make the whole block valid: then these
+    are slips in code, as words, output or a list of signatures would still not be."""
+    lines, first = [*lines], error.msg
+    for _ in range(5):
+        at, why = error.lineno or 0, error.msg.partition(" (detected")[0]
+        if "forgot a comma" in why and (error.end_lineno or 0) > at:
+            why = "a comma may be missing"
+        mended = _mend(lines[at - 1], why, error.offset or 1) if 0 < at <= len(lines) else ""
+        if error.msg != first or not mended or mended == lines[at - 1]:
+            return False
+        lines[at - 1] = mended
+        try:
+            _parse("\n".join(lines))
+            return True
+        except SyntaxError as e:
+            error = e
+        except (ValueError, RecursionError, MemoryError):
+            return False
+    return False
 
 
 def invalid_examples(blocks: Iterable[Block]) -> list[str]:
@@ -586,7 +651,7 @@ def invalid_examples(blocks: Iterable[Block]) -> list[str]:
     for block in blocks:
         if (language(block.info) not in _PYTHON_LANGS or len(block.text) > _MAX_BLOCK
                 or _LONG.search(block.text) or _ON_PURPOSE.search(_about(block))
-                or re.search(r"^[+-]|>>>", block.text, re.MULTILINE)):  # a diff or a prompt
+                or re.search(r"^[+-]|>>>|^In \[\d+\]:", block.text, re.MULTILINE)):  # a diff or a prompt
             continue
         size += len(block.text)
         if size > _MAX_CODE:
@@ -600,7 +665,8 @@ def invalid_examples(blocks: Iterable[Block]) -> list[str]:
             if "forgot a comma" in why and end > at:  # else it may be words
                 why = "a comma may be missing"
             above = any(re.match(r"\s*[^#\s]", line) for line in lines[:at - 1])  # else it is cut out of code
-            if (_SLIP.match(f"{why}\n{' '.join(lines[at - 1:end]).strip()}")
+            if ((_SLIP.match(f"{why}\n{' '.join(lines[at - 1:end]).strip()}") or _slipped(e, lines))
+                    and not _SIGNATURE.match(lines[at - 1])
                     and (above or why != "unexpected indent")
                     and not _BLANK.search("\n".join(lines[max(0, at - 2):end + 1]))):
                 said.append(f"line {block.start_line + at - 1} isn't valid Python: {why}")
@@ -616,44 +682,101 @@ _MODULES = {"np", "pd", "plt", "sns", "tf", "torch", "requests", "httpx", "async
             "math", "operator", "os", "pathlib", "pickle", "random", "re", "shutil", "subprocess", "sys",
             "tempfile", "textwrap", "threading", "time", "uuid"}
 # For a file that the reader has, with imports of its own.
-_IN_A_FILE = re.compile(r"\b(?:settings|conf|conftest)\.py\b|\btop of\b|\busual imports\b", re.IGNORECASE)
+_IN_A_FILE = re.compile(r"\b(?:settings|conf|conftest|manage)\.py\b|\btop of\b|\busual imports\b",
+                        re.IGNORECASE)
+
+
+# What the reader is to fill in: `my_data`, `api_key`.
+_READERS_NAME = re.compile(r"(?:my|your|some|new|other|existing|custom)(?:_|[A-Z])"
+                           r"|.*_(?:id|key|token|secret|password|url|path|file|dir|name)$", re.IGNORECASE)
+
+
+def _meant(tree: ast.Module, name: ast.Name, alone: bool) -> str:
+    """Which name of the same example an unknown one is a slip for, or "": one that it imports, spelled almost
+    the same (`import demo_reader`, `demo_raeder.run()`), or one that it has given a value and never uses
+    (`info = ...`, `print(info_text)`)."""
+    if len(name.id) < 4 or _READERS_NAME.match(name.id):
+        return ""
+    used = {id(n.value if isinstance(n, ast.Attribute) else n.func) for n in ast.walk(tree)
+            if isinstance(n, (ast.Attribute, ast.Call))}
+    imports = [a.asname or a.name for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom))
+               for a in n.names]
+    if id(name) in used and (near := [n for n in imports if len(n) > 4 and _near(name.id, n) >= 0.85]):
+        return max(near, key=lambda n: _near(name.id, n))
+    loads = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+    at_top = any(n is name for part in tree.body if not isinstance(part, DEFINES) for n in ast.walk(part))
+    for n in tree.body if alone and at_top else ():
+        if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name) and (
+                n.end_lineno or 0) < name.lineno:
+            its = n.targets[0].id
+            if its not in loads and (_near(name.id, its) >= 0.8 or _words(name.id) & _words(its)):
+                return its
+    return ""
+
+
+def _near(one: str, other: str) -> float:
+    """How alike two names are, from 0 to 1. `Client` and `client` are two things."""
+    plain = [n.replace("_", "").lower() for n in (one, other)]
+    return 0 if plain[0] == plain[1] and one[0] != other[0] else SequenceMatcher(None, one, other).ratio()
+
+
+def _words(name: str) -> set[str]:
+    return {w for w in name.lower().split("_") if len(w) > 2}
+
+
+def _import_words(readme: str) -> dict[str, int]:
+    """The words of what imports something, and the first such line. "*": it may give any name."""
+    imported: dict[str, int] = {}
+    within = False  # `from demo import (`
+    for number, line in enumerate(split_lines(readme), 1):
+        line = re.sub(r"^(?:%(?:pylab|run)\b|exec\()", "import *", line)
+        if within or "import" in line:
+            for word in re.findall(r"\w+|(?<=import )\*(?! as)", line):
+                imported.setdefault(word, number)
+            within = ")" not in line and (within or re.search(r"import *\(", line) is not None)
+    return imported
 
 
 def undefined_names(examples: Collection[Example], readme: str) -> list[str]:
     """For the report: `np` or `true` in an example that has imports, though nothing up to there gives it.
-    With `...` in it, or other names that nothing gives, it is a piece of something."""
+    With `...` in it, or other names that nothing gives, it is a piece of something. And a name that is a
+    slip for another one."""
     said: list[str] = []
     bound = {*dir(builtins), "__file__"}
-    imported: dict[str, int] = {}
-    """The words of what imports something, and the first such line. "*": it may give any name."""
     if any(_LONG.search(x.code) for x in examples):
         return []
-    within = False  # `from demo import (`
-    for number, line in enumerate(split_lines(readme), 1):
-        if within or "import" in line or line.startswith("%pylab"):
-            for word in re.findall(r"\w+|(?<=import )\*(?! as)", line.replace("%pylab", "import *")):
-                imported.setdefault(word, number)
-            within = ")" not in line and (within or re.search(r"import *\(", line) is not None)
-    for x in examples:
-        tree = _parse(x.code)
+    imported = _import_words(readme)
+    # `name = ...` in any kind of block, also one that isn't valid Python, and the first such line.
+    values = {m[1]: number for number, line in reversed([*enumerate(split_lines(readme), 1)])
+              if (m := re.match(r"(?:export )?(\w+) ?=", line))}
+    trees = [(x, _parse(x.code)) for x in examples]
+    given = {name for _, tree in trees for name in stored(tree)}
+    for x, tree in trees:
         names = stored(tree)
         bound |= names
-        lacks: dict[str, int] = {}
+        lacks: dict[str, ast.Name] = {}
         for n in ast.walk(tree):
             if isinstance(n, ast.Name) and n.id not in bound:
-                lacks[n.id] = min(n.lineno, lacks.get(n.id, n.lineno))
+                lacks[n.id] = min(n, lacks.get(n.id, n), key=lambda n: (n.lineno, n.col_offset))
         modules = {n.value.id for n in ast.walk(tree) if isinstance(n, ast.Attribute)
                    and isinstance(n.value, ast.Name) and n.value.id in _MODULES}
-        sketch = any(isinstance(n, ast.Constant) and n.value is ... for n in ast.walk(tree))
-        if (x.skip or sketch or lacks.keys() - modules - _JSON.keys() or _ON_PURPOSE.search(x.about)
-                or _IN_A_FILE.search(x.about) or "annotations" in names  # they needn't be defined
-                or not any(isinstance(n, (ast.Import, ast.ImportFrom)) for n in tree.body)):
+        if x.skip or _ON_PURPOSE.search(x.about):
             continue
-        for name, at in sorted(lacks.items(), key=lambda lack: lack[1]):
-            used = x.line + at - 1
-            if min(imported.get(name, used), imported.get("*", used)) >= used:
-                why = (f"which Python spells `{_JSON[name]}`" if name in _JSON
-                       else "but no example above it imports it")
+        piece = (any(isinstance(n, ast.Constant) and n.value is ... for n in ast.walk(tree))
+                 or lacks.keys() - modules - _JSON.keys() or _IN_A_FILE.search(x.about)
+                 or "annotations" in names  # they needn't be defined
+                 or not any(isinstance(n, (ast.Import, ast.ImportFrom)) for n in tree.body))
+        for name, n in sorted(lacks.items(), key=lambda lack: lack[1].lineno):
+            used = x.line + n.lineno - 1
+            if name in _JSON or name in modules:
+                why = "" if piece else (f"which Python spells `{_JSON[name]}`" if name in _JSON
+                                        else "but no example above it imports it")
+            else:
+                # With many unknown names, it is a piece of something.
+                known = len(lacks) > 5 or name in given or values.get(name, used) < used
+                meant = "" if known else _meant(tree, n, alone=len(lacks) == 1)
+                why = meant and f"but nothing above it has that name: is it `{meant}`?"
+            if why and min(imported.get(name, used), imported.get("*", used)) >= used:
                 said.append(f"line {used} uses `{name}`, {why}")
     return _first(said)
 
@@ -760,10 +883,8 @@ if any(os.path.isfile(os.path.join(original, folder, f)) for f in ("pyproject.to
 def extras_command(name: str, repo: str, original: str) -> str:
     """For the README's shell: which extras this package has, as it is installed there. `original`:
     the repo as it came, to tell its folders from those that the README made."""
-    tools = " ".join(f'"$HOME/.local/share/{at}/{package_name(name)}/bin/python"'
-                     for at in ("pipx/venvs", "uv/tools"))
     return (r'( here=$PWD; \builtin cd -- "$(\builtin command -p mktemp -d)" && '
-            rf'for p in python "$here/.venv/bin/python" {tools}; do {_BRIEFLY} 6 "$p" -c '
+            rf'for p in python "$here/.venv/bin/python" {_of_its_own(name)}; do {_BRIEFLY} 6 "$p" -c '
             f"{quote(_EXTRAS_SCRIPT)} {quote(name)} {quote(repo)} {quote(original)} </dev/null 2>/dev/null "
             r"&& \builtin break; done )")
 

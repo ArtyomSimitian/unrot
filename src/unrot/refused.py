@@ -1,0 +1,157 @@
+"""Whether the project's own, installed program takes the lines of the README that nobody could run here, for
+want of a key, a file or a GPU, say (docs/design.md, section 4). A line whose subcommand or option the program
+doesn't have can't work, whatever the reader has.
+
+The program isn't asked for its help: its script starts as it always does, up to where argparse, click or
+Typer gets the words of the line, and then only the parser that it has built is asked.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Collection, Iterable
+from dataclasses import dataclass
+from importlib.resources import files
+from shlex import quote
+
+from unrot.check import package_name
+from unrot.parser import Block
+from unrot.rules import commands_by_line
+from unrot.script import language, split_lines
+from unrot.usage import for_another_version
+
+TIMEOUT = 60  # for all of them
+MARK = "unrot-refused"
+_MOST_LINES = 200
+
+
+@dataclass(frozen=True)
+class Call:
+    """A line of the README that starts one of the project's programs."""
+    line: int
+    program: str
+    args: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Refusal:
+    call: Call
+    kind: str
+    """`command` or `option`."""
+    word: str
+    """What the program doesn't have, as the README spells it."""
+    has: str
+    """For a command: some that it has."""
+
+
+# Extras that bring no command.
+_FOR_THE_DEVELOPER = {"dev", "test", "tests", "docs", "lint"}
+_PROMPT = re.compile(r"\s*(?:\([\w.-]+\) ?)?[$%] ")
+# Syntax, not a command: `demo add [NAME] ...`, `demo run|stop`. An address or a text in quotes may have them.
+_SYNTAX = re.compile(r"[\[\]{}|]|\.\.\.|…")
+_A_COMMAND = re.compile(r"[a-z][a-z0-9]*(?:[-_:][a-z0-9]+)*")
+_AN_OPTION = re.compile(r"--?[A-Za-z][\w-]*")
+_AN_OPTION_OF_YOURS = re.compile(r"--(?:option|flag|arg)s?\d*|--(?:your|my|some)[-_].*")
+# Stand-ins that look like a command.
+_STANDS_FOR_ONE = re.compile(r"(?:sub)?(?:command|cmd|task)\d*|args?|options?|flags?|name|action|foo|bar|x+"
+                             r"|(?:do-)?something|my[a-z]+|(?:your|my|some)[-_].*")
+
+# "With the demo-web plugin installed:", "New in 1.2:", "After a typo:", above a block.
+_BROUGHT_BY = re.compile(
+    r"\b(?:(?:plug-?in|extension|add-?on|(?:separate|companion|optional) package|typo)s?"
+    r"|(?:your(?: own)?|custom) (?:commands?|tasks?|recipes?|scripts?|config\w*|settings)"
+    r"|(?:new|coming|added|available|since) (?:in |with |from )?v?\d+\.\d+|unknown)\b", re.IGNORECASE)
+
+
+def only_gets(line: str, own: Collection[str]) -> bool:
+    """Whether a line installs the project itself and nothing else, by one of these names, its address or from
+    its folder."""
+    if re.match(r"(?:uv sync|(?:poetry|pdm) install)\b", line):
+        return True
+    m = re.match(r"(?:python[\d.]* -m |uv )?(?:pip[\d.]*|pipx|tool) install ([^;&|#]+)", line)
+    words = [w.strip("'\"") for w in m[1].split() if not w.startswith("-")] if m else []
+    names = [re.sub(r"\[.*|[=<>~!@].*|(?:\.git)?(?:[@#].*)?$", "", w.split("://", 1)[-1].rpartition("/")[2])
+             for w in words]
+    ours = {*map(package_name, own)}
+    return bool(names) and all(re.fullmatch(r"\./?(?:\[.*\])?", w) or package_name(n) in ours
+                               for w, n in zip(words, names, strict=True))
+
+
+def calls(block: Block, programs: Collection[str], first: int = 0) -> list[Call]:
+    """The lines of a block, from README line `first` on, that start one of these programs."""
+    lines = split_lines(block.text)
+    if any(map(_PROMPT.match, lines)):  # the others are output
+        lines = [_PROMPT.sub("", line, count=1) if _PROMPT.match(line) else "" for line in lines]
+    found = []
+    for at, line in commands_by_line(lines):
+        for c in line if block.start_line + at >= first else []:
+            words = c.words[2:] if [w.text for w in c.words[:2]] == ["uv", "run"] else c.words
+            # `DEMO_BETA=1 demo x`: that may be what brings it.
+            if (words and words[0].text in programs and not c.assigns
+                    and not any(_SYNTAX.search(w.text) for w in words if not w.quoted)):
+                found.append(Call(block.start_line + at, words[0].text, tuple(w.text for w in words[1:])))
+    return found
+
+
+def may_know_better(refusal: Refusal, readme: str, blocks: Collection[Block], own: Collection[str],
+                    worked: Iterable[str]) -> bool:
+    """Whether the README may say why the program doesn't have it: the block is about another version, shows a
+    mistake or needs a plugin. Or for a command, that an extra or a package brings it that no step which
+    `worked` installed, or the reader's settings or code do (`"up": "x up"`, `[tasks.up]`, `def up():`,
+    `commands/up.py`)."""
+    of = next((b for b in blocks if b.start_line <= refusal.call.line <= b.end_line), None)
+    if of and (for_another_version(of) or _BROUGHT_BY.search(
+            f"{of.headings[-1] if of.headings else ''} {of.prose_before or ''}")):
+        return True
+    if refusal.kind != "command":
+        return False
+    text, word = readme, re.sub("[-_]", "[-_]", refusal.word)  # it has only letters and digits else
+    for b in blocks:
+        if language(b.info) in ("python", "py", "python3"):  # `gone = demo.gone()` is no setting
+            text = text.replace(b.text, "")
+    names = "|".join("[-_.]".join(map(re.escape, re.split("[-_.]", n))) for n in (*own, refusal.call.program))
+    if re.search(rf"""(?m)["']{word}["']|^[^\w\n]*{word}["`*]*[ \t]*[:=]|[:=][ \t]*{word}[ \t]*$"""
+                 rf"|^[ \t]*\[[^]\n]*\b{word}\]|\b(?:{names})[-_]{word}\b", text) or re.search(
+            rf"(?i)\b(?:def|class|function) {word}\b|\b{word}\.(?:py|js|ts|sh|md|toml|ya?ml|json)\b", readme):
+        return True
+    extras = {e.strip() for found in re.findall(rf"(?i)(?:\b(?:{names})|[\s'\"]\.)\[([\w, -]+)\]", readme)
+              for e in found.split(",")} - _FOR_THE_DEVELOPER
+    # `uv sync --extra x` puts it in an environment that may not be the one asked.
+    also = {*re.findall(r"--extra[ =]([\w-]+)|`([\w-]+)`\W* extra\b", readme)}
+    installed = "\n".join(worked)
+    return bool({e for pair in also for e in pair if e} - _FOR_THE_DEVELOPER) or not all(
+        re.search(rf"\[[^\[\]]*\b{re.escape(e)}\b", installed) for e in extras)
+
+
+def ask_command(asked: Iterable[Call]) -> str:
+    """For the README's shell: what these programs' parsers don't have. Each runs with the Python that its
+    script in `bin` names, pipx's say. That one starts in an empty folder, so that no file here is taken for a
+    module of its own."""
+    of: dict[str, list[tuple[int, tuple[str, ...]]]] = {}
+    for n, c in enumerate([*asked][:_MOST_LINES]):
+        of.setdefault(c.program, []).append((n, c.args))
+    script = (files("unrot") / "parsers.py").read_text(encoding="utf-8")
+    ask = "; ".join(
+        rf'p="$(\builtin type -P {quote(program)})" || p="$PWD/.venv/bin/"{quote(program)}; '
+        r'''py="$(\builtin command -p head -n 3 -- "$p" 2>/dev/null | '''
+        r'''\builtin command -p grep -aom1 '/[^ "'"'"']*python[0-9.]*')" && '''
+        r'( here=$PWD; \builtin cd -- "$(\builtin command -p mktemp -d)" && '
+        rf'\builtin command -p timeout -s KILL {TIMEOUT // 2} "$py" -c {quote(script)} "$here" '
+        rf"{quote(program)} {quote(json.dumps(lines))} </dev/null 2>/dev/null )"
+        for program, lines in of.items())
+    return f"( {ask} )"
+
+
+def read_refusals(output: str, asked: Iterable[Call]) -> list[Refusal]:
+    """What ask_command() printed, but only of what the README spells out."""
+    these, found = [*asked], []
+    for n, kind, word, has in re.findall(rf"^{MARK}\t(\d{{1,4}})\t(command|option)\t([^\t\n]*)\t([^\t\n]*)$",
+                                         output, re.MULTILINE):
+        call = these[int(n)] if int(n) < len(these) else None
+        if call is None or not any(word == a or a.startswith(f"{word}=") for a in call.args):
+            continue
+        if (_AN_OPTION.fullmatch(word) and not _AN_OPTION_OF_YOURS.fullmatch(word) if kind == "option" else
+                _A_COMMAND.fullmatch(word) and not _STANDS_FOR_ONE.fullmatch(word)):
+            found.append(Refusal(call, kind, word, has))
+    return found
