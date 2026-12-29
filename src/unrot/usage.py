@@ -40,7 +40,7 @@ _LOOKS = re.compile(r"(?:-V|--version|--help)$")
 
 
 # Not for the output check: check.is_installer also decides which output is compared.
-_INSTALLS = re.compile(r"(?:sudo )?(?:(?:pipenv|pdm|rye|pixi) (?:install|sync|add)|make install"
+_INSTALLS = re.compile(r"(?:sudo )?(?:(?:rye|pixi) (?:install|sync|add)|make install"
                        r"|python[\d.]* setup\.py (?:install|develop))\b")
 
 

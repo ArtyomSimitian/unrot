@@ -192,7 +192,9 @@ def test_directives_cannot_run_another_language_or_nothing() -> None:
     "@article{x2024,\n  title={A Title},\n}",
     "# py39\nghcr.io/org/app:1.0-py39",
     "*** Downloading x\nDone",
-    "demo==0.3.4", "demo[cli]==1.0\nother==2", "import demo as d", "from demo import run\n\nrun(3)",
+    "demo==0.3.4", "demo @ git+https://x.dev/demo", "demo[cli] @ https://x.dev/demo.whl",
+    "# System\n\"$OSTYPE\"", '"${BASH_VERSINFO[@]}"', "demo[cli]==1.0\nother==2", "import demo as d",
+    "from demo import run\n\nrun(3)",
     "GET    /api/items/   # List them\nPOST   /api/items/", "demo.build(a, 'b')", "[['005', '1C', 0.1], ...]",
     "Does this and that\n\nUsage: demo <COMMAND>\n\nCommands:\n  init  Set it up",
     "Flushed 10 records from the model.", "Layer times (w/ overlap)\n┏━━━┳━━━┓\n┃ a ┃ 1 ┃",
@@ -211,7 +213,8 @@ def test_shell_tagged_but_not_commands(text: str) -> None:
     "anything --at all", "Rscript x.R", "X=1", ". .venv/bin/activate", "[ -f x ] && rm x", "(cd a; ls)",
     "f() { ls; }",
     "./run.sh: x", "~/bin/x", "% pip install x", "❯ pip install x", "docker image: x", "bin/tool",
-    "Install it:\npip install x", "tests/\n$ ls", '"$HOME/x" y', "`which x` y", "", "# only a comment",
+    "Install it:\npip install x", "tests/\n$ ls", '"$HOME/x" y',
+    '"$PWD/run.sh"', '"$SHELL"', '"$HOSTNAME" x', "demo @ x", "`which x` y", "", "# only a comment",
     "import shot.png", "import -window root x.png",
     "(/opt/demo/bin/demo --x)", "(/opt/demo/bin/demo)", "%1", "f () { ls; }", "demo x==1", "[[ -f x ]] && ls",
     "Demo run all", "Demo start\nDemo stop", "Rscript run.R all done.",
@@ -253,10 +256,30 @@ def test_shell_tagged_and_maybe_commands(text: str) -> None:
     ("tool scan [--plain | --table | --json] [--output FILE]", True),
     ("tool scan [--name NAME|--all]", True),
     ("tool scan 'a [--x | --y]'", False),
+    ("tool [+I x +I ...] [+L] [+RI x +RI ...]", True),
+    ("tool scan [--only X ...]", False),
+    ("ls [+a]* && echo '[+I x ...]'", False),
 ])
 def test_usage_syntax(text: str, usage: bool) -> None:
     assert usage_syntax(text) is usage
     assert (_steps(f"```sh\n{text}\n```\n")[0].reason == "usage syntax") is usage
+
+
+@pytest.mark.parametrize(("above", "text", "runs"), [
+    ("Or add to your requirements.txt", "demo", False),
+    ("Add these to your `pyproject.toml` file:", "demo\nruff", False),
+    ("`requirements.txt`:", "# ours\ndemo[cli]", False), ("Or, in your `requirements.txt`:", "demo", False),
+    ("After editing `pyproject.toml`:", "demo", True),
+    ("Add a key to `pyproject.toml`, then run", "demo", True),
+    ("Install all that is in requirements.txt:", "make", True),
+    ("It reads your `requirements.txt`:", "demo", True),
+    ("Demo adds what is new to requirements.txt:", "demo", True),
+    ("Add to your requirements.txt:", "demo sync", True), ("Add it to your list:", "demo", True),
+])
+def test_names_for_a_requirements_file_are_no_commands(above: str, text: str, runs: bool) -> None:
+    md = f"```sh\npip install demo\n```\n\n{above}\n\n```TAG\n{text}\n```\n"
+    assert (_steps(md.replace("TAG", ""))[1].action == "run") is runs
+    assert _steps(md.replace("TAG", "sh"))[1].action == "run"
 
 
 @pytest.mark.parametrize("text", [

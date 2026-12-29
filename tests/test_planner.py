@@ -741,10 +741,39 @@ def test_a_block_left_out_by_hand_gives_way_to_the_other_way_to_install() -> Non
     ("pip uninstall my-demo", "npm run my-demo", False),
     ("pip uninstall -y my-demo && pip install 'my-demo[full]'", "my-demo run", False),
     ("pip uninstall my-demo", "pip uninstall other \\\n  my-demo", False),
+    ("npm uninstall -g my-demo", "my-demo run", True), ("npm rm -g @me/my-demo", "my-demo run", True),
+    ("cargo uninstall my-demo", "my-demo run", True), ("yarn global remove my-demo", "my-demo run", True),
+    ("npm uninstall -g my-demo", "npm i -g @me/my-demo@2\nmy-demo run", False),
+    # npm puts no program where another package has one.
+    ("npm uninstall -g my-demo", "npm install -g my-demo-cli\nmy-demo run", False),
+    ("npm uninstall left-pad", "my-demo run", False), ("cargo remove serde", "my-demo run", False),
 ])
 def test_an_uninstall_above_the_steps_that_use_it(remove: str, later: str, skipped: bool) -> None:
     step, use = _plan(f"```sh\n{remove}\n```\n\n```sh\n{later}\n```\n")
     assert (step.skip_reason == "uninstalls what later steps use") is skipped and use.script is not None
+
+
+def test_an_uninstall_of_a_project_whose_program_has_another_name() -> None:
+    def skipped(remove: str) -> bool:
+        md = "".join(f"```sh\n{x}\n```\n\n" for x in ("pip install my-demo", remove, "mydm run"))
+        return prepare_all(parse(md), md, own={"my-demo"}, programs={"mydm"})[1].script is None
+
+    assert skipped("pip uninstall my_demo") and not skipped("pip uninstall other")
+
+
+@pytest.mark.parametrize(("blocks", "skipped"), [
+    (["pip install my-demo", "pip uninstall -y my_demo"], [False, True]),
+    (["pip install my-demo", "pip uninstall my-demo", "pipx uninstall my-demo"], [False, True, True]),
+    (["npm install -g @me/my-demo", "npm uninstall -g @me/my-demo"], [False, True]),
+    (["pip install my-demo", "pip uninstall my-demo", "git clone https://x.dev/a"], [False, False, False]),
+    (["pip install my-demo", "pip uninstall my-demo other"], [False, False]),
+    (["pip install my-demo", "pip uninstall my-demo\nrm -r ~/.my-demo"], [False, False]),
+    (["pip uninstall my-demo"], [False]),
+])
+def test_the_project_stays_for_the_checks_after_the_last_step(blocks: list[str], skipped: list[bool]) -> None:
+    md = "".join(f"```sh\n{x}\n```\n\n" for x in blocks)
+    reasons = [s.skip_reason for s in prepare_all(parse(md), md, own={"my-demo"})]
+    assert reasons == ["uninstalls the project" if gone else None for gone in skipped]
 
 
 def test_what_a_command_prints_below_it_does_not_run() -> None:

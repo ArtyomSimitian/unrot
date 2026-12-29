@@ -122,7 +122,8 @@ Rules run in order; the first match wins, and the match is the reason:
    line. A command of the repo's own counts too when it's asked for help
    (`demo --help`). A first line with a `$ ` prompt is proof enough. Otherwise they are
    skipped as `no language tag, not commands` (or `indented block`, `no
-   prompts`). An output fence (3.4) right after a runnable block stays one
+   prompts`), and so is an untagged block of nothing but package names below a text that says to add them to
+   a `requirements.txt`, `pyproject.toml`, `Pipfile`, `setup.py` or `setup.cfg`. An output fence (3.4) right after a runnable block stays one
    unless its lead-in says otherwise (`Then run:`), the block above is an
    installer, or it uses a well-known command. Everything else is skipped as
    `not shell` (`other OS` for PowerShell and batch files, `other shell` for fish and the like), unless it is nothing but `pip install x` and the like, which no
@@ -130,12 +131,13 @@ Rules run in order; the first match wins, and the match is the reason:
    command and no other line is a well-known one: a label or YAML key
    (`Passed checks: 1`), a list of options, a file tree (also one drawn by indents alone, below `~/.config/demo/`), a line with no
    letters, a citation, or an image name with its registry or owner on its own
-   (`ghcr.io/me/app:1.0`), a URL or JSON -> `tagged bash, not commands`. So is a block of
+   (`ghcr.io/me/app:1.0`), a URL or JSON, a line for a `requirements.txt` (`x==1.0`, `x @ https://...`), or
+   a value that bash sets (`"$OSTYPE"`) -> `tagged bash, not commands`. So is a block of
    nothing but table rows (three or more, with the same columns and wide gaps: `commands.is_table`), and one
    without a well-known command, one of the README's or a call (`java -jar x.jar`) below a text that only says "Output:". It is also skipped
    if from its first command on it only shows
    syntax -> `usage syntax`: a bracketed word that isn't an option (`tool
-   [options] FILE`), a choice (`<s | m | l>`, `--size s|m|l`), or a blank for the command
+   [options] FILE`, `tool [+I x ...]`), a choice (`<s | m | l>`, `--size s|m|l`), or a blank for the command
    itself (`<command> | tool`), or a menu: every line starts with the same program (not one that
    everyone has, such as `make`) and has a
    description without `#` in a column that most lines share (`demo add NAME   Add one to the list`;
@@ -184,9 +186,14 @@ Rules run in order; the first match wins, and the match is the reason:
    name a shell or its completions; the README's title covers none. Of what is for zsh, only
    its own is skipped (`.zshrc`, `fpath`, completions), never an `export` or an install,
    which bash may need too.
+   Whatever the text says, a block is for another shell if all its commands are ones that only zsh has
+   (`bindkey`, `zstyle`, `setopt`, `autoload`, ...), or if it begins with a pipe into a bare `source`, as in fish, and
+   names no other shell.
    If the README's first sentence says the project itself is for another OS
    ("... on Apple silicon", "Arch Linux installer", "the Windows operating
-   system"), every block is skipped.
+   system"), every block is skipped. These don't say so: "Apple Silicon with a CPU fallback", "styled after a design
+   for Windows", "Windows PCs and Raspberry Pi", "a library, and a Windows desktop app", "into macOS apps and
+   Windows installers".
 5. Then command by command (`rules.py`); the first one that needs something
    the machine lacks ends the block there, `couldn't-verify` with the first
    reason that fits:
@@ -299,7 +306,10 @@ and its first code block assumes that already happened. A human would run
 it, so the planner adds inline code that looks like an install command
 (`pip install x`, `npm install x`, ...) as a step before the next block.
 A block that only uninstalls what a later block runs is skipped: nobody follows a README in
-that order.
+that order. So is one that only uninstalls the project, if nothing runs after it: unrot still checks
+the Python examples and the programs that the README names (section 4), which needs the project. This counts for pip, pipx,
+uv, npm, pnpm, yarn, bun and cargo. If one of the last five installs anything in between, the uninstall runs, as they
+don't put a program where another package has one.
 Such a README also gets a **"not copy-pasteable"** note in the report, and a
 mark in the study's score, because the install step isn't in a code block.
 
@@ -328,7 +338,7 @@ READMEs:
   a service, not a way to install pip's `redis`. From
   source may be spread over consecutive blocks of one section (the clone,
   then the install). In the sections about installing, and only once an
-  earlier block has installed the project, four more kinds of block are
+  earlier block has installed the project, five more kinds of block are
   alternatives as a whole:
   - **Docker as another way to run the project:** all its commands are
     Docker's (or a clone, `cd`, an alias), and it builds the repo's own image
@@ -343,12 +353,16 @@ READMEs:
     section came first, only its `conda activate` lines go.
   - **The same install again, in a place of its own:** a virtualenv or
     `apt-get install python3-pip`, then the `pip install x` that already ran.
+  - **Another version of what is installed:** only installs with a version (`x==1.2`, `x@1.2`), below "To install a
+    specific version:", "If you need an older version" or the like. Not below "You need to install a specific
+    version of x:", which is a step.
   - **Changing an install that was left out**, with the same tool: after
     `pipx install x` was, so are `pipx inject x y` and `pipx upgrade x`.
 
   Inside a block only the lines of the other option are left out; if the rest
   of the block, or a block in between, needs installs that come later in the
-  README, those run in its place. An option under a label for another OS is
+  README, those run in its place. Not an `apt install`, if the README adds an apt repository between the two, or
+  runs a downloaded script or gets a `.deb` file in the block of the install, above it. An option under a label for another OS is
   never the one kept, and a block that makes a virtualenv or folder that a
   later block uses isn't left out. `npm install`, "or", `yarn install` and
   `npm run dev`, "or", `yarn dev` are the same script with another tool: in

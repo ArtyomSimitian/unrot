@@ -158,6 +158,7 @@ _VERBS: dict[str, tuple[tuple[str, ...], ...]] = {
     "yarn": (("global", "add"), ("add",)),
     "pnpm": (("add",), ("install",), ("i",)),
     "bun": (("add",), ("install",), ("i",)),
+    "vlt": (("install",), ("i",), ("add",)),
     "poetry": (("add",),),
     "pdm": (("add",),),
     "pipenv": (("install",),),
@@ -319,7 +320,7 @@ def _package(tool: str, word: str) -> str | None:
         if "/" in index or name.startswith("//"):
             return None
         word = name if name.startswith("@") else name.rsplit("/", 1)[-1]
-    if tool in ("npm", "yarn", "pnpm", "bun", "bower", "deno", "mise"):
+    if tool in ("npm", "yarn", "pnpm", "bun", "vlt", "bower", "deno", "mise"):
         scope, slash, name = word.rpartition("/")
         return f"{scope}{slash}{name.split('@', 1)[0]}".lower() if name else None
     if tool == "docker":
@@ -1922,22 +1923,37 @@ def _ssh_clones(scripts: list[Candidate | None], parsed: list[list[_Command]],
 _PYTHON_PACKAGES = re.compile(r"python3?(?:-(?:pip|venv|dev|virtualenv|setuptools|wheel))?$|virtualenv$")
 
 
+_A_VERSION = (r"(?:an? |any )?(?:specific|particular|certain|exact|older|previous|different)"
+              r" (?:\w+ )?(?:version|release)s?")
+# "To install a specific version:", "If you need an older version of it, run", "Install a specific
+# version:", not "You need to install a specific version of x:"
+_OTHER_VERSION = re.compile(
+    r"\W*(?:(?:or|alternatively),? )?(?:"
+    r"(?:to|you can(?: also)?|if you (?:want|need|prefer|would like)(?: to)?)"
+    rf" (?:(?:install|get|use|pin|download) )?{_A_VERSION}\b"
+    rf"|install(?:ing)? {_A_VERSION}\W*$)", re.IGNORECASE)
+_PINNED = re.compile(r"[\w\]]==|\w@v?\d")
+
+
 def _again(scripts: list[Candidate | None], parsed: list[list[_Command]], parts: list[str],
            installed_by: dict[str, tuple[int, int]]) -> dict[int, int]:
     """Blocks that only make a virtualenv or install pip itself, and then
-    install what an earlier block did: {step: README line of that one}."""
+    install what an earlier block did, or that show how to install another version
+    of that: {step: README line of that one}."""
     out = {}
     for n, (script, cmds) in enumerate(zip(scripts, parsed, strict=True)):
         if script is None or parts[n]:
             continue
-        line, prepares, plain = 0, False, True
+        about = re.split(r"[.!?]\s+", script.prose.strip())[-1] or "".join(script.headings[-1:])
+        pins = _OTHER_VERSION.match(about) is not None
+        line, prepares, plain = 0, pins and _PINNED.search(script.text) is not None, True
         for words in (w for c in cmds for w in c.parts or [("?",)]):
             bare, found = _unwrap(words), parse_install(words)
             if bare[:1] in _ENVIRONMENTS or bare[:2] in _ENVIRONMENTS:
                 prepares = True
             elif found and found.tool == "apt" and all(map(_PYTHON_PACKAGES.match, found.packages)):
                 prepares = True
-            elif found and found.tool == "pip" and not found.origin and all(
+            elif found and (found.tool == "pip" or prepares and pins) and not found.origin and all(
                     p in installed_by and installed_by[p][1] < script.lines[0] for p in found.packages):
                 line = line or max(installed_by[p][1] for p in found.packages)
             elif not (_is_setup(words) or bare[0] == "ln") or _writes(words):
@@ -2248,6 +2264,11 @@ def _here(script: Candidate | None) -> set[int]:
     return set(range(len(lines)) if script.forced else for_this_os(lines))
 
 
+# What adds an apt repository, and what may do so: a script or a package from the web.
+_SOURCE = re.compile(r"sources\.list|(?:add-apt|apt-add)-repository|\bextrepo enable\b|\.deb\.sh\b")
+_MAYBE_SOURCE = re.compile(rf"{_SOURCE.pattern}|\|\s*(?:sudo (?:-\w+ )*)?(?:ba)?sh\b|\.deb\b")
+
+
 def _run_in_place(scripts: list[Candidate | None], parsed: list[list[_Command]], here: list[set[int]],
                   dropped: dict[int, list[tuple[_Option, _Option]]], out: dict[int, list[LeftOut]]) -> None:
     """Run the chosen install where another option was left out, if it only
@@ -2260,6 +2281,7 @@ def _run_in_place(scripts: list[Candidate | None], parsed: list[list[_Command]],
         for name in names:
             uses_of.setdefault(name, []).append(n)
     numbered = [list(zip(split_lines(s.text), s.lines, strict=True)) if s else [] for s in scripts]
+    sources = [n for n, s in enumerate(scripts) if s is not None and _SOURCE.search(s.text)]
     moved: set[_Option] = set()
     for n, pairs in dropped.items():
         script, left = scripts[n], out.get(n, [])
@@ -2274,6 +2296,9 @@ def _run_in_place(scripts: list[Candidate | None], parsed: list[list[_Command]],
             if (o.command < 0 or chosen.step <= n or chosen.command < 0 or chosen in moved or chosen in placed
                     or chosen.install.tool not in IN_IMAGE or parsed[n][o.command].first not in gone):
                 continue
+            if chosen.install.tool == "apt" and (_between(sources, n, chosen.step) or _MAYBE_SOURCE.search(
+                    "\n".join(line for line, at in numbered[chosen.step] if at < chosen.line))):
+                continue  # apt may not know the package before those lines
             names = {p.split("[", 1)[0] for p in chosen.install.packages}
             if not rest and not any(_between(uses_of.get(name, []), n, chosen.step) for name in names):
                 continue
