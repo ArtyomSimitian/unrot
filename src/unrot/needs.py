@@ -1139,6 +1139,9 @@ _POINTS = re.compile(r"\s*[?>\u276f\u25cb\u25c9\u25ef\u25cf]\s")  # a menu's que
 # What a menu shows below its hint: its entries. And what Node.js says on the way out.
 _ENTRY = re.compile(r"\s*[\u276f\u25cb\u25c9\u25ef\u25cf>*]|\s{2,}|\(node:\d+\) |\(Use `node --")
 _FORCE_CLOSED = "User force closed the prompt"  # what @inquirer/core says if there is no more input
+# Node.js, of a program that still waits for an answer, right behind the last entry of its menu.
+_LEFT_AT_MENU = re.compile(
+    r"^\s*[\u276f\u25cb\u25c9\u25ef\u25cf] .*Warning: Detected unsettled top-level await at ")
 # What a program says that takes the end of the input for a no.
 _GAVE_UP = re.compile(r"\W*(?:cancell?ed|aborted|(?:good)?bye)\W*$", re.IGNORECASE)
 _MENU_LINES = 15
@@ -1215,6 +1218,43 @@ def left_a_menu(output: list[str]) -> bool:
     return hint is not None and any(map(_POINTS.match, lines)) and all(map(_ENTRY.match, lines[hint + 1:]))
 
 
+# What npm, make, Python and the shell say if what they were to run isn't there. They have done
+# nothing then, so whatever stands above that was printed by the commands before.
+_NOTHING_TO_RUN = re.compile(
+    r"npm (?:ERR!|error) Missing script: \"(?P<npm>[^\"]+)\"$"
+    r"|make: \*\*\* No rule to make target ['`](?P<make>[^'\s]+)'\.  Stop\.$"
+    r"|\S*python[\d.]*: can't open file '(?P<python>[^']+)': \[Errno 2\] "
+    r"|(?:bash|sh|\S+: line \d+): (?:\d+: cannot open )?(?P<sh>[^\s:]+): No such file(?: or directory)?$")
+# `demo init`, `./configure`: for want of what they speak of, they may not have made it.
+_MAY_MAKE_IT = re.compile(r"(?<!\w)(?:bootstrap|cmake|config(?:ure)?|meson"
+                          rf"|{'|'.join(sorted(_MAKES_SOME - {'make'}))})(?!\w)")
+
+
+def _to_run(c: Simple) -> tuple[str, list[str]]:
+    """Who is to run something for this command (npm, make, Python or the shell), and what."""
+    name, given = c.name, [a for a in c.args() if not a.startswith("-")]
+    if name in ("npm", "make"):
+        return name, given
+    if re.fullmatch(r"(?:\S*/)?python[\d.]*", name):
+        return "python", given[:1]
+    return "sh", [name] if "/" in name else given[:1] if name in ("bash", "sh") else []
+
+
+def own_output(lines: list[str], command: str, before: str) -> list[str]:
+    """The output (as screen lines) of a failed command without what the commands `before` it
+    printed (`demo doctor`: "docker not found"), if its error shows where its own begins."""
+    *others, last = [*commands_in(before), *commands_in(command)] or [Simple()]
+    by, names = _to_run(last)
+    if any(_MAY_MAKE_IT.search(" ".join(starts(c)[:3])) for c in others):
+        return lines
+    if by in ("python", "sh") and any(
+            name.rpartition("/")[2] in a for name in names for c in others for a in c.args()):
+        return lines  # `demo fetch tools/x.sh`
+    at = next((i for i, line in enumerate(lines) if (m := _NOTHING_TO_RUN.match(line)) and m[by] and any(
+        m[by] == name or m[by].endswith(f"/{name.removeprefix('./')}") for name in names)), 0)
+    return lines[at:]
+
+
 def missing_need(lines: list[str], script: str = "") -> str | None:
     """The need a failed command's output (as screen lines) names, if any.
     `script`: the block's commands, for what an error leaves out."""
@@ -1237,6 +1277,8 @@ def missing_need(lines: list[str], script: str = "") -> str | None:
     errors = "\n".join(line[:_LINE_CHARS] for line in error_lines(lines))
     if _CUT_OFF.search("\n".join(lines[-60:])) or _WRONG_USE.search(errors):
         return None
+    if any(map(_LEFT_AT_MENU.search, lines[-60:])):
+        return PROMPT
     # What it says last comes before its tips: "set DEMO_TOKEN to go faster".
     last = errors[errors.rfind("\n") + 1:]
     if _NO_INPUT.search(last) and not _NOT_IT.search(last):

@@ -54,6 +54,14 @@ def test_the_extras_of_each_python_project(tmp_path) -> None:
         ".": {"cli"}, "a": {"Gui_X"}, "a/b": {"web"}, "c": {"dev"}, "d": set(), "e": set(), "sub": set()}
 
 
+def test_what_each_project_calls_its_scripts_and_extras(tmp_path) -> None:
+    _write(tmp_path, {
+        "package.json": '{"scripts": 1}', "web/package.json": '{"scripts": {"dev": "vite"}}',
+        "web/pyproject.toml": "[project.optional-dependencies]\ncli = []\n[dependency-groups]\ngui = []\n",
+        "api/pyproject.toml": "dependency-groups = 1\n", "old/setup.py": ""})
+    assert published(tmp_path).has == {".": set(), "web": {"dev", "cli", "gui"}, "api": set()}
+
+
 def test_files_that_are_not_what_they_should_be(tmp_path) -> None:
     _write(tmp_path, {
         "a/package.json": "[" * 100_000, "b/package.json": "[]", "c/package.json": '{"name": 1}',

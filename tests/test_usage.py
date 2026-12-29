@@ -125,6 +125,15 @@ def test_the_repos_own_folder_is_not_the_package(tmp_path: Path, monkeypatch: py
     assert tried() == Import("demo", "ModuleNotFoundError: No module named 'demo.core'")
     (site / "demo" / "core.py").write_text("")
     assert tried() == Import("demo", None)
+    # A Django app wants the settings of the reader's project. Another error counts.
+    (site / "django").mkdir()
+    (site / "django" / "conf.py").write_text("class settings: configured = False\n")
+    (site / "demo" / "core.py").write_text("import django.conf\nraise ValueError('no settings')\n")
+    assert tried() is None
+    (site / "demo" / "core.py").write_text("import django.conf\nimport gone\n")
+    assert tried() == Import("demo", "ModuleNotFoundError: No module named 'gone'")
+    (site / "demo" / "core.py").write_text("raise ValueError('x')\n")
+    assert tried() == Import("demo", "ValueError: x")
 
 
 @pytest.mark.parametrize("gone", [_ShellGone, SessionError])

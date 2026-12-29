@@ -1203,7 +1203,7 @@ names something only this machine lacks:
 | `needs Docker` | `Docker daemon is not running`; `docker is required but was not found` |
 | `another product` | `'claude' not found in PATH`; `No such file or directory: 'claude'` |
 | `display` | `no display name and no $DISPLAY environment variable` |
-| `prompt` | `EOF when reading a line`; click's `Name: Aborted!`; `Provider [1]:` as the last line, below numbered choices; `/dev/tty: No such device or address`; `could not open a new TTY` |
+| `prompt` | `EOF when reading a line`; click's `Name: Aborted!`; a question without a line end as the last thing of a script that exits 1; Node.js giving up behind the last entry of a menu; `Provider [1]:` as the last line, below numbered choices; `/dev/tty: No such device or address`; `could not open a new TTY` |
 | `needs your device` | `could not open port /dev/ttyUSB0`; a line that starts with `no device found`; no connection to `192.168.1.20` |
 | `needs your Git repository` | a tool's `Error: Not a git repository`; pre-commit's `are you in a Git repository directory?`. Not git's own `fatal: not a git repository`, which may be the README's mistake |
 | `root` | apt's `are you root?`; `must be run as root` |
@@ -1230,7 +1230,10 @@ samples && ls`, no such folder): that line is then the one reported. A
 missing module, file, argument, option or system library stays a `fail`, and so
 do a repo that
 is gone (git asks for a password then), a password the reader makes up, a
-refused connection and a timeout (but see `no network`), and an `exit`. Known gap: output isn't tied to
+refused connection and a timeout (but see `no network`), and an `exit`. If npm, make, Python or the shell says that
+the script, target or file that the failed command itself names isn't there, only what comes from that line on counts:
+"docker not found" above it is from an earlier command, such as `demo doctor` (`needs.own_output`). Not if one of the
+earlier commands may have been meant to make it (`demo init`, `./configure`), or names that file. Known gap: other output isn't tied to
 the line that printed it, so if `python chat.py || true` says that a key is
 missing and a later line fails for another reason, without an error from
 bash, the block is `couldn't-verify: secret`; and of other test runners
@@ -1401,7 +1404,12 @@ each `fail` says whether its error shows what's wrong with the README:
   program that the README's text says is needed. Not under a heading for contributors, unless the
   command installs the published package itself, or it is an npm script that `package.json` doesn't have: that is
   said for a contributor's step, too, though that only fails with `--strict`. A missing npm script or `python -m`
-  module isn't clear if the text above the block names a folder that no `cd` enters.
+  module isn't clear if the text above the block names a folder that no `cd` enters. "In `web`:" or a heading "Web" is
+  enough if the repo has a project there with that npm script, or that extra or group for uv.
+  A package that npm or pip doesn't find isn't clear if the README shows a setting with another index that no command
+  made (`@demo:registry=https://npm.pkg.github.com` for `@demo/x`, pip.conf's `index-url`), nor an option that pip doesn't
+  have if the README names a pip version, as the reader's may be newer. A file on GitHub that pip doesn't find is a dead
+  link only if GitHub shows its repository to a stranger.
 - `unclear`: everything else, such as a timeout, an exit code without a known
   error, shown output that doesn't come, or a missing file.
 
@@ -1454,7 +1462,7 @@ tested"**, as no command does more with it than `--version` or `--help`, or none
 others. If the README
 installed the repo's own Python package, unrot then imports it, with the README's Python and from an empty folder, and the note says whether that
 works: some packages install, but crash on import. That alone never changes the verdict (below: if an example imports it). A package
-that can't be found, takes more than two minutes, or needs a GPU or a screen, isn't mentioned.
+that can't be found, takes more than two minutes, or needs a GPU, a screen or a Django project's settings, isn't mentioned.
 
 **A broken way beside one that works** (`report._broken_ways`; decided Dec 28). A README isn't a `pass`, but
 `couldn't-verify`, if what ran works, but another way for users to install, left out as `alternative to line N`, can't work.
@@ -1525,7 +1533,7 @@ is `couldn't-verify: printed an error`, also with `--strict`, as the cause isn't
 line, and some tools just warn. The list is short and literal: an extra of the block's own install that
 doesn't exist, output that ends in a Python traceback, `cat` or `find` on a missing
 file that the block names, git's `fatal:` after a `git clone`, a nox session skipped for want of
-its Python, curl's HTTP errors, pnpm finding no project for a `--filter`, and curl or wget finding nobody at an
+its Python, curl's HTTP errors (and what Express, FastAPI and Go say of a route that isn't there, unless the README shows that), pnpm finding no project for a `--filter`, and curl or wget finding nobody at an
 address that the block names (not on this machine, where a server may need more time, nor with `--retry` or in a loop
 that tries again). A command that expects to fail
 (`cat x || touch x`) doesn't count, and what fails later isn't excused by it.
@@ -1601,7 +1609,7 @@ installs another project or fails: a reader who has the package doesn't need it.
 reason (an unclear error, a step that may depend on another) keeps the README at
 `couldn't-verify`, and so does a key that the README never mentions: something there went wrong, and it may be the README's mistake. The detail names that key.
 Its service's name in the text is enough of a mention, but not the project's own name (`DEMO_API_KEY` in Demo's README, which
-then has to speak of a key, token, login or the like), nor GitHub's in an address of a repository.
+then has to speak of a key, token, login or the like, and not set a key of the project by another name, `DEMO_TOKEN`), nor GitHub's in an address of a repository.
 
 Decided: after the first failure, stop and mark later blocks `not reached`.
 A real new user stops there too, and later blocks almost always depend on

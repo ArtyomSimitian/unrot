@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 
 from unrot import processor, report
 from unrot.check import is_installer, package_name
-from unrot.evidence import (bad_line, missing_extras, names_folder, pipx_extras, unknown_option,
+from unrot.evidence import (bad_line, missing_extras, names_folder, pipx_extras, repo_of_link, unknown_option,
                             wants_login)
 from unrot.installs import installs_into_active, own_programs
 from unrot.needs import (PROMPT, command_from, commands_in, enter_is_no, gets_input, missing_need,
@@ -186,7 +186,7 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
         result = replace(result, kept_terminal=True, port=behind[0], at_line=behind[1])
     result = replace(result, said_no=twice or _said_no(shell, step, result))
     if (not result.ok and not result.timed_out and not result.shell_exited
-            and (url := wants_login(result.output, step.script or ""))):
+            and (url := wants_login(result.output, step.script or "") or repo_of_link(result.output))):
         with budget.paused():
             result = replace(result, asks_login=shell.hides(url))
     if not result.ok and not result.timed_out and not result.shell_exited:

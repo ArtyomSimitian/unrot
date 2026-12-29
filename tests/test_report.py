@@ -22,6 +22,7 @@ from unrot.parser import parse
 from unrot.runner import BlockResult
 from unrot.planner import prepare, prepare_all
 from unrot.second_look import NO_ANSWER, PROBLEM, Look
+from unrot.shown import ShownFile
 from unrot.usage import Start
 
 # These are about the other rules: every failure counts here.
@@ -1941,6 +1942,59 @@ def test_a_key_that_the_readme_does_not_mention_is_named() -> None:
         "couldn't-verify", "secret: ACME_API_KEY, which the README doesn't mention (exit 1 at line 10)")
     r = _judged(f"{use}\nGet a key from Acme.\n", GOOD, no_key)
     assert (r.verdict, r.blocks[1].detail) == ("works-so-far", "secret (exit 1 at line 10)")
+
+
+@pytest.mark.parametrize(("shown", "named"), [
+    ("```sh\nexport DEMO_TOKEN=your-token\n```", True), ("```\nDEMO_TOKEN=your-token\n```", True),
+    ("```sh\nexport DEMO_API_KEY=your-key\n```", False),
+    ("```sh\nexport DEMO_PORT=80\n```\n\nGet a token.", False),  # no key
+    ("```sh\nexport OPENAI_API_KEY=x\n```\n\nThen log in to Demo.", False),
+    ("Set your token in the settings.", False)])
+def test_a_key_that_the_readme_calls_by_another_name(shown: str, named: bool) -> None:
+    md = f"{FIRST}{shown}\n\n```sh\ndemo run\n```\n"
+    steps = prepare_all(parse(md), md)
+    results = {s.block.index: GOOD for s in steps if s.script}
+    results[steps[-1].block.index] = BlockResult(1, "Error: DEMO_API_KEY is not set\n", 1, 0.1)
+    b = report.build("README.md", steps, results, markdown=md, own={"demo"}).blocks[-1]
+    assert b.status == "couldn't-verify" and b.unnamed_key is named
+
+
+@pytest.mark.parametrize(("name", "text", "command", "of_file"), [
+    ("db.json", '{"a": 1}', "demo db.json", False),
+    ("app.py", "print(1)", "demo install x", False),
+    ("db.json", '{"a": 1}', "npm run db", True),  # what it runs isn't there
+    ("package.json", '{"bin": {"demo": "x.js"}}', "demo x", True)])
+def test_a_program_that_is_not_there_whatever_file_it_gets(
+        name: str, text: str, command: str, of_file: bool) -> None:
+    md = f"```sh\n{command}\n```\n"
+    [step] = prepare_all(parse(md), md)
+    step = dataclasses.replace(step, files=(ShownFile(name, text, 1, guessed=True),))
+    lacks = BlockResult(127, "bash: demo: command not found\n", 1, 0.1)
+    [b] = report.build("README.md", [step], {0: lacks}, markdown=md).blocks
+    assert b.status == "couldn't-verify" and ("what unrot wrote" in b.detail) is of_file
+
+
+def test_a_long_readme_takes_no_time_to_search_for_keys() -> None:
+    for text in ("\n" * 30_000, "- " * 30_000, "export " * 9000, "a" * 30_000):
+        with cpu_limit(2, text[:5]):
+            report._unnamed_key(["DEMO_API_KEY is not set"], f"your token {text}", {"demo"})
+
+
+def test_a_route_that_the_readme_shows_is_not_there() -> None:
+    gone = BlockResult(0, '{"detail":"Not Found"}\n', None, 0.1)
+    md = "# Demo\n\n```sh\ncurl -s localhost:8000/users/1\n```\n"
+    assert _judged(md, gone).blocks[0].reason == "printed an error"
+    shown = f'{md}\nIt was deleted, so this says:\n\n```json\n{{"detail":"Not Found"}}\n```\n'
+    assert _judged(shown, gone).blocks[0].status == "pass"
+
+
+@pytest.mark.parametrize(("output", "reason"), [
+    ("setup gitconfig\n - What is your name?", "prompt"), ("What is your name? ", "prompt"),
+    ("What is your name?\n", "unclear error"), ("Error: no such task\nDid you mean `lint`?", "unclear error"),
+    ("Done. ", "unclear error")])
+def test_a_script_that_ends_at_its_own_question(output: str, reason: str) -> None:
+    r = _judged("# Demo\n\n```sh\n./go.sh\n```\n", BlockResult(1, output, 1, 0.1))
+    assert r.blocks[0].reason == reason
 
 
 def test_only_a_step_that_can_leave_something_is_an_excuse() -> None:

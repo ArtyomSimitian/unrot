@@ -30,7 +30,7 @@ from unrot.evidence import (AT_IMPORT, BUILD, CLEAR, COMMAND, CONFLICT, CRASH, C
                             may_come_from, misnames, missing_extras, misspells, names_program, needs_python,
                             no_such_extra, not_activated, not_pythons, only_apts_python_has, only_tells,
                             pip_does_it_too, pip_installs, pip_works, raised_in, runs_only, told_to_have,
-                            wants_other_python)
+                            wants_other_python, NO_ROUTE, is_in_named_folder)
 from unrot.installs import block_for_contributors, gets_only_others
 from unrot.needs import (DISPLAY, GIT_REPO, NETWORK, NO_BUILD, ONLY_THE_READER, PRODUCT, PROMPT,
                          PYTHON_VERSION, RATE_LIMIT, ROOT, STAYS, SYSTEMD, YOUR_ENV, YOUR_PROJECT,
@@ -40,8 +40,8 @@ from unrot.needs import (DISPLAY, GIT_REPO, NETWORK, NO_BUILD, ONLY_THE_READER, 
                          lacks_config, lacks_mail_server, lacks_program, lacks_same_file, last_to_print,
                          made_above, makes_environment, may_have_made, missing_need, needs_first_shell,
                          no_answer_yet, not_set_up, only_given, only_reads, open_question, own_file_missing,
-                         readers_file, refuses_key, runs_server, shows_files, stand_in, starts_own_project,
-                         stays, unset_setting, waits_for, without_test_files)
+                         own_output, readers_file, refuses_key, runs_server, shows_files, stand_in,
+                         starts_own_project, stays, unset_setting, waits_for, went_wrong, without_test_files)
 from unrot.runner import BLOCK_DIR, BlockResult, unhandled
 from unrot.planner import (BACKGROUND, BY_HAND, IN_PROSE, OTHER_WAY, RUN, SKIP, UNKNOWN_COMMENT, USAGE, Step,
                            in_a_row, notes, outside_the_clone)
@@ -423,17 +423,19 @@ def _unless_needs(r: BlockReport, result: BlockResult, before: str, lines: list[
                   commands: str) -> BlockReport:
     """The failure, or couldn't-verify if its error asks for something only
     this machine lacks."""
-    need = missing_need(screen_lines(result.output), "\n".join(lines))
+    first, command = command_at(lines, result.failed_line)
+    output = own_output(screen_lines(result.output), command, "\n".join(lines[:first]))
+    need = missing_need(output, "\n".join(lines))
     if need is None and result.index_down:
         need = NETWORK
     if need is None and result.no_build:
         return _no_build(r, result)
-    if need is None and result.exit_code == 1 and only_reads(command_at(lines, result.failed_line)[1]):
-        need = PROMPT
-    if need is None and refuses_key(screen_lines(result.output), command_at(lines, result.failed_line)[1],
-                                    "\n".join([before, *lines])):
+    if need is None and result.exit_code == 1 and (
+            only_reads(command) or re.search(r"\w\? ?\Z", result.output) and not went_wrong(output)):
+        need = PROMPT  # "What is your name?", without a line end
+    if need is None and refuses_key(output, command, "\n".join([before, *lines])):
         need = SECRET
-    if need is None and stand_in(command_at(lines, result.failed_line)[1], screen_lines(result.output)):
+    if need is None and stand_in(command, output):
         need = PLACEHOLDER
     if need is None:
         return r
@@ -549,7 +551,8 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
           own: Collection[str] = (), python: int | None = None, strict: bool = False,
           copy: Copy = NEW_CLONE, lacking: Mapping[int, list[BlockResult]] | None = None,
           programs: Collection[str] = (), lacks_python: int | None = None,
-          publishes: bool = True, builds: Callable[[str, int], bool] | None = None) -> RunReport:
+          publishes: bool = True, builds: Callable[[str, int], bool] | None = None,
+          folders: Mapping[str, Collection[str]] | None = None) -> RunReport:
     """`markdown` is the README itself: a failed block's reason depends on
     all the text before it, not only on the blocks and what is right above
     them. Without it, that is all there is to go on. `own` is what the
@@ -565,7 +568,8 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
     unrot couldn't install it: what may come from that isn't blamed.
     `publishes`: whether the repo has a package that others install. `builds`: whether a
     command seems to be one of the repo's own, which a step at this README line may install; None while
-    the run goes on, as these words are only for people and nothing should go by them.
+    the run goes on, as these words are only for people and nothing should go by them. `folders`: the
+    repo's projects, and the scripts and extras of each (Published.has).
 
     The run goes on after a block that couldn't be verified, but what fails
     after it isn't blamed on the README if the step that didn't happen could
@@ -601,7 +605,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
         lacked = [lacking_report(s, steps, r, markdown, own) for r in lacking.get(s.block.index, ())]
         for first in lacking.get(s.block.index, ()):
             without = lacking_report(s, steps, first, markdown, own)
-            kind = _clear_kind(s, without, first, markdown, own)
+            kind = _clear_kind(s, without, first, markdown, own, folders)
             if unverified_line is not None and kind is not None and may_come_from(
                     kind, [u for u, dev, *_ in undone if not dev or without.for_contributors]):
                 kind = None  # an earlier step that didn't happen may bring the tool
@@ -639,7 +643,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
             b = replace(b, status=COULDNT_VERIFY, reason=STAYS,
                         detail=f"{STAYS}: the README's own `timeout` ended it at line {b.line}")
         if b.status == "fail" and result is not None:
-            kind = _clear_kind(s, b, result, markdown, own, ran="\n".join(ran))
+            kind = _clear_kind(s, b, result, markdown, own, folders, ran="\n".join(ran))
             if kind is NO_COMMAND:
                 b = replace(b, reason="exit code", detail=f"the package has no command {b.missing_tool} "
                                                           f"(exit {result.exit_code} at line {b.line})")
@@ -802,7 +806,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                 lost, unverified_line, cause = True, unverified_line or left[1], cause or left[1]
             shown = kind
             if kind is None and result is not None and (
-                    _clear_kind(s, b, result, markdown, own, for_users=False) is SCRIPT):
+                    _clear_kind(s, b, result, markdown, own, folders, for_users=False) is SCRIPT):
                 shown = SCRIPT  # package.json tells, whoever the step is for
             blamed = kind
             if strict and b.reason == "assumes a tool" and b.missing_tool in COMMON_TOOLS:
@@ -897,7 +901,8 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
             serves_on = serving, result.port
         if b.status == "pass" and result is not None and (
                 bad := result.extra_line or bad_line(
-                    screen_lines(result.output), *unhandled(s.script or ""))) is not None:
+                    screen_lines(result.output), *unhandled(s.script or ""))) is not None and (
+                not (NO_ROUTE.match(bad) and _shown_near(s, steps, markdown, bad))):
             # Last: its commands did run, so it excuses nothing that fails later.
             b = replace(b, status=COULDNT_VERIFY, reason=PRINTED_ERROR, bad_line=bad,
                         detail=f"{PRINTED_ERROR}: {shorten(bad, 200)}")
@@ -1358,9 +1363,15 @@ def _unnamed_key(output: list[str], markdown: str, own: Collection[str] = ()) ->
     names = [name for line in output for name in _KEY_NAME.findall(line[:1000])]
     text = _REPO_ADDRESS.sub("", markdown).lower()
 
+    def is_own(name: str) -> bool:
+        return any(package_name(name).startswith(f"{package_name(o)}-") for o in own if o)
+
     def said(name: str) -> bool:
-        if any(package_name(name).startswith(f"{package_name(o)}-") for o in own if o):
-            return name.lower() in text or _SPEAKS_OF_KEYS.search(text) is not None
+        if is_own(name):
+            sets = filter(_KEY_NAME.fullmatch, re.findall(r"^[^\w\n]*(?:export )?(\w+)=", text, re.MULTILINE))
+            # "Your token" may be this one, but not if the README calls it DEMO_TOKEN.
+            return name.lower() in text or (
+                _SPEAKS_OF_KEYS.search(text) is not None and not any(map(is_own, sets)))
         return name.split("_")[0].lower() in text
 
     return names[0] if names and not any(map(said, names)) else None
@@ -1449,6 +1460,10 @@ def _not_from_files(step: Step, b: BlockReport, kind: Kind | None, result: Block
             m := re.search(r"^ImportError: cannot import name '\w+' from '(\w+)", text, re.MULTILINE)):
         # Two packages that don't fit together: no settings change that, but they may name the one.
         return not any(re.search(rf"(?<![\w-]){m[1]}(?![\w-])", f.text) for f in step.files)
+    if result.exit_code == 127 and b.missing_tool and any(
+            c.name == b.missing_tool for c in commands_in(command)) and not any(
+            b.missing_tool in f.text for f in step.files):
+        return True  # `demo db.json`: the shell has no `demo`, whatever is in the file
     if any(f.name in command for f in step.files):
         return False
     if kind is NOT_ON_PYPI:
@@ -1564,7 +1579,8 @@ def _under_dev_comment(above: str) -> bool:
 
 
 def _clear_kind(step: Step, b: BlockReport, result: BlockResult, markdown: str,
-                own: Collection[str], for_users: bool = True, ran: str = "") -> Kind | None:
+                own: Collection[str], folders: Mapping[str, Collection[str]] | None = None,
+                for_users: bool = True, ran: str = "") -> Kind | None:
     """What the error of a failed block shows is wrong with the README, if
     it does. An earlier line that went wrong, a time limit, or (if `for_users`)
     a section for contributors leaves it open."""
@@ -1594,12 +1610,18 @@ def _clear_kind(step: Step, b: BlockReport, result: BlockResult, markdown: str,
         return None  # one that the README doesn't say how to get: a note is enough
     lead_in = "\n".join([*b.headings[-1:], step.block.prose_before or ""])
     kind = clear_error(screen_lines(result.output), command, above, markdown, own, lead_in, ran)
+    if kind in (SCRIPT, EXTRA) and is_in_named_folder(
+            screen_lines(result.output), step.block.prose_before or "", "".join(b.headings[-1:]), above,
+            folders or {}):
+        return None  # "In `web`:"
     if result.on_index and kind in (NOT_ON_PYPI, PACKAGE, BUILD):
         return None  # PyPI was down for a moment, or the command looks somewhere else
     if kind is BUILD and _BUILD_NEEDS.search("\n".join(split_lines(markdown)[step.block.end_line:])):
         return None  # said too late, but said
     if kind is NO_REPO and not result.asks_login:
         return None  # only seen once
+    if kind is LINK and result.asks_login:
+        return None  # a file of a private repository, or of one that isn't public yet
     if kind in (NEEDS_OPTION, NEEDS_ARGUMENT) and _USAGE_OPTION.search(_readme_line(step, b)):
         return None  # `demo tidy [--all]` only says what there is, not all that it needs
     if kind is FLAG and not runs_only(command, {*own, *result.own_commands}):
