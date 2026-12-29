@@ -5,7 +5,7 @@ Run a README the way a brand-new user would, and find the steps that are broken.
 unrot reads the commands in your README, runs them in order in a fresh Docker
 container, and tells you which line fails. You don't have to add anything to your
 README or write any config. It is early: expect rough edges, and check a failure
-by hand before you trust it.
+by hand before you trust it. [How it was tested, and how often it is wrong](https://github.com/ArtyomSimitian/unrot/blob/main/docs/testing.md)
 
 ![Demo: a README says to run todo ls, but the command is now called todo list. unrot runs the README and reports that line 10 fails.](https://raw.githubusercontent.com/ArtyomSimitian/unrot/main/docs/demo.svg)
 
@@ -234,6 +234,7 @@ report says so. If unrot blames a README that is fine, please
 
 ## More
 
+- [How it was tested, and how often it is wrong](https://github.com/ArtyomSimitian/unrot/blob/main/docs/testing.md)
 - [How it works, and why](https://github.com/ArtyomSimitian/unrot/blob/main/docs/design.md)
 - [License: MIT](https://github.com/ArtyomSimitian/unrot/blob/main/LICENSE)
 
