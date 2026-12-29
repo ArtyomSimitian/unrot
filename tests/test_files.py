@@ -290,6 +290,31 @@ def test_other_tokens(token: str) -> None:
     assert redact(f"k = '{token}'").replace("\\n", "") == "k = '[key removed by unrot]'"
 
 
+# In two parts: GitHub refuses a push with what looks like a key.
+@pytest.mark.parametrize(("start", "rest"), [
+    ("gsk_", "aB3d" * 13), ("nvapi-", "aB3d" * 16), ("xai-", "aB3d" * 20), ("pplx-", "aB3d" * 12),
+    ("lsv2_pt_", "a1b2" * 8 + "_" + "a1b2c3d4e5"), ("tvly-dev-", "aB3d" * 8), ("shpat_", "a1b2" * 8),
+    ("dckr_oat_", "aB3d" * 7), ("gldt-", "aB3d" * 5), ("glcbt-", "64_" + "aB3d" * 5),
+    ("sb_secret_", "aB3d" * 8), ("sbp_", "a1b2" * 10), ("lin_api_", "aB3d" * 10), ("figd_", "aB3d" * 10),
+    ("ntn_", "1234" * 3 + "aB3d" * 9), ("rubygems_", "a1b2" * 12), ("sntryu_", "a1b2" * 16),
+    ("PMAK-", "a1b2" * 6 + "-" + "a1b2" * 8 + "ff"), ("dp.st.", "dev." + "aB3d" * 11),
+    ("atlasv1.", "aB3d" * 16), ("r8_", "aB3d" * 9 + "x"), ("dapi", "a1b2" * 8), ("hvs.", "aB3d" * 24),
+    ("discord.com/api/webhooks/", "123456789/" + "aB3d" * 17)])
+def test_keys_of_more_services(start: str, rest: str) -> None:
+    assert redact(f"TOKEN={start}{rest} # x") == "TOKEN=[key removed by unrot] # x"
+    assert redact(f"'\\n{start}{rest}'") == "'\\n[key removed by unrot]'"
+
+
+@pytest.mark.parametrize("text", [
+    "export GROQ_API_KEY=gsk_your_key_here", "NVIDIA_API_KEY=nvapi-...", "pip install xai-sdk pplx-embed",
+    "hvs.secrets_engine_of_the_cluster.read()", "hvs.CAESI...", "from dapi import dapi_client_for_the_tests",
+    "class r8_unorm_texture_with_a_very_long_name_of_its_own: ...", "ntn_page_id_of_the_table_that_you_share",
+    "https://discord.com/api/webhooks/<id>/<token>", "dp.st.width.of.the.inner.box.of.this.widget.in.pixels",
+    "gldt-token-name", "sb_secret_<your-key>", "shpat_xxx"])
+def test_names_that_begin_like_a_key_stay(text: str) -> None:
+    assert redact(text) == text
+
+
 @pytest.mark.parametrize("text", [
     "disk-usage-of-a-long-folder-name", 'return "-----BEGIN PRIVATE KEY-----" in t\nmain()\n'])
 def test_code_after_the_name_of_a_key_stays(text: str) -> None:

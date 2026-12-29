@@ -12,10 +12,10 @@ import re
 from pathlib import Path
 from urllib.parse import quote
 
-from unrot.report import (BROKEN_BESIDE, PRINTED, SKIP_COMMENT, TAIL_LINES, BlockReport, RunReport, about,
-                          about_row, ai_lines, all_notes, also_wrong, can_skip, clean, error_above,
-                          is_readme, last_printed, nothing_checked, path_missing, same_for, short,
-                          shown_output, table_detail, to_show, unsure_error, whose_error)
+from unrot.report import (BROKEN_BESIDE, MAX_LINE, PRINTED, SKIP_COMMENT, TAIL_LINES, BlockReport, RunReport,
+                          about, about_row, ai_lines, all_notes, also_wrong, can_skip, clean, error_above,
+                          in_front, is_readme, last_lines, last_printed, nothing_checked, path_missing,
+                          same_for, short, table_detail, to_show, unsure_error, what_stopped, whose_error)
 from unrot.verdict import COULDNT_VERIFY, WORKS_SO_FAR
 
 ENV = "GITHUB_STEP_SUMMARY"  # the file that GitHub shows on the run's page
@@ -68,14 +68,17 @@ def markdown(file: str, r: RunReport) -> str:
         what = f"{_code(b.command)} at " if b.command else ""
         why = _text(about_row(r.readme, table_detail(b)))
         out += [f"{what}{_link(file, b.line or b.start_line, r)}: {why}", ""]
-        said = shown_output(b.output or "")[-TAIL_LINES:] if b.diff is None else list(b.diff)
+        said = last_lines(b, TAIL_LINES) if b.diff is None else [short(line, MAX_LINE) for line in b.diff]
         out += [_fenced(said), ""]
         if above := error_above(b):
             out += [_text(above), ""]
         if unsure_error(r):
             out += [_text(whose_error(r)), ""]
+        if stopped := what_stopped(b):
+            out += [stopped, ""]
         if can_skip(r, b):
-            out += [f"{_about(r, 'If the README is right')}, put `{SKIP_COMMENT}` above this code block.", ""]
+            out += [f"{_about(r, 'If the README is right')}, put `{SKIP_COMMENT}` above this code block."
+                    f"{in_front(b)}", ""]
         if others := also_wrong(r):
             out += ["Also went wrong, with one line of the output:", "", _fenced(others), ""]
     if r.blocks:
@@ -130,5 +133,6 @@ def _link(file: str, line: int, r: RunReport) -> str:
     slug, sha = (r.target.slug or "", r.target.sha or "") if r.target else ("", "")
     if not (re.fullmatch(r"[\w.-]+/[\w.-]+", slug) and re.fullmatch(r"[0-9a-f]{40,64}", sha)):
         return label
-    path = quote(r.readme, errors="replace")
+    within = f"{r.target.within}/" if r.target and r.target.within else ""
+    path = quote(within + r.readme, errors="replace")
     return f'<a href="https://github.com/{slug}/blob/{sha}/{path}?plain=1#L{line}">{label}</a>'

@@ -133,6 +133,8 @@ class Look:
     saw_files: bool = True
     saw_output: bool = True
     """Whether the project is a git repository, so that Claude could open files."""
+    lost: float = 0.0
+    """Dollars that the requests whose reply never came may have cost at most, on top of `cost`."""
 
 
 def take_key(wanted: bool) -> str | None:
@@ -181,6 +183,9 @@ def look(client: Anthropic, limit: float, markdown: str, blocks: list[BlockRepor
 
     from unrot.report import screen_lines
 
+    def nothing(note: str) -> Look:
+        return Look(NO_ANSWER, talk.cost, note=note, lost=talk.lost)
+
     talk = _Talk(client, limit)
     markdown = re.sub(r"\r\n?", "\n", markdown)  # the parser's line ends
     # As a terminal shows it: a quote of it has no color codes.
@@ -198,26 +203,35 @@ def look(client: Anthropic, limit: float, markdown: str, blocks: list[BlockRepor
         outputs = ["" if private is None else _blank(text, private) for text in outputs]
         answer = talk.run(_question(markdown, blocks, outputs, private))
         found = _checked(answer, markdown, blocks, outputs, steps, files)
-        return replace(found, cost=talk.cost, saw_files=bool(files.names), saw_output=private is not None,
+        return replace(found, cost=talk.cost, lost=talk.lost, saw_files=bool(files.names),
+                       saw_output=private is not None,
                        note=found.note or ("" if private is not None else NO_OUTPUT))
     except _NoAnswer as e:
-        return Look(NO_ANSWER, talk.cost, note=str(e))
+        return nothing(str(e))
     except anthropic.AuthenticationError:
-        return Look(NO_ANSWER, talk.cost, note=f"Anthropic refused the API key in {KEY}. Check that all of "
-                                               f"it was copied, or make a new one at {KEYS_PAGE}")
+        return nothing(f"Anthropic refused the API key in {KEY}. Check that all of it was copied, or make a "
+                       f"new one at {KEYS_PAGE}")
     except anthropic.RateLimitError as e:
-        return Look(NO_ANSWER, talk.cost, note="the API key's rate limit is used up, try again later: "
-                                               f"{_api_message(e.body)}")
+        return nothing(f"the API key's rate limit is used up, try again later: {_api_message(e.body)}")
     except anthropic.APIStatusError as e:
-        return Look(NO_ANSWER, talk.cost, note=f"Anthropic's API answered with error {e.status_code}: "
-                                               f"{_api_message(e.body)}")
-    except anthropic.APIConnectionError:
-        return Look(NO_ANSWER, talk.cost, note="couldn't reach Anthropic's API")
+        said = _api_message(e.body)
+        if e.status_code == 404 and MODEL in said:
+            return nothing(f"Anthropic has no {MODEL_NAME} for this key. If it was retired, update unrot: a "
+                           "newer one asks for a newer model")
+        return nothing(f"Anthropic's API answered with error {e.status_code}: {said}")
+    except anthropic.APIConnectionError as e:
+        return nothing("couldn't reach Anthropic's API" if _never_sent(e) else
+                       "the connection to Anthropic's API broke, or its reply took too long")
     except KeyboardInterrupt:
-        return Look(NO_ANSWER, talk.cost, note="interrupted")
+        return nothing("interrupted")
     except Exception as e:  # a login page instead of the API, say, or a bug here
-        return Look(NO_ANSWER, talk.cost, note="something other than Anthropic's API answered (a proxy or a "
-                                               f"login page?), or unrot has a bug: {type(e).__name__}")
+        return nothing("something other than Anthropic's API answered (a proxy or a login page?), or unrot "
+                       f"has a bug: {type(e).__name__}")
+
+
+def _never_sent(e: BaseException) -> bool:
+    """Whether there was no connection to send a request on, so it can't have cost anything."""
+    return type(e.__cause__).__name__ in ("ConnectError", "ConnectTimeout")
 
 
 def _api_message(body: object) -> str:
@@ -245,7 +259,7 @@ class _Talk:
     def __init__(self, client: Anthropic, limit: float) -> None:
         self.client, self.limit = client, limit
         self.cost = 0.0
-        self._lost = 0.0  # what requests whose reply never came can have cost at most
+        self.lost = 0.0  # what requests whose reply never came can have cost at most
         self._deadline = time.monotonic() + TOTAL_TIMEOUT
         self.messages: list[MessageParam] = []
         self._sent = 4000  # tokens at most in the conversation so far; at first, the system prompt and tools
@@ -277,7 +291,7 @@ class _Talk:
         raise _NoAnswer(f"Claude was still reading after {MAX_REQUESTS} requests")
 
     def _left(self) -> float:
-        return self.limit - self.cost - self._lost
+        return self.limit - self.cost - self.lost
 
     def _can_go_on(self, new: str) -> bool:
         """Whether another request will still fit after the next one, if that
@@ -300,32 +314,39 @@ class _Talk:
 
         config: Any = {"effort": "medium", "format": {"type": "json_schema", "schema": _ANSWER}}
         for wait in (*RETRY_AFTER, None):
-            if self._affordable() < MAX_TOKENS:
-                # Close: count, which costs nothing. The count can be a little off.
-                counted = self.client.messages.count_tokens(
-                    model=MODEL, system=_SYSTEM, tools=_TOOLS, messages=self.messages, output_config=config,
-                    timeout=self._time())
-                self._sent = min(self._sent, counted.input_tokens * 21 // 20 + 200)
-            affordable = self._affordable()
-            if affordable < MIN_TOKENS:
-                limit = f"${self.limit:.2f}"
-                raise _NoAnswer(
-                    f"replies got lost, and may have cost up to the limit of {limit}" if self._lost else
-                    f"Claude wasn't done at the spending limit of {limit}; --ai-limit raises it" if self.cost
-                    else f"{limit} is too little for this README; --ai-limit raises it")
-            max_tokens = min(MAX_TOKENS, affordable)
+            most = 0.0  # what is on its way now can cost
             try:
+                if self._affordable() < MAX_TOKENS:
+                    # Close: count, which costs nothing. The count can be a little off.
+                    counted = self.client.messages.count_tokens(
+                        model=MODEL, system=_SYSTEM, tools=_TOOLS, messages=self.messages,
+                        output_config=config, timeout=self._time())
+                    self._sent = min(self._sent, counted.input_tokens * 21 // 20 + 200)
+                affordable = self._affordable()
+                if affordable < MIN_TOKENS:
+                    limit = f"${self.limit:.2f}"
+                    raise _NoAnswer(
+                        f"replies got lost, and may have cost up to the limit of {limit}" if self.lost else
+                        f"Claude wasn't done at the spending limit of {limit}; --ai-limit raises it"
+                        if self.cost else
+                        f"{limit} is too little for this README; --ai-limit raises it")
+                max_tokens = min(MAX_TOKENS, affordable)
+                timeout = self._time()
+                most = self._sent * _CACHE_WRITE + max_tokens * _OUTPUT
                 reply = self.client.messages.create(
                     model=MODEL, max_tokens=max_tokens, system=_SYSTEM, tools=_TOOLS, messages=self.messages,
-                    cache_control={"type": "ephemeral"}, output_config=config, timeout=self._time())
+                    cache_control={"type": "ephemeral"}, output_config=config, timeout=timeout)
             except (anthropic.APIConnectionError, anthropic.RateLimitError,
                     anthropic.InternalServerError) as e:
-                if isinstance(e, anthropic.APIConnectionError):
-                    self._lost += self._sent * _CACHE_WRITE + max_tokens * _OUTPUT
+                if isinstance(e, anthropic.APIConnectionError) and not _never_sent(e):
+                    self.lost += most
                 if wait is None:
                     raise
                 time.sleep(wait)
                 continue
+            except KeyboardInterrupt:
+                self.lost += most
+                raise
             self.cost += _price(reply.usage)
             return reply
         raise AssertionError("the last try returns or raises")

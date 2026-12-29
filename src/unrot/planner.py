@@ -218,6 +218,13 @@ _TO_DO = re.compile(r"(?:then,? )?(?:to|get)\b(?!.*\b(?:outputs?|results?|respon
                     r" +\S+ +\S", re.IGNORECASE)
 
 
+def opens(block: Block, readme: list[str]) -> int:
+    """The README line that a block starts at: its ``` or <pre>, if that is above its text."""
+    at = block.start_line
+    above = "" if at == 1 else readme[at - 2] if at <= len(readme) else "```"
+    return at - (not block.indented and re.search(r"```|~~~|<pre", above, re.IGNORECASE) is not None)
+
+
 def prepare_all(blocks: list[Block], markdown: str, exists: Exists | None = None,
                 skip_lines: Collection[int] = (), stop_lines: Collection[int] = (),
                 own: Collection[str] = (), has_go: Exists | None = None,
@@ -248,6 +255,10 @@ def prepare_all(blocks: list[Block], markdown: str, exists: Exists | None = None
     6. an install command that is only in prose becomes a step, unless the
        project is for another OS."""
     markdown = markdown.replace("\r\n", "\n").replace("\r", "\n")  # the parser's line ends
+    if skip_lines:  # the line with the ``` will do: it is the one that the report names
+        lines = split_lines(markdown)
+        starts = {opens(b, lines): b.start_line for b in blocks}
+        skip_lines = [starts.get(line, line) for line in skip_lines]
     blocks = [replace(b, directive=f"skip: {BY_HAND}")
               if any(b.start_line <= line <= b.end_line for line in skip_lines) else b for b in blocks]
     programs = {p.lower() for name in (*own, *programs) for p in (name, name.replace("-", "_"))}

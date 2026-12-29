@@ -44,7 +44,7 @@ from unrot.needs import (DISPLAY, GIT_REPO, NETWORK, NO_BUILD, ONLY_THE_READER, 
                          starts_own_project, stays, unset_setting, waits_for, went_wrong, without_test_files)
 from unrot.runner import BLOCK_DIR, BlockResult, unhandled
 from unrot.planner import (BACKGROUND, BY_HAND, IN_PROSE, OTHER_WAY, RUN, SKIP, UNKNOWN_COMMENT, USAGE, Step,
-                           in_a_row, notes, outside_the_clone)
+                           in_a_row, notes, opens, outside_the_clone)
 from unrot.parser import Block
 from unrot.rules import (DOCKER, GPU, OTHER_OS, OTHER_SHELL, PLACEHOLDER, SECRET, YOUR_FILE,
                          commands_by_line, is_tool)
@@ -67,6 +67,8 @@ JSON_TAIL_CHARS = 8000
 MEMORY = "out of memory"  # the container's limit, not the README's fault
 # A server the plan didn't see coming, with more of its block to run or only a port to tell by.
 STILL_SERVING = "still serving"
+OUT_OF_TIME = "README timeout"  # its own limit, not that of a step
+TOTAL_LIMIT, BLOCK_LIMIT = "--total-timeout", "--block-timeout"
 CANT_START = "can't start"  # a step that wasn't run, of a program that can't be loaded
 PARTIAL = "checkout without branches"  # git's error comes from how CI checked the repo out
 YOUR_COPY = "your copy"  # git's error comes from what the user's folder has, and a new clone hasn't
@@ -159,6 +161,10 @@ class BlockReport:
     that needs the same as this one."""
     opens: int = 0
     """README line where the block starts, with its fence."""
+    beside: str = ""
+    """What a comment above the block needs in front to stay in the same list or quote: spaces, `>`."""
+    limit: str | None = None
+    """The option whose time ran out while the block was still busy."""
     does_something: bool = True
     """Whether it installs or uses anything, not only `git clone` and `cd`."""
     partly: bool = False
@@ -178,6 +184,8 @@ class Target:
     """The local folder; None for a GitHub target (its clone is temporary)."""
     ref: str | None
     sha: str | None
+    within: str = ""
+    """Where the folder is in the repo that `slug` and `sha` are of: "packages/app". "" is its top."""
 
 
 @dataclass
@@ -463,12 +471,12 @@ def _block_report(step: Step, result: BlockResult | None, out_of_time: bool, tot
     elif step.script is None:
         return BlockReport(**base, status="skipped", detail=step.skip_reason or "",
                            skip_reason=step.skip_reason or "")
-    if out_of_time:
+    if out_of_time and result is None:
         # Running out of the README's total time is a failure, not a pass.
         # Not `timed_out`: that says a block ran and hung, and this one never
-        # started. `reason` tells the two apart.
+        # started.
         detail = f"README timeout: --total-timeout {total_timeout:g}s used up before this block"
-        return BlockReport(**base, status="fail", detail=detail, reason="README timeout")
+        return BlockReport(**base, status="fail", detail=detail, reason=OUT_OF_TIME, limit=TOTAL_LIMIT)
     if result is None:
         return BlockReport(**base, status="not reached",
                            detail="an earlier block couldn't be verified" if stopped == COULDNT_VERIFY
@@ -519,7 +527,9 @@ def _block_report(step: Step, result: BlockResult | None, out_of_time: bool, tot
     if result.timed_out:
         listens = "" if step.server_line is None or result.at_line != step.server_line + 1 else (
             ", without opening a port")
+        # A program that took over the screen was stopped before its time was up.
         return BlockReport(**base, **ran, status="fail", reason="timed out", line=still,
+                           limit=None if result.full_screen else BLOCK_LIMIT,
                            detail=f"timed out after {result.duration:.0f}s{where}{listens}")
     if result.shell_exited:
         line = step.readme_line(result.failed_line) if result.failed_line is not None else None
@@ -642,6 +652,12 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                 ended_as_asked(s.script or "", result.failed_line, screen_lines(result.output))):
             b = replace(b, status=COULDNT_VERIFY, reason=STAYS,
                         detail=f"{STAYS}: the README's own `timeout` ended it at line {b.line}")
+        if b.reason == "timed out" and s.block.index == out_of_time and result is not None:
+            # By the README's limit, not its own: what the step needs may be a second or an hour.
+            where = f" at line {b.line}" if b.line is not None else ""
+            b = replace(b, status=COULDNT_VERIFY, reason=OUT_OF_TIME, limit=TOTAL_LIMIT,
+                        detail=f"cut off after {result.duration:.0f}s{where}: {TOTAL_LIMIT} "
+                               f"{total_timeout:g}s was used up")
         if b.status == "fail" and result is not None:
             kind = _clear_kind(s, b, result, markdown, own, folders, ran="\n".join(ran))
             if kind is NO_COMMAND:
@@ -862,7 +878,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                     cause = cause or b.line or b.start_line
             elif kind is None and not strict:
                 # What happened is clear for these, if not whose mistake it is.
-                says = b.reason in ("assumes a tool", "timed out") or shown is not None
+                says = b.reason in ("assumes a tool", "timed out", OUT_OF_TIME) or shown is not None
                 b = replace(b, status=COULDNT_VERIFY, reason=UNCLEAR_ERROR if shown is None else b.reason,
                             evidence=UNCLEAR if shown is None else CLEAR,
                             evidence_reason=None if shown is None else shown.what,
@@ -966,7 +982,8 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
         if result is not None:
             env += [f for f in s.files if f.is_env]
         blocks.append(replace(b, runs_own=any(package_name(name) in own for name, _ in _tools(s)),
-                              only_sets=sets, command=_command_shown(s, b), opens=_opens(s, readme_lines),
+                              only_sets=sets, command=_command_shown(s, b),
+                              opens=opens(s.block, readme_lines), beside=_beside(s, readme_lines),
                               does_something=does_something(s.script or ""), partly=partly))
         worked.append(did)
         folder = last_cd(did) or folder
@@ -1537,11 +1554,16 @@ def _command_shown(step: Step, b: BlockReport) -> str | None:
     return " ".join([*lines[0].split(), *(["..."] if len(lines) > 1 else [])]) or None
 
 
-def _opens(step: Step, readme: list[str]) -> int:
-    """The README line that a block starts at: its ``` or <pre>, if that is above its text."""
-    at = step.block.start_line
-    above = "" if at == 1 else readme[at - 2] if at <= len(readme) else "```"
-    return at - (not step.block.indented and re.search(r"```|~~~|<pre", above, re.IGNORECASE) is not None)
+def _beside(step: Step, readme: list[str]) -> str:
+    """Without this in front, a comment above the block ends the list or the quote that the block is in, and
+    Markdown then reads the block, and maybe the next ones, as something else."""
+    at = opens(step.block, readme)
+    m = re.match(r"[ \t>]*", readme[at - 1]) if 0 < at <= len(readme) else None
+    if m is None or not step.block.indented or ">" in m[0]:
+        return m[0] if m else ""
+    # What makes it code is 4 more spaces, and the rest is its own.
+    own = len(step.block.text) - len(step.block.text.lstrip(" "))
+    return m[0][:max(0, len(m[0]) - own - 4)] if "\t" not in m[0] else ""
 
 
 def _installs(step: Step, b: BlockReport) -> bool:
@@ -2127,7 +2149,8 @@ def _went_wrong(report: RunReport) -> list[BlockReport]:
     """The blocks whose output says something, in order. One whose commands
     passed up to a placeholder has nothing to show."""
     return [b for b in report.blocks if b.status in ("fail", COULDNT_VERIFY) and b.output is not None
-            and (b.exit_code != 0 or b.server_error is not None or b.diff is not None or b.status == "fail")]
+            and (b.exit_code != 0 or b.server_error is not None or b.diff is not None or b.shell_exited
+                 or b.status == "fail")]
 
 
 def also_wrong(report: RunReport) -> list[str]:
@@ -2200,7 +2223,32 @@ SKIP_COMMENT = '<!-- unrot: skip "why" -->'
 def can_skip(report: RunReport, b: BlockReport) -> bool:
     """Whether to tell the user how to leave a block out that unrot may be wrong about."""
     theirs = report.target is None or report.target.kind == "local"
-    return theirs and b in _unclear(report) and not b.in_prose
+    return theirs and b in _unclear(report) and not b.in_prose and b.limit != TOTAL_LIMIT
+
+
+def in_front(b: BlockReport) -> str:
+    """How to put a comment above a block that is in a list or a quote."""
+    if ">" in b.beside:
+        return " Start that line as the block's own lines start, with the `>`."
+    far = "as far as the block" if "\t" in b.beside else (
+        f"by {len(b.beside)} space{'s' * (len(b.beside) > 1)}")
+    return f" Indent it {far}, or it ends a list that the block is in." if b.beside else ""
+
+
+def what_stopped(b: BlockReport) -> str | None:
+    """What to add for a block that ended because its time was up, or its shell closed: the output
+    doesn't say so."""
+    if b.limit == TOTAL_LIMIT:
+        return (f"That says nothing about the step itself. {TOTAL_LIMIT} gives all steps together more time "
+                "(`total-timeout` in the GitHub Action).")
+    if b.evidence != UNCLEAR:
+        return None  # what is said of it is something else
+    if b.limit:
+        return (f"If it only needs longer, {b.limit} gives each step more time (`block-timeout` in the "
+                "GitHub Action).")
+    if b.shell_exited:
+        return "The block's shell ended there, as `exit` makes it do, so nothing after that could run."
+    return None
 
 
 def path_missing(report: RunReport) -> str:
@@ -2244,9 +2292,16 @@ def last_printed(report: RunReport) -> list[str]:
         *lines[:MOST_PRINTED], f"and {len(lines) - MOST_PRINTED} more"]
 
 
+MAX_LINE = 500  # characters of a line that is shown: minified code can fill hundreds of rows
+
+
+def last_lines(b: BlockReport, count: int) -> list[str]:
+    return [short(line, MAX_LINE) for line in shown_output(b.output or "")[-count:]]
+
+
 def _print_output(rel: str, b: BlockReport) -> None:
     print(f"\nOutput from {rel}:{b.start_line} (last {TAIL_LINES} lines):")
-    for line in shown_output(b.output or "")[-TAIL_LINES:] or ["(no output)"]:
+    for line in last_lines(b, TAIL_LINES) or ["(no output)"]:
         print(f"  | {line}")
 
 
@@ -2309,11 +2364,13 @@ def print_table(report: RunReport, show_output: bool = False) -> None:
         if failure.diff is not None:
             print(f"\nShown output not found in the real output (from {rel}:{failure.line}):")
             for line in failure.diff:
-                print(f"  {clean(line)}")
+                print(f"  {short(line, MAX_LINE)}")
+        if stopped := what_stopped(failure):
+            print(f"\n{stopped}")
         if can_skip(report, failure):
             print(f"\n{about(rel, 'If the README is right')}, put {SKIP_COMMENT} on a line of its own "
                   f"above line {failure.opens}, where the code block starts. The steps after it then run "
-                  "without it.")
+                  f"without it.{in_front(failure)}")
         if others := also_wrong(report):
             print(f"\n{ALSO_WRONG}")
             for line in others:
@@ -2329,6 +2386,8 @@ def ai_lines(ai: Look, rel: str) -> list[str]:
     if ai.status == NOT_ASKED:
         return [f"AI check: not needed, {ai.note}. Nothing was sent, and it cost nothing."]
     cost = "under $0.01" if 0 < ai.cost < 0.01 else f"${ai.cost:.2f}"
+    if ai.lost >= 0.005:
+        cost += f", and up to ${ai.lost:.2f} more for replies that got lost"
     by = f"AI check ({MODEL_NAME}, {cost}): "
     if ai.status == NO_ANSWER:
         return [f"{by}no answer: {short(ai.note, 500)}"]

@@ -352,6 +352,40 @@ def test_running_out_of_the_readme_budget_is_not_a_block_timeout() -> None:
     assert (b["status"], b["reason"], b["timed_out"]) == ("fail", "README timeout", False)
 
 
+@pytest.mark.parametrize("strict", [True, False])
+def test_a_step_that_the_readme_budget_cut_off_is_not_to_blame(
+        strict: bool, capsys: pytest.CaptureFixture[str]) -> None:
+    md = "```sh\ndemo x\n```\n\n```sh\ndemo y\n```\n"
+    cut = BlockResult(None, "half\n", None, 2.0, timed_out=True, went_on=True, at_line=1)
+    r = _judged(md, cut, strict=strict, out_of_time=0, total_timeout=8)
+    b, after = r.blocks
+    assert (b.status, b.reason, after.status) == ("couldn't-verify", "README timeout", "not reached")
+    assert b.detail == "cut off after 2s at line 2: --total-timeout 8s was used up"
+    report.print_table(r)
+    out = capsys.readouterr().out
+    assert "--total-timeout gives all steps together more time" in out and "If the README is right" not in out
+    # A watcher never ends, however much time it has.
+    watch = replace(cut, output="Watching for file changes\n")
+    if not strict:
+        assert _judged(md.replace("demo x", "demo --watch"), watch, out_of_time=0,
+                       total_timeout=8).blocks[0].reason == "runs until stopped"
+
+
+def test_a_step_that_had_its_own_time_is_told_how_to_get_more(capsys: pytest.CaptureFixture[str]) -> None:
+    slow = BlockResult(None, "", None, 600.0, timed_out=True, went_on=True, at_line=1)
+    for result, told in ((slow, True), (replace(slow, full_screen=True), False), (BAD, False)):
+        r = _judged("```sh\ndemo x\n```\n", result, strict=True)
+        report.print_table(r)
+        assert r.failed and ("--block-timeout gives each step more time" in capsys.readouterr().out) == told
+
+
+def test_a_block_that_closes_its_shell_shows_its_output(capsys: pytest.CaptureFixture[str]) -> None:
+    report.print_table(_judged("```sh\nsudo su -\nwhoami\nexit\n```\n\n```sh\nls\n```\n",
+                               BlockResult(0, "ubuntu\n", None, 0.1, shell_exited=True)))
+    out = capsys.readouterr().out
+    assert "  | ubuntu\n" in out and "The block's shell ended there" in out
+
+
 def test_json_target_is_cleaned_and_valid_unicode(capsys: pytest.CaptureFixture[str]) -> None:
     r = _report()
     # A folder name with a byte that isn't UTF-8, and one with an escape.
@@ -832,6 +866,34 @@ def test_a_long_line_of_dots_takes_no_time() -> None:
         report.print_table(_judged(FIRST, BlockResult(1, long, 1, 0.1)))
 
 
+def test_an_endless_line_does_not_push_the_rest_away(capsys: pytest.CaptureFixture[str]) -> None:
+    said = BlockResult(1, "x" * 60_000 + " the end\n", 1, 0.1)
+    report.print_table(_judged("```sh\ndemo x\n```\n", said))
+    out = capsys.readouterr().out
+    assert len(out) < 2000 and "xxx ... xxx" in out and "xxx the end\n" in out
+
+
+@pytest.mark.parametrize(("md", "says"), [
+    ("1. Get it:\n\n    ```sh\n    demo x\n    ```\n\n    Then:\n\n    ```sh\n    demo y\n    ```\n2. Use\n",
+     "Indent it by 4 spaces,"),
+    ("- Get it:\n\n      demo x\n\n  Then:\n\n  ```sh\n  demo y\n  ```\n", "Indent it by 2 spaces,"),
+    ("-\tGet it:\n\n\t```sh\n\tdemo x\n\t```\n\n\t```sh\n\tdemo y\n\t```\n",
+     "Indent it as far as the block,"),
+    ("> [!TIP]\n> ```sh\n> demo x\n> ```\n>\n> ```sh\n> demo y\n> ```\n", "with the `>`"),
+    ("```sh\ndemo x\n```\n\n```sh\ndemo y\n```\n", ""),
+    ("Get it:\n\n    demo x\n\nThen:\n\n```sh\ndemo y\n```\n", ""),
+])
+def test_a_comment_put_where_the_report_says_leaves_out_that_block_alone(md: str, says: str) -> None:
+    b = _judged(md, BAD).blocks[0]
+    advice = report.in_front(b)
+    assert says in advice and bool(says) == bool(advice)
+    lines = md.split("\n")
+    lines.insert(b.opens - 1, b.beside + report.SKIP_COMMENT)
+    before, after = parse(md), parse("\n".join(lines))
+    assert [(a.text, a.directive) for a in after] == [
+        (a.text, 'skip "why"' if a.index == 0 else None) for a in before]
+
+
 def test_a_step_that_says_it_waits_for_one_that_only_the_reader_can_do() -> None:
     md = f"{FIRST}```sh\ndemo init <key>\n```\n\n```sh\ndemo send\n```\n\n```sh\ndemo send --all\n```\n"
     says = BlockResult(1, "demo is not set up. Run `demo init` first.\n", 1, 0.1)
@@ -1010,6 +1072,12 @@ def test_a_key_does_not_hide_that_the_install_went_wrong() -> None:
     asks = BlockResult(1, "KeyError: 'DEMO_API_KEY'\n", 1, 0.1)
     md = f"{FIRST}Needs an API key.\n\n```sh\nsource ~/.bashrc\n```\n"
     assert _judged(md, GOOD, asks).verdict == "works-so-far"
+
+
+def test_an_environment_that_the_readme_makes_excuses_no_other_need() -> None:
+    md = "# Demo\n\n```sh\nconda create -n demo python=3.12\npip install demo\n```\n\n```sh\ndemo\n```\n"
+    r = _judged(md, GOOD, BlockResult(1, "KeyError: 'DEMO_API_KEY'\n", 1, 0.1))
+    assert (r.blocks[1].status, r.blocks[1].reason) == ("couldn't-verify", "secret")
 
 
 def test_the_projects_own_copy_lacks_an_extra() -> None:
@@ -2084,6 +2152,14 @@ def test_a_tool_the_readme_never_mentions_is_only_a_note(tool: str) -> None:
     assert (r.verdict, r.notes) == ("couldn't-verify", [note])
 
 
+def test_a_tool_that_an_earlier_line_lacked_is_named() -> None:
+    said = "/tmp/unrot/block_1.sh: line 1: uv: command not found\nboom\n"
+    missing = BlockResult(1, said, 2, 0.1, earlier_error=1)
+    [b] = _judged("# Demo\n\n```sh\nuv venv\ndemo go\n```\n", missing).blocks
+    assert (b.missing_tool, b.line, b.detail) == (
+        "uv", 4, "assumes a tool the README doesn't install: uv (exit 1 at line 4)")
+
+
 def test_a_step_in_the_folder_of_another_package_is_no_repeated_install() -> None:
     md = ("```sh\ngit clone https://x.io/o/demo\ncd demo && pip install .\n```\n\n"
           "```sh\ncd {}\npip install -e .\n```\n\n```sh\ndemo run\n```\n")
@@ -2327,6 +2403,14 @@ def test_a_program_or_module_that_cant_start(
     assert report.table_detail(b) == f"line {at} can't work: {says} (only the import was tried)"
     assert start.error in (b.output or "") and report.to_json(r)["blocks"][1]["command"]
     report.print_table(r)
+
+
+def test_only_the_step_that_runs_what_cant_start_is_blamed() -> None:
+    md = (f"{FIRST}```sh\ndemo --key <your-key>\n```\n\n```python\nimport demo.x\n```\n")
+    steps = prepare_all(parse(md), md)
+    r = report.build("README.md", steps, {0: GOOD}, markdown=md, own={"demo"})
+    report.wont_start(r, Start("", "demo.x", _NO_Y), steps, md.split("\n").index("import demo.x") + 1)
+    assert [b.status for b in r.blocks] == ["pass", "couldn't-verify", "fail"]
 
 
 @pytest.mark.parametrize(("dev", "output", "changed"), [

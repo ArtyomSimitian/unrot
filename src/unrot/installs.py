@@ -1359,6 +1359,39 @@ def own_programs(script: str, ours: Published) -> set[str]:
     return found
 
 
+# From elsewhere than the usual index, or another version than its newest.
+_OTHER_RELEASE = re.compile(
+    r"-i$|--(?:[a-z-]*index[a-z-]*|registry|from|spec|vers|version|tag|git|path|branch|rev)(?:=|$)"
+    r"|[^-].*(?:@(?!latest$)|[=<>~!]=|[<>])")
+
+
+def installs_release(script: str, own: Collection[str], ours: Published) -> tuple[str, str] | None:
+    """Which of the repo's own packages a script gets the last release of, and where from. None if it
+    also installs the repo itself, or another version."""
+    found: tuple[str, str] | None = None
+    for words in (w for c in commands(script) for w in c.parts):
+        install = parse_install(words)
+        if install is None:
+            continue
+        if install.origin == "source" or install.project:
+            return None
+        args = _unwrap(words)[1:]
+        if install.tool == "go":
+            paths = [w.partition("@")[0] + "/" for w in args if "@" in w]
+            here = next(((m, "its repo") for m in ours.go for p in paths if p.startswith(f"{m}/")), None)
+        else:
+            names, index = ((own, "PyPI") if install.tool in ("pip", "uv", "pipx") else
+                            (ours.node, "npm") if install.tool in ("npm", "yarn", "pnpm", "bun") else
+                            (ours.rust, "crates.io") if install.tool in ("cargo", "cargo-binstall") else
+                            ((), ""))
+            here = next(((name, index) for p in sorted(install.packages)
+                         if (name := p.partition("[")[0]) in names), None)
+        if here and (install.origin or any(map(_OTHER_RELEASE.match, args))):
+            return None
+        found = found or here
+    return found
+
+
 # "Development" or "Foo development setup" for the first heading, which may be
 # the README's title: not "Robot Development Kit".
 _ABOUT_CONTRIBUTING = re.compile(

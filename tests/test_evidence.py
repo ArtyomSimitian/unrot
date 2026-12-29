@@ -348,6 +348,17 @@ def test_what_the_projects_own_program_knows_depends_on_its_version_only() -> No
     assert may_come_from(command, ["pip install -r plugins.txt"], "demo gpt hi", {"demo"})
 
 
+@pytest.mark.parametrize("undone", [
+    "pip install -r requirements.txt", "pip install --requirement=x.txt", "pip install -e .[dev]",
+    "uv pip install -r x.txt", "pip install 'other[all]'"])
+def test_an_install_that_doesnt_say_what_it_brings_may_have_brought_it(undone: str) -> None:
+    for command, said in (("plot x", "bash: line 1: plot: command not found"),
+                          ("plot x", "ModuleNotFoundError: No module named 'numpy'")):
+        kind = clear_error([said], command) or TOOL
+        assert may_come_from(kind, [undone], command, {"demo"}), said
+        assert not may_come_from(kind, ["mkdir x"], command, {"demo"}), said
+
+
 def test_what_a_server_on_this_machine_has_may_come_from_a_step_before() -> None:
     for command, output in (
             ("curl -fO http://localhost:8080/x.zip", "curl: (22) The requested URL returned error: 404"),

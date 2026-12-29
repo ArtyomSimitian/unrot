@@ -295,9 +295,42 @@ def test_a_lost_reply_counts_toward_the_limit(ask: Ask) -> None:
     assert found.cost == 0 and "got lost" in found.note
 
 
+def test_what_lost_replies_may_have_cost_is_shown(ask: Ask) -> None:
+    def shown(*replies: Any) -> tuple[Look, str]:
+        found = ask(FakeClaude(*replies))
+        return found, report.ai_lines(found, "README.md")[0]
+    slow = httpx2.ReadTimeout("slow")
+    found, says = shown(slow)
+    assert 0.2 < found.lost < 0.5 and "took too long" in says
+    assert f"$0.00, and up to ${found.lost:.2f} more for replies that got lost" in says
+    # Also next to an answer, and after Ctrl-C.
+    for replies in ((slow, answer()), (KeyboardInterrupt(),)):
+        assert "more for replies that got lost" in shown(*replies)[1]
+    # Without a connection nothing was sent.
+    found, says = shown(httpx2.ConnectError("no network"))
+    assert found.lost == 0 and says.endswith("$0.00): no answer: couldn't reach Anthropic's API")
+
+
 def test_a_busy_api_is_asked_again(ask: Ask) -> None:
     busy = (529, {"type": "overloaded_error", "message": "Overloaded"})
     assert ask(FakeClaude(busy, httpx2.ConnectError("no network"), answer())).status == PROBLEM
+
+
+def test_a_busy_api_is_asked_again_for_the_count_too(ask: Ask) -> None:
+    claude, counted = FakeClaude(answer()), 0
+    asked = claude._answer
+
+    def busy(request: httpx2.Request) -> httpx2.Response:
+        nonlocal counted
+        counted += request.url.path.endswith("/count_tokens")
+        if counted == 1 and not claude.requests:
+            return httpx2.Response(529, json={"type": "error", "error": {
+                "type": "overloaded_error", "message": "Overloaded"}})
+        return asked(request)
+
+    claude.client = Anthropic(api_key="sk-test", max_retries=0,
+                              http_client=httpx2.Client(transport=httpx2.MockTransport(busy)))
+    assert ask(claude, limit=0.07).status == PROBLEM and counted == 2
 
 
 def test_it_ends_after_a_while(ask: Ask, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -407,6 +440,8 @@ def test_it_does_not_read_forever(ask: Ask) -> None:
     ((400, {"type": "invalid_request_error", "message": "Your credit balance is too low"}),
      "balance is too low"),
     ((529, {"type": "overloaded_error", "message": "Overloaded"}), "error 529"),
+    ((404, {"type": "not_found_error", "message": f"model: {second_look.MODEL}"}), "update unrot"),
+    ((404, {"type": "not_found_error", "message": "Not found"}), "error 404"),
     (httpx2.ConnectError("no network"), "couldn't reach"),
     (message([], "refusal"), "declined"),
     (message([{"type": "text", "text": "{"}], "max_tokens"), "cut off"),

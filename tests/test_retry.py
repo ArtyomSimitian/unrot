@@ -178,6 +178,16 @@ def test_the_commands_that_the_package_has(code: int, said: str, asked: bool,
     assert ran.result.own_commands == (("demo-cli",) if asked else ())
 
 
+def test_the_commands_of_a_package_from_npm() -> None:
+    md = "# T\n\n```sh\nnpm i -g @demo/sdk\n```\n\n```sh\ndm --all\n```\n"
+    steps = prepare_all(parse(md), md)
+    for code, said, has in ((2, "dm: error: unrecognized arguments: --all\n", ("dm",)), (1, "boom\n", ())):
+        shell = FakeShell(BlockResult(code, said, 1, 0.1))
+        ran = run_step(shell, steps[1], steps, Budget(100, None), md, set(),  # type: ignore[arg-type]
+                       Published(node={"@demo/sdk": {"dm"}}))
+        assert ran.result.own_commands == has
+
+
 DEMO = Extras("1.0", {"cli"}, {"numpy>=2"})
 OURS, IN_REPO = replace(DEMO, placed=True), replace(DEMO, placed=True, in_repo=True)
 
@@ -266,6 +276,15 @@ def test_a_module_that_only_conda_installed(has: bool, monkeypatch: pytest.Monke
     assert not other("x.gone") and not other("x", "gone") and not other("tomllib")
 
 
+def test_a_module_that_only_the_machines_python_has(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(FakeShell, "conda_python", lambda self: 12)
+    monkeypatch.setattr(FakeShell, "machine_imports", lambda self, module: module == "x", raising=False)
+    monkeypatch.setattr(FakeShell, "conda_imports", lambda self, module: False, raising=False)
+    for module, other in (("x", True), ("gone", False)):
+        _, ran = _run("demo", BlockResult(1, f"ModuleNotFoundError: No module named '{module}'\n", 1, 0.1))
+        assert ran.result.other_python is other
+
+
 def test_nothing_runs_twice() -> None:
     # bash went on after `uv sync && ...`, and only the last command decided.
     shell, ran = _run("uv sync && echo a\necho b >> log\nfalse", _missing("uv", 1, last=3))
@@ -324,6 +343,14 @@ def test_a_server_that_is_needed_or_in_trouble_stays() -> None:
         shell = FakeShell(first, OK)
         run_step(shell, steps[0], steps, Budget(100, None), md, set())  # type: ignore[arg-type]
         assert len(shell.ran) == runs, later
+
+
+def test_only_a_later_step_needs_the_server() -> None:
+    md = "```sh\ncurl localhost:80\n```\n\n```sh\ndemo\ndemo -d\n```\n"
+    steps = prepare_all(parse(md), md)
+    shell = FakeShell(_SERVES, OK)
+    assert run_step(shell, steps[1], steps, Budget(100, None), md, set()).result.ok  # type: ignore[arg-type]
+    assert len(shell.ran) == 2
 
 
 def _serves(line: int) -> BlockResult:

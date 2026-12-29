@@ -12,6 +12,7 @@ from unrot.checkout import Checkout
 from unrot.cli import _clones_the_original, _github_annotations, _released, main
 from unrot.parser import parse
 from unrot.planner import prepare_all
+from unrot.published import Published
 from unrot.runner import BlockResult
 
 OK = BlockResult(0, "", None, 0.1)
@@ -42,6 +43,21 @@ def test_a_failure_names_the_command_and_shows_its_output() -> None:
     assert f'<code>ls nope</code> at <a href="{link}">docs/README.md:3</a>: exit 2 at line 3</p>' in page
     assert "ls: cannot access 'nope'\n```" in text and "If the README is right, put" in text
     assert page.count("<tr>") == 3 and "not reached" in page
+
+
+def test_links_go_to_the_file_in_a_folder_of_the_repo() -> None:
+    r = _built("```sh\nfalse\n```\n", BlockResult(1, "", 1, 0.1), name="docs/USE.md")
+    r.target = replace(TARGET, within="packages/my app")
+    link = f"https://github.com/me/demo/blob/{SHA}/packages/my%20app/docs/USE.md?plain=1#L2"
+    assert f'<a href="{link}">packages/my app/docs/USE.md:2</a>' in _html(
+        summary.markdown("packages/my app/docs/USE.md", r))
+
+
+def test_the_page_says_how_to_go_on() -> None:
+    text = summary.markdown("README.md", _built("1. Do:\n\n    ```sh\n    demo\n    ```\n", BlockResult(
+        None, "y" * 9000, None, 9.0, timed_out=True)))
+    assert "`block-timeout` in the GitHub Action" in text and "code block. Indent it by 4 spaces" in text
+    assert len(text) < 2000
 
 
 def test_other_failures_are_named_too() -> None:
@@ -145,10 +161,34 @@ def test_a_job_that_checks_nothing_gets_a_warning() -> None:
 def test_a_readme_that_installs_the_last_release_says_so() -> None:
     md = "```sh\npip install my-tool\nmy-tool --new\n```\n"
     [step] = prepare_all(parse(md), md)
-    assert step.script and "installs my-tool from PyPI" in (_released({"my-tool"}, step.script) or "")
-    assert _released({"other"}, step.script) is None
+    assert step.script and "installs my-tool from PyPI" in (
+        _released({"my-tool"}, step.script, Published()) or "")
+    assert _released({"other"}, step.script, Published()) is None
     more = "pip install \\\n  my-tool\npip install -r requirements.txt"  # that file is another matter
-    assert _released({"my-tool"}, more) and not _released({"my-tool"}, f"{more}\npip install my-tool==1.0")
+    assert _released({"my-tool"}, more, Published()) and not _released(
+        {"my-tool"}, f"{more}\npip install my-tool==1.0", Published())
+
+
+@pytest.mark.parametrize(("script", "where"), [
+    ("uv tool install demo", "demo from PyPI"), ("uvx demo@latest run", "demo from PyPI"),
+    ("pipx install 'demo[cli]'", "demo from PyPI"), ("npm install -g @me/demo", "@me/demo from npm"),
+    ("pnpm add @me/demo@latest", "@me/demo from npm"),
+    ("cargo install demo_rs --locked", "demo-rs from crates.io"),
+    ("go install github.com/me/demo/cmd/dm@latest", "github.com/me/demo from its repo"),
+    ("uv tool install demo==1.0", ""), ("uv tool install git+https://github.com/me/demo", ""),
+    ("uv tool install .", ""), ("pipx install other", ""), ("npm install -g @me/demo@next", ""),
+    ("npm install -g @me/demo-cli", ""), ("npm install demo", ""), ("cargo install --path .", ""),
+    ("cargo install demo-rs --version 1.0", ""),
+    ("cargo install --git https://github.com/me/demo demo-rs", ""),
+    ("go install github.com/me/demo@v1.2.0", ""), ("go install github.com/me/demo-x@latest", ""),
+    ("go install ./cmd/dm", ""),
+    # What fails may be the copy.
+    ("npm install -g @me/demo\nnpm install\nnpm run build", ""), ("pipx install demo\npip install -e .", ""),
+    ("cargo install demo-rs\ncargo run -- x", "")])
+def test_which_release_was_tested(script: str, where: str) -> None:
+    ours = Published(node={"@me/demo": ["dm"]}, go={"github.com/me/demo": "."}, rust={"demo-rs": ["dm"]})
+    said = _released({"demo"}, script, ours, failed=False) or ""
+    assert f"the README installs {where}, so its last release" in said if where else not said
 
 
 def test_a_folder_whose_readme_clones_the_repo_says_so(tmp_path) -> None:

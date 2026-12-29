@@ -12,7 +12,8 @@ by hand before you trust it.
 ## Try it
 
 You need Linux, Python 3.11 or newer, git, and for `unrot run` also
-[Docker](https://docs.docker.com/get-docker/). (It was tried on one Mac with
+[Docker](https://docs.docker.com/get-docker/). Ubuntu and Debian need the package
+`python3-venv` too, for the first line below. (It was tried on one Mac with
 Docker Desktop, and never on Windows.)
 
 ```sh
@@ -90,7 +91,8 @@ web server running for the steps after it. If the README uses a tool such as uv 
 saying how to get it or that it is needed, unrot installs the tool, goes on and leaves a note
 (with `--strict`, that is a failure). `--json` prints everything for a script to read, and `unrot run --help`
 lists the limits: 10 minutes for a block (longer while it still installs
-something), 30 minutes in total and 8 GB of memory.
+something), 30 minutes in total and 8 GB of memory. A step that is cut off by the total time is
+`couldn't-verify`, also with `--strict`: nobody can tell whether it works.
 
 ## What it can't check
 
@@ -103,7 +105,8 @@ something), 30 minutes in total and 8 GB of memory.
 - **Code that isn't a shell command**, such as a Python example, and commands inside a sentence,
   except an install command if no code block has one.
 - **A `pip install` without a virtual environment.** It works in the container, but Ubuntu and Debian
-  themselves refuse it.
+  themselves refuse it. `python3 -m venv` works there too, but Ubuntu and Debian first need the package
+  `python3-venv`.
 - **READMEs that aren't Markdown.** For another Markdown file, use `--file docs/INSTALL.md`.
 
 ## Is it safe?
@@ -200,7 +203,7 @@ account, or that may have failed only because of an earlier one, gets no warning
 Getting the image adds about a minute to each run.
 
 If your README clones your repo, it gets the code of the pull request. If it installs your project from PyPI
-(`pip install your-project`), that is what is tested: your last release, not the code in the pull request. A step that needs an unreleased version fails until you release it.
+(`pip install your-project`), npm or the like, that is what is tested: your last release, not the code in the pull request. A step that needs an unreleased version fails until you release it.
 
 For `ai`, add your API key as a repository secret (Settings, then Secrets and variables, then Actions). What
 the AI finds is a warning on the README line and doesn't fail the job. Claude is asked, and paid for, in every run in
@@ -218,6 +221,9 @@ rendered page:
 <!-- unrot: run -->
 <!-- unrot: background -->
 ```
+
+If the block is in a list, indent the comment as far as the block, and in a quote, start it with `>`.
+Otherwise it ends the list or the quote, and later blocks may be read as something else.
 
 `run` runs a shell block that unrot would leave out. `background` is for a server that
 the next blocks talk to. A comment that unrot doesn't know leaves the block out, and the

@@ -513,6 +513,29 @@ def test_timeout_removes_container(base_image: str) -> None:
     assert cid not in _containers()
 
 
+def test_the_container_ends_without_unrot_too(base_image: str) -> None:
+    """After `kill -9` or a power cut nobody calls close()."""
+    s = ShellSession(base_image, lifetime=5)
+    try:
+        s.start()
+        assert (cid := s.container_id) is not None
+        kept = subprocess.run(
+            ["docker", "inspect", "-f",
+             "{{.HostConfig.AutoRemove}} {{.HostConfig.LogConfig.Type}} {{.Config.Cmd}}", cid],
+            check=True, capture_output=True, text=True).stdout
+        assert kept.split() == ["true", "none", "[sleep", "5]"]
+        s.container_id = None  # so that only the container itself can do it
+        for _ in range(60):
+            if cid not in _containers(s.session_id):
+                break
+            time.sleep(0.5)
+        else:
+            subprocess.run(["docker", "rm", "-f", cid], check=False, capture_output=True)
+            pytest.fail("the container is still there")
+    finally:
+        s.close()
+
+
 def test_huge_output_is_bounded_and_fast(shell: ShellSession) -> None:
     from unrot.runner import MAX_OUTPUT
     r = shell.run("head -c 20000000 /dev/zero | tr '\\0' 'x'\necho END\n", timeout=60)

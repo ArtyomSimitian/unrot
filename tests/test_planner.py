@@ -707,6 +707,7 @@ def test_a_line_noted_by_hand() -> None:
         return [s.script if s.script is not None else s.reason for s in steps]
     assert noted([], []) == ["make a\nmake \\\n  b\nmake c\n", "make d\n"]
     assert noted([3], []) == ["directive: skip (noted by hand)", "make d\n"]
+    assert noted([1], []) == noted([3], [])  # the line with the ```, which the report names
     # Before the whole command, also if the note is on its second line.
     for line in (3, 4):
         assert noted([], [line]) == ["make a\n", "make d\n"]
