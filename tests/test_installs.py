@@ -131,7 +131,7 @@ def test_later_option_runs_where_the_block_needs_it() -> None:
     ("", "", True), ("", "sudo apt update", True), ("", "git clone https://x.dev/a\ncd a", True),
     ("curl https://x.dev/i.sh | sh", "", True),
     ("", "echo 'deb https://x.dev /' | sudo tee /etc/apt/sources.list.d/x.list\nsudo apt update", False),
-    ("", "sudo add-apt-repository -y ppa:me/foo", False),
+    ("", "sudo add-apt-repository -y ppa:me/foo", False), ("", "sudo add-apt-repository -y universe", True),
     ("", "curl https://x.dev/repo | sudo -E bash -", False),
     ("", "wget https://x.dev/repo.deb\nsudo dpkg -i repo.deb", False),
     ("sudo add-apt-repository ppa:me/foo", "sudo apt update", False),
@@ -144,11 +144,14 @@ def test_an_apt_install_stays_below_what_adds_its_repository(between: str, befor
 
 
 @pytest.mark.parametrize(("above", "install", "runs"), [
-    ("To install a specific version:", "pip install foo==1.2", False),
+    ("To install a specific version:", "pip install foo==VERSION", False),
+    # It may not exist, or a later step may need it.
+    ("To install a specific version:", "pip install foo==1.2", True),
+    ("To use an older version of the models:", "pip install foo==1.2", True),
     ("Install a specific version:", "pip install 'foo[x]==1.2'", True),  # with an extra it is something else
-    ("Or, if you need an older version of it, run", "pip install foo==1.2", False),
+    ("Or, if you need an older version of it, run", "pip install foo==x.y.z", False),
     ("It is on PyPI. You can also install a specific version:", "uv pip install foo==1.2", False),
-    ("### Installing older versions", "pip install foo==1.2", False),
+    ("### Installing older versions", "pip install foo==old_version", False),
     ("To install a specific version:", "pip install foo", True), ("Then:", "pip install foo==1.2", True),
     ("To install a specific version:", "pip install foo==1.2\nfoo init", True),
     ("To install a specific version of bar:", "pip install bar==1.2", True),

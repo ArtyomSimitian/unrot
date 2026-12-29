@@ -118,6 +118,9 @@ def test_a_tool_that_a_new_terminal_has(tmp_path: Path) -> None:
     assert _bash(tmp_path, _OPEN_BASHRC) == ""
     os.utime(rc, (20, 20))
     assert has() == ".bashrc\n" and has("other") == has("ls") == ""
+    # Before a step below "Open a new terminal": all that the blocks so far wrote, but nothing older.
+    assert _bash(tmp_path, f"set -- {first} '' ''\n{_NEW_IN_TERMINAL}") == ".bashrc\n"
+    assert _bash(tmp_path, f"set -- {last} '' ''\n{_NEW_IN_TERMINAL}") == "\n"
     # Not one that the image had, or that the step itself wrote: whoever pastes that gets the error, too.
     os.utime(rc, (5, 5))
     assert has() == ""

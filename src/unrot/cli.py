@@ -8,6 +8,7 @@ import contextlib
 import difflib
 import errno
 import io
+import itertools
 import math
 import os
 import posixpath
@@ -37,13 +38,13 @@ from unrot.checkout import (COPY, NEW_CLONE, Checkout, CheckoutError, Copy, clon
 from unrot.image import IMAGE_PYTHON, ImageError, ensure_image, find_docker, still
 from unrot.installs import (adds_to_project, block_for_contributors, for_a_project_of, for_contributors,
                             installs_release, said_for_contributors)
-from unrot.parser import inline_code, parse
+from unrot.parser import heading_lines, inline_code, parse
 from unrot.published import Published, built_here, published, read_settings, with_neighbours
 from unrot.runner import (DEFAULT_LIFETIME, DEFAULT_MEMORY, DEFAULT_PIDS, BlockResult, Limits, SessionError,
                           ShellSession)
 from unrot import report, summary
 from unrot.check import Mismatch, compare, compare_help, only_asks_help, package_name
-from unrot.evidence import LINK, NO_REPO, allows, pip_installs, python_for
+from unrot.evidence import LINK, NO_REPO, PACKAGE, allows, pip_installs, python_for
 from unrot.needs import ONLY_THE_READER, commands_in, missing_need
 from unrot.planner import COULDNT_VERIFY, Step, apt_without_update, prepare_all
 from unrot.rules import commands_by_line, paths_here, written_by
@@ -52,7 +53,8 @@ from unrot.script import split_lines
 from unrot.second_look import (DEFAULT_LIMIT, KEY, MODEL_NAME, NO_ANSWER, NOT_ASKED, PROBLEM, AiError, Look,
                                connect, look, take_key)
 from unrot.shown import ShownFiles
-from unrot.verdict import PRINTED_ERROR, SHOWN_FIRST, UNCLEAR_ERROR, WORKS_SO_FAR, uses_repo
+from unrot.verdict import (PRINTED_ERROR, SHOWN_FIRST, UNCLEAR_ERROR, WORKS_SO_FAR, installs,
+                           installs_repo, uses_repo)
 from unrot.usage import (APART_TIMEOUT, READ_TIMEOUT, START_TIMEOUT, Example, Start, cant_start,
                          example_imports, examples_notes, invalid_examples, names_called, old_release_note,
                          picks_version, programs_not_run, python_examples, runs_apart, undefined_names)
@@ -653,15 +655,22 @@ def _picks(name: str, script: str) -> set[bool]:
     return {picks_version(name, line) for line in lines if pip_installs(name, line)}
 
 
-def _released(own: set[str], script: str, ours: Published, failed: bool = True) -> str | None:
+def _released(own: set[str], script: str, ours: Published, failed: bool = True,
+              not_there: str = "") -> str | None:
     """What to know if a step fails after one of these commands that ran installed the project
     from PyPI, npm or the like: the README may be about a version that isn't out yet. If none `failed`
-    for certain, only if no command may have worked with the repo's own copy."""
-    found = next(((n, "PyPI") for n in sorted(own) if failed and _picks(n, script) == {False}), None)
+    for certain, only if no command may have worked with the repo's own copy. `not_there`: the command that
+    failed because a package doesn't exist."""
+    found = next(((n, "PyPI") for n in sorted(own) if failed and _picks(n, script) == {False}
+                  and not installs_repo(script)), None)
     if found is None and not _BY_FOLDER.search(script):
         found = installs_release(script, own, ours)
-    return found and (f"the README installs {found[0]} from {found[1]}, so its last release was tested, not "
-                      "your copy: what is only in your copy works once you release it")
+    if found and any(package_name(re.split(r"[\[=<>~!]", w)[0]) == package_name(found[0])
+                     for w in not_there.split()):
+        return (f"{found[1]} has no {found[0]} that fits: if you haven't released it yet, the step works "
+                "once you do")
+    return found and (f"the README installs {found[0]} from {found[1]}, so what uses it ran with its last "
+                      "release, not your copy: what is only in your copy works once you release it")
 
 
 def _went_wrong_at(r: report.RunReport) -> int:
@@ -788,12 +797,15 @@ def _run(args: argparse.Namespace) -> int:
             clones_another(s.script or "", checkout.slug) or makes_repo(s.script or "") for s in runnable
         ) else Copy(partial=checkout.partial, newest=checkout.newest,
                     made=makes_branches("\n".join(s.script or "" for s in runnable)))
+        copy = replace(copy, origin=checkout.slug if target.kind == "local" else None)
         knows_copy = False
 
         results: dict[int, BlockResult] = {}
         ran_late: list[str] = []
         went_back: list[int] = []  # lines of steps that begin elsewhere than where the ones above ended
+        made_again: list[int] = []  # those of them that begin with a `mkdir`
         terminals: list[str] = []
+        only_in_new: dict[int, report.Terminal] = {}  # with --strict, instead of a note
         as_root: list[int] = []
         lacking: dict[int, list[BlockResult]] = {}  # how blocks failed before unrot installed a tool
 
@@ -803,7 +815,8 @@ def _run(args: argparse.Namespace) -> int:
             with _judging():
                 r = report.build(rel, steps, results, out_of_time, args.total_timeout, mismatches, markdown,
                                  own, python, args.strict, copy, lacking, ours.programs, lacks_python,
-                                 _publishes(checkout, ours), builds=builds, folders=ours.has)
+                                 _publishes(checkout, ours), builds=builds, folders=ours.has,
+                                 terminals=only_in_new)
             if shell is not None and (tools := report.tools_for_your_files(steps, markdown)):
                 report.without_tools(r, tools, shell.lacks(tools.values()))
             with contextlib.suppress(UnrotError), _judging():
@@ -852,7 +865,10 @@ def _run(args: argparse.Namespace) -> int:
             if went_back:
                 r.notes.append(f"line{'s' * (len(went_back) > 1)} {', '.join(map(str, went_back))}: the "
                                "steps above end in another folder, so unrot went back to where one of them "
-                               "began. If all is for one terminal, a `cd` back is missing")
+                               "began. If all is for one terminal, a `cd` back is missing" + (
+                                   f", and line{'s' * (len(made_again) > 1)} "
+                                   f"{', '.join(map(str, made_again))} may need `mkdir -p`, as the folder "
+                                   "can be there by then" if made_again else ""))
             r.notes += terminals
             r.notes += [note for note in (
                     _shown_on_github(checkout, args.file), inside, _left_behind(checkout),
@@ -861,7 +877,9 @@ def _run(args: argparse.Namespace) -> int:
             if target.kind == "local" and not old_release and (
                     released := _released(own, "\n".join(
                         s.script or "" for s, b in [*zip(steps, r.blocks, strict=True)][:_went_wrong_at(r)]
-                        if b.status not in ("skipped", "not reached")), ours, r.failed)):
+                        if b.status not in ("skipped", "not reached")), ours, r.failed, next(
+                            (b.command or "" for b in r.blocks if b.status == "fail"
+                             and b.evidence_reason == PACKAGE.what), ""))):
                 r.notes.append(released)
             if target.kind == "local" and shell is not None and (past := _from_github(
                     checkout, [s for s in runnable if s.block.index in results], shell)):
@@ -935,7 +953,8 @@ def _run(args: argparse.Namespace) -> int:
                 with _judging():
                     r = report.build(rel, steps, results, mismatches=mismatches, markdown=markdown, own=own,
                                      python=python, strict=args.strict, copy=copy, lacking=lacking,
-                                     programs=ours.programs, lacks_python=lacks_python, folders=ours.has)
+                                     programs=ours.programs, lacks_python=lacks_python, folders=ours.has,
+                                     terminals=only_in_new)
                 return {b.index: b for b in r.blocks}
 
             in_project: str | None = None  # the tool whose project of the reader's the shell went to
@@ -952,7 +971,51 @@ def _run(args: argparse.Namespace) -> int:
             cloned_to: str | None = None
             began: list[str] = []  # the folders in which the steps began
             left: tuple[str, str] | None = None  # by a step that failed: where it began, and where it ended
-            for step in runnable:
+            headings = heading_lines(markdown)
+
+            def in_terminal(step: Step, ran: Ran) -> None:
+                """Notes that a step only worked as in a new terminal, if the README doesn't say so."""
+                if ran.new_terminal is None or _says_new_terminal(step, markdown):
+                    return
+                if args.strict and ran.without_it is not None:
+                    tool, _, line = ran.new_terminal
+                    only_in_new[step.block.index] = report.Terminal(tool, line, ran.without_it)
+                else:
+                    terminals.append(_terminal_note(ran.new_terminal))
+
+            def run_late(tool: str, step: Step, first: int, why: str) -> bool:
+                """Runs a step again, or its rest, now that the tool is there. It's no mistake if that works,
+                or needs what only the reader has. Anything else may come from the steps in between, or
+                from the folder. False if the shell is gone."""
+                nonlocal results
+                print(f"unrot: running {rel}:{step.block.start_line} again, now with {tool} ...",
+                      file=sys.stderr)
+                if step.files:
+                    shell.write_files(step.files, outside=not in_repo, needs=_needs(step))
+                with still_running(step):
+                    ran = run_step(shell, step, steps, budget, markdown, own, ours)
+                if first:  # the output above that line is of the first time
+                    ran = replace(ran, since=max(ran.since, step.readme_line(first)))
+                if ran.result.shell_exited or ran.result.timed_out and not ran.result.went_on:
+                    return False
+                late = {**results, step.block.index: ran.result}
+                before, after = judged(results), judged(late)
+                works = ran.result.ok and not _differs(step, ran)
+                if ((works or after[step.block.index].reason in ONLY_THE_READER) and not ran.lacked
+                        and not any(b.status == "fail" != before[i].status for i, b in after.items())):
+                    results = late
+                    as_root.extend(ran.as_root)
+                    in_terminal(step, ran)
+                    ran_late.append(f"line {step.block.start_line} uses {tool}{why}")
+                return True
+
+            for n, step in enumerate(runnable):
+                # A reader who took the way to install it that unrot left out had the tool by then.
+                ready = [late for late in too_early if _left_its_install(*late[:2])]
+                ready = [late for late in ready if not shell.lacks({late[0]})]
+                too_early = [late for late in too_early if late not in ready]
+                if budget.left() > 0 and not all(run_late(*late, _OTHER_WAY) for late in ready):
+                    break
                 if budget.left() <= 0:
                     out_of_time = step.block.index
                     break
@@ -971,9 +1034,17 @@ def _run(args: argparse.Namespace) -> int:
                     shell.leave_for(to[0], [] if at_root else _needs(step, to[1]), to[2])
                 else:
                     at_root = at_root or _uses_root(checkout, step)
-                if (back := _back(shell, step, began, left)) is not None:
-                    step, left = back, None
-                    went_back.append(step.block.start_line)
+                in_new_terminal = n > 0 and _NEW_TERMINAL.search("\n".join(split_lines(markdown)[
+                    runnable[n - 1].block.end_line:step.block.start_line - 1])) is not None
+                # A new section starts afresh, and so does "In another terminal:". Else a reader stays
+                # where the last block left them.
+                if not args.strict or in_new_terminal or _new_section(
+                        runnable[:n], step, began, shell.folder(), headings):
+                    if (back := _back(shell, step, began, left)) is not None:
+                        if _makes_again(step, runnable[:n]):
+                            made_again.append(step.block.start_line)
+                        step, left = back, None
+                        went_back.append(step.block.start_line)
                 if in_project == "uv" and beside_uv and _CALLS_TOOL[beside_uv].search(
                         _before_cd(step)) and _for_repo(step, has):
                     in_project = beside_uv  # `npm install` and `npm run build`, say
@@ -1011,13 +1082,15 @@ def _run(args: argparse.Namespace) -> int:
                     shell.write_files(step.files, outside=not in_repo, needs=_needs(step))
                 elif in_files:
                     shell.leave_files(_needs(step), said_for_contributors(step.block))
+                if in_new_terminal:
+                    shell.open_terminal()
                 began.append(shell.folder())
                 if left and left[1] != began[-1]:
                     left = None  # the README has gone on from there
                 with still_running(step):
                     ran = run_step(shell, step, steps, budget, markdown, own, ours)
                 result = ran.result
-                terminals += _terminal_note(step, ran, markdown)
+                in_terminal(step, ran)
                 as_root += ran.as_root
                 if ran.lacked:
                     lacking[step.block.index] = ran.lacked
@@ -1036,10 +1109,12 @@ def _run(args: argparse.Namespace) -> int:
                     so_far = report.build(
                         rel, steps, results, mismatches=mismatches, markdown=markdown, own=own,
                         python=python, strict=args.strict, copy=copy, lacking=lacking,
-                        programs=ours.programs, lacks_python=lacks_python, folders=ours.has)
+                        programs=ours.programs, lacks_python=lacks_python, folders=ours.has,
+                        terminals=only_in_new)
                 b = next(b for b in so_far.blocks if b.index == step.block.index)
                 b = b.supplied or b
-                if (b.status != COULDNT_VERIFY or result.shell_exited
+                its_own = b.missing_tool is not None and _left_its_install(b.missing_tool, step)
+                if (b.status != COULDNT_VERIFY and not its_own or result.shell_exited
                         or result.timed_out and not result.went_on):
                     break  # a new user stops at the first failure (design doc, section 4)
                 if _comes_back(step.script or ""):  # but it didn't get that far
@@ -1056,34 +1131,16 @@ def _run(args: argparse.Namespace) -> int:
                 # No SSH key, API key, GPU, ..., or what may come from that: later blocks may still work.
 
             else:
-                # "See it at work: `demo run`", above "Install". It's no mistake if that works
-                # now, or needs what only the reader has. Anything else may come from the
-                # steps in between, or from the folder.
+                # "See it at work: `demo run`", above "Install".
                 # Also what apt, dpkg, cargo and the like have installed since.
                 absent = shell.lacks({tool for tool, _, _ in too_early}) if too_early else ()
                 for tool, step, first in too_early:
                     if tool in absent or budget.left() <= 0:
                         continue
-                    print(f"unrot: running {rel}:{step.block.start_line} again, now with {tool} ...",
-                          file=sys.stderr)
-                    if step.files:
-                        shell.write_files(step.files, outside=not in_repo, needs=_needs(step))
-                    with still_running(step):
-                        ran = run_step(shell, step, steps, budget, markdown, own, ours)
-                    if first:  # the output above that line is of the first time
-                        ran = replace(ran, since=max(ran.since, step.readme_line(first)))
-                    if ran.result.shell_exited or ran.result.timed_out and not ran.result.went_on:
+                    why = _OTHER_WAY if _left_its_install(tool, step) else (
+                        " before the README installs it, so it ran again at the end")
+                    if not run_late(tool, step, first, why):
                         break
-                    late = {**results, step.block.index: ran.result}
-                    before, after = judged(results), judged(late)
-                    works = ran.result.ok and not _differs(step, ran)
-                    if ((works or after[step.block.index].reason in ONLY_THE_READER) and not ran.lacked
-                            and not any(b.status == "fail" != before[i].status for i, b in after.items())):
-                        results = late
-                        as_root += ran.as_root
-                        terminals += _terminal_note(step, ran, markdown)
-                        ran_late.append(f"line {step.block.start_line} uses {tool} before the README "
-                                        "installs it, so it ran again at the end")
 
             return finish(results, out_of_time, mismatches, shell, budget.left)
 
@@ -1103,10 +1160,20 @@ _PLAIN = re.compile(r"(?:\./)?\w[\w.-]*(?:/\w[\w.-]*)*/?")  # a folder below thi
 _OF_PROJECT = {"cmake": "CMakeLists.txt", "meson": "meson.build"}
 
 
+# `cd build || mkdir build`: the README knows that the folder may not be there.
+_MAY_BE_GONE = re.compile(r"(?:\s*#.*\n|\s)*\(?\s*cd\s[^\n;&]*\|\|")
+
+
+# With a folder or a file that needn't be there.
+_MAKES = re.compile(r"rm |virtualenv |python[\d.]* -m (?:venv|virtualenv) |git (?:init|clone) |uv venv ")
+
+
 def _begins_where(script: str) -> list[str]:
     """What is in the folder in which a step begins that goes to another at once: `web/` for `cd web`,
     and for `mkdir build`, `cd build`, `../configure` or `cmake ..` what that finds above."""
     commands = [c for c in commands_in(script) if c.words]
+    if _MAY_BE_GONE.match(script):
+        return []
     if commands and commands[0].name == "cd":
         to = commands[0].args()
         return [to[0].rstrip("/") + "/"] if len(to) == 1 and _PLAIN.fullmatch(to[0]) else []
@@ -1116,16 +1183,28 @@ def _begins_where(script: str) -> list[str]:
     if len(made) != 1 or not _PLAIN.fullmatch(made[0]) or not commands or (
             commands[0].name != "cd" or commands[0].args() != made):
         return []
-    found = []
+    found: list[str] = []
+    own: list[str] = []  # what the step makes, or takes away
     for c in commands[1:]:
         if c.name == "cd":
             break
+        makes = _MAKES.match(" ".join([c.name, *c.args()])) is not None
+        own += [a.rstrip("/") for a in (c.args() if makes else written_by(c))]
         for p in (c.name, *c.args()):
-            if p == ".." or p.startswith("../"):
+            if (p == ".." or p.startswith("../")) and not any(f"{p}/".startswith(f"{o}/") for o in own):
                 path = posixpath.normpath(f"{made[0]}/{p}")
                 found += [_OF_PROJECT[c.name]] if path == "." and c.name in _OF_PROJECT else (
                     [] if path.startswith(".") else [path])
     return found
+
+
+def _makes_again(step: Step, before: list[Step]) -> bool:
+    """Whether a step begins with a `mkdir` of a folder that an earlier one made."""
+    def made(script: str | None) -> list[set[str]]:
+        return [{a.rstrip("/") for a in c.args()} if c.name == "mkdir" and "-p" not in c.args() else set()
+                for c in commands_in(script or "") if c.words]
+    first = next(iter(made(step.script)), set())
+    return any(not first.isdisjoint(names) for s in before for names in made(s.script))
 
 
 def _comes_back(script: str) -> bool:
@@ -1144,32 +1223,80 @@ def _back(shell: ShellSession, step: Step, began: list[str], left: tuple[str, st
     isn't where the shell is, but is where an earlier step began. After a step that failed,
     anything that this one needs counts: the README may not mean it to end there."""
     script = step.script or ""
-    if (needs := _begins_where(script)) and shell.back_to(began, needs):
+    needs = _begins_where(script)
+    # Django makes a `mysite` in `mysite`: what comes after the `cd mysite` tells which one is meant.
+    inside = _needs(step, needs[0].rstrip("/")) if needs and needs[0].endswith("/") else []
+    if needs and (shell.back_to(began, inside) or shell.back_to(began, needs)):
         # A reader sees that the folder is there, and goes on.
         return replace(step, script=re.sub(r"\A((?:\s*#.*\n|\s)*mkdir) (?!-)", r"\1 -p ", script))
-    if left and left[0] != left[1] == shell.folder() and shell.back_to([left[0]], _needs(step)):
+    written = {p for c in commands_in(script) for p in written_by(c)}
+    if left and left[0] != left[1] == shell.folder() and shell.back_to([left[0]], [
+            p for p in _needs(step) if p not in written]):
         return step
     return None
 
 
 # How a README tells its reader to open one.
 _NEW_TERMINAL = re.compile(
-    r"\b(?:in|open|start|launch) (?:up )?(?:a |your )?(?:new|fresh) (?:\w+ )?"
-    r"(?:terminal|shell|session|console|tab|window)\b"
-    r"|\b(?:re-?(?:open|start|load|launch|source)|close|exit) (?:and \w+ )?(?:the |your |all )?(?:\w+ ){0,2}"
-    r"(?:terminal|shell|session|console)s?\b|\bsource\W+(?:~|\$HOME)"
-    r"|\blog(?:ging)? (?:out|off|back in)\b", re.I)
+    r"\b(?:in|from|into|open(?:ing)?|start(?:ing)?|launch(?:ing)?) (?:up )?(?:a |your )?"
+    r"(?:(?:brand[- ])?new|fresh|another|second|separate) (?:\w+ )?"
+    r"(?:terminal|shell|console|(?:command|bash|shell) prompt|(?:bash|zsh|login) session)s?\b"
+    r"|\bterminal #?[2-9]\b|\bin (?:your|the) other (?:terminal|shell)\b"
+    r"|\b(?:re-?(?:open|start|load|launch|source|fresh)|clos|exit)(?:e|ed|ing)? (?:and \w+ )?"
+    r"(?:the |your |this |all )?(?:(?:current|open|login|bash) )?"
+    r"(?:terminal|shell|bash|zsh|command prompt|bashrc)s?\b"
+    r"|\b(?:source|reload)[ \t:`'\"*\[(]{1,9}(?:your )?[`'\"*]{0,9}(?:~/|\$HOME|\.bash|\.profile)"
+    r"|\b(?:source|reload) (?:(?:your |the )?(?:shell|bash)(?:'s)? (?:config|profile|rc|startup)"
+    r"|your profile)"
+    r"|\b(?:reboot|(?:restart|reboot) (?:the|your) (?:computer|machine|system))\b"
+    r"|\b(?:re-?login|log(?:ging)? (?:out and|off and|back in|in again))\b|\bexec (?:\$SHELL|bash|zsh)\b"
+    r"|(?:新|重启|重開|重开|重新启动|重新打开|另一个)[^\n。]{0,6}(?:终端|終端|命令行|ターミナル)", re.I)
 
 
-def _terminal_note(step: Step, ran: Ran, markdown: str) -> list[str]:
-    """If a step only worked as in a new terminal, and the README doesn't say above it to open one."""
-    if ran.new_terminal is None or _NEW_TERMINAL.search(
-            "\n".join(split_lines(markdown)[:step.block.end_line])):
-        return []
-    tool, file = ran.new_terminal
+def _says_new_terminal(step: Step, markdown: str) -> bool:
+    """Whether the README says so above the end of a step, or in the text right below it."""
+    lines, end = split_lines(markdown), step.block.end_line
+    below = itertools.takewhile(lambda line: not _ENDS_TEXT.match(line), lines[end + 1:])
+    if _NEW_TERMINAL.search("\n".join([*lines[:end + 1], *below])) is not None:
+        return True
+    # What goes into ~/.bashrc only runs in a new terminal: `eval "$(demo init bash)"`.
+    above = list(itertools.takewhile(lambda line: not _ENDS_TEXT.match(line),
+                                     reversed(lines[:step.block.start_line - 2])))
+    return _FOR_STARTUP.search("\n".join(reversed(above))) is not None
+
+
+_FOR_STARTUP = re.compile(
+    r"\b(?:add|put|append|paste|insert|place|include)\b[^.\n]{0,60}?"
+    r"\b(?:to|in|into|at the end of|inside)\b[^\n]{0,40}?"
+    r"(?:\.(?:bashrc|bash_profile|profile)\b|\b(?:shell|bash)(?:'s)? "
+    r"(?:config|profile|rc|startup|init))", re.I)
+
+
+_ENDS_TEXT = re.compile(r"\s*(?:```|~~~|#{1,6}\s)")
+
+
+def _terminal_note(new_terminal: tuple[str, str, int]) -> str:
+    tool, file, line = new_terminal
     when = "in a new terminal" if file == ".bashrc" else "after the next login"
-    return [f"line {step.block.start_line} uses {tool}, which is only there {when}, as an earlier step "
-            f"changed ~/{file}. unrot ran it as if in one; the README should say so"]
+    return (f"line {line} uses {tool}, which is only there {when}, as an earlier step "
+            f"changed ~/{file}. unrot ran it as if in one; the README should say so")
+
+
+def _new_section(before: list[Step], step: Step, began: list[str], now: str, headings: list[int]) -> bool:
+    """Whether a heading stands between this step and the one before it that left the shell where it is."""
+    left_here = next((s.block.end_line for s, at in zip(reversed(before), reversed(began), strict=True)
+                      if at != now), 0)
+    return any(left_here < line < step.block.start_line for line in headings)
+
+
+_OTHER_WAY = ", which unrot installed another way, further down, so it ran again after that"
+
+
+def _left_its_install(tool: str, step: Step) -> bool:
+    """Whether unrot left this step's own way to install the tool out, for another one further down."""
+    lines = split_lines(step.block.text)
+    return installs(tool, "\n".join(lines[at - step.block.start_line] for at, _ in step.left_out
+                                    if 0 <= at - step.block.start_line < len(lines)))
 
 
 def _differs(step: Step, ran: Ran) -> Mismatch | None:
@@ -1181,7 +1308,8 @@ def _differs(step: Step, ran: Ran) -> Mismatch | None:
     result = ran.result
     expected = tuple(shown for shown in step.expected if shown[0] >= ran.since
                      and (step.stop_line is None or shown[0] < step.stop_line))
-    is_server = step.background and not (step.server_guessed and result.port is None)
+    is_server = step.background and not (
+        (step.server_guessed or step.server_may_end) and result.port is None)
     if result.kept_terminal and (result.at_line is None or step.readme_line(result.at_line) >= ran.since):
         is_server = True  # and nothing ran next to it
     if not result.ok or not expected or is_server or result.answered:
@@ -1428,9 +1556,11 @@ def _github_annotations(file: str, r: report.RunReport) -> list[str]:
         what = f"`{report.short(b.command, 200)}`" if b.command else "This step"
         why = _clean(report.about_row(r.readme, report.why(b)))
         fails = f"{'fails' if b.sure else 'probably fails'} for a new user: "
+        if b.limit == report.TOTAL_LIMIT:  # also with --strict: nobody knows more
+            fails = "wasn't tried: " if b.output is None else "was "
+        elif unsure:
+            fails = "failed: " if why.startswith("exit ") else ""
         if unsure:
-            fails = ("failed: " if why.startswith("exit ") else "was " if b.reason == report.OUT_OF_TIME
-                     else "")
             why += " (a step for contributors)" if b.for_contributors else ""
         message = [f"{what} {fails}{why}", *evidence]
         where = report.place(r, b)
@@ -1446,11 +1576,11 @@ def _github_annotations(file: str, r: report.RunReport) -> list[str]:
         if report.can_skip(r, b):
             message.append(report.about(r.readme, "If the README is right")
                            + f", put {report.SKIP_COMMENT} above this code block.{report.in_front(b)}")
-        ends = "wasn't finished" if b.limit == report.TOTAL_LIMIT else "may fail"
+        ends = "wasn't finished" if b.limit == report.TOTAL_LIMIT else "may fail" if unsure else "fails"
         lines.append(command("warning" if unsure else "error", "\n".join(message), file=file,
                              line=b.line or b.start_line,
                              title=f"{'README step' if report.is_readme(r.readme) else 'Step'} "
-                                   f"{ends if unsure else 'fails'} (unrot)"))
+                                   f"{ends} (unrot)"))
     if r.ai is not None and r.ai.status == PROBLEM:
         message = [f"Found by AI ({MODEL_NAME}), so please check: this step probably fails for a new user.",
                    _clean(r.ai.reason), f"Proof, from {_clean(r.ai.source)}: {_clean(r.ai.quote)}"]

@@ -274,6 +274,7 @@ def test_usage_syntax(text: str, usage: bool) -> None:
     ("Install all that is in requirements.txt:", "make", True),
     ("It reads your `requirements.txt`:", "demo", True),
     ("Demo adds what is new to requirements.txt:", "demo", True),
+    ("To add what is missing to your requirements.txt:", "demo", True),
     ("Add to your requirements.txt:", "demo sync", True), ("Add it to your list:", "demo", True),
 ])
 def test_names_for_a_requirements_file_are_no_commands(above: str, text: str, runs: bool) -> None:

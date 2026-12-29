@@ -239,6 +239,15 @@ def test_what_the_reader_has_already_is_no_failure(tool: str, reason: str) -> No
     assert (b.status, b.reason) == ("fail", "exit code")
 
 
+@pytest.mark.parametrize(("command", "status"), [
+    ("module load gcc/12", "couldn't-verify"), ("module use /opt/modules", "couldn't-verify"),
+    ("module start", "fail"), ("modules load x", "fail")])
+def test_only_a_cluster_has_modules_to_load(command: str, status: str) -> None:
+    lacks = BlockResult(127, f"bash: {command.split()[0]}: command not found\n", 1, 0.1)
+    b = _judged(f"# Demo\n\n```sh\n{command}\n```\n", lacks, strict=True).blocks[0]
+    assert (b.status, b.reason) == (status, "another product" if status != "fail" else "assumes a tool")
+
+
 @pytest.mark.parametrize(("tool", "install", "own", "status"), [
     ("you-get", "pip install you-get", {"you-get"}, "couldn't-verify"),
     ("you_get", "pip install you-get", {"you-get"}, "couldn't-verify"),
@@ -359,11 +368,16 @@ def test_a_step_that_the_readme_budget_cut_off_is_not_to_blame(
     cut = BlockResult(None, "half\n", None, 2.0, timed_out=True, went_on=True, at_line=1)
     r = _judged(md, cut, strict=strict, out_of_time=0, total_timeout=8)
     b, after = r.blocks
-    assert (b.status, b.reason, after.status) == ("couldn't-verify", "README timeout", "not reached")
+    status = "fail" if strict else "couldn't-verify"
+    assert (b.status, b.reason, after.status) == (status, "README timeout", "not reached")
     assert b.detail == "cut off after 2s at line 2: --total-timeout 8s was used up"
     report.print_table(r)
     out = capsys.readouterr().out
     assert "--total-timeout gives all steps together more time" in out and "If the README is right" not in out
+    assert "can be the README's mistake" not in out
+    [line] = _github_annotations("README.md", r)
+    assert "title=README step wasn't finished" in line and "`demo x` was cut off" in line.replace(
+        "This step", "`demo x`") and "new user" not in line
     # A watcher never ends, however much time it has.
     watch = replace(cut, output="Watching for file changes\n")
     if not strict:
@@ -572,6 +586,7 @@ def _build(md: str, *results: BlockResult, own: Collection[str] = (), strict: bo
     "OSError: [Errno 98] Address already in use\n",
     "Error: listen EADDRINUSE: address already in use :::3000\n",
     "ERROR: [Errno 98] error while attempting to bind on address ('0.0.0.0', 8000): address already in use\n",
+    "Watching for file changes with StatReloader\nError: That port is already in use.\n",
     "Port 8000 is already in use\n" + "x\n" * 30, "Error: port 8501 is taken\n",
 ])
 def test_a_port_that_an_earlier_server_of_the_readme_has(output: str) -> None:
@@ -648,6 +663,13 @@ def test_a_command_of_the_python_package_names_the_step_that_should_install_it()
                own={"demo"}, builds=lambda *_: False)[0]
     assert b.detail == "installed further down: demo, by line 6, which needs systemd (exit 127 at line 2)"
     assert (b.reason, b.waits_for) == ("installed further down", 6)
+
+
+def test_a_command_that_pipenv_installs_is_not_said_to_have_no_install() -> None:
+    md = f"```sh\npipenv install -e .\n```\n\n```sh\npipenv install -r dev.txt\n```\n\n{SHOWN}"
+    failed = BlockResult(1, "OSError: Requirements file not found: dev.txt\n", 1, 0.1)
+    b = _with_builds(md, BlockResult(0, "", None, 0.1), failed, NOT_THERE)[2]
+    assert b.detail == "may depend on line 6 (exit 127 at line 10)"
 
 
 def test_only_the_words_change_so_a_missing_install_still_fails_with_strict() -> None:
@@ -1453,6 +1475,7 @@ def test_a_timeout_of_the_readmes_own(strict: bool) -> None:
     ("sudo apt install -y python3-bs4\npython3 tool.py", "bs4", True),
     ("sudo apt-get install \\\n  git \\\n  python3-opencv\n./tool.py", "cv2", True),
     ("apt install python3-gi-cairo python3-venv\n./tool.py", "gi", True),
+    ("sudo apt install python3-setuptools\n./tool.py", "pkg_resources", True),
     ("sudo apt install python3-bs4\npython3 -m venv --system-site-packages v\n. v/bin/activate\n./tool.py",
      "bs4", True),
     # A reader doesn't have these either.
@@ -1469,6 +1492,14 @@ def test_a_module_that_apt_installed_for_ubuntus_python(commands: str, module: s
     for strict in (False, True):
         [b] = _judged(md, BlockResult(1, error, commands.count("\n") + 1, 0.1), strict=strict).blocks
         assert (b.status, "Ubuntu's own Python" in b.detail) == ("couldn't-verify" if ours else "fail", ours)
+
+
+def test_a_module_that_came_with_what_apt_installed() -> None:
+    error = "Traceback (most recent call last):\nModuleNotFoundError: No module named 'numpy'\n"
+    md = "# Demo\n\n```sh\nsudo apt install python3-pandas\npython3 tool.py\n```\n"
+    for said, status in (("Setting up python3-numpy (1:1.26.4+ds) ...\n", "couldn't-verify"), ("", "fail")):
+        [b] = _judged(md, BlockResult(1, said + error, 2, 0.1), strict=True).blocks
+        assert b.status == status
 
 
 def test_what_runs_until_it_is_stopped_is_left_to_the_reader() -> None:
@@ -2031,15 +2062,66 @@ def test_a_key_that_the_readme_calls_by_another_name(shown: str, named: bool) ->
     ("db.json", '{"a": 1}', "demo db.json", False),
     ("app.py", "print(1)", "demo install x", False),
     ("db.json", '{"a": 1}', "npm run db", True),  # what it runs isn't there
-    ("package.json", '{"bin": {"demo": "x.js"}}', "demo x", True)])
+    ("package.json", '{"bin": {"demo": "x.js"}}', "demo x", True),
+    ("requirements-dev.txt", "acme-tools", "pip install -r requirements-dev.txt\ndemo x", True),
+    ("requirements.txt", "acme-tools", "demo x requirements.txt", False)])
 def test_a_program_that_is_not_there_whatever_file_it_gets(
         name: str, text: str, command: str, of_file: bool) -> None:
     md = f"```sh\n{command}\n```\n"
     [step] = prepare_all(parse(md), md)
     step = dataclasses.replace(step, files=(ShownFile(name, text, 1, guessed=True),))
-    lacks = BlockResult(127, "bash: demo: command not found\n", 1, 0.1)
+    lacks = BlockResult(127, "bash: demo: command not found\n", command.count("\n") + 1, 0.1)
     [b] = report.build("README.md", [step], {0: lacks}, markdown=md).blocks
     assert b.status == "couldn't-verify" and ("what unrot wrote" in b.detail) is of_file
+
+
+@pytest.mark.parametrize(("said", "status"), [
+    ("DB_URL is not set, see config.md", "couldn't-verify"), ("Checked 3 files, no errors", "pass"),
+    ("Words: 12", "pass"), ("", "pass")])
+def test_a_start_script_that_ends_with_what_is_wrong(said: str, status: str) -> None:
+    ended = BlockResult(0, f"> node a.js\n{said}\n", None, 0.1)
+    md = "# Words\n\n```sh\n%s\n```\n"
+    assert _judged(md % "npm start", ended).blocks[0].status == status
+    assert _judged(md % "node a.js", ended).blocks[0].status == "pass"  # as before
+
+
+def _replaced(name: str, version: str = "3.0") -> BlockResult:
+    return BlockResult(0, f"    Found existing installation: {name} {version}\n    Uninstalling {name}:\n"
+                          f"Successfully installed {name}-1.2\n", None, 0.1)
+
+
+@pytest.mark.parametrize(("command", "output"), [
+    ("tidy --new", "Usage: tidy\nError: No such option: --new\n"),
+    ("python -m tidy --new", "Usage: tidy\nError: No such option: --new\n"),
+    ("python a.py", "Traceback (most recent call last):\n  File \"/w/a.py\", line 1, in <module>\n"
+                    "ImportError: cannot import name 'new' from 'tidy' (/x/tidy/__init__.py)\n")])
+def test_an_example_of_an_older_version_leaves_later_errors_of_that_package_open(
+        command: str, output: str) -> None:
+    md = ("# Demo\n\n```sh\npip install tidy\n```\n\nTo install a specific version:\n\n"
+          "```sh\npip install tidy==1.2\n```\n\n```sh\n%s\n```\n")
+    fails = BlockResult(2, output, 1, 0.1)
+    b = _judged(md % command, GOOD, _replaced("Tidy"), fails).blocks[2]
+    assert (b.status, b.waits_for) == ("couldn't-verify", 10)
+    assert b.detail.startswith("may depend on line 10, which installed another version of tidy (exit 2")
+    b = _judged(md % command, GOOD, _replaced("Tidy"), fails, strict=True).blocks[2]
+    assert (b.status, b.sure) == ("fail", False)
+    one = f"```sh\npip install tidy\n# or\npip install tidy==1.2\n```\n\n```sh\n{command}\n```\n"
+    assert _judged(one, _replaced("Tidy"), fails).blocks[1].waits_for == 4
+
+
+@pytest.mark.parametrize(("first", "second", "result", "command"), [
+    ("pip install tidy", "pip install tidy==1.2", GOOD, "tidy"),  # it was that version
+    ("pip install tidy", "pip install acme==1.2", _replaced("acme"), "tidy"),
+    ("pip install tidy acme", "pip install acme==1.2", _replaced("acme"), "tidy"),
+    ("pip install acme", "pip install tidy==1.2", _replaced("tidy"), "tidy"),  # that needs it
+    ("pip install tidy==1.1", "pip install tidy==1.2", _replaced("tidy", "1.1"), "tidy"),
+    ("pip install tidy", "pip install -U tidy", _replaced("tidy", "1.1"), "tidy"),
+    ("pip install python-x", "pip install python-x==1.2", _replaced("python-x"), "python tidy.py")])
+def test_a_clear_error_stays_one_if_no_step_took_the_version_away(
+        first: str, second: str, result: BlockResult, command: str) -> None:
+    md = f"# Demo\n\n```sh\n{first}\n```\n\n```sh\n{second}\n```\n\n```sh\n{command} --new\n```\n"
+    fails = BlockResult(2, "Usage: tidy\nError: No such option: --new\n", 1, 0.1)
+    assert _judged(md, GOOD, result, fails).blocks[2].status == "fail"
 
 
 def test_a_long_readme_takes_no_time_to_search_for_keys() -> None:
@@ -2054,11 +2136,16 @@ def test_a_route_that_the_readme_shows_is_not_there() -> None:
     assert _judged(md, gone).blocks[0].reason == "printed an error"
     shown = f'{md}\nIt was deleted, so this says:\n\n```json\n{{"detail":"Not Found"}}\n```\n'
     assert _judged(shown, gone).blocks[0].status == "pass"
+    for there, says, status in (("# Demo", "# Demo\n\nIt was deleted, so you get a 404:", "pass"),
+                                ("/1", "/1  # 404", "pass"), ("/1", "/404", "couldn't-verify")):
+        assert _judged(md.replace(there, says), gone).blocks[0].status == status
 
 
 @pytest.mark.parametrize(("output", "reason"), [
     ("setup gitconfig\n - What is your name?", "prompt"), ("What is your name? ", "prompt"),
-    ("What is your name?\n", "unclear error"), ("Error: no such task\nDid you mean `lint`?", "unclear error"),
+    ("What is your name?\n", "unclear error"),
+    ("No --lnit. Did you mean --lint?", "unclear error"),
+    ("Error: no such task\nDid you mean `lint`?", "unclear error"),
     ("Done. ", "unclear error")])
 def test_a_script_that_ends_at_its_own_question(output: str, reason: str) -> None:
     r = _judged("# Demo\n\n```sh\n./go.sh\n```\n", BlockResult(1, output, 1, 0.1))
@@ -2562,3 +2649,20 @@ def test_what_a_row_quotes_stays_as_it_was(capsys: pytest.CaptureFixture[str]) -
     assert "(the README shows this in full)" in out and "GUIDE.md shows" not in out and said in out
     assert report.about_row("GUIDE.md", "assumes a tool the README doesn't install: x") == (
         "assumes a tool GUIDE.md doesn't install: x")
+
+
+def test_a_function_that_only_fish_can_load() -> None:
+    md = ("```console\n$ curl -sL https://x.dev/fisher.fish | source && fisher install me/fisher\n```\n\n"
+          "Plugins for fish:\n\n```console\n$ {} install me/nvm.fish\n```\n")
+    for name, status in (("fisher", "couldn't-verify"), ("fishy", "fail")):
+        lacks = BlockResult(127, f"bash: {name}: command not found\n", 1, 0.1)
+        steps = _build("# Fisher, for fish\n\n" + md.format(name), lacks, lacks)
+        assert [b.status for b in steps] == ["skipped", status]
+    assert steps[1].detail.startswith("assumes a tool")
+    # Its completions aren't what brings a command, and neither is an address with its name in it.
+    for loads, status in (("demo completion fish | source", "fail"),
+                          ("curl https://x.dev/demo/init.fish | source", "fail"),
+                          ("curl https://x.dev/demo.fish | source", "couldn't-verify")):
+        lacks = BlockResult(127, "bash: demo: command not found\n", 1, 0.1)
+        steps = _build(f"For fish:\n\n```sh\n{loads}\n```\n\nThen:\n\n```sh\ndemo run\n```\n", lacks, lacks)
+        assert [b.status for b in steps] == ["skipped", status], loads

@@ -433,6 +433,9 @@ FINDS = ("a.md:3 no space after the #", "1 problem in 1 file")
      "Usage: demo FILE\n\nError: No such option '--all'."),
     (("demo: 1:16: not a valid operator",), "\x1b[31mdemo: 1:16: not a valid operator\x1b[0m"),
     (("✖ README.md is out of date",), "✖ README.md is out of date"),
+    # shfmt's: no word of an error, but the place.
+    (("<standard input>:1:8: reached `!` without matching `[` with `]`",),
+     "<standard input>:1:8: reached `!` without matching `[` with `]`"),
 ])
 def test_a_failure_that_the_readme_shows(shown: tuple[str, ...], real: str) -> None:
     assert fails_as_shown(_shown(*shown), [], f"{real}\n")
@@ -442,6 +445,9 @@ def test_a_failure_that_the_readme_shows(shown: tuple[str, ...], real: str) -> N
     # It ends without a word of what went wrong.
     (("Loading a.toml", "Starting"), "Loading a.toml\nStarting"),
     (("Checked bad.md, errors.md: 0 errors",), "Checked bad.md, errors.md: 0 errors"),
+    (("Config file not found, using the defaults", "Loading"),
+     "Config file not found, using the defaults\nLoading"),
+    (("12 links, 3 not checked", "Done"), "12 links, 3 not checked\nDone"),
     # Words that any failure may have.
     (("Error",), "Error"),
     (("Something went wrong!", "exit status 1"), "Something went wrong!\nexit status 1"),

@@ -140,10 +140,17 @@ def _make_repo(tmp_path: Path, name: str = "demo") -> Path:
     return repo
 
 
+def test_an_origin_too_long_for_a_programs_argument(tmp_path: Path) -> None:
+    repo = _make_repo(tmp_path)
+    config = repo / ".git" / "config"
+    config.write_text(config.read_text().replace("https://github.com/", "work:" + "a" * 300_000))
+    assert from_local(repo).slug is None
+
+
 @pytest.mark.parametrize(("origin", "slug"), [
     ("git@github.com-work:Me/Demo.git", "me/demo"), ("ssh://git@ssh.github.com:443/me/demo.git", "me/demo"),
     ("work:me/demo", "me/demo"), ("git@work:me/demo.git", "me/demo"), ("ssh://git@work/me/demo", "me/demo"),
-    ("gh:me/demo", "me/demo"),
+    ("gh:me/demo", "me/demo"), ("github.com-lab:me/demo", None),
     ("lab:me/demo", None), ("git@gitlab.com:me/demo.git", None), ("git@github.mycorp.com:me/demo.git", None),
     ("ssh://git@gitlab.com:443/me/demo.git", None), ("https://gitlab.com/me/demo", None),
     ("/srv/me/demo", None), ("../me/demo", None), ("work:me/demo/more", None), ("notgithub:me/demo", None),
@@ -153,7 +160,7 @@ def test_an_origin_by_the_users_own_name_for_github(
     # What `ssh -G` prints, which reads ~/.ssh/config: an alias's host, or else the name itself.
     ssh = tmp_path / "bin" / "ssh"
     ssh.parent.mkdir()
-    ssh.write_text('#!/bin/sh\ncase $2 in work) h=ssh.github.com ;; lab) h=gitlab.com ;; *) h=$2 ;; esac\n'
+    ssh.write_text('#!/bin/sh\ncase $2 in work) h=ssh.github.com ;; *lab) h=gitlab.com ;; *) h=$2 ;; esac\n'
                    'echo "user git"; echo "hostname $h"\n')
     ssh.chmod(0o755)
     monkeypatch.setenv("PATH", f"{ssh.parent}{os.pathsep}{os.environ['PATH']}")
@@ -164,6 +171,8 @@ def test_an_origin_by_the_users_own_name_for_github(
     _git(repo, "remote", "set-url", "origin", origin)
     co = from_local(repo)
     assert co.slug == slug and co.github_name.lower() == ("demo" if slug else "")
+    if origin.startswith("github.com-lab"):
+        return  # without ssh, nothing tells that this is another host
     ssh.unlink()
     (ssh.parent / "git").symlink_to(shutil.which("git") or "")
     monkeypatch.setenv("PATH", str(ssh.parent))
@@ -813,6 +822,7 @@ def test_a_clone_with_sudo_is_the_real_gits() -> None:
     ("git clone https://github.com/a/demo", False), ("git clone -b main https://github.com/a/demo", False),
     ("git clone --branch main --depth 1 https://github.com/a/demo", False),
     ("pip install git+https://github.com/a/demo", False),
+    ("uv run pip install git+https://github.com/a/demo", False),
     # Not this project.
     ("sudo git clone https://github.com/a/demo-tools", False),
     ("git clone -b dev https://github.com/b/lib", False),

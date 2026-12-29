@@ -89,10 +89,12 @@ Exit code 2 means that unrot couldn't do its job, for example because Docker isn
 unrot presses Enter when a program such as an installer asks something, and keeps a
 web server running for the steps after it. If the README uses a tool such as uv or Poetry without
 saying how to get it or that it is needed, unrot installs the tool, goes on and leaves a note
-(with `--strict`, that is a failure). `--json` prints everything for a script to read, and `unrot run --help`
+(with `--strict`, that is a failure). The same goes for a tool that is only there in a new terminal, if the README
+doesn't say to open one, and for a step that begins in another folder than where the last one ended, as if a `cd ..` was
+forgotten (with `--strict`, a failure unless a heading stands in between). `--json` prints everything for a script to read, and `unrot run --help`
 lists the limits: 10 minutes for a block (longer while it still installs
 something), 30 minutes in total and 8 GB of memory. A step that is cut off by the total time is
-`couldn't-verify`, also with `--strict`: nobody can tell whether it works.
+`couldn't-verify` (a failure with `--strict`), as nobody can tell whether it works.
 
 ## What it can't check
 

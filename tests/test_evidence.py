@@ -9,6 +9,7 @@ import pytest
 from tests.timing import cpu_limit
 from unrot import evidence, report
 from unrot.check import Mismatch
+from unrot.checkout import Copy
 from unrot.evidence import (BUILD, NO_REPO, TOOL, Kind, MissingExtra, allows, bad_line, clear_error,
                             comes_otherwise, effects, left_to_reader, may_come_from, misnames,
                             missing_extras, misspells, needs_python, not_activated, only_tells,
@@ -806,11 +807,13 @@ def test_a_block_that_only_printed_something_else_left_nothing_undone() -> None:
     ("registry=https://registry.npmjs.org/", "npm install acme-ui", True),
     ("index-url = https://pypi.tuna.tsinghua.edu.cn/simple", "pip install acme-ui", True),
     ("registry=https://npm.acme.dev/", "pip install acme-ui", True),
+    ("extra-index-url = https://download.pytorch.org/whl/cu121", "pip install acme-ui", True),
+    ("extra-index-url = https://download.pytorch.org/whl/cu121", "pip install torch==2.1.0+cu121", False),
     ("index-url = https://pypi.acme.dev/simple", "npm install acme-ui", True),
 ])
 def test_a_package_from_an_index_that_only_a_setting_names(setting, command, clear) -> None:
     error = ["npm error code E404", f"npm error 404  '{command.split()[-1]}@*' is not in this registry."] if (
-        "npm" in command) else ["ERROR: No matching distribution found for acme-ui"]
+        "npm" in command) else [f"ERROR: No matching distribution found for {command.split()[-1]}"]
     readme = f"Add this:\n\n```ini\n{setting}\n```\n"
     assert (clear_error(error, command, readme=readme) is not None) is clear
     assert clear_error(error, command, readme=readme, ran=setting) is not None  # and it isn't there
@@ -822,6 +825,10 @@ def test_an_option_of_the_pip_that_the_readme_asks_for() -> None:
         assert clear_error(error, "pip install --group cli", readme=said) is None, said
     for said in ("You need Python 3.10.", "Install it with pip:", "pip install demo==2.10"):
         assert clear_error(error, "pip install --group cli", readme=said) is not None, said
+    # This machine's pip has all that an older one has, and no pip has these.
+    assert clear_error(error, "pip install --group cli", readme="Needs pip 21.3+.") is not None
+    typo = ['ERROR: unknown command "isntall" - maybe you meant "install"']
+    assert clear_error(typo, "pip isntall demo", readme="Needs pip 25.1+.") is not None
     other = ["Error: No such option '--group'."]
     assert clear_error(other, "demo --group cli", readme="Needs pip 25.1.") is not None
 
@@ -1116,6 +1123,21 @@ def test_only_a_repository_that_github_hides_twice_is_a_clear_failure() -> None:
     for result, status in ((asked, "couldn't-verify"), (replace(asked, asks_login=True), "fail")):
         r = report.build("README.md", prepare_all(parse(md), md), {0: result}, markdown=md)
         assert r.blocks[0].status == status
+    # The user's own project, of which unrot has the copy, may not be public yet.
+    for origin, status in (("jane/demo", "couldn't-verify"), ("jane/other", "fail"), (None, "fail")):
+        r = report.build("README.md", prepare_all(parse(md), md), {0: replace(asked, asks_login=True)},
+                         markdown=md, copy=Copy(origin=origin), strict=True)
+        assert r.blocks[0].status == status
+        assert ("jane/demo isn't on GitHub yet, or isn't public" in r.blocks[0].detail) is (status != "fail")
+
+
+def test_a_404_that_is_not_of_the_readmes_link() -> None:
+    error = "  ERROR: HTTP error 404 while getting https://x.dev/demo.whl"
+    assert clear_error([error], "pip install demo") is not None
+    # An index has a link that is gone, and GitLab's API hides private projects.
+    assert clear_error([f"{error} (from https://x.dev/simple/demo/)"], "pip install demo") is None
+    hidden = error.replace("x.dev/", "gitlab.com/api/v4/projects/1/packages/")
+    assert clear_error([hidden], "pip install https://gitlab.com/api/v4/projects/1/packages/demo.whl") is None
 
 
 def test_a_file_that_github_may_only_hide() -> None:
@@ -1127,6 +1149,34 @@ def test_a_file_that_github_may_only_hide() -> None:
     gone = BlockResult(1, error, 1, 0.1)
     for result, status in ((gone, "fail"), (replace(gone, asks_login=True), "couldn't-verify")):
         assert _build(_sh("pip install demo.whl"), result).blocks[0].status == status
+
+
+def test_a_file_of_the_users_own_project_that_github_does_not_have_yet() -> None:
+    md = _sh("pip install -r https://raw.githubusercontent.com/jane/demo/main/a.txt")
+    raw = "ERROR: 404 Client Error: Not Found for url: https://raw.githubusercontent.com/Jane/demo/main/a.txt"
+    for origin, status in (("jane/demo", "couldn't-verify"), ("jane/other", "fail"), (None, "fail")):
+        r = report.build("README.md", prepare_all(parse(md), md), {0: BlockResult(1, raw, 1, 0.1)},
+                         markdown=md, copy=Copy(origin=origin))
+        assert r.blocks[0].status == status
+
+
+@pytest.mark.parametrize("asks", [
+    "V=$(python3 --version | cut -d' ' -f2 | cut -d. -f1-2)",
+    "V=$(python3 -c 'import sys; print(\"%d.%d\" % sys.version_info[:2])')"])
+def test_a_link_for_the_python_that_runs_here(asks: str) -> None:
+    error = ["ERROR: 404 Client Error: Not Found for url: https://x.dev/constraints-3.12.txt"]
+    command = 'pip install demo -c "https://x.dev/constraints-$V.txt"'
+    assert clear_error(error, command, above=asks) is None
+    for above in ("V=3.12", "python3 --version\nV=3.12"):
+        assert clear_error(error, command, above=above) is not None
+
+
+def test_a_link_without_the_version_that_an_api_did_not_tell() -> None:
+    command = 'pip install "https://github.com/jane/demo/archive/$V/demo.tar.gz"'
+    for said in ("HTTP error 404 while getting", "404 Client Error: Not Found for url:"):
+        for version, clear in (("", False), ("v", False), ("null", False), ("v1.2", True), ("vnull2", True)):
+            error = [f"  ERROR: {said} https://github.com/jane/demo/archive/{version}/demo.tar.gz"]
+            assert (clear_error(error, command) is not None) is clear, version
 
 
 @pytest.mark.parametrize(("output", "script", "url"), [

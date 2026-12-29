@@ -167,7 +167,9 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".j
     (NO_REPO, (_LOGIN,)),
     (LINK, (
         r"^curl: \(22\) [^\n]* 404$|^\S*(?: [\d: -]*)?ERROR 404: Not Found\.$",
-        r"^ *ERROR: (?:HTTP error 404 while getting |404 Client Error: Not Found for url: )",  # pip's
+        # pip's. Not of a link that an index gave it, and GitLab's API says it of a private project, too.
+        r"^ *ERROR: (?:HTTP error 404 while getting |404 Client Error: Not Found for url: )"
+        r"(?!\S*/api/v4/|\S+ \(from https?://)",
         r"^fatal: Remote branch [^\n]+ not found in upstream origin$",
         r"^Error: File not found in (?:model|dataset|space) '",
     )),
@@ -308,8 +310,15 @@ def in_other_folder(lead_in: str, above: str) -> bool:
     return _IN_FOLDER.search(lead_in) is not None and _GOES.search(above) is None
 
 
-_PIPS_OWN = re.compile(r"^no such option: -|^ERROR: unknown command \"", re.MULTILINE)
-_NAMES_PIP = re.compile(r"\bpip`?(?: version)?[ (]*(?:[>=\u2265~]+ ?)?v?\d\d\.?\d?", re.IGNORECASE)
+_PIPS_OWN = re.compile(r"^no such option: -|^ERROR: unknown command \"lock\"", re.MULTILINE)
+# Newer than Ubuntu's: an older one has no option that this machine's pip lacks.
+_NAMES_PIP = re.compile(r"\bpip`?(?: version)?[ (]*(?:[>=\u2265~]+ ?)?v?(?:24\.[1-9]|2[5-9]|[3-9]\d)(?!\d)",
+                        re.IGNORECASE)
+# How a README finds out for which Python to download something. A `python3 --version` alone only shows it.
+_ASKS_PYTHON = re.compile(r"(?:\$\(|`|<\()[^\n]{0,200}?(?:\bsys\.version|\bpython_version(?:_tuple)?\("
+                          r"|\bpython[\d.]* (?:--version|-V)\b)")
+# A link in which the newest version is missing: GitHub's API tells it only so often in an hour.
+_NO_VERSION = re.compile(r"^ *ERROR: [^\n]{0,60} https://\S+?/v?(?:null)?/", re.MULTILINE)
 _LEADS_TO = r"\b(?:in|inside|within|from|under|into|(?:go|change|switch|move) to) (?:the |your )?"
 _LED_TO = re.compile(_LEADS_TO + r"[`'\"*\[]*(?:\./)?([\w.-]*\w(?:/[\w.-]*\w)*)", re.IGNORECASE)
 
@@ -435,6 +444,9 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
             _only_their_channels(command)
             or (lacks := _NOT_FOUND.findall(near, m.end())) and all("::" in name for name in lacks))):
         return None  # Anaconda's own channel, which unrot doesn't use by itself, may have it
+    if kind is LINK and "$" in command and (
+            _ASKS_PYTHON.search(f"{ran}\n{above}\n{command}") or _NO_VERSION.search(text)):
+        return None  # "constraints-$PYTHON_VERSION.txt": there may be one for the reader's Python
     if kind is OPTION and _PIPS_OWN.search(text) and _NAMES_PIP.search(readme):
         return None  # "You need pip 25.1 or newer": this machine's may be older
     if kind is OPTION and _SAMPLE_COMMAND.search(text):
@@ -515,20 +527,24 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
     return NO_OPTION if kind is OPTION and _NO_SUCH_OPTION.search(text) else kind
 
 
-def only_apts_python_has(output: list[str], commands: str) -> str | None:
+def only_apts_python_has(output: list[str], commands: str, printed: str = "") -> str | None:
     """The module that an import failed for, if the `commands` up to there installed it with apt:
     `sudo apt install python3-bs4`. That is for Ubuntu's own Python, which is `python3` on a reader's
-    machine, but not in unrot's image. In an environment it isn't there for a reader either."""
+    machine, but not in unrot's image. In an environment it isn't there for a reader either.
+    `printed`: their output, which names what apt installed with it ("Setting up python3-numpy")."""
     m = _MODULE.search("\n".join(output[-_NEAR_END:]))
     if m is None or "." in m[1] or (
             _IN_AN_ENVIRONMENT.search(commands) and "--system-site-packages" not in commands):
         return None
-    name = {"cv2": "opencv"}.get(m[1], m[1].lower().replace("_", "-"))
+    name = {"cv2": "opencv", "tkinter": "tk", "pkg_resources": "setuptools"}.get(
+        m[1], m[1].lower().replace("_", "-"))
     # `python3-gi-cairo` needs `python3-gi`.
     installed = re.compile(
         rf"\bapt(?:-get)? (?:[^;&|#\n]* )?install (?:[^;&|#\n]* )?python3-{re.escape(name)}(?!\w)")
     lines = re.sub(r"\\\n\s*", " ", commands).split("\n")
-    return m[1] if any(installed.search(ln) for ln in lines if not ln.lstrip().startswith("#")) else None
+    with_it = re.compile(rf"^Setting up python3-{re.escape(name)}(?::\w+)? \(", re.MULTILINE)
+    return m[1] if with_it.search(printed) or any(
+        installed.search(ln) for ln in lines if not ln.lstrip().startswith("#")) else None
 
 
 def _only_their_channels(command: str) -> bool:
@@ -898,7 +914,8 @@ def wants_login(output: str, script: str) -> str | None:
 
 
 _PIP_404 = re.compile(r"^ *ERROR: (?:HTTP error 404 while getting |404 Client Error: Not Found for url: )"
-                      r"https://(?:raw\.githubusercontent|github)\.com/([\w.-]+/[\w.-]+)", re.MULTILINE)
+                      r"https://(?:[^/@\s]*@)?(?:(?:www\.|codeload\.|raw\.)?github(?:usercontent)?\.com"
+                      r"|api\.github\.com/repos)/([\w.-]+/[\w.-]+)", re.MULTILINE)
 
 
 def repo_of_link(output: str) -> str | None:
@@ -1178,10 +1195,15 @@ def comes_otherwise(tool: str, readme: str, ran: str = "") -> bool:
 
 
 # What `.npmrc` and pip.conf say: "@demo:registry=https://npm.pkg.github.com", "extra-index-url = https://...".
-# A mirror of the public one has no more than that.
+# A mirror of the public one has no more than that, and PyTorch's has only what goes with it.
 _OTHER_INDEX = re.compile(
     r"(?:(?<![\w.-])(?P<scope>@[\w.-]+):registry|^[ \t]*(?:(?P<npm>registry)|(?:extra-)?index-url))"
-    r" ?= ?[\"']?https?://(?!\S*(?:\bpypi\.org|\bnpmjs\.org|mirror|tuna))", re.MULTILINE)
+    r" ?= ?[\"']?https?://(?!\S*(?:\bpypi\.org|\bnpmjs\.org|\bdownload\.pytorch\.org|mirror|tuna))",
+    re.MULTILINE)
+_PYTORCH_INDEX = re.compile(r"^[ \t]*(?:extra-)?index-url ?= ?[\"']?https?://download\.pytorch\.org",
+                            re.MULTILINE)
+# "torch==2.1.0+cu121", which only PyTorch's index has.
+_PYTORCHS = re.compile(r"No matching distribution found for [^\n]*\+(?:cu\d|cpu\b|rocm|xpu\b)")
 _NPM_FINDS_NONE = re.compile(r"^npm (?:ERR!|error) code E404$", re.MULTILINE)
 
 
@@ -1191,6 +1213,9 @@ def _from_another_index(text: str, command: str, readme: str, ran: str) -> bool:
     by_npm = _NPM_FINDS_NONE.search(text)
     if by_npm is None and _PIP_FINDS_NONE.search(text) is None:
         return False
+    if by_npm is None and _PYTORCHS.search(text) and any(
+            m[0] not in ran for m in _PYTORCH_INDEX.finditer(readme)):
+        return True
     return any(m[0] not in ran and (f"{m['scope']}/" in f"{command}\n{text}" if m["scope"]
                                     else (m["npm"] is None) == (by_npm is None))
                for m in _OTHER_INDEX.finditer(readme))

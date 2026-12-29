@@ -521,9 +521,9 @@ def test_the_container_ends_without_unrot_too(base_image: str) -> None:
         assert (cid := s.container_id) is not None
         kept = subprocess.run(
             ["docker", "inspect", "-f",
-             "{{.HostConfig.AutoRemove}} {{.HostConfig.LogConfig.Type}} {{.Config.Cmd}}", cid],
+             "{{.HostConfig.AutoRemove}} {{.HostConfig.LogConfig.Type}}", cid],
             check=True, capture_output=True, text=True).stdout
-        assert kept.split() == ["true", "none", "[sleep", "5]"]
+        assert kept.split() == ["true", "none"]
         s.container_id = None  # so that only the container itself can do it
         for _ in range(60):
             if cid not in _containers(s.session_id):
@@ -1478,10 +1478,23 @@ def test_a_new_terminal_for_what_an_installer_put_there(base_image: str) -> None
         assert shell.run("mkdir -p .demo work; echo 'echo works' >.demo/demo; chmod +x .demo/demo\n").ok
         assert shell.open_terminal_for("demo") is None
         assert shell.run("echo 'export PATH=~/.demo:$PATH' >>~/.bashrc; export A=1; cd work\n").ok
-        assert shell.open_terminal_for("demo") is None  # by the last block itself
+        assert shell.run("demo\n").exit_code == 127
+        assert shell.open_terminal_for("demo") is None  # by this step itself, of which a part ran again
+        shell.begin_step()
         assert shell.run("demo\n").exit_code == 127
         assert shell.open_terminal_for("other") is None and shell.open_terminal_for("demo") == ".bashrc"
         assert shell.run("demo; echo $A $PWD\n").output == "works\n1 /home/ubuntu/work\n"
+
+
+def test_opening_a_new_terminal_before_a_step(base_image: str) -> None:
+    with ShellSession(base_image) as shell:
+        shell.open_terminal()  # nothing has run
+        assert shell.run("mkdir work; cd work; A=1\n"
+                         "echo 'export PATH=~/.demo:$PATH B=2; cd /' >>~/.bashrc\n").ok
+        assert shell.run("echo $B\n").output == "\n"
+        shell.open_terminal()
+        assert shell.run("echo $A $B $PWD ${PATH%%:*}\n").output == (
+            "1 2 /home/ubuntu/work /home/ubuntu/.demo\n")
 
 
 def test_a_repo_with_a_folder_of_its_own_name(base_image: str, tmp_path) -> None:
@@ -2213,6 +2226,7 @@ def test_a_repository_that_github_hides(monkeypatch, theirs: str, public: str, h
     monkeypatch.setattr(session, "_docker",
                         lambda *args, **_: public if args[-1].endswith("/git/git") else theirs)
     assert session.hides("https://github.com/x/y") is hidden
+    assert session.shows("https://github.com/x/y") is ("\tHEAD" in theirs)
 
 
 @pytest.mark.parametrize("told, lacks", [

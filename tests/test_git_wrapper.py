@@ -39,16 +39,18 @@ def git(tmp_path: Path, github: Path) -> Git:
     real = shutil.which("git")
     assert real
 
-    def run(cwd: Path, *args: str, options: tuple[str, ...] = ()) -> subprocess.CompletedProcess[str]:
+    def run(cwd: Path, *args: str, options: tuple[str, ...] = (), also: str = "''",
+            tmpdir: str = "") -> subprocess.CompletedProcess[str]:
         copy = tmp_path / "copy"
         if not copy.exists():
             subprocess.run([real, "clone", "-q", *options, f"file://{github}", str(copy)], check=True)
             (copy / "hello.txt").write_text("edited\n")
             (copy / "new.txt").write_text("new\n")
-            script = _GIT_WRAPPER.replace("@SLUG@", "example/demo").replace("@ALSO@", "''").replace(
+            script = _GIT_WRAPPER.replace("@SLUG@", "example/demo").replace("@ALSO@", also).replace(
                 "@COPY@", "unrot-copy").replace("/opt/unrot/repo", str(copy))
             (tmp_path / "git").write_text(f"real={real}\n{script}")
-        env = os.environ | {"TMPDIR": str(tmp_path), "GIT_CONFIG_COUNT": "1", "GIT_TERMINAL_PROMPT": "0",
+        env = os.environ | {"TMPDIR": tmpdir or str(tmp_path), "GIT_CONFIG_COUNT": "1",
+                            "GIT_TERMINAL_PROMPT": "0",
                             "GIT_CONFIG_KEY_0": f"url.file://{github.parent}/.insteadOf",
                             "GIT_CONFIG_VALUE_0": "https://github.com/example/"}
         return subprocess.run(["bash", str(tmp_path / "git"), *args], cwd=cwd, env=env, capture_output=True,
@@ -69,6 +71,31 @@ def test_pip_gets_the_tag_or_branch_that_it_wants(
     went = git(built, "checkout", *then)
     assert went.returncode == 0, went.stderr
     assert (built / "hello.txt").read_text() == "old\n" and not (built / "new.txt").exists()
+
+
+def test_pips_folder_is_wherever_tmpdir_says(tmp_path: Path, git: Git) -> None:
+    (tmp_path / "link").symlink_to(tmp_path)
+    for n, tmpdir in enumerate((f"{tmp_path}/", f"{tmp_path}/link", "/nowhere")):
+        built = tmp_path / f"pip-req-build-0a1b2c_{n}"
+        assert git(tmp_path, "clone", "-q", URL, str(built), tmpdir=tmpdir).returncode == 0
+        went = git(built, "checkout", "-q", "v1", tmpdir=tmpdir)
+        assert went.returncode == 0, went.stderr
+        assert (built / "hello.txt").read_text() == "old\n"
+
+
+def test_pip_gets_a_tag_that_only_the_original_has(tmp_path: Path, git: Git, github: Path) -> None:
+    fork = tmp_path / "github" / "fork"
+    _git(tmp_path, "clone", "-q", "--no-tags", str(github), str(fork))
+    _git(github, "commit", "-q", "--allow-empty", "-m", "more")
+    _git(github, "tag", "v2")
+    built = tmp_path / "pip-req-build-0a1b2c3d"
+    # The copy is of the fork, and the README names example/demo.
+    assert git(tmp_path, "clone", "-q", URL, str(built), also="example/demo",
+               options=("--no-tags",)).returncode == 0
+    for repo in (tmp_path / "copy", built):
+        _git(repo, "remote", "set-url", "origin", f"file://{fork}")
+    assert "v2" in git(built, "show-ref", "v2").stdout
+    assert git(built, "checkout", "-q", "v2").returncode == 0
 
 
 def test_only_pips_own_folder_loses_the_changes(tmp_path: Path, git: Git) -> None:

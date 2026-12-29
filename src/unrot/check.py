@@ -183,7 +183,8 @@ _WRONG = re.compile(
     r"(?i:\b(?:\w*errors?|\w*exceptions?|traceback|fatal|fail(?:s|ed|ures?)?|cannot|could not|unable|not"
     r"|no such|\w+n['\u2019]t|invalid|illegal|unknown|unexpected|unrecogni[sz]ed|unsupported|denied|refused"
     r"|missing|mismatch\w*|aborted|wrong|bad|problems?|issues?|violations?)\b(?![./-]?\w)|^\s*usage:)"
-    r"|[\u2717\u2718\u2716\u274c]|(?<![\w/@.-])[\w./-]*\.[A-Za-z]\w*:\d+\b")
+    r"|[\u2717\u2718\u2716\u274c]|(?<![\w/@.-])[\w./-]*\.[A-Za-z]\w*:\d+\b"
+    r"|^<(?:standard input|stdin|string|input)>:\d+\b")
 _NOTHING_WRONG = re.compile(
     r"(?i)\b(?:0|no|zero|without)(?: \w+)? (?:errors?|exceptions?|failures?|problems?|issues?|violations?)\b"
     r"|\b(?:0 failed|failed: 0|(?:errors?|failures?|problems?|issues?): (?:0|none))\b")
@@ -194,8 +195,20 @@ _ANYONES = frozenset(
     "with and the for see usage options".split())
 
 
-def _says_wrong(line: str) -> bool:
+# "Config file not found, using the defaults", "12 links, 3 not checked": it goes on.
+_GOES_ON = re.compile(
+    r"(?i)\b(?:using|falling back|default(?:s|ing)|skipp(?:ed|ing)|continuing|ignor(?:ed|ing)"
+    r"|not (?:checked|tested|run|needed|used|changed|counted|shown))\b")
+
+
+def says_wrong(line: str) -> bool:
+    """Whether a line of output has a word of an error."""
     return _WRONG.search(_NOTHING_WRONG.sub("", line[:1000])) is not None
+
+
+def _tells_why(line: str) -> bool:
+    """Whether the README shows by this line that the command is to fail."""
+    return says_wrong(line) and _GOES_ON.search(line) is None
 
 
 def fails_as_shown(shown: list[tuple[int, str]], above: list[tuple[int, str]], output: str,
@@ -209,8 +222,8 @@ def fails_as_shown(shown: list[tuple[int, str]], above: list[tuple[int, str]], o
     known = {*own, *(normalize(text) for _, text in above)}
     return (bool(lines) and normalize(lines[-1]) in own
             and compare([*above, *shown], output) is None
-            and all(normalize(line) in known for line in lines if _says_wrong(line))
-            and (told or any(map(_says_wrong, own.values())) and any(
+            and all(normalize(line) in known for line in lines if says_wrong(line))
+            and (told or any(map(_tells_why, own.values())) and any(
                 word.lower() not in _ANYONES for want in own
                 for word in re.findall(r"[^\W\d_]{3,}", re.sub(r"<\w+>", "", want)))))
 
