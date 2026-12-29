@@ -18,7 +18,7 @@ from pathlib import Path, PurePath
 from typing import Any
 
 from unrot.annotate import shorten
-from unrot.check import Mismatch, is_installer, package_name
+from unrot.check import Mismatch, is_installer, normalize, package_name
 from unrot.checkout import COPY, NEW_CLONE, Copy, blames_copy, clone_folder, wants_branch
 from unrot.evidence import (AT_IMPORT, BUILD, CLEAR, COMMAND, CONFLICT, CRASH, CUT, EXTRA, FLAG, IMPORT,
                             INSTALLED_CLASH, INSTALLED_IMPORT, LINK, MISSPELT, NEEDS_ARGUMENT, NEEDS_OPTION,
@@ -509,6 +509,9 @@ def _block_report(step: Step, result: BlockResult | None, out_of_time: bool, tot
         if result.port is not None:
             return BlockReport(**base, **ran, status="pass", port=result.port,
                                detail=f"server listening on port {result.port} ({result.duration:.1f}s)")
+        if result.shown_exit is not None:
+            return BlockReport(**base, **{**ran, "exit_code": result.shown_exit}, status="pass",
+                               detail=f"exit {result.shown_exit}, as the README shows")
         answered = ", after Enter at each question" if result.answered else ""
         return BlockReport(**base, **ran, status="pass", detail=f"{result.duration:.1f}s{answered}")
     where = f" at line {still}" if still is not None else ""
@@ -917,7 +920,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
             serves_on = serving, result.port
         if b.status == "pass" and result is not None and (
                 bad := result.extra_line or bad_line(
-                    screen_lines(result.output), *unhandled(s.script or ""))) is not None and (
+                    _not_as_shown(s, result), *unhandled(s.script or ""))) is not None and (
                 not (NO_ROUTE.match(bad) and _shown_near(s, steps, markdown, bad))):
             # Last: its commands did run, so it excuses nothing that fails later.
             b = replace(b, status=COULDNT_VERIFY, reason=PRINTED_ERROR, bad_line=bad,
@@ -1429,6 +1432,15 @@ def _other_error_shown(step: Step, b: BlockReport, result: BlockResult) -> int |
             _AN_ERROR.search(line[:1000]) for line in output[-TAIL_LINES:]):
         return None
     return shown[0]
+
+
+def _not_as_shown(step: Step, result: BlockResult) -> list[str]:
+    """The lines of output that may tell of an error, without those of a command that is to fail."""
+    lines = screen_lines(result.output)
+    if result.shown_exit is None:
+        return lines
+    shown = {normalize(text) for _, text in step.expected}
+    return [line for line in lines if normalize(line) not in shown]
 
 
 def _script_before(step: Step, b: BlockReport, result: BlockResult | None) -> str:

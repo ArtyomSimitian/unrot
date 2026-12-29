@@ -5,7 +5,8 @@ from __future__ import annotations
 import pytest
 
 from tests.timing import cpu_limit
-from unrot.check import NEAR_LINES, compare, compare_help, is_installer, normalize, only_asks_help
+from unrot.check import (NEAR_LINES, compare, compare_help, fails_as_shown, is_installer, normalize,
+                         only_asks_help)
 from unrot.parser import parse
 from unrot.planner import prepare_all
 
@@ -421,6 +422,38 @@ def test_a_help_text_is_compared_by_its_options(real: str, missing: int | None) 
     assert compare(shown, real) is not None
     found = compare_help(shown, real)
     assert (found and found.readme_line) == missing
+
+
+FINDS = ("a.md:3 no space after the #", "1 problem in 1 file")
+
+
+@pytest.mark.parametrize(("shown", "real"), [
+    (FINDS, "demolint 1.2\n" + "\n".join(FINDS)),
+    (("Usage: demo FILE", "", "Error: No such option '--all'."),
+     "Usage: demo FILE\n\nError: No such option '--all'."),
+    (("demo: 1:16: not a valid operator",), "\x1b[31mdemo: 1:16: not a valid operator\x1b[0m"),
+    (("✖ README.md is out of date",), "✖ README.md is out of date"),
+])
+def test_a_failure_that_the_readme_shows(shown: tuple[str, ...], real: str) -> None:
+    assert fails_as_shown(_shown(*shown), [], f"{real}\n")
+
+
+@pytest.mark.parametrize(("shown", "real"), [
+    # It ends without a word of what went wrong.
+    (("Loading a.toml", "Starting"), "Loading a.toml\nStarting"),
+    (("Checked bad.md, errors.md: 0 errors",), "Checked bad.md, errors.md: 0 errors"),
+    # Words that any failure may have.
+    (("Error",), "Error"),
+    (("Something went wrong!", "exit status 1"), "Something went wrong!\nexit status 1"),
+    # Something else went wrong, before or after it.
+    (FINDS, "\n".join(["demolint: cannot read rules.toml", *FINDS])),
+    (FINDS, "\n".join([*FINDS, "Traceback (most recent call last):", "KeyError: 'x'"])),
+    (FINDS, "\n".join([*FINDS, "Bye"])),
+    # Not all of it is there, or none.
+    (FINDS, FINDS[1]), (FINDS, ""), (("...",), "Error: bad link"), (("Error: bad link",), "Error: bad links"),
+])
+def test_a_failure_that_is_not_the_one_shown(shown: tuple[str, ...], real: str) -> None:
+    assert not fails_as_shown(_shown(*shown), [], f"{real}\n")
 
 
 def test_the_commands_in_a_help_text() -> None:

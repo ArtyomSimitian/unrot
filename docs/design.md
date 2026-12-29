@@ -915,7 +915,7 @@ it can't mix into later blocks' output.
 Decided:
 
 - **Exit code always.** Non-zero = `fail`, with the README line of the failing
-  command.
+  command, unless the README shows that it fails (below).
 - **Output only when the README shows it** right after the command (prompt
   style blocks, or an untagged/`text` block immediately following). Before
   comparing, mask versions (`1.2.3`), paths, hex ids, timestamps and
@@ -926,6 +926,24 @@ Decided:
 Decided: when exit code is 0 but shown output doesn't match, the verdict
 is `fail: output differs`, with a small diff. That is the most likely false
 positive in the study, so those failures get extra manual review.
+
+**A failure that the README shows is a pass** (Dec 29): a linter's findings, or what a program says of a typo. The
+block passes with the detail `exit 1, as the README shows`, and the run goes on, also with the block's next command,
+as a reader would (`retry._as_shown`, before unrot installs a tool, stops a server or presses Enter). What comes after
+it is judged as ever, by its own output alone if it fails. The rule is narrow, as a pass can hide a mistake:
+
+- What the README shows right below that command has to be there, compared as above, and end the output. No other line
+  may speak of an error, so nothing went wrong that the README doesn't show.
+- It has to say that something is wrong (a word such as `error` or `not`, `a.md:3`, `✖`, a "usage:"), in more than
+  words that any failure has (`Error`, `exit status 1`). A command that prints what is shown and then dies without
+  a word still fails.
+- Or `echo $?` comes next (or behind a `;`), and the README shows the right number, as its output or as the only one in its
+  comment (`# 1`). If the README shows no other output, the command must not have ended with a traceback, a missing file, an
+  unknown option, or an error that asks for something that only the reader has.
+- An output fence counts only for the block's last command, if those above it do no more than `cd`, `export`, install or
+  activate: it may show what another one printed.
+- Never for an install or a build, a server, a step that ran out of time or memory or ended the shell, exit codes 126, 127
+  and 129 to 192 (no program, or a signal), an error of bash's own, or output that was cut off.
 
 Built in week 2 (`check.py`, pure functions; `planner.prepare_all` decides
 what counts as shown output):
@@ -1036,7 +1054,8 @@ tests (how many pass changes all the time). After `pip install demo`, `demo run`
   to a file for it, 3.2), `status` (pass, fail, couldn't-verify, skipped, not
   reached), `detail` (the table's column, which says some of the words of `reason` more plainly), `command` (the one that failed, also in a step that then couldn't be verified, or null),
   `skip_reason`, `reason`, `missing_tool`, `server_error`, `line` (README
-  line a failure, or a step that can't be verified, points at), `exit_code`,
+  line a failure, or a step that can't be verified, points at), `exit_code` (also of a command that fails as the README shows,
+  though the step passes, 3.4),
   `evidence` (of a failure: `clear` or `unclear`, section 4) and
   `evidence_reason` (what shows it), `sure` (whether that kind of error is rarely unrot's mistake, section 4), `bad_line` (for `printed an error`: the line that shows it,
   section 4), `for_contributors` (the steps that a `pass` may leave out, section 4), `supplied` (how a block that lacked a tool did once unrot had installed it:
@@ -1185,7 +1204,7 @@ Decided: three verdicts, always with a reason.
 
 | Verdict | Example reasons |
 |---|---|
-| `pass` | exit 0, shown output matched |
+| `pass` | exit 0, shown output matched; exit 1, as the README shows |
 | `fail` | exit 1 at README line 42; output differs; timed out; shell exited; assumes a tool the README doesn't install |
 | `couldn't-verify` | placeholder, secret, GPU, needs Docker, needs your file, opens an editor, other OS, SSH key, display, prompt, needs your device, needs your Git repository, needs your project, needs your conda environment, rate limit, root, systemd, folder already there, another product, another Python version, no network, no build for this machine, out of memory, out of disk space, install by download, installed further down, port taken, runs until stopped, noted by hand, unclear error, printed an error, may depend on an earlier step |
 

@@ -1292,6 +1292,24 @@ def test_run_goes_on_after_a_block_that_needs_a_key(fake_run) -> None:
     assert (code, [b["status"] for b in blocks]) == (EXIT_FAIL, ["fail", "not reached"])
 
 
+def test_run_goes_on_after_a_failure_that_the_readme_shows(fake_run) -> None:
+    md = ("```console\n$ demo a\ncurl: (22) The requested URL returned error: 404\n$ demo b\nfine\n```\n\n"
+          "```sh\ndemo c\n```\n")
+    fails = BlockResult(22, "curl: (22) The requested URL returned error: 404\n", 1, 0.1)
+    for strict in (True, False):
+        code, blocks, _ = fake_run(md.replace("demo a", "curl -f x.dev"), fails, OK, OK, strict=strict)
+        assert (code, [b["status"] for b in blocks]) == (EXIT_PASS, ["pass", "pass"])
+        assert (blocks[0]["detail"], blocks[0]["exit_code"]) == ("exit 22, as the README shows", 22)
+        assert [blocks[0][k] for k in ("reason", "line", "evidence", "bad_line")] == [None] * 4
+        assert blocks[0]["output_tail"] == fails.output + "fine"
+    # What it shows for the next command still counts, and so does an error that it doesn't show.
+    code, blocks, _ = fake_run(md, fails, BlockResult(0, "other\n", None, 0.1), OK)
+    assert (code, blocks[0]["detail"]) == (EXIT_FAIL, "output differs at line 5")
+    other = BlockResult(0, "curl: (22) The requested URL returned error: 500\nfine\n", None, 0.1)
+    code, blocks, _ = fake_run(md.replace("demo b", "curl -f x.dev/b; demo b"), fails, other, OK)
+    assert (blocks[0]["reason"], blocks[0]["bad_line"][-3:]) == ("printed an error", "500")
+
+
 def test_output_shown_past_the_stop_is_not_compared(fake_run) -> None:
     md = "```console\n$ demo a\nfine\n$ demo b <your-file>\nnever printed\n```\n"
     code, [block], calls = fake_run(md, OK, change=lambda s: dataclasses.replace(

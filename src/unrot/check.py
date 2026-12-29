@@ -177,6 +177,44 @@ def compare(shown: tuple[tuple[int, str], ...] | list[tuple[int, str]], output: 
     return mismatch
 
 
+# What says that something is wrong: a word (not in a file's name), a mark, a place in a file ("a.md:3"), or
+# a help text, as a program prints it if it can't run as it was called. And what says that nothing is.
+_WRONG = re.compile(
+    r"(?i:\b(?:\w*errors?|\w*exceptions?|traceback|fatal|fail(?:s|ed|ures?)?|cannot|could not|unable|not"
+    r"|no such|\w+n['\u2019]t|invalid|illegal|unknown|unexpected|unrecogni[sz]ed|unsupported|denied|refused"
+    r"|missing|mismatch\w*|aborted|wrong|bad|problems?|issues?|violations?)\b(?![./-]?\w)|^\s*usage:)"
+    r"|[\u2717\u2718\u2716\u274c]|(?<![\w/@.-])[\w./-]*\.[A-Za-z]\w*:\d+\b")
+_NOTHING_WRONG = re.compile(
+    r"(?i)\b(?:0|no|zero|without)(?: \w+)? (?:errors?|exceptions?|failures?|problems?|issues?|violations?)\b"
+    r"|\b(?:0 failed|failed: 0|(?:errors?|failures?|problems?|issues?): (?:0|none))\b")
+# Words of an error that could be anyone's.
+_ANYONES = frozenset(
+    "error errors failed failure fail fatal exception traceback most recent call last aborted abort warning "
+    "exit exited status code command something went wrong internal unknown unexpected invalid occurred has "
+    "with and the for see usage options".split())
+
+
+def _says_wrong(line: str) -> bool:
+    return _WRONG.search(_NOTHING_WRONG.sub("", line[:1000])) is not None
+
+
+def fails_as_shown(shown: list[tuple[int, str]], above: list[tuple[int, str]], output: str,
+                   told: bool = False) -> bool:
+    """Whether a command that failed printed just what the README shows below it, `shown`, and nothing
+    else that says what went wrong. `above`: what it shows for the commands before it, whose output is
+    in `output` too. One that shows nothing of an error, or only "Error", doesn't say that the command
+    is to fail, unless it was `told` in another way."""
+    lines = [line for line in _screen(output) if line.strip()]
+    own = {normalize(text): text for _, text in shown if _required(text)}
+    known = {*own, *(normalize(text) for _, text in above)}
+    return (bool(lines) and normalize(lines[-1]) in own
+            and compare([*above, *shown], output) is None
+            and all(normalize(line) in known for line in lines if _says_wrong(line))
+            and (told or any(map(_says_wrong, own.values())) and any(
+                word.lower() not in _ANYONES for want in own
+                for word in re.findall(r"[^\W\d_]{3,}", re.sub(r"<\w+>", "", want)))))
+
+
 _HELP = re.compile(r"\s--help(?=\s|$)|\s-h$|^\S+ help(?: [\w-]+)*$")
 _USAGE = re.compile(r"\s*usage:", re.IGNORECASE)
 _NAMES = re.compile(r"\s{1,8}(?:(-{1,2}[A-Za-z].*)|([a-z][\w-]*)\s{2,}\S.*)$")

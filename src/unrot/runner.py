@@ -831,6 +831,10 @@ class BlockResult:
     """A command of the block asked something, and passed once unrot pressed
     Enter for the defaults."""
 
+    shown_exit: int | None = None
+    """With exit code 0: a command of the block failed with this one, just as the README shows,
+    and what came after it worked (retry.py)."""
+
     earlier_error: int | None = None
     """1-based script line of the first unhandled error bash printed
     (`cd: x: No such file or directory`) above the command that failed, if

@@ -2,6 +2,7 @@
 
 from collections.abc import Collection
 from dataclasses import replace
+from typing import Any
 
 import pytest
 
@@ -121,6 +122,77 @@ def test_only_what_did_not_run_runs_again(script: str, line: int, again: str) ->
     shell, ran = _run(script, _missing("uv", line), OK)
     assert shell.ran[1:] == [again] and shell.supplied == ["uv"]
     assert ran.result.ok and len(ran.lacked) == 1 and ran.since == 3 + line
+
+
+BAD = "a.md:3: bad link\n"
+
+
+def _run_shown(md: str, *results: BlockResult) -> tuple[FakeShell, Ran]:
+    steps = prepare_all(parse(md), md)
+    shell = FakeShell(*results)
+    return shell, run_step(shell, steps[0], steps, Budget(100, None), md, ())  # type: ignore[arg-type]
+
+
+def _console(*lines: str) -> str:
+    return "\n".join(["```console", *lines, "```", ""])
+
+
+@pytest.mark.parametrize(("md", "failed", "rest"), [
+    (_console("$ lint docs", BAD[:-1]), 1, None),
+    (_console("$ lint docs", BAD[:-1]), None, None),
+    (_console("$ cd x", "$ lint docs", BAD[:-1], "$ lint more", "fine"), 2, "\n\nlint more\n"),
+    # The next command has another `$?` by then.
+    (_console("$ lint docs", BAD[:-1], "$ echo $?", "2", "$ ls"), 1, "\necho 2\nls\n"),
+    (_console('$ lint docs; echo "exit=$?"', BAD[:-1], "exit=2"), 1, 'echo "exit=2"\n'),
+    ("```sh\nlint docs\necho $?  # prints 2\n```\n", 1, "\necho 2  # prints 2\n"),
+    ("```sh\ncd x\nlint docs\n```\n\nOutput:\n\n```\na.md:3: bad link\n```\n", 2, None),
+    ("```sh\nlint docs\necho $?\n```\n\nOutput:\n\n```\na.md:3: bad link\n2\n```\n", 1, "\necho 2\n"),
+])
+def test_a_failure_that_the_readme_shows_is_none(md: str, failed: int | None, rest: str | None) -> None:
+    shell, ran = _run_shown(md, BlockResult(2, BAD, failed, 0.1), OK)
+    assert shell.ran[1:] == ([] if rest is None else [rest]) and not shell.supplied
+    assert ran.result.ok and ran.result.shown_exit == 2 and ran.since == 0
+    assert ran.result.output == BAD + ("" if rest is None else OK.output)
+
+
+@pytest.mark.parametrize(("md", "result"), [
+    (_console("$ lint docs", "b.md:3: bad link"), {}),
+    # Only what is shown for this very command counts.
+    (_console("$ lint docs", BAD[:-1], "$ lint more"), {"failed_line": 2}),
+    ("```sh\nlint docs || true\nlint more\n```\n\nOutput:\n\n```\na.md:3: bad link\n```\n",
+     {"failed_line": 2}),
+    # Installs and builds.
+    (_console("$ make lint", BAD[:-1]), {}), (_console("$ cargo build", BAD[:-1]), {}),
+    # No program, killed, or bash went on after another error.
+    *[(_console("$ lint docs", BAD[:-1]), changed) for changed in (
+        {"exit_code": 126}, {"exit_code": 137}, {"exit_code": 139}, {"earlier_error": 1}, {"truncated": True},
+        {"out_of_memory": True}, {"shell_exited": True}, {"exit_code": None, "timed_out": True})],
+    # Another number, one for each case, or not what the README wants to fail.
+    ("```sh\nlint docs\necho $?  # 1\n```\n", {}), (_console("$ lint docs", BAD[:-1], "$ echo $?", "0"), {}),
+    ("```sh\nlint docs\necho $?  # 2 if bad, 0 if not\n```\n", {}),
+    *[("```sh\nlint docs\necho $?  # 2\n```\n", {"output": f"{said}\n"}) for said in (
+        "python3: can't open file 'lint'", "Traceback (most recent call last):\nKeyError: 1",
+        "Error: LINT_API_KEY is not set", "usage: lint [-h] FILE")],
+])
+def test_a_failure_that_the_readme_does_not_show(md: str, result: dict[str, Any]) -> None:
+    fails = replace(BlockResult(2, BAD, 1, 0.1), **result)
+    shell, ran = _run_shown(md, fails)
+    assert len(shell.ran) == 1 and not ran.result.ok and ran.result.shown_exit is None
+
+
+def test_what_fails_after_a_shown_failure_is_judged_alone() -> None:
+    md = _console("$ lint docs", BAD[:-1], "$ uv sync", "$ demo x")
+    last = BlockResult(1, "no\n", 3, 0.1)
+    shell, ran = _run_shown(md, BlockResult(2, BAD, 1, 0.1), _missing("uv", 2), last)
+    assert shell.supplied == ["uv"] and "bad link" not in ran.lacked[0].output
+    assert (ran.result.output, ran.result.failed_line, ran.result.shown_exit) == ("no\n", 3, None)
+    # A tool or a port that the README shows as missing stays as it is.
+    said = "sudo: uv: command not found\n"
+    shell, ran = _run_shown(_console("$ sudo uv x", said[:-1]), BlockResult(1, said, 1, 0.1))
+    assert ran.result.ok and not shell.supplied
+    said = "OSError: [Errno 98] Address already in use\n"
+    shell, ran = _run_shown(_console("$ demo x", said[:-1]), BlockResult(1, said, 1, 0.1))
+    assert ran.result.ok and not shell.stopped
 
 
 def test_it_runs_again_from_the_first_command_that_lacked_the_tool() -> None:
