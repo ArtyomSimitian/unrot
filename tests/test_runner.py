@@ -250,7 +250,8 @@ def test_self_clone_with_common_options(base_image: str, tmp_path) -> None:
             "CDPATH=/tmp git -C x clone https://github.com/example/demo c5\n"
             "mkdir empty-dir && ln -s empty-dir link && git clone https://github.com/example/demo link\n"
             "git clone https://github.com/example/Demo.GIT\n"  # real git keeps the suffix's case
-            "for d in c1 x/y/c2 c3 c7 c4 ./-dash x/c5 link Demo.GIT; do\n"
+            "git clone -b main --depth 1 https://github.com/example/demo c9\n"  # the branch the copy is on
+            "for d in c1 x/y/c2 c3 c7 c4 ./-dash x/c5 link Demo.GIT c9; do\n"
             "  test -f $d/hello.txt || echo missing $d\n"
             "done\n"
             "echo done\n"
@@ -371,7 +372,9 @@ def test_leftovers_of_the_users_work_are_not_in_the_way(base_image: str, tmp_pat
     _git(repo, "stash")
     _git(repo, "-c", "core.hooksPath=/dev/null", "-c", "sequence.editor=sed -i '1i break'", "rebase", "-qi",
          "--root")
+    _git(repo, "config", "commit.gpgSign", "true")  # with a key that isn't there
     with ShellSession(base_image, checkout=from_local(repo)) as s:
+        assert s.copy_branch() == "main"
         r = s.run("git switch main\ngit switch dev\ngit switch -qc topic\n"
                   "git remote add upstream https://github.com/a/demo\ngit commit -q --allow-empty -m x\n"
                   "git status\ncp hello.txt .git/hooks/\n"
@@ -424,7 +427,7 @@ def test_copied_git_config_has_no_credentials(base_image: str, tmp_path) -> None
     # cases in test_sanitize.py)
     cfg("http.https://github.com/org/my..repo.extraheader", f"AUTHORIZATION: basic {token}")
     cfg("remote.origin.proxy", f"http://me:{token}@proxy.example:3128")
-    cfg("core.editor", "vi")  # ordinary settings stay
+    cfg("core.eol", "lf")  # ordinary settings stay
     with ShellSession(base_image, checkout=from_local(repo)) as s:
         r = s.run("grep -r . .git /opt/unrot/repo/.git --include='*config*' --include=FETCH_HEAD || true\n"
                   "test ! -e .git/FETCH_HEAD && test ! -e /opt/unrot/repo/.git/FETCH_HEAD\n"
@@ -436,12 +439,12 @@ def test_copied_git_config_has_no_credentials(base_image: str, tmp_path) -> None
     assert "https://github.com/me/x" in r.output
     assert r.output.rstrip().endswith(
         "https://github.com/Example/Demo.git\nhttps://example.com/mirror.git")
-    assert "editor = vi" in r.output
+    assert "eol = lf" in r.output
 
 
 def test_other_clones_use_real_git(base_image: str, tmp_path) -> None:
     with ShellSession(base_image, checkout=_repo(tmp_path), start_in_repo=False) as s:
-        # -b is not intercepted; a local path is not this repo. Both reach real git.
+        # A local path is not this repo, so it reaches real git.
         r = s.run("git clone -b main /opt/unrot/repo other\ncat other/hello.txt\n")
         assert r.ok, r.output
         assert "Cloning into 'other'..." in r.output

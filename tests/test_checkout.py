@@ -10,8 +10,8 @@ from unrot import checkout
 from unrot.cli import EXIT_ERROR, EXIT_FAIL, main
 from unrot.checkout import (Checkout, CheckoutError, clone, clone_folder, cloned_slugs, clones_into,
                             clones_itself, copy_size, enters, enters_from_above, from_local, git_parts,
-                            github_slug, has_remote, hidden_beside, in_copy, new_beside, shares_history,
-                            top_folder, write_config)
+                            github_slug, has_remote, hidden_beside, in_copy, lacks_parts, new_beside,
+                            past_the_copy, shares_history, top_folder, write_config)
 
 
 @pytest.mark.parametrize("url", [
@@ -138,6 +138,45 @@ def _make_repo(tmp_path: Path, name: str = "demo") -> Path:
     run("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "init")
     run("remote", "add", "origin", "https://github.com/Example/Demo.git")
     return repo
+
+
+@pytest.mark.parametrize(("origin", "slug"), [
+    ("git@github.com-work:Me/Demo.git", "me/demo"), ("ssh://git@ssh.github.com:443/me/demo.git", "me/demo"),
+    ("work:me/demo", "me/demo"), ("git@work:me/demo.git", "me/demo"), ("ssh://git@work/me/demo", "me/demo"),
+    ("gh:me/demo", "me/demo"),
+    ("lab:me/demo", None), ("git@gitlab.com:me/demo.git", None), ("git@github.mycorp.com:me/demo.git", None),
+    ("ssh://git@gitlab.com:443/me/demo.git", None), ("https://gitlab.com/me/demo", None),
+    ("/srv/me/demo", None), ("../me/demo", None), ("work:me/demo/more", None), ("notgithub:me/demo", None),
+])
+def test_an_origin_by_the_users_own_name_for_github(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, origin: str, slug: str | None) -> None:
+    # What `ssh -G` prints, which reads ~/.ssh/config: an alias's host, or else the name itself.
+    ssh = tmp_path / "bin" / "ssh"
+    ssh.parent.mkdir()
+    ssh.write_text('#!/bin/sh\ncase $2 in work) h=ssh.github.com ;; lab) h=gitlab.com ;; *) h=$2 ;; esac\n'
+                   'echo "user git"; echo "hostname $h"\n')
+    ssh.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{ssh.parent}{os.pathsep}{os.environ['PATH']}")
+    config = tmp_path / "gitconfig"
+    config.write_text('[url "git@github.com:"]\n\tinsteadOf = gh:\n')
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    repo = _make_repo(tmp_path)
+    _git(repo, "remote", "set-url", "origin", origin)
+    co = from_local(repo)
+    assert co.slug == slug and co.github_name.lower() == ("demo" if slug else "")
+    ssh.unlink()
+    (ssh.parent / "git").symlink_to(shutil.which("git") or "")
+    monkeypatch.setenv("PATH", str(ssh.parent))
+    assert from_local(repo).slug == (None if "work" in origin and "github" not in origin else slug)
+
+
+def test_a_clone_that_lacks_something(tmp_path: Path) -> None:
+    repo = _make_repo(tmp_path)
+    assert lacks_parts(repo) is None and lacks_parts(tmp_path) is None
+    _git(tmp_path, "clone", "-q", "--shared", "demo", "borrows")
+    assert "from another folder" in (lacks_parts(tmp_path / "borrows") or "")
+    _git(repo, "sparse-checkout", "set", "docs")
+    assert "sparse-checkout" in (lacks_parts(repo) or "")
 
 
 def test_from_local(tmp_path: Path) -> None:
@@ -758,6 +797,29 @@ def test_a_clone_with_sudo_is_the_real_gits() -> None:
     script = "sudo -E git clone https://github.com/a/demo\ngit clone https://github.com/b/c sudo"
     assert cloned_slugs(script) == ["a/demo", "b/c"]
     assert cloned_slugs(script, as_root=False) == ["b/c"]
+
+
+@pytest.mark.parametrize(("script", "past"), [
+    ("sudo git clone https://github.com/A/Demo.git /opt/demo", True),
+    ("git clone -b dev https://github.com/a/demo", True), ("git clone -bv1 https://github.com/a/demo", True),
+    ("git clone --branch=v1 https://github.com/a/demo", True),
+    ("git clone https://github.com/a/demo --branch v1", True),
+    ("uv pip install git+https://github.com/a/demo", True),
+    ("uvx --from git+https://github.com/a/demo.git@v1 demo", True),
+    ("uv add 'demo[x] @ git+https://github.com/a/demo#egg=demo'", True),
+    ("cargo install --git https://github.com/a/demo", True),
+    # The wrapper has the copy for these.
+    ("git clone https://github.com/a/demo", False), ("git clone -b main https://github.com/a/demo", False),
+    ("git clone --branch main --depth 1 https://github.com/a/demo", False),
+    ("pip install git+https://github.com/a/demo", False),
+    # Not this project.
+    ("sudo git clone https://github.com/a/demo-tools", False),
+    ("git clone -b dev https://github.com/b/lib", False),
+    ("uv pip install git+https://github.com/a/demo2", False), ("uv add demo", False),
+    ("sudo git clone git@gitlab.com:a/demo.git", False), ("uv add git+https://example.com/a/demo", False),
+])
+def test_what_gets_the_project_past_the_copy(script: str, past: bool) -> None:
+    assert past_the_copy(script, {"a/demo", None}, "main") == past
 
 
 def test_shares_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

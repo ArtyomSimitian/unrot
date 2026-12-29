@@ -374,7 +374,7 @@ _RUN_BLOCK = (
 # has a GitHub slug. A `git clone` of this same repo over https/http becomes
 # a copy of TEMPLATE_DIR, so the README is tested at the pinned commit. So does
 # one of the same project under another owner (Checkout.also, checkout.COPY).
-# Anything else (other repos, -b, unknown flags, extra arguments) runs the
+# Anything else (other repos or branches, unknown flags, extra arguments) runs the
 # real git. Being a file rather than a shell function, it also covers clones
 # from scripts, `sh -c`, `make` and `git -C dir clone`; `sudo git clone`
 # still gets the real git because sudo resets PATH.
@@ -402,6 +402,22 @@ while (( $# )); do
 done
 # A partial-clone filter git accepts; anything else is real git's to judge.
 filter_ok() { [[ $1 =~ ^(blob:none|blob:limit=[0-9]+[kKmMgG]?|tree:[0-9]+)$ ]]; }
+# `pip install git+https://.../demo@v1.0` clones into a folder of its own, asks there with `show-ref` for
+# v1.0, and goes to it. What pip has got from GitHub has all tags and branches, and no changes of the user's.
+if [[ $PWD == "${TMPDIR:-/tmp}"/pip-@(req-build|install|wheel|download)-????????* && \
+      ${1-} == @(show-ref|checkout) && \
+      $("$real" config --get-all remote.origin.url) == \
+      $("$real" --git-dir=/opt/unrot/repo/.git config --get-all remote.origin.url) ]]; then
+  if [[ $1 == checkout ]]; then
+    "$real" reset -q --hard && "$real" clean -ffdq
+  elif ! { "$real" "$@" || "$real" rev-parse -q --verify "${@: -1}^{commit}"; } >/dev/null 2>&1; then
+    whole=()
+    [[ $("$real" rev-parse --is-shallow-repository) != true ]] || whole=(--unshallow)
+    # Also for a copy that git was told to fetch one branch for only.
+    "$real" config --replace-all remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+    "$real" fetch -q --tags --filter=blob:none "${whole[@]}" origin </dev/null >/dev/null 2>&1
+  fi
+fi
 # Whether `git pull` with these arguments, but for its options, has nothing to get for a reader.
 up_to_date() {
   local d base branch changed copy=(--git-dir=/opt/unrot/repo/.git)
@@ -448,7 +464,7 @@ fi
 [[ ${1-} == clone ]] || exec "$real" "${all[@]}"
 shift
 only=()  # the submodules asked for; none: all
-url= dest= have_url=0 have_dest=0 recursive=0 quiet=0 opts=1
+url= dest= branch= have_url=0 have_dest=0 recursive=0 quiet=0 opts=1
 while (( $# )); do
   a=$1
   if (( opts )); then
@@ -470,6 +486,9 @@ while (( $# )); do
         shift; continue ;;
       --depth=*) [[ ${a#--depth=} =~ ^[1-9][0-9]*$ ]] || exec "$real" "${all[@]}"; shift; continue ;;
       --depth) [[ ${2-} =~ ^[1-9][0-9]*$ ]] || exec "$real" "${all[@]}"; shift 2; continue ;;
+      -b|--branch) [[ ${2-} ]] || exec "$real" "${all[@]}"; branch=$2; shift 2; continue ;;
+      -b?*) branch=${a#-b}; shift; continue ;;
+      --branch=?*) branch=${a#--branch=}; shift; continue ;;
       --recursive|--recurse-submodules) recursive=1; shift; continue ;;
       --recurse-submodules=*) recursive=1; only+=("${a#*=}"); shift; continue ;;
       --) opts=0; shift; continue ;;
@@ -494,6 +513,14 @@ host=${u%%/*}; u=${u#*/}
 host=${host##*@}; host=${host%:443}; host=${host#www.}
 [[ $host == github.com ]] || exec "$real" "${all[@]}"
 [[ $u == "$slug" || $u == "$also" || $u == @COPY@/* ]] || exec "$real" "${all[@]}"
+# `-b main` is the copy if that is the branch that it stands for. But not if GitHub has none of that
+# name: then the project has renamed it since.
+if [[ $branch ]]; then
+  [[ $("$real" --git-dir=/opt/unrot/repo/.git symbolic-ref -q HEAD) == "refs/heads/$branch" ]] ||
+    exec "$real" "${all[@]}"
+  heads=$("$real" ls-remote --heads -- "$url" </dev/null 2>/dev/null)
+  [[ -z $heads || $heads$'\n' == *$'\trefs/heads/'"$branch"$'\n'* ]] || exec "$real" "${all[@]}"
+fi
 
 if (( !have_dest )); then
   dest=${trimmed##*/}
@@ -521,7 +548,11 @@ fi
 # Run as root in the container on the copy of the repo, to make it what a reader has
 # who has just cloned. Out go the user's own hooks (git-lfs, pre-commit), other remotes than
 # `origin`, what is stashed, worktrees, which keep a branch to themselves, and a rebase or a merge
-# that isn't done.
+# that isn't done. So do the user's settings for this repo: a program that filters the files (nbstripout),
+# or a key to sign with, which isn't here. What git itself writes into a new clone's config stays, and how
+# line ends are kept, or files would look changed.
+# An `origin` over SSH, for which nobody here has a key, gets the address in $2, which is the reader's. Not if
+# that needs a login: then the key is what the user must hear of.
 # And a new clone is on the default branch, which the copy stands for: the branch gets
 # its name here, or `git switch main` would leave the copy for a `main` that may be months
 # old, or stop at changes that no reader has. No file changes, nor what is staged. If git doesn't know
@@ -533,8 +564,18 @@ rm -rf .git/hooks .git/worktrees .git/rebase-merge .git/rebase-apply .git/sequen
   .git/MERGE_MODE .git/MERGE_MSG .git/CHERRY_PICK_HEAD .git/REVERT_HEAD
 mkdir .git/hooks  # for a step such as `cp hooks/* .git/hooks/`
 cp /usr/share/git-core/templates/hooks/*.sample .git/hooks/ 2>/dev/null  # as in every new clone
-g config --unset-all core.hooksPath
-g config --worktree --unset-all core.hooksPath
+for its in --local --worktree; do
+  g config "$its" --name-only --list | sort -u | grep -vE '^(remote|branch|submodule|extensions)\.|^core\.('\
+'repositoryformatversion|filemode|bare|logallrefupdates|symlinks|ignorecase|precomposeunicode|sparsecheckout.*|'\
+'autocrlf|eol|safecrlf)$' | while IFS= read -r key; do g config "$its" --unset-all "$key"; done
+done
+rm -f .git/info/attributes
+case $(g config remote.origin.url) in
+  ''|http://*|https://*) ;;
+  *) if [ -n "$2" ] && timeout 20 git ls-remote "$2" HEAD </dev/null >/dev/null 2>&1; then
+       g config --replace-all remote.origin.url "$2"
+     fi ;;
+esac
 g stash clear
 ! g remote | grep -qx origin || g remote | grep -vx origin | while IFS= read -r other; do
   g remote remove "$other"
@@ -1018,7 +1059,8 @@ class ShellSession:
         if co is not None:
             self._copy_repo(co)
             self._docker("exec", "-u", "root", cid, "sh", "-c", _SANITIZE_GIT_CONFIG, "sh", TEMPLATE_DIR)
-            self._docker("exec", "-u", "root", cid, "sh", "-c", _AS_NEW_CLONE, "sh", TEMPLATE_DIR)
+            public = f"https://github.com/{co.slug}" if co.slug and not co.slug.startswith(f"{COPY}/") else ""
+            self._docker("exec", "-u", "root", cid, "sh", "-c", _AS_NEW_CLONE, "sh", TEMPLATE_DIR, public)
             # It is root's so far; the user must own the copy so
             # that `cp -a` and later `pip install -e .` work without sudo.
             self._docker("exec", "-u", "root", cid, "chown", "-R", owner, TEMPLATE_DIR, timeout=600)
@@ -1319,6 +1361,14 @@ class ShellSession:
             '{ printf "#!/bin/bash\\nreal=%q\\n" "$real"; cat; } > "$1/git" && chmod 755 "$1/git"',
             "bash", WRAPPER_DIR, input=script.encode(),
         )
+
+    def copy_branch(self) -> str:
+        """The branch that the repo's copy stands for; "" if git doesn't know."""
+        try:
+            return self._docker("exec", self.container_id or "", "git", f"--git-dir={TEMPLATE_DIR}/.git",
+                                "symbolic-ref", "-q", "HEAD", timeout=30).strip().removeprefix("refs/heads/")
+        except SessionError:  # no git, or on no branch
+            return ""
 
     def copy_state(self) -> Copy:
         """What the repo's copy had from the start that a new clone

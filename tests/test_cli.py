@@ -1177,6 +1177,9 @@ class FakeShell:
     def commands_of(self, names: set[str]) -> tuple[str, ...]:
         return self.commands
 
+    def copy_branch(self) -> str:
+        return "main"
+
     def copy_state(self) -> Copy:
         self.calls.append(("copy_state",))
         return self.copy
@@ -1962,6 +1965,43 @@ def test_a_readme_that_clones_the_project_under_another_name(
         shutil.rmtree(repo / ".git")  # a package's source, say, which may lack a part of the repo
         assert main(["plan", str(repo)]) == EXIT_PASS
         assert ("not in your copy" in " ".join(capsys.readouterr().out.split())) == bool(said)
+
+
+@pytest.mark.parametrize(("script", "note"), [
+    ("git clone -b dev https://github.com/example/demo", "at line 2 gets this project from GitHub"),
+    ("sudo git clone https://github.com/example/demo", "at line 2 gets this project from GitHub"),
+    ("git clone -b main https://github.com/example/demo", ""),
+    ("git clone -b dev https://github.com/example/other", ""),
+    ("curl -fsSL https://raw.githubusercontent.com/Example/demo/main/x.sh | sh", ""),
+    ("curl https://raw.githubusercontent.com/example/demo/main/x.sh -fo x", "if example/demo isn't public"),
+    ("curl -fL https://github.com/example/demo/archive/main.tar.gz -o x", "if example/demo isn't public"),
+    ("curl https://raw.githubusercontent.com/example/demo2/main/x.sh -fo x", ""),
+])
+def test_what_comes_from_github_and_not_from_your_copy(tmp_path, monkeypatch, capsys, script, note) -> None:
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    gone = BlockResult(22, "curl: (22) The requested URL returned error: 404\n", 1, 0.1)
+    FakeShell.results = [gone if " x" in script and "curl" in script else OK]
+    repo = _make_repo(tmp_path)
+    _write(repo, f"```sh\n{script}\n```\n")
+    main(["run", str(repo), "--json"])
+    notes = [n for n in json.loads(capsys.readouterr().out)["notes"]
+             if "GitHub, not" in n or "public yet" in n]
+    assert note in notes[0] if note else not notes, notes
+
+
+@pytest.mark.parametrize(("folder", "script", "name"), [
+    ("workspace", "cd Demo\ncat hello.txt", "Demo"), ("demo-fix", "cd ./Demo/docs && ls", "Demo"),
+    ("workspace", "cat hello.txt", "workspace"), ("workspace", "cd docs", "workspace"),
+    ("workspace", "cd demo", "workspace"),  # a clone's folder is Demo
+    ("workspace", "cd workspace\ncd Demo", "workspace"), ("workspace", "mkdir Demo\ncd Demo", "workspace"),
+    ("Demo", "cd Demo", "Demo"),
+])
+def test_a_folder_with_another_name_than_the_repo(tmp_path, folder: str, script: str, name: str) -> None:
+    repo = _make_repo(tmp_path, folder)  # its origin is Example/Demo
+    _write(repo, f"```sh\n{script}\n```\n")
+    loaded = cli._load(cli._parser().parse_args(["plan", str(repo)]), str(tmp_path / "tmp"))
+    assert loaded.checkout.name == name
 
 
 @pytest.mark.docker

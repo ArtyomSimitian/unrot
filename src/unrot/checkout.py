@@ -53,6 +53,9 @@ class Checkout:
     """A clone that unrot just made, of the default branch: all that git says in it, it
     says to a reader, too."""
 
+    github_name: str = ""
+    """For a local repo whose `origin` is at GitHub: the name of the folder that a clone of that makes."""
+
     inside: str | None = None
     """For a subfolder of a repo from GitHub that is copied without the rest of
     it: that repo's slug. Its own is None."""
@@ -132,6 +135,40 @@ def github_slug(url: str, browser: bool = False) -> str | None:
     return path.lower() if path else None
 
 
+# An address for SSH, without the port: `git@github.com:o/r`, `work:o/r`, `ssh://git@ssh.github.com:443/o/r`.
+_SSH_ADDRESS = re.compile(r"(?:ssh://(?:[\w.-]+@)?(\w[\w.-]*)(?::\d+)?/|(?:[\w.-]+@)?(\w[\w.-]*):)([\w.-]+/[\w.-]+/?)")
+
+
+def origin_path(url: str) -> str | None:
+    """Like github_path, for what a local repo has as its `origin`. Its user may have a name of their own for
+    GitHub: a short form in their git config (`gh:o/r`), or a host in their SSH config, for a second account
+    (`git@github.com-work:o/r`) or another port. Their own git and ssh say what it stands for, and don't
+    connect to anything for that."""
+    if (known := github_path(url)) is not None or url.lower().startswith(("https:", "http:")):
+        return known
+    asked = _run(["git", "-C", _home(), "ls-remote", "--get-url", "--", url], _own_env(), "git ls-remote")
+    url = os.fsdecode(asked.stdout).strip() or url
+    m = _SSH_ADDRESS.fullmatch(url)
+    if m is None:
+        return github_path(url)
+    host = m[1] or m[2]
+    # That is the usual form of an alias. The SSH config itself may not be here, as in a dev container.
+    if host.lower().startswith("github.com-") or _ssh_host(host) in ("github.com", "ssh.github.com"):
+        return github_path(f"github.com/{m[3]}")
+    return None
+
+
+def _ssh_host(name: str) -> str:
+    """The host that a name stands for in the user's SSH config."""
+    try:
+        r = subprocess.run(["ssh", "-G", name], capture_output=True, check=False, stdin=subprocess.DEVNULL,
+                           timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return name.lower()
+    m = re.search(rb"^hostname (\S+)$", r.stdout, re.MULTILINE)
+    return os.fsdecode(m[1] if m else name).lower()
+
+
 def github_path(url: str, browser: bool = False) -> str | None:
     """Like github_slug, but "Owner/Repo" keeps the URL's case, which is
     the case of the folder `git clone` creates."""
@@ -175,16 +212,29 @@ def from_local(path: str | Path) -> Checkout:
             raise _unreadable(broken, _run_git(p, "rev-parse", "--show-toplevel").stderr)
         return Checkout(path=p, name=p.name, slug=None, sha=None)
     origin = _git(p, "remote", "get-url", "origin")
-    slug = github_slug(origin) if origin else None
+    known = origin_path(origin) if origin else None
+    slug, github_name = (known.lower(), known.split("/")[1]) if known else (None, "")
     sha = _git(p, "rev-parse", "HEAD")
     if top == p:
         return Checkout(path=p, name=_repo_name(p), slug=slug, sha=sha, partial=_partial(p),
-                        ignored=_ignored(p))
+                        ignored=_ignored(p), github_name=github_name)
     beside = frozenset[str]() if left_alone(p, top) else _beside(p, top)
     if not beside:
         return Checkout(path=p, name=p.name, slug=None, sha=None, inside=slug, ignored=_ignored(p))
     return Checkout(path=p, name=p.name, slug=slug, sha=sha, partial=_partial(p), ignored=_ignored(p),
-                    top=top, top_name=_repo_name(top), beside=beside)
+                    top=top, top_name=_repo_name(top), beside=beside, github_name=github_name)
+
+
+def lacks_parts(path: Path) -> str | None:
+    """What of a local clone isn't in its folder, so that the container doesn't get it."""
+    if _git(path, "config", "core.sparseCheckout") == "true":
+        return ("your folder has only a part of the repo's files (git sparse-checkout), so a step may miss "
+                "one that a new user has")
+    borrowed = _git(path, "rev-parse", "--git-path", "objects/info/alternates")
+    if borrowed and (path / borrowed).is_file():
+        return ("your clone takes its history from another folder (git clone --shared or --reference), which "
+                "isn't copied, so git commands may fail: a normal clone has it all")
+    return None
 
 
 def left_alone(folder: Path, top: Path) -> str | None:
@@ -498,10 +548,15 @@ def _ignored(folder: Path) -> frozenset[str]:
     return frozenset(found)
 
 
+def _own_env() -> dict[str, str]:
+    """For a git that is to read the user's own config."""
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k.startswith("GIT_CONFIG")}
+
+
 def _own_ignore_file(folder: Path) -> str:
     """The user's own ignore file, as their git finds it in this folder. What
     the repo's config says is left out: it must not choose a file here."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k.startswith("GIT_CONFIG")}
+    env = _own_env()
 
     def ask(where: str, *how: str) -> subprocess.CompletedProcess[bytes]:
         return _run(["git", "-c", "safe.directory=*", "-C", where, "config", "-z", *how, "--includes",
@@ -804,6 +859,38 @@ def cloned_slugs(block_text: str, as_root: bool = True) -> list[str]:
         if not any(a.startswith(("-b", "--branch", "--revision")) for a in args):
             found += [s for a in args if a.lower().startswith(("https:", "http:")) and (s := github_slug(a))]
     return found
+
+
+def _branch(clone_args: list[str]) -> str | None:
+    """The branch or tag that a `git clone` names."""
+    for flag, value in pairwise([*clone_args, ""]):
+        if flag in ("-b", "--branch"):
+            return value
+        if flag.startswith(("-b", "--branch=")):
+            return flag.removeprefix("--branch=").removeprefix("-b")
+    return None
+
+
+_GIT_PLUS = re.compile(r"\bgit\+(https?://[^\s@#?]+)")
+
+
+def past_the_copy(block_text: str, slugs: Collection[str | None], branch: str) -> bool:
+    """Whether the block gets one of these repos from GitHub itself, as the git wrapper (runner.py) doesn't
+    stand in for that: a clone with `sudo`, or of another branch than the copy's, and what uv and cargo
+    fetch, which don't use `git clone`."""
+    for words in _commands(block_text):
+        args = _clone_args(words)
+        if args is not None:
+            if "sudo" not in words[:len(words) - len(args)] and _branch(args) in (None, branch):
+                continue
+            urls = [a for a in args if a.lower().startswith(("https:", "http:"))]
+        elif not {"uv", "uvx"}.isdisjoint(words):
+            urls = _GIT_PLUS.findall(" ".join(words))
+        else:
+            urls = [url for flag, url in pairwise(words) if flag == "--git" and "cargo" in words]
+        if any((slug := github_slug(url)) and slug in slugs for url in urls):
+            return True
+    return False
 
 
 def clones_another(block_text: str, slug: str | None) -> bool:
