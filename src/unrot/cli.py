@@ -32,7 +32,7 @@ from unrot.annotate import command
 from unrot.checkout import (COPY, NEW_CLONE, Checkout, CheckoutError, Copy, clone, clone_folder,
                             cloned_slugs, clones_another, clones_into, clones_itself, copy_size,
                             enters_from_above, from_local, git_parts, github_page, github_path, has_remote,
-                            hidden_beside, left_alone, makes_repo, new_beside, not_its_repo,
+                            hidden_beside, left_alone, makes_branches, makes_repo, new_beside, not_its_repo,
                             shares_history, state_matters, top_folder)
 from unrot.image import IMAGE_PYTHON, ImageError, ensure_image, find_docker, still
 from unrot.installs import (adds_to_project, block_for_contributors, for_a_project_of, for_contributors,
@@ -733,9 +733,10 @@ def _run(args: argparse.Namespace) -> int:
         python = IMAGE_PYTHON if args.image is None else None
         lacks_python: int | None = None  # the one that the README asks for, if it couldn't be installed
         # In another repo, a missing branch is the README's mistake.
-        copy = NEW_CLONE if any(clones_another(s.script or "", checkout.slug) for s in runnable) else Copy(
-            partial=checkout.partial,
-            newest=checkout.newest or any(makes_repo(s.script or "") for s in runnable))
+        copy = NEW_CLONE if any(
+            clones_another(s.script or "", checkout.slug) or makes_repo(s.script or "") for s in runnable
+        ) else Copy(partial=checkout.partial, newest=checkout.newest,
+                    made=makes_branches("\n".join(s.script or "" for s in runnable)))
         knows_copy = False
 
         results: dict[int, BlockResult] = {}

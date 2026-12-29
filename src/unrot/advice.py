@@ -50,21 +50,24 @@ _BRINGS_PYTHON = re.compile(
     r"|--default\b", re.IGNORECASE)
 
 
+_WINDOWS = re.compile(r"venv\w*[\\/]+Scripts\b|^\W*Scripts[\\/]", re.IGNORECASE)
+
+
 def python_or_python3(markdown: str, steps: Collection[Step]) -> list[str]:
     """A note for `python -m venv .venv` in a README that never says `python3`: Macs, Debian and
     Ubuntu only have `python` once an environment is active. unrot's container always has both."""
     if "python3" in markdown or _BRINGS_PYTHON.search(markdown):
         return []
     for s in steps:
-        lines = [*commands_by_line(split_lines(s.script or ""))]
-        for n, (at, commands) in enumerate(lines):
+        for at, commands in commands_by_line(split_lines(s.script or "")):
             if any("activate" in word for c in commands[:1] for word in (c.name, *c.args())):
                 return []  # so there is one
             if any(c.name == "python" and c.args()[:2] == ["-m", "venv"] for c in commands):
-                if any("Scripts" in w.text for _, below in lines[n + 1:n + 2] for c in below
-                       for w in c.words):
-                    return []  # for Windows, where it is `python`
-                return [f"line {s.readme_line(at + 1)} runs `python`: Macs, Debian and Ubuntu only have "
+                line = s.readme_line(at + 1)
+                below = next(filter(str.strip, re.split(r"\r\n?|\n", markdown)[line:]), "")
+                if _WINDOWS.search(below) and "bin/activate" not in below:
+                    return []  # where it is `python`
+                return [f"line {line} runs `python`: Macs, Debian and Ubuntu only have "
                         "`python3` until a virtual environment is active, so it can fail there. unrot's "
                         "container has both"]
     return []

@@ -416,7 +416,8 @@ up_to_date() {
   # those are all.
   changed=(diff HEAD --binary --no-ext-diff --no-textconv)
   (( !rebase )) || "$real" "${changed[@]}" --quiet ||
-    cmp -s <("$real" "${changed[@]}") <("$real" -C /opt/unrot/repo "${changed[@]}") || return 1
+    [[ $("$real" "${changed[@]}" | "$real" hash-object --stdin) == \
+       $("$real" -C /opt/unrot/repo "${changed[@]}" | "$real" hash-object --stdin) ]] || return 1
   branch=$("$real" "${copy[@]}" symbolic-ref -q HEAD)
   case $# in
     0|1) [[ ${1-origin} == origin && $("$real" symbolic-ref -q HEAD) == "$branch" ]] ;;

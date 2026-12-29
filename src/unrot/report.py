@@ -2001,7 +2001,10 @@ def all_notes(report: RunReport) -> list[str]:
         *([note] if note else []))]
 
 
-_NO_FILE = re.compile(r"No such file or directory|\b(?:File|Directory) ?NotFound|\bENOENT\b", re.IGNORECASE)
+_NO_FILE = re.compile(r"No such file or directory|\b(?:file|directory) ?not ?found|\bENOENT\b"
+                      r"|\bdoes(?: not|n't) exist|Cannot find module '\.", re.IGNORECASE)
+# A tool or a library, not what an earlier step makes.
+_NO_TOOL = re.compile(r"\bfatal error: |\blinker\b|^(?:/usr/bin/)?env: |^g?make(?:\[\d+\])?: ")
 
 
 def _blank_notes(report: RunReport) -> list[str]:
@@ -2015,7 +2018,7 @@ def _blank_notes(report: RunReport) -> list[str]:
                    and w.index > b.index and w.status == COULDNT_VERIFY and not w.for_contributors
                    and w.waits_for in (b.line, b.start_line) and (
                        w.reason == PLACEHOLDER or w.missing_tool is None
-                       and _NO_FILE.search("\n".join(screen_lines(w.output or "")[-TAIL_LINES:])))]
+                       and _NO_FILE.search(says := _says_most(w)) and not _NO_TOOL.search(says))]
         if waiting:
             notes.append(f"{_lines(waiting)} may have failed only because line {b.line} has a blank. If "
                          "an example that works for everyone fits there (never a key or a password), unrot "
@@ -2174,14 +2177,17 @@ def path_missing(report: RunReport) -> str:
 SHOW_OUTPUT = "--show-output"
 PRINTED = "What the passing steps printed last"
 MOST_PRINTED = 10
-# What pip and npm say about themselves below what they did, the command that npm is about to run, a
-# request of unrot's own to a server, and a frame.
-_ABOUT_ITSELF = re.compile(r'\[notice\] |npm (?:notice|warn)\b|> |.*"GET / HTTP/1\.0"|[\W_]*$')
+# What pip and npm say about themselves below what they did, a request of unrot's own to a server, and
+# a frame.
+_ABOUT_ITSELF = re.compile(r'\[notice\] |npm (?:notice|warn)\b|.*"GET / HTTP/1\.0"'
+                           r"|[\s\u2500-\u259f|+=*_{}()\[\]`~#.,:;-]*$")
+_NPM_RUNS = re.compile(r"> \S+@\S* [\w:.-]+$")  # and below it "> tsc -b", the command
 # What says no more than that something was installed or downloaded, as the pass does.
 _INSTALLED = re.compile(
-    r"Successfully (?:un)?installed |Requirement already satisfied: |[+~-] [\w.-]+==|go: downloading "
+    r"Successfully (?:un)?installed |Requirement already satisfied: |[+~-] [\w.-]+==\S+(?: \(.*\))?$"
+    r"|go: downloading "
     r"|(?:Installed|Checked|Audited|Resolved|Prepared|Uninstalled) \d+ packages? in |Cloning into '"
-    r"|Already up to date\.|Processing triggers for |found \d+ vulnerabilities|[Rr]un `npm (?:fund|audit)"
+    r"|Already up to date\.|Processing triggers for |found 0 vulnerabilities|[Rr]un `npm (?:fund|audit)"
     r"|(?:added|removed|changed) \d+ packages?\b|up to date, audited ")
 
 
@@ -2194,6 +2200,8 @@ def last_printed(report: RunReport) -> list[str]:
     lines = []
     for b in report.blocks:
         said = [line.strip() for line in shown_output(b.output or "")] if b.status == "pass" else []
+        said = [line for n, line in enumerate(said) if not (_NPM_RUNS.match(line) or line.startswith("> ")
+                                                            and n and _NPM_RUNS.match(said[n - 1]))]
         if last := next((line for line in reversed(said) if not _ABOUT_ITSELF.match(line)), None):
             if _INSTALLED.match(last):
                 continue

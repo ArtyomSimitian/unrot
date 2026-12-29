@@ -301,7 +301,7 @@ def _for_others(shell: ShellSession, output: str, script: str, failed_line: int 
     before = "\n".join([earlier, *script.split("\n")[:first]])
     asked = processor.asked_address("\n".join(output.split("\n")[-_LAST_LINES:]), command, before)
     if asked and shell.processor_of() == "arm64" and (address := shell.expanded(asked)) and any(
-            map(shell.is_there, processor.for_x86_64(address, f"{before}\n{command}"))):
+            map(shell.is_there, processor.for_x86_64(address, asked))):
         return processor.in_words(address, "x86_64", "arm64").replace(
             " is for ", " is only there for "), address
     return "", ""

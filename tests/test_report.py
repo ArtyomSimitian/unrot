@@ -2338,10 +2338,14 @@ def test_a_blank_that_later_steps_may_lack_a_file_for_is_noted_for_the_owner() -
     assert note in report.all_notes(r)
     r.target = report.Target("github", "a/b", None, None, None)
     assert note not in report.all_notes(r)
+    lost = BlockResult(1, "Error: File not found: data/all.csv\n", 1, 0.1)
+    r = report.build("README.md", steps, {0: ok, 2: ok, 3: lost, 4: lost}, markdown=md, strict=True)
+    assert note in report.all_notes(r)
     # Nothing waits for it, or it went wrong for something else.
     crash = BlockResult(1, "AttributeError: 'str' object has no attribute 'x'\n", 1, 0.1)
     no_tool = BlockResult(127, "/tmp/unrot/block_3.sh: line 1: tmux: command not found\n", 1, 0.1)
-    for other in ok, crash, no_tool:
+    no_header = BlockResult(1, "x.c:1:10: fatal error: Python.h: No such file or directory\n", 1, 0.1)
+    for other in ok, crash, no_tool, no_header:
         r = report.build("README.md", steps, {0: ok, 2: ok, 3: other, 4: other}, markdown=md, strict=True)
         assert not any("only because line" in n for n in report.all_notes(r))
 
@@ -2363,6 +2367,11 @@ def test_a_path_that_only_the_program_names_is_no_blank_to_fill_in() -> None:
     ("Tests  103 passed (103)\n\n> demo@0.0.0 typecheck\n> tsc -b\n\n", "Tests  103 passed (103)"),
     ("\u256d\u2500\u2500\u256e\n\u2502 done \u2502\n\u2570\u2500\u2500\u256f\n", "\u2502 done \u2502"),
     ('{\n  "ok": true\n}\n', '"ok": true'),
+    ("Welcome to demo\n> 42\n", "> 42"),
+    ("found 3 vulnerabilities\n", "found 3 vulnerabilities"),
+    ("- numpy==1.2 is outdated\n", "- numpy==1.2 is outdated"),
+    ("+ zipp==4.1.2\n", None),
+    ("\u2705\n", "\u2705"),
     ('INFO: Started\nINFO:     127.0.0.1:51764 - "GET / HTTP/1.0" 404 Not Found\n', "INFO: Started"),
     ("Successfully built demo-1.0.tar.gz\n", "Successfully built demo-1.0.tar.gz"),
 ])

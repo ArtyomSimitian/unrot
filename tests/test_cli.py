@@ -2033,10 +2033,14 @@ IN_THE_WAY = ("error: Your local changes to the following files would be overwri
      "it may not have the project's newest commits, or has others"),
     ("git merge mine", "CONFLICT (content): Merge conflict in x",
      "it may not have the project's newest commits, or has others"),
-    ("git merge made", "CONFLICT (content): Merge conflict in x", None),  # a branch of the README's own
+    *((command, "CONFLICT (content): Merge conflict in x",
+       "it may not have the project's newest commits, or has others")
+      for command in ("git rebase", "git merge main", "git merge template/main", "git merge made main")),
+    # Of a branch of the README's own.
+    ("git switch -qc made; git merge made", "CONFLICT (content): Merge conflict in x", None),
+    ("sudo -u git -H git switch old", IN_THE_WAY, "changes that aren't committed, in docs/x.md"),
     ("git worktree add ../x -b mine", "fatal: a branch named 'mine' already exists",
      "it has that branch already"),
-    ("git commit -m merge", "error: Your local changes would be overwritten by x", None),
     ("git merge --ff-only origin/main", "fatal: Not possible to fast-forward, aborting.",
      "it may not have the project's newest commits, or has others"),
     ("git checkout -b mine", "fatal: a branch named 'mine' already exists", "it has that branch already"),

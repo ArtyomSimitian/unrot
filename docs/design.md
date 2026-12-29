@@ -636,7 +636,7 @@ behind GitHub. Git then refuses what works for a reader who has just cloned, and
   `origin`, if there is one, no other worktrees, no stashes, and no rebase or merge that isn't done.
 - What is left is `your copy`, and couldn't be verified, with `--strict` too: git stops at a file that has
   changes in the user's folder (not if only the README's steps changed it), at a branch that the user has already, or at a
-  conflict with commits of GitHub's or of a branch of the user's, which the copy may lack. Never in a clone of the default branch that unrot made itself, nor if the
+  conflict with commits that the copy may lack, but not of branches that the README's own steps make. Never in a clone of the default branch that unrot made itself, nor if the
   README clones another repo or makes one.
 - Known gap: a branch that is on GitHub, but that the user never fetched, still counts as missing.
 
@@ -1274,7 +1274,7 @@ More kinds of missing things are `couldn't-verify` (Dec 24):
   finds only for others (`[arch=amd64]`), and a wheel. A 404 for an address that is put together from `uname -m`
   counts if the machine is arm64 and the same address is there for x86_64: without that, the link is dead. What a
   script says itself ("Unsupported architecture: x86_64") doesn't count, as it may be the script's mistake. `uname -m`
-  never says `amd64`, so a file that has only that name counts only if the README's commands get it from there. A later
+  never says `amd64`, so if the address has it as it is, only a file with `x86_64` in its name counts. A later
   step that needs the same program names the first one that did: "as in line 102".
 - `installed further down`: the project's own command, in a README that shows what
   it does before `## Installation`. So is `python main.py` that misses a module, if
