@@ -593,7 +593,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
     commands = "\n".join(s.block.text for s in steps)
     worked: list[str] = []  # the commands that worked, and those above one that didn't
     env: list[ShownFile] = []  # what unrot put in a `.env`, which later steps read too
-    no_builds: dict[str, int] = {}  # what there is only for another machine, and the first line that needs it
+    no_builds: dict[str, int] = {}  # programs that are for another machine, and the first line with each
     for s in steps:
         without: BlockReport | None = None
         lacked = [lacking_report(s, steps, r, markdown, own) for r in lacking.get(s.block.index, ())]
@@ -740,12 +740,11 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                     _failed_command(s, b), "\n".join(screen_lines(result.output)), copy):
                 b = replace(b, status=COULDNT_VERIFY, reason=YOUR_COPY,
                             detail=f"{YOUR_COPY}: {stopped_by} ({b.detail})")
-        if b.reason == NO_BUILD and result is not None and result.no_build and not (
-                result.no_build.startswith("the program ")):  # which may be another one each time
+        if b.reason == NO_BUILD and result is not None and result.no_build and result.no_build_of:
             here = b.line or b.start_line
-            if (needed := no_builds.setdefault(result.no_build, here)) != here:
-                b = replace(b, waits_for=needed, detail=b.detail.replace(
-                    f"{NO_BUILD}: {result.no_build}", f"{NO_BUILD}, as line {needed} does", 1))
+            if (since := no_builds.setdefault(result.no_build_of, here)) != here:
+                b = replace(b, waits_for=since, detail=b.detail.replace(
+                    result.no_build, f"{result.no_build}, as in line {since}", 1))
         if b.status == "pass" and b.port is None and result is not None:
             b = _unless_unanswered(b, s, result, steps, markdown, yours)
         if b.status in ("fail", COULDNT_VERIFY) and b.line is not None and b.line in s.line_map and (
@@ -1029,7 +1028,7 @@ def _with_its_install(i: int, blocks: list[BlockReport], steps: list[Step], mark
         line = max(steps[first].block.start_line + above_it + below, failed)
     if at.waits_for is None and line != failed:
         why = f"needs line {failed} to work first"
-    elif at.waits_for is not None:
+    elif at.waits_for is not None and at.reason != NO_BUILD:
         why = (f"may depend on line {at.waits_for}" if at.reason == MAY_DEPEND
                else f"needs line {at.waits_for} to work first")
     elif not why.startswith(("needs ", "has ", "failed", "asks ", "hit ")):
@@ -1249,8 +1248,8 @@ def place(report: RunReport, b: BlockReport) -> str | None:
     whose = "installed package" if b.raised_in.installed else "project's own code"
     at = f"at {short(b.raised_in.file, 200)} line {b.raised_in.line}"
     return f"This error comes out of the {whose}, {at}. " + about(
-        report.readme, "It can be a bug there, something that the README leaves out, or unrot's container: "
-                       "that has no screen or GPU, and runs the steps without a pause.")
+        report.readme, "It can be a bug there, something that the README leaves out or gets wrong, or "
+                       "unrot's container: that has no screen or GPU, and runs the steps without a pause.")
 
 
 def may_have_changed(package: str, steps: list[Step], blocks: list[BlockReport]) -> bool:
@@ -1864,6 +1863,15 @@ def about(file: Path | str, text: str) -> str:
     return _THE_README.sub(lambda m: name, text)
 
 
+_IN_A_ROW = re.compile(r"\bthe README(?= doesn't (?:install|mention|say)\b|'s own environment\b"
+                       r"| shows another error in line \d)")
+
+
+def about_row(file: Path | str, text: str) -> str:
+    """The same for a block's row, which can quote a program or the README: only unrot's own phrases."""
+    return _IN_A_ROW.sub(lambda m: about(file, m[0]), text)
+
+
 def nothing_checked(report: RunReport) -> str:
     """For a README of which no block ran: why, if it's one thing."""
     return "Nothing was checked: no block could be run." + about(report.readme, _only_other_languages(
@@ -1878,8 +1886,13 @@ def _only_other_languages(skipped: Iterable[str | None]) -> str:
     return f" {_LINUX_ONLY if other_os else _SHELL_ONLY}"
 
 
+_FOR_ANOTHER = re.compile(r"[^:()]* is (?:only there )?for (?:another kind of processor|macOS|Windows)\b")
+
+
 def in_words(reason: str) -> str:
     """`secret (exit 1 at line 9)` as `needs an API key or password (exit 1 at line 9)`."""
+    if (said := reason.removeprefix(f"{NO_BUILD}: ")) != reason and _FOR_ANOTHER.match(said):
+        return said  # there may well be one for this machine
     for word, meaning in _IN_WORDS.items():
         if m := re.match(rf"{re.escape(word)}, as (line \d+) does", reason):
             return f"needs {m[1]} to work first, which {meaning}{reason[m.end():]}"
@@ -1958,7 +1971,8 @@ def print_plan(readme: Path | str, steps: list[Step], start_in_repo: bool, more:
         return
     _print_rows(("BLOCK", "LANG", "ACTION", "REASON"), [
         (_quote(f"{rel}:{s.block.start_line}"), clean(language(s.block.info) or "-"), s.action,
-         about(rel, clean(in_words(s.reason))) + (", runs up to there" if s.unverified and s.script else ""))
+         about_row(rel, clean(in_words(s.reason)))
+         + (", runs up to there" if s.unverified and s.script else ""))
         for s in steps])
     counts = {a: sum(s.action == a for s in steps) for a in (RUN, BACKGROUND, COULDNT_VERIFY, SKIP)}
     print()
@@ -1987,19 +2001,25 @@ def all_notes(report: RunReport) -> list[str]:
         *([note] if note else []))]
 
 
+_NO_FILE = re.compile(r"No such file or directory|\b(?:File|Directory) ?NotFound|\bENOENT\b", re.IGNORECASE)
+
+
 def _blank_notes(report: RunReport) -> list[str]:
-    """Which steps wait for a blank: for the README's owner, who can fill it in."""
+    """Which steps may have failed only for a blank: for the README's owner, who can fill it in. Not
+    those that just come after it: what a step can't find is a file, or the error speaks of the blank."""
     if report.target is not None and report.target.kind != "local":
         return []
     notes = []
     for b in report.blocks:
-        waiting = [w for w in report.blocks if b.reason == PLACEHOLDER and w.index > b.index
-                   and w.status == COULDNT_VERIFY and not w.for_contributors
-                   and w.waits_for in (b.line, b.start_line)]
+        waiting = [w for w in report.blocks if b.reason == PLACEHOLDER and not b.exit_code
+                   and w.index > b.index and w.status == COULDNT_VERIFY and not w.for_contributors
+                   and w.waits_for in (b.line, b.start_line) and (
+                       w.reason == PLACEHOLDER or w.missing_tool is None
+                       and _NO_FILE.search("\n".join(screen_lines(w.output or "")[-TAIL_LINES:])))]
         if waiting:
-            notes.append(f"the blank in line {b.line} also keeps {_lines(waiting)} from being checked. If "
+            notes.append(f"{_lines(waiting)} may have failed only because line {b.line} has a blank. If "
                          "an example that works for everyone fits there (never a key or a password), unrot "
-                         "can check that, too")
+                         "can tell")
     return notes
 
 
@@ -2152,22 +2172,31 @@ def path_missing(report: RunReport) -> str:
 
 
 SHOW_OUTPUT = "--show-output"
-PRINTED = "The last line that each passing step printed"
+PRINTED = "What the passing steps printed last"
 MOST_PRINTED = 10
-# What pip and npm say about themselves below what they did.
-_ABOUT_ITSELF = re.compile(r"\[notice\] |npm notice\b")
+# What pip and npm say about themselves below what they did, the command that npm is about to run, a
+# request of unrot's own to a server, and a frame.
+_ABOUT_ITSELF = re.compile(r'\[notice\] |npm (?:notice|warn)\b|> |.*"GET / HTTP/1\.0"|[\W_]*$')
+# What says no more than that something was installed or downloaded, as the pass does.
+_INSTALLED = re.compile(
+    r"Successfully (?:un)?installed |Requirement already satisfied: |[+~-] [\w.-]+==|go: downloading "
+    r"|(?:Installed|Checked|Audited|Resolved|Prepared|Uninstalled) \d+ packages? in |Cloning into '"
+    r"|Already up to date\.|Processing triggers for |found \d+ vulnerabilities|[Rr]un `npm (?:fund|audit)"
+    r"|(?:added|removed|changed) \d+ packages?\b|up to date, audited ")
 
 
 def last_printed(report: RunReport) -> list[str]:
-    """The last line of what each block that passed printed: a pass says that the
-    commands ended well, not that they did what the reader wants. Only when
+    """The last line of what each block that passed printed, but for an installer's: a pass says that
+    the commands ended well, not that they did what the reader wants. Only when
     nothing went wrong, as the report is about that otherwise."""
     if to_show(report) is not None:
         return []
     lines = []
     for b in report.blocks:
         said = [line.strip() for line in shown_output(b.output or "")] if b.status == "pass" else []
-        if last := next((line for line in reversed(said) if line and not _ABOUT_ITSELF.match(line)), None):
+        if last := next((line for line in reversed(said) if not _ABOUT_ITSELF.match(line)), None):
+            if _INSTALLED.match(last):
+                continue
             lines.append(f"line {b.start_line}: {short(last, 150)}")
     return lines if len(lines) <= MOST_PRINTED else [
         *lines[:MOST_PRINTED], f"and {len(lines) - MOST_PRINTED} more"]
@@ -2193,7 +2222,7 @@ def print_table(report: RunReport, show_output: bool = False) -> None:
     # A block without a status isn't shown, but still stands between two that are skipped.
     rows = [(_quote(clean(f"{rel}:{b.start_line}")), clean(b.lang or "-"),
              "" if more.get(b.index) == "" else b.status,
-             clean(about(rel, table_detail(b))) + more.get(b.index, "")) for b in report.blocks]
+             clean(about_row(rel, table_detail(b))) + more.get(b.index, "")) for b in report.blocks]
     counts: dict[str, int] = {}
     for b in report.blocks:
         counts[b.status] = counts.get(b.status, 0) + 1

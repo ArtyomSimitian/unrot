@@ -733,9 +733,9 @@ def _run(args: argparse.Namespace) -> int:
         python = IMAGE_PYTHON if args.image is None else None
         lacks_python: int | None = None  # the one that the README asks for, if it couldn't be installed
         # In another repo, a missing branch is the README's mistake.
-        copy = NEW_CLONE if any(
-            clones_another(s.script or "", checkout.slug) or makes_repo(s.script or "") for s in runnable
-        ) else Copy(partial=checkout.partial, newest=checkout.newest)
+        copy = NEW_CLONE if any(clones_another(s.script or "", checkout.slug) for s in runnable) else Copy(
+            partial=checkout.partial,
+            newest=checkout.newest or any(makes_repo(s.script or "") for s in runnable))
         knows_copy = False
 
         results: dict[int, BlockResult] = {}
@@ -1266,7 +1266,7 @@ def _github_annotations(file: str, r: report.RunReport) -> list[str]:
         else:
             evidence = report.shown_output(b.output or "")[-ANNOTATION_TAIL_LINES:]
         what = f"`{report.short(b.command, 200)}`" if b.command else "This step"
-        why = _clean(report.about(r.readme, report.why(b)))
+        why = _clean(report.about_row(r.readme, report.why(b)))
         fails = f"{'fails' if b.sure else 'probably fails'} for a new user: "
         if unsure:
             fails = "failed: " if why.startswith("exit ") else ""

@@ -15,7 +15,7 @@ import re
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote
@@ -835,7 +835,8 @@ _NO_BRANCH = re.compile(
     r"You are not currently on a branch|did not match any file\(s\) known to git|invalid reference: "
     r"|refusing to merge unrelated histories|specify how to reconcile divergent branches")
 _WANTS_BRANCH = re.compile(r"\s*git\s+(?:pull|checkout|switch)\b")
-_MOVES = {"pull", "merge", "rebase", "checkout", "switch", "branch", "cherry-pick", "revert", "stash"}
+_MOVES = {"pull", "merge", "rebase", "checkout", "switch", "branch", "cherry-pick", "revert", "stash",
+          "worktree"}
 
 # What it says when the state of the repo is in the way. First, with the files below it: "Your local
 # changes to the following files would be overwritten by merge:", "The following untracked working tree
@@ -862,20 +863,39 @@ def wants_branch(command: str, output: str) -> bool:
     return bool(_WANTS_BRANCH.match(command) and _NO_BRANCH.search(output))
 
 
+def _git_does(text: str) -> Iterator[list[str]]:
+    """What each git command in the text is to do, from the subcommand on: `git -C x pull -q`: pull, -q."""
+    for words in _commands(text):
+        if "git" in words:
+            rest = words[words.index("git") + 1:]
+            while rest and rest[0].startswith("-"):
+                rest = rest[2 if rest[0] in ("-C", "-c") else 1:]
+            if rest:
+                yield rest
+
+
 def _moves(command: str) -> bool:
     """Whether a command has git go to other commits, which the state of the repo can prevent."""
-    return any("git" in words and not _MOVES.isdisjoint(words) for words in _commands(command))
+    return any(does[0] in _MOVES for does in _git_does(command))
+
+
+def _brings_others(command: str, branches: Collection[str]) -> bool:
+    """Whether it puts commits together that the README's own steps didn't make: those of GitHub, or
+    of a branch that the user has."""
+    return any(does[0] == "pull" or any(
+        word in branches or word == "FETCH_HEAD" or word.startswith(("origin/", "upstream/"))
+        for word in does[1:]) for does in _git_does(command))
 
 
 def makes_repo(block_text: str) -> bool:
     """True if the block runs `git init`."""
-    return any("git" in words and "init" in words for words in _commands(block_text))
+    return any(does[0] == "init" for does in _git_does(block_text))
 
 
 def state_matters(command: str, output: str) -> bool:
     """Whether blames_copy() needs to know what is changed in the copy, and its branches."""
     return _moves(command) and any(
-        says.search(output) for says in (_IN_THE_WAY, _NOT_COMMITTED, _BRANCH_THERE))
+        says.search(output) for says in (_IN_THE_WAY, _NOT_COMMITTED, _BRANCH_THERE, _OTHER_COMMITS))
 
 
 def blames_copy(command: str, output: str, copy: Copy) -> str | None:
@@ -891,7 +911,7 @@ def blames_copy(command: str, output: str, copy: Copy) -> str | None:
             f", in {yours[0]}{f' and {len(yours) - 1} more' * (len(yours) > 1)}" if yours else "")
     if any(m[1] in copy.branches for m in _BRANCH_THERE.finditer(output)):
         return "it has that branch already"
-    if _OTHER_COMMITS.search(output):
+    if _OTHER_COMMITS.search(output) and _brings_others(command, copy.branches):
         return "it may not have the project's newest commits, or has others"
     return None
 

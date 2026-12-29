@@ -132,15 +132,21 @@ def asked_address(output: str, command: str, before: str) -> str | None:
     return found[0] if len(found) == 1 and "$" in found[0] and f"'{found[0]}" not in command else None
 
 
-# What the same address says for x86_64: many a project calls it amd64 or x64.
+# What the same address says for x86_64. `uname -m` never says amd64 or x64: a README has to
+# turn its answer into that, or ask dpkg.
 _OURS_IN = re.compile(r"(?<![A-Za-z0-9])(?:aarch64|arm64)(?![A-Za-z0-9])")
 
 
-def for_x86_64(address: str) -> list[str]:
-    """What the address of a download for arm64 would be for x86_64; none if it doesn't name the processor."""
+_CALLED = {"x86_64": re.compile(r"\buname -[mpa]\b|\barch\b|\bHOSTTYPE\b|x86_64"),
+           "amd64": re.compile(r"\bdpkg --print-architecture\b|amd64"), "x64": re.compile(r"\bx64\b")}
+
+
+def for_x86_64(address: str, commands: str) -> list[str]:
+    """What the address of a download for arm64 would be on x86_64, as these commands put it together;
+    none if it doesn't name the processor."""
     if not _OURS_IN.search(address):
         return []
-    return [_OURS_IN.sub(called, address) for called in ("x86_64", "amd64", "x64")]
+    return [_OURS_IN.sub(called, address) for called, says in _CALLED.items() if says.search(commands)]
 
 
 def in_words(what: str, made_for: str, ours: str) -> str:
@@ -148,4 +154,5 @@ def in_words(what: str, made_for: str, ours: str) -> str:
     file = (what.rstrip("/").rpartition("/")[2] or "the program")[:80]
     if made_for in ("macOS", "Windows"):
         return f"{file} is for {made_for}, not for Linux"
-    return f"{file} is for another kind of processor ({made_for}) than unrot's container ({ours})"
+    kind = "" if made_for == "unknown" else f" ({made_for})"
+    return f"{file} is for another kind of processor{kind} than unrot's container ({ours})"

@@ -79,7 +79,7 @@ class FakeShell:
     def expanded(self, address: str) -> str:
         return address.replace("$(uname -m)", "aarch64").replace("$A", "aarch64").replace("$V", "1.2")
 
-    there = "https://x.dev/demo-amd64.tgz"
+    there = "https://x.dev/demo-x86_64.tgz"
 
     def is_there(self, address: str) -> bool:
         return address == self.there

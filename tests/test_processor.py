@@ -79,9 +79,21 @@ def test_the_address_that_was_asked_for(command: str, address: str | None) -> No
 
 
 def test_the_same_address_for_x86_64() -> None:
-    assert for_x86_64("https://x.dev/demo-linux_arm64.tgz") == [
-        f"https://x.dev/demo-linux_{n}.tgz" for n in ("x86_64", "amd64", "x64")]
-    assert for_x86_64("https://x.dev/charm64.tgz") == for_x86_64("https://x.dev/demo-amd64.tgz") == []
+    def called(commands: str) -> list[str]:
+        return [a.removeprefix("https://x.dev/demo-").removesuffix(".tgz")
+                for a in for_x86_64("https://x.dev/demo-arm64.tgz", commands)]
+    # `uname -m` never says amd64: if only that file is there, the link is dead for everybody.
+    assert called("curl -LO https://x.dev/demo-$(uname -m).tgz") == ["x86_64"]
+    assert called("A=$(dpkg --print-architecture)\ncurl -LO https://x.dev/demo-$A.tgz") == ["amd64"]
+    assert called("A=$(uname -m | sed 's/x86_64/x64/')") == ["x86_64", "x64"]
+    assert called('A=$(uname -m); [ $A = x86_64 ] && A=amd64') == ["x86_64", "amd64"]
+    for other in "charm64", "demo-amd64":
+        assert for_x86_64(f"https://x.dev/{other}.tgz", "uname -m") == []
+
+
+def test_a_processor_without_a_name() -> None:
+    assert in_words("./demo", "unknown", "x86_64") == (
+        "demo is for another kind of processor than unrot's container (x86_64)")
 
 
 @pytest.mark.parametrize("text", [

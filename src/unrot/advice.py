@@ -56,10 +56,14 @@ def python_or_python3(markdown: str, steps: Collection[Step]) -> list[str]:
     if "python3" in markdown or _BRINGS_PYTHON.search(markdown):
         return []
     for s in steps:
-        for at, commands in commands_by_line(split_lines(s.script or "")):
+        lines = [*commands_by_line(split_lines(s.script or ""))]
+        for n, (at, commands) in enumerate(lines):
             if any("activate" in word for c in commands[:1] for word in (c.name, *c.args())):
                 return []  # so there is one
             if any(c.name == "python" and c.args()[:2] == ["-m", "venv"] for c in commands):
+                if any("Scripts" in word for _, below in lines[n + 1:n + 2] for c in below
+                       for word in (c.name, *c.args())):
+                    return []  # for Windows, where it is `python`
                 return [f"line {s.readme_line(at + 1)} runs `python`: Macs, Debian and Ubuntu only have "
                         "`python3` until a virtual environment is active, so it can fail there. unrot's "
                         "container has both"]

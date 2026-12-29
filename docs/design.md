@@ -633,10 +633,10 @@ behind GitHub. Git then refuses what works for a reader who has just cloned, and
   is on: `git switch main` stays where it is. No file changes. The name comes from `origin/HEAD`, or else
   from `origin/main` or `origin/master` if there is only one. After `actions/checkout` git has neither, and the copy stays on its own.
 - The container's copy has none of the user's hooks (`.git/hooks`, `core.hooksPath`), no remote but
-  `origin`, if there is one, no other worktrees, and no rebase or merge that isn't done.
+  `origin`, if there is one, no other worktrees, no stashes, and no rebase or merge that isn't done.
 - What is left is `your copy`, and couldn't be verified, with `--strict` too: git stops at a file that has
   changes in the user's folder (not if only the README's steps changed it), at a branch that the user has already, or at a
-  conflict with commits that the copy may lack. Never in a clone of the default branch that unrot made itself, nor if the
+  conflict with commits of GitHub's or of a branch of the user's, which the copy may lack. Never in a clone of the default branch that unrot made itself, nor if the
   README clones another repo or makes one.
 - Known gap: a branch that is on GitHub, but that the user never fetched, still counts as missing.
 
@@ -923,19 +923,24 @@ tests (how many pass changes all the time). After `pip install demo`, `demo run`
   steps end with is printed once, with all their lines. The Action's page does the same. The counts and
   `--json` have every block.
   A pass only says that the commands ended well. So when nothing went wrong, the table ends with the last line that
-  each passing block printed (not pip's or npm's own notices), and so does the page of the Action's run.
+  each passing block printed, and so does the page of the Action's run.
+  Left out are what installers and `git clone` end with, as the pass says that already, npm's notices and the
+  commands that it repeats, frames, and unrot's own request to a server: in 739 of 938
+  recorded runs those were all that there was.
   `--show-output` prints the last 20 lines of every passing block, whatever the result.
   **Whose code failed.** If the output of a step with an unclear error ends in a Python traceback whose last frame
   outside of libraries is a file of the repo, or a module of its installed package, the report names that file and line
   (`raised_in` in the JSON), as the place to look first, and says that it can be a bug there, something that the
-  README leaves out, or unrot's container. Not for a file that a command of the README names as its output.
+  README leaves out or gets wrong, or unrot's container. Not for a file that a command of the README names as its output.
   Only for errors that a mistake in code raises
   (`TypeError`, `AttributeError`, `NameError`, `IndexError`, `AssertionError`, `FileExistsError` and the like):
   most others, such as `FileNotFoundError` or a `ValueError`, are about what the code was given, and the README may
   well have given it. The verdict stays the same.
   **Notes for the owner** (`advice.py`), also in `unrot plan`, never a verdict: a paragraph of the text whose lines are
-  all commands, so that its code fence may be missing (in 4,382 READMEs from PyPI: 3, all of them right), and
-  `python -m venv` in a README that never says `python3`, only for a local folder: Macs, Debian and
+  all commands, so that its code fence may be missing (in 4,382 READMEs from PyPI: 3, all of them right);
+  steps that couldn't find a file, and may have failed only for a blank above them, only for a local folder (that
+  they come after it isn't enough: in about 40 of 45 recorded runs they failed for something else); and
+  `python -m venv` in a README that never says `python3`, only for a local folder, too: Macs, Debian and
   Ubuntu have no `python` there, and unrot's container has both.
 - `unrot plan`: the planner's decisions, one line per block (README line,
   language, action, reason), without Docker. `--json` prints them as one
@@ -1268,8 +1273,9 @@ More kinds of missing things are `couldn't-verify` (Dec 24):
   programs with Rosetta, whose own error says enough (`processor.py`). The same goes for a `.deb`, a package that apt
   finds only for others (`[arch=amd64]`), and a wheel. A 404 for an address that is put together from `uname -m`
   counts if the machine is arm64 and the same address is there for x86_64: without that, the link is dead. What a
-  script says itself ("Unsupported architecture: x86_64") doesn't count, as it may be the script's mistake. A later
-  step that needs the same program names the first one that did: "needs line 102 to work first".
+  script says itself ("Unsupported architecture: x86_64") doesn't count, as it may be the script's mistake. `uname -m`
+  never says `amd64`, so a file that has only that name counts only if the README's commands get it from there. A later
+  step that needs the same program names the first one that did: "as in line 102".
 - `installed further down`: the project's own command, in a README that shows what
   it does before `## Installation`. So is `python main.py` that misses a module, if
   the project is only set up below it (`uv sync`, `pip install -r ...`). For any

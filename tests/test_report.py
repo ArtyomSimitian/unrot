@@ -1944,7 +1944,7 @@ def test_the_line_that_only_tells_is_not_the_one_to_look_at() -> None:
 def test_a_program_for_another_processor_is_the_cause_wherever_it_is_used_again() -> None:
     other = "demo is for another kind of processor (x86_64) than unrot's container (arm64)"
     trapped = BlockResult(133, "rosetta error: failed to open elf at /lib64/ld-linux-x86-64.so.2\n", 1, 0.1,
-                          no_build=other)
+                          no_build=other, no_build_of="demo")
     nowhere = BlockResult(1, "bash: cd: web: No such file or directory\n", 1, 0.1)
     md = "# T\n\n" + "\n\n".join(f"```sh\n{c}\n```" for c in (
         "curl -LO https://x.dev/demo", "demo --version", "cd web", "demo fetch", "demo draw", "make x"))
@@ -1954,9 +1954,14 @@ def test_a_program_for_another_processor_is_the_cause_wherever_it_is_used_again(
     assert first.detail == f"no build for this machine: {other} (exit 133 at line 8)"
     # Not "may depend on line 12", which went wrong last.
     assert [(b.reason, b.waits_for) for b in later] == [("no build for this machine", 8)] * 2
-    assert later[0].detail == "no build for this machine, as line 8 does (exit 133 at line 16)"
-    assert report.table_detail(later[0]) == (
-        "needs line 8 to work first, which has no build for this machine (exit 133 at line 16)")
+    assert later[0].detail == f"no build for this machine: {other}, as in line 8 (exit 133 at line 16)"
+    # There may well be a build for this machine: only this file isn't it.
+    assert report.table_detail(later[0]) == f"{other}, as in line 8 (exit 133 at line 16)"
+    # Another file of that name, or a package, isn't there because of line 8.
+    for apart in replace(trapped, no_build_of="./demo"), replace(trapped, no_build="x on Linux aarch64",
+                                                                 no_build_of=""):
+        again = _judged(md, GOOD, trapped, GOOD, apart).blocks[3]
+        assert again.waits_for is None and "as in line" not in again.detail
     assert (last.reason, last.waits_for) == ("may depend on an earlier step", 20)
     # Nor is the README to blame with --strict.
     assert _judged(md, GOOD, trapped, strict=True).verdict == "couldn't-verify"
@@ -2266,11 +2271,11 @@ def test_a_report_without_trouble_ends_with_what_each_step_printed(capsys) -> No
     r = report.build("README.md", steps, ran, markdown=md)
     report.print_table(r)
     assert capsys.readouterr().out.endswith(
-        "README: pass\n\nThe last line that each passing step printed (--show-output prints more):\n"
-        "  line 2: Successfully installed demo-1.0\n  line 10: ::notice::Saved 864 rows\n")
+        "README: pass\n\nWhat the passing steps printed last (--show-output prints more):\n"
+        "  line 10: ::notice::Saved 864 rows\n")
     report.print_table(r, show_output=True)
     out = capsys.readouterr().out
-    assert "The last line" not in out and "Output from README.md:10 (last 20 lines):\n  | 100%\n" in out
+    assert "printed last" not in out and "Output from README.md:10 (last 20 lines):\n  | 100%\n" in out
     assert "Output from README.md:6 (last 20 lines):\n  | (no output)\n" in out
 
 
@@ -2313,7 +2318,7 @@ def test_the_report_names_the_line_of_the_projects_own_code(capsys: pytest.Captu
         report.print_table(r)
         out = capsys.readouterr().out
         said = ("This error comes out of the project's own code, at demo/run.py line 66. It can be a bug "
-                "there, something that the README leaves out, or unrot's container: ")
+                "there, something that the README leaves out or gets wrong, or unrot's container: ")
         assert said in out
         assert said in html.unescape(summary.markdown("README.md", r))
         [annotation] = _github_annotations("README.md", r)
@@ -2321,18 +2326,60 @@ def test_the_report_names_the_line_of_the_projects_own_code(capsys: pytest.Captu
         assert "read the output to tell" not in out
 
 
-def test_a_blank_that_later_steps_wait_for_is_noted_for_the_owner() -> None:
+def test_a_blank_that_later_steps_may_lack_a_file_for_is_noted_for_the_owner() -> None:
     md = ("```sh\npip install demo\n```\n\n```sh\ndemo combine --load data/load_<date>.csv\n```\n\n"
           "```sh\ndemo look\n```\n\n```sh\ndemo simulate\n```\n\n```sh\ndemo report\n```\n")
     lost = BlockResult(1, "FileNotFoundError: [Errno 2] No such file or directory: 'data/all.csv'\n", 1, 0.1)
     ok = BlockResult(0, "", None, 0.1)
     steps = prepare_all(parse(md), md)
     r = report.build("README.md", steps, {0: ok, 2: ok, 3: lost, 4: lost}, markdown=md, strict=True)
-    note = ("the blank in line 6 also keeps lines 14, 18 from being checked. If an example that works for "
-            "everyone fits there (never a key or a password), unrot can check that, too")
+    note = ("lines 14, 18 may have failed only because line 6 has a blank. If an example that works for "
+            "everyone fits there (never a key or a password), unrot can tell")
     assert note in report.all_notes(r)
     r.target = report.Target("github", "a/b", None, None, None)
     assert note not in report.all_notes(r)
-    # Nothing waits for it.
-    r = report.build("README.md", steps, {0: ok, 2: ok, 3: ok, 4: ok}, markdown=md, strict=True)
-    assert not any("also keeps" in n for n in report.all_notes(r))
+    # Nothing waits for it, or it went wrong for something else.
+    crash = BlockResult(1, "AttributeError: 'str' object has no attribute 'x'\n", 1, 0.1)
+    no_tool = BlockResult(127, "/tmp/unrot/block_3.sh: line 1: tmux: command not found\n", 1, 0.1)
+    for other in ok, crash, no_tool:
+        r = report.build("README.md", steps, {0: ok, 2: ok, 3: other, 4: other}, markdown=md, strict=True)
+        assert not any("only because line" in n for n in report.all_notes(r))
+
+
+def test_a_path_that_only_the_program_names_is_no_blank_to_fill_in() -> None:
+    md = "```sh\npython app.py train\n```\n\n```sh\ncat out.txt\n```\n"
+    ran = {0: BlockResult(1, "config not found: /path/to/config.yaml\n", 1, 0.1),
+           1: BlockResult(1, "cat: out.txt: No such file or directory\n", 1, 0.1)}
+    r = report.build("README.md", prepare_all(parse(md), md), ran, markdown=md)
+    assert r.blocks[0].status == r.blocks[1].status == "couldn't-verify"
+    assert not any("only because line" in n for n in report.all_notes(r))
+
+
+@pytest.mark.parametrize(("output", "last"), [
+    ("Collecting demo\nSuccessfully installed demo-1.0\n\n[notice] A new release of pip\n", None),
+    ("Requirement already satisfied: demo in /opt/x (1.0)\n", None),
+    ("Cloning into 'demo'...\n", None),
+    ("added 9 packages in 1s\nnpm warn install-scripts Run `npm install-scripts ls` to review\n", None),
+    ("Tests  103 passed (103)\n\n> demo@0.0.0 typecheck\n> tsc -b\n\n", "Tests  103 passed (103)"),
+    ("\u256d\u2500\u2500\u256e\n\u2502 done \u2502\n\u2570\u2500\u2500\u256f\n", "\u2502 done \u2502"),
+    ('{\n  "ok": true\n}\n', '"ok": true'),
+    ('INFO: Started\nINFO:     127.0.0.1:51764 - "GET / HTTP/1.0" 404 Not Found\n', "INFO: Started"),
+    ("Successfully built demo-1.0.tar.gz\n", "Successfully built demo-1.0.tar.gz"),
+])
+def test_the_last_line_is_one_that_says_something(output: str, last: str | None) -> None:
+    md = "```sh\nmake x\n```\n"
+    r = report.build("README.md", prepare_all(parse(md), md), {0: BlockResult(0, output, None, 0.1)},
+                     markdown=md)
+    assert report.last_printed(r) == ([] if last is None else [f"line 2: {last}"])
+
+
+def test_what_a_row_quotes_stays_as_it_was(capsys: pytest.CaptureFixture[str]) -> None:
+    md = '<!-- unrot: skip "the README shows this in full" -->\n```sh\nx\n```\n\n```sh\ndemo x\n```\n'
+    said = "ERROR: no settings, see the README for how to make them"
+    r = report.build("docs/GUIDE.md", prepare_all(parse(md), md), {1: BlockResult(1, f"{said}\n", 1, 0.1)},
+                     markdown=md)
+    report.print_table(r)
+    out = capsys.readouterr().out
+    assert "(the README shows this in full)" in out and "GUIDE.md shows" not in out and said in out
+    assert report.about_row("GUIDE.md", "assumes a tool the README doesn't install: x") == (
+        "assumes a tool GUIDE.md doesn't install: x")
