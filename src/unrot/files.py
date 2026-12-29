@@ -61,6 +61,17 @@ _KEYS = re.compile(
     r"|glrt-[A-Za-z0-9_-]{20,}|dckr_pat_[A-Za-z0-9_-]{20,}|whsec_[A-Za-z0-9+/=]{20,}|dop_v1_[a-f0-9]{40,}"
     r"|AGE-SECRET-KEY-1[A-Z0-9]{40,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|GOCSPX-[A-Za-z0-9_-]{20,}"
     r"|hooks\.slack\.com/services/[A-Za-z0-9/]{20,}"
+    r"|discord(?:app)?\.com/api/webhooks/[0-9]+/[A-Za-z0-9_-]{40,}"
+    # Groq, NVIDIA, xAI, Perplexity, LangSmith, Tavily, Shopify, Docker, GitLab
+    r"|gsk_[A-Za-z0-9]{40,}|nvapi-[A-Za-z0-9_-]{40,}|xai-[A-Za-z0-9]{40,}|pplx-[A-Za-z0-9]{40,}"
+    r"|lsv2_(?:pt|sk)_[a-f0-9]{32}_[a-f0-9]{10}|tvly-(?:dev-|prod-)?[A-Za-z0-9]{30,}"
+    r"|shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}|dckr_oat_[A-Za-z0-9_-]{20,}"
+    r"|gl(?:dt|cbt|ptt|ft|soat|agent|oas)-[A-Za-z0-9_-]{20,}"
+    # Supabase, Linear, Figma, Notion, RubyGems, Sentry, Postman, Doppler, Terraform
+    r"|sb_secret_[A-Za-z0-9_-]{20,}|sbp_[a-f0-9]{40}|lin_api_[A-Za-z0-9]{40}|figd_[A-Za-z0-9_-]{40,}"
+    r"|ntn_[A-Za-z0-9]{40,}|rubygems_[a-f0-9]{48}|sntry[su]_[A-Za-z0-9+/=_]{40,}"
+    r"|PMAK-[a-f0-9]{24}-[a-f0-9]{34}|atlasv1\.[A-Za-z0-9_=-]{60,}"
+    r"|dp\.(?:pt|st|ct)\.(?:[a-z0-9_-]{1,40}\.)?[A-Za-z0-9]{40,}"
     r"|(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}+\.eyJ[A-Za-z0-9_-]{8,}+\.[A-Za-z0-9_-]{8,}"  # a JWT
     r"|(?<=://)[^\s/:@\"'<>{}$]{0,100}:[^\s/\"'<>{}$]{1,200}(?=@)"  # user:password@host
     # With a / in the password. Not http://localhost:80/a@b, http://host:port/a@b or http://[::1]:80/a@b;
@@ -70,7 +81,9 @@ _KEYS = re.compile(
     # A token as the only user name; without a digit it may well be a name.
     r"|(?<=://)(?=[A-Za-z_.~%-]*+[0-9])[A-Za-z0-9_.~%-]{20,}+(?=@)"
     r"|(?<![A-Za-z0-9])ya29\.[A-Za-z0-9._-]{20,}|(?<![A-Za-z0-9:/])1//0[A-Za-z0-9_-]{25,}"  # Google
-    r"|(?:(?<![A-Za-z0-9_-])|(?<=\\[nrt])|(?<=%[0-9A-F]{2}))sk-[A-Za-z0-9_-]{20,}"
+    # OpenAI, Anthropic and many others; Replicate; Databricks; HashiCorp Vault
+    r"|(?:(?<![A-Za-z0-9_-])|(?<=\\[nrt])|(?<=%[0-9A-F]{2}))(?:sk-[A-Za-z0-9_-]{20,}"
+    r"|r8_[A-Za-z0-9]{37}|dapi[a-f0-9]{32}|hv[sb]\.(?=[A-Za-z_-]*+[0-9])[A-Za-z0-9_-]{24,})"
     r"|(?<![A-Z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Z0-9])")
 
 # Keys that have no form of their own, told by the name in front, which stays.

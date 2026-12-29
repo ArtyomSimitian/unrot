@@ -65,7 +65,7 @@ build-constraint-dependencies = [
 [tool.hatch.build.targets.sdist]
 # Leading "/" anchors each entry at the project root, so e.g. a stray
 # tests/docs/ folder doesn't match "docs".
-include = ["/src", "/tests", "/docs", "/README.md", "/LICENSE", "/pyproject.toml", "/uv.lock"]
+include = ["/src", "/tests", "/docs", "/README.md", "/LICENSE", "/action.yml", "/pyproject.toml", "/uv.lock"]
 exclude = ["/tests/test_batch.py", "/tests/test_score.py"]  # they test /study
 
 [tool.pytest.ini_options]

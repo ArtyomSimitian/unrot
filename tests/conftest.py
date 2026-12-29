@@ -9,6 +9,15 @@ import pytest
 REQUIRE_DOCKER = "UNROT_REQUIRE_DOCKER"
 
 
+def pytest_configure() -> None:
+    # The tests make repos and commits: not with the hooks, the signing or the ignored files that whoever
+    # runs them has set. A test with a gitconfig of its own takes this away again.
+    os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
+    os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+    # Or the made-up reports would be on the page of the CI run.
+    os.environ.pop("GITHUB_STEP_SUMMARY", None)
+
+
 def _docker_works() -> bool:
     if shutil.which("docker") is None:
         return False

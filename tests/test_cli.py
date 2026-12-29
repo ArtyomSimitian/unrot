@@ -318,6 +318,19 @@ def test_unexpected_error_is_exit_2(tmp_path, capsys, monkeypatch) -> None:
     assert "internal error: RuntimeError: boom" in capsys.readouterr().err
 
 
+@pytest.mark.skipif(not os.path.exists("/dev/full"), reason="only Linux has it")
+def test_a_full_disk_is_no_error_of_unrots(tmp_path, capfd, monkeypatch) -> None:
+    repo = _make_repo(tmp_path)
+    _write(repo, "```sh\nls\n```\n")
+    with open("/dev/full", "w") as full:
+        monkeypatch.setattr("sys.stdout", full)
+        assert main(["plan", str(repo)]) == EXIT_ERROR
+        monkeypatch.undo()
+    said = capfd.readouterr().err
+    assert "can't write the output or a temporary file: No space left on device" in said
+    assert "internal error" not in said
+
+
 def test_bom_readme_still_parses(tmp_path, capsys) -> None:
     repo = _make_repo(tmp_path)
     (repo / "README.md").write_bytes("\ufeff```python\nx\n```\n".encode())
@@ -1109,6 +1122,9 @@ class FakeShell:
     def __exit__(self, *exc) -> None:
         pass
 
+    def close(self) -> None:
+        self.calls.append(("close",))
+
     def update_apt(self) -> None:
         self.calls.append(("update_apt",))
 
@@ -1304,6 +1320,19 @@ def test_a_server_found_when_time_is_up_ends_the_run_without_a_failure(fake_run)
         EXIT_PASS, "couldn't-verify", "still serving", 7860)
     assert block["detail"] == "still serving on port 7860 after 600s" and block["timed_out"]
     assert after["status"] == "not reached" and len(calls) == 1
+
+
+def test_a_step_that_the_total_time_cuts_off_ends_the_run(fake_run, monkeypatch) -> None:
+    md = "```sh\ndemo a\n```\n\n```sh\ndemo b\n```\n"
+    slow = BlockResult(None, "", None, 2.0, timed_out=True, went_on=True)
+    monkeypatch.setattr("unrot.retry.Budget.left", lambda self: 1.0 if not FakeShell.calls else -0.1)
+    code, [cut, after], calls = fake_run(md, slow, OK)
+    assert (code, cut["status"], cut["reason"]) == (EXIT_PASS, "couldn't-verify", "README timeout")
+    assert after["status"] == "not reached" and len(calls) == 1
+    # Its own limit, with time left for the others.
+    monkeypatch.setattr("unrot.retry.Budget.left", lambda self: 100.0)
+    code, [own, _], _ = fake_run(md, slow, OK)
+    assert (code, own["status"], own["reason"]) == (EXIT_FAIL, "fail", "timed out")
 
 
 def test_a_block_that_never_ends_does_not_end_the_run(fake_run) -> None:
@@ -2182,6 +2211,17 @@ def test_a_branch_that_only_cis_checkout_lacks(
     assert fake_run(other + md, OK, failed)[1][1]["status"] == "fail"
 
 
+def test_the_projects_own_clone_is_still_cis_checkout(tmp_path, fake_run) -> None:
+    fake_run("```sh\nls\n```\n", OK)
+    git = ["git", "-C", str(tmp_path / "demo")]
+    subprocess.run([*git, "remote", "set-url", "origin", "https://github.com/o/demo.git"], check=True)
+    subprocess.run([*git, "checkout", "-q", "--detach"], check=True)
+    failed = BlockResult(1, "error: pathspec 'main' did not match any file(s) known to git\n", 1, 0.1)
+    for slug, status in (("o/demo", "couldn't-verify"), ("a/b", "fail")):
+        md = f"```sh\ngit clone https://github.com/{slug}\n```\n\n```sh\ngit checkout main\n```\n"
+        assert [b["status"] for b in fake_run(md, OK, failed)[1]] == ["pass", status]
+
+
 IN_THE_WAY = ("error: Your local changes to the following files would be overwritten by merge:\n"
               "\ta b.md\n\tdocs/x.md\nPlease commit your changes or stash them before you merge.\nAborting")
 
@@ -2550,10 +2590,11 @@ def test_a_note_if_pip_took_an_old_release_for_its_python(tmp_path, monkeypatch,
         monkeypatch.setattr(FakeShell, "old", old)
         monkeypatch.setattr(FakeShell, "asked", [])
         FakeShell.results = [result]
-        main(["run", "--strict", str(repo), "--json"])
+        main(["run", *["--strict"] * strict, str(repo), "--json"])
         data = json.loads(capsys.readouterr().out)
         return data["verdict"], " ".join(data["notes"]), FakeShell.asked
 
+    strict = True
     new = 'requires-python = ">=3.13"'
     note = ("the README installed demo 1.0, not the newest, 2.0: that one needs Python >=3.13, and with "
             "Python 3.12, as here, a reader gets the older one without a warning")
@@ -2566,6 +2607,12 @@ def test_a_note_if_pip_took_an_old_release_for_its_python(tmp_path, monkeypatch,
     same, notes, _ = run(new, result=failed, old=None)
     assert same == verdict != "pass" and "its last release was tested, not your copy" in notes
     assert "last release" not in run("", "pip install demo==1.0", failed, None)[1]
+    # Also if nobody knows whose mistake it is, but not for a step that waits for a key.
+    strict = False
+    assert "its last release was tested, not your copy" in run("", "pip install demo", failed, None)[1]
+    no_key = BlockResult(1, "Error: OPENAI_API_KEY is not set\n", 1, 0.1)
+    assert "last release" not in run("", "pip install demo", no_key, None)[1]
+    strict = True
     assert "last release" not in run("", "exit 3\n```\n\n```sh\npip install demo", failed, None)[1]
     # This Python will do, nobody can read it, or the README picks the version: PyPI isn't asked.
     started = time.monotonic()
@@ -3141,6 +3188,7 @@ def test_claude_does_not_get_what_settings_beside_the_folder_hold(tmp_path, monk
     seen = []
 
     def look(*args, **kwargs):
+        assert FakeShell.calls[-1] == ("close",)  # or what the README left running would go on meanwhile
         seen.append(set(kwargs["beside"]))
         raise cli.UnrotError("stop here")
     monkeypatch.setattr(cli, "take_key", lambda wanted: "key")

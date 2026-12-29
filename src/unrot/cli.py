@@ -36,7 +36,7 @@ from unrot.checkout import (COPY, NEW_CLONE, Checkout, CheckoutError, Copy, clon
                             not_its_repo, past_the_copy, shares_history, state_matters, top_folder)
 from unrot.image import IMAGE_PYTHON, ImageError, ensure_image, find_docker, still
 from unrot.installs import (adds_to_project, block_for_contributors, for_a_project_of, for_contributors,
-                            said_for_contributors)
+                            installs_release, said_for_contributors)
 from unrot.parser import inline_code, parse
 from unrot.published import Published, built_here, published, read_settings, with_neighbours
 from unrot.runner import (DEFAULT_LIFETIME, DEFAULT_MEMORY, DEFAULT_PIDS, BlockResult, Limits, SessionError,
@@ -109,8 +109,11 @@ def main(argv: list[str] | None = None) -> int:
         error = missing.get(str(e.filename), f"{e.filename or e}: not found")
     except KeyboardInterrupt:
         error = "interrupted"
-    except Exception as e:  # a bug in unrot, not in the README
-        error = f"internal error: {type(e).__name__}: {e}"
+    except Exception as e:
+        if isinstance(e, OSError) and e.errno in (errno.ENOSPC, errno.EDQUOT):
+            error = f"can't write the output or a temporary file: {e.strerror}"
+        else:  # a bug in unrot, not in the README
+            error = f"internal error: {type(e).__name__}: {e}"
     finally:
         for s, handler in previous.items():
             signal.signal(s, handler or signal.SIG_DFL)
@@ -532,7 +535,7 @@ def _load(args: argparse.Namespace, tmp: str) -> _Loaded:
           file=sys.stderr)
     target = report.Target(kind="github" if cloned else "local", slug=checkout.slug,
                            path=None if cloned else str(checkout.path), ref=args.ref,
-                           sha=checkout.sha)
+                           sha=checkout.sha, within=checkout.within)
     if not cloned:
         checkout = _named_by_readme(checkout, steps)
     tested, other, behind = _as_cloned(checkout, steps)
@@ -650,12 +653,23 @@ def _picks(name: str, script: str) -> set[bool]:
     return {picks_version(name, line) for line in lines if pip_installs(name, line)}
 
 
-def _released(own: set[str], script: str) -> str | None:
+def _released(own: set[str], script: str, ours: Published, failed: bool = True) -> str | None:
     """What to know if a step fails after one of these commands that ran installed the project
-    from PyPI: the README may be about a version that isn't out yet."""
-    name = next((n for n in sorted(own) if _picks(n, script) == {False}), None)
-    return name and (f"the README installs {name} from PyPI, so its last release was tested, not your copy: "
-                     "what is only in your copy works once you release it")
+    from PyPI, npm or the like: the README may be about a version that isn't out yet. If none `failed`
+    for certain, only if no command may have worked with the repo's own copy."""
+    found = next(((n, "PyPI") for n in sorted(own) if failed and _picks(n, script) == {False}), None)
+    if found is None and not _BY_FOLDER.search(script):
+        found = installs_release(script, own, ours)
+    return found and (f"the README installs {found[0]} from {found[1]}, so its last release was tested, not "
+                      "your copy: what is only in your copy works once you release it")
+
+
+def _went_wrong_at(r: report.RunReport) -> int:
+    """How many blocks there are up to the last one that failed, or whose error isn't clear."""
+    if r.failed:
+        return len(r.blocks)
+    return max((n for n, b in enumerate(r.blocks, 1)
+                if b.reason == UNCLEAR_ERROR and b.exit_code and not b.for_contributors), default=0)
 
 
 def _old_release(checkout: Checkout, steps: list[Step], python: int | None,
@@ -844,10 +858,10 @@ def _run(args: argparse.Namespace) -> int:
                     _shown_on_github(checkout, args.file), inside, _left_behind(checkout),
                     lacks_parts(checkout.path), _not_copied(checkout, runnable),
                     _metadata_open(shell)) if note]
-            if r.failed and target.kind == "local" and not old_release and (
+            if target.kind == "local" and not old_release and (
                     released := _released(own, "\n".join(
-                        s.script or "" for s, b in zip(steps, r.blocks, strict=True)
-                        if b.status not in ("skipped", "not reached")))):
+                        s.script or "" for s, b in [*zip(steps, r.blocks, strict=True)][:_went_wrong_at(r)]
+                        if b.status not in ("skipped", "not reached")), ours, r.failed)):
                 r.notes.append(released)
             if target.kind == "local" and shell is not None and (past := _from_github(
                     checkout, [s for s in runnable if s.block.index in results], shell)):
@@ -866,6 +880,8 @@ def _run(args: argparse.Namespace) -> int:
                                   if s.block.index in results and cloned_slugs(s.script or "")):
                 r.notes.append(clone_note)
             if claude is not None and r.verdict == COULDNT_VERIFY and not r.steps_work:
+                if shell is not None:
+                    shell.close()  # the README's time is over, also for what it left running
                 print(f"unrot: asking {MODEL_NAME} for a second look; this sends {the_readme}, all that the "
                       "commands printed, file names and the project files it opens to Anthropic ...",
                       file=sys.stderr)
@@ -890,7 +906,7 @@ def _run(args: argparse.Namespace) -> int:
 
         image = ensure_image(args.image)
         mismatches: dict[int, Mismatch] = {}
-        out_of_time: int | None = None  # index of the first block the total budget didn't reach
+        out_of_time: int | None = None  # index of the block that the total budget cut off, or didn't reach
         # The time budget starts after the setup, whose steps have limits of their own.
         lifetime = max(DEFAULT_LIFETIME, args.total_timeout + 3600)
         limits = Limits(args.memory, args.pids_limit, args.cpus, args.runtime)
@@ -1006,6 +1022,9 @@ def _run(args: argparse.Namespace) -> int:
                 if ran.lacked:
                     lacking[step.block.index] = ran.lacked
                 results[step.block.index] = result
+                if result.timed_out and budget.left() <= 0:
+                    out_of_time = step.block.index
+                    break
                 if mismatch := _differs(step, ran):
                     mismatches[step.block.index] = mismatch
                 if result.ok and step.block.index not in mismatches:
@@ -1381,7 +1400,7 @@ ANNOTATION_TAIL_LINES = 5
 
 # Why a block that isn't a failure still gets a warning: a command went wrong, and nothing excuses it.
 # "exit code" is a contributor's step whose error is clear.
-_WENT_WRONG = (UNCLEAR_ERROR, PRINTED_ERROR, "exit code", "assumes a tool")
+_WENT_WRONG = (UNCLEAR_ERROR, PRINTED_ERROR, "exit code", "assumes a tool", report.OUT_OF_TIME)
 
 
 def _github_annotations(file: str, r: report.RunReport) -> list[str]:
@@ -1405,27 +1424,33 @@ def _github_annotations(file: str, r: report.RunReport) -> list[str]:
         if b.diff is not None:
             evidence = [_clean(line) for line in b.diff]
         else:
-            evidence = report.shown_output(b.output or "")[-ANNOTATION_TAIL_LINES:]
+            evidence = report.last_lines(b, ANNOTATION_TAIL_LINES)
         what = f"`{report.short(b.command, 200)}`" if b.command else "This step"
         why = _clean(report.about_row(r.readme, report.why(b)))
         fails = f"{'fails' if b.sure else 'probably fails'} for a new user: "
         if unsure:
-            fails = "failed: " if why.startswith("exit ") else ""
+            fails = ("failed: " if why.startswith("exit ") else "was " if b.reason == report.OUT_OF_TIME
+                     else "")
             why += " (a step for contributors)" if b.for_contributors else ""
         message = [f"{what} {fails}{why}", *evidence]
         where = report.place(r, b)
-        if unsure:
+        if stopped := report.what_stopped(b):
+            message.append(stopped)
+        if b.limit == report.TOTAL_LIMIT:
+            pass  # that's all there is to say
+        elif unsure:
             message.append(f"{where} It doesn't fail the job." if where else report.about(
                 r.readme, "This can be the README's mistake or unrot's, so it doesn't fail the job."))
         elif where:
             message.append(where)
         if report.can_skip(r, b):
             message.append(report.about(r.readme, "If the README is right")
-                           + f", put {report.SKIP_COMMENT} above this code block.")
+                           + f", put {report.SKIP_COMMENT} above this code block.{report.in_front(b)}")
+        ends = "wasn't finished" if b.limit == report.TOTAL_LIMIT else "may fail"
         lines.append(command("warning" if unsure else "error", "\n".join(message), file=file,
                              line=b.line or b.start_line,
                              title=f"{'README step' if report.is_readme(r.readme) else 'Step'} "
-                                   f"{'may fail' if unsure else 'fails'} (unrot)"))
+                                   f"{ends if unsure else 'fails'} (unrot)"))
     if r.ai is not None and r.ai.status == PROBLEM:
         message = [f"Found by AI ({MODEL_NAME}), so please check: this step probably fails for a new user.",
                    _clean(r.ai.reason), f"Proof, from {_clean(r.ai.source)}: {_clean(r.ai.quote)}"]

@@ -366,6 +366,7 @@ def test_clone_ignores_host_git_config(tmp_path: Path, monkeypatch: pytest.Monke
     home.mkdir()
     (home / ".gitconfig").write_text(f'[url "file:///nowhere/"]\n\tinsteadOf = file://{src}\n')
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("GIT_CONFIG_GLOBAL")
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere"))  # would redirect every git call
     co = clone(f"file://{src}", tmp_path / "out")
     assert (co.path / "hello.txt").read_text() == "hello\n"

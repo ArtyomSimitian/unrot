@@ -591,7 +591,9 @@ How a block runs (accepted Dec 21, revised after the second audit):
    every 30 s. Once none of them runs, what is left of the block has 10 min.
    The wait for a server (3.3) is prolonged in the same way. With
    `--block-timeout`, the limit is exactly what the user set. On timeout the block is
-   stopped, and the run goes on in a new shell (3.3), or stops with `--strict`. If a block runs `exit`, the shell dies;
+   stopped, and the run goes on in a new shell (3.3), or stops with `--strict`. If it was the README's
+   time that ran out, the run ends there, and the block is `couldn't-verify: README timeout`, with `--strict` too: it
+   may have needed a second more or an hour. If a block runs `exit`, the shell dies;
    that block fails with `shell exited` and the run stops.
 8. Planning has a limit of its own, 60 s (a real README takes well under
    one), so that a README built to be slow can't hang the study: unrot
@@ -992,7 +994,11 @@ tests (how many pass changes all the time). After `pip install demo`, `demo run`
   Left out are what installers and `git clone` end with, as the pass says that already, npm's notices and the
   commands that it repeats, frames, and unrot's own request to a server: in 739 of 938
   recorded runs those were all that there was.
-  `--show-output` prints the last 20 lines of every passing block, whatever the result.
+  `--show-output` prints the last 20 lines of every passing block, whatever the result. A line of more than 500
+  characters is cut in the middle, here and in the Action, not in `--json`.
+  Below the output of a step that ran out of time stands the option that gives more. The advice to put a comment above a block
+  says how far to indent it: at the left margin it would end a list, and what follows in there is then no code block, or
+  another one.
   **Whose code failed.** If the output of a step with an unclear error ends in a Python traceback whose last frame
   outside of libraries is a file of the repo, or a module of its installed package, the report names that file and line
   (`raised_in` in the JSON), as the place to look first, and says that it can be a bug there, something that the
@@ -1005,6 +1011,9 @@ tests (how many pass changes all the time). After `pip install demo`, `demo run`
   all commands, so that its code fence may be missing (in 4,382 READMEs from PyPI: 3, all of them right);
   steps that couldn't find a file, and may have failed only for a blank above them, only for a local folder (that
   they come after it isn't enough: in about 40 of 45 recorded runs they failed for something else); and
+  the project's last release that was tested, if a step failed or its error isn't clear, and the README had installed the
+  project from PyPI, npm, crates.io or with `go install ...@latest`: what only the folder has isn't in there. Only for a
+  local folder, and not if the README also installs or builds what is in it; and
   `python -m venv` in a README that never says `python3`, only for a local folder, too: Macs, Debian and
   Ubuntu have no `python` there, and unrot's container has both.
 - `unrot plan`: the planner's decisions, one line per block (README line,
@@ -1057,9 +1066,8 @@ tests (how many pass changes all the time). After `pip install demo`, `demo run`
   other reasons of `needs.py` (`display`, `prompt`, `root`, ...) can also come
   from a failed command's error (section 4); then `exit_code` isn't 0. Null
   for any other status.
-  `README timeout` is a block that never started because
-  `--total-timeout` was used up, so its `timed_out` is false: that means a
-  block ran and hung. A new reason may be added without bumping `schema`.
+  `README timeout` is a block that `--total-timeout` cut off, or, with `timed_out` false, one that
+  never started because that time was used up. `timed out` is a block that used up its own. A new reason may be added without bumping `schema`.
   File names that aren't UTF-8 have the bad bytes replaced, so the JSON is
   always valid.
 - GitHub Action: runs `unrot run` and emits
@@ -1131,7 +1139,8 @@ rules alone, and the AI's answer stands next to them, marked as AI.
   folder without git: its values are blanked in the output too. With more than 2000 values, or 5 MB of `.env` files, Claude gets no
   output at all, and the report says so (`files.py`).
 - **What can still leave.** Another secret that a command prints is sent, and so is one in a tracked file or
-  the README if nothing gives it away. So is the README of a folder that you name and that is itself a link. Not recognized: Telegram bot tokens; a private key whose line breaks
+  the README if nothing gives it away. So is the README of a folder that you name and that is itself a link. Not recognized: Telegram bot tokens; keys of crates.io, NuGet, Mailgun, Twilio and other
+  services with no well-known beginning; a private key whose line breaks
   are written as `%0A`, `&#10;`, `<br>` or `$`; an AWS secret key without its name right in front; a password in a
   URL with a `/` in it, if it starts with a number, has `//` in it, or the user name has a dot; one with a `$`, `{` or `<` in it; a token as
   the user name with an empty password. Of a local `.env`, these values
@@ -1148,7 +1157,9 @@ rules alone, and the AI's answer stands next to them, marked as AI.
   request unrot works out the most it can cost, with nothing cached and the longest reply, and
   doesn't send it if that goes over. The report shows the cost, from the token
   counts the API returns. A request whose reply got lost may have cost
-  something too: that isn't in the shown cost, but counts in full toward the limit.
+  something too: the report shows that apart ("up to $0.28 more for replies that got lost"), and it counts in full toward the
+  limit. A busy API is asked twice more, also for the token count.
+- **The container** is gone before Claude is asked: what the README left running doesn't go on meanwhile.
 - **When it goes wrong** (no network, a refused key, the limit, 15 minutes, Ctrl-C), the report says
   "no answer" and why, and the rest stays as it is.
 - **When it isn't asked** (the rules had an answer), the report says so. With `--strict` that is nearly
@@ -1792,7 +1803,7 @@ DATABASE_URL = "postgres://localhost/test"
 `background` does too, and starts its last command as a server. Neither
 turns a block tagged as another language into shell.
 
-`--skip-line N` and `--stop-line N` say the same from outside, for a README that
+`--skip-line N` (also with the line of the ```` ``` ````) and `--stop-line N` say the same from outside, for a README that
 isn't ours to edit: skip the block with README line N, or end its script before
 the command there (`couldn't-verify: noted by hand`). A line in no block is an
 error. The study uses them for what its review found (section 7).
