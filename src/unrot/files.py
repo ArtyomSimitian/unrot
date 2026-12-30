@@ -12,7 +12,7 @@ import os
 import re
 import stat
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from itertools import chain, islice
 from pathlib import Path, PurePosixPath
 
@@ -125,8 +125,35 @@ _COMMON = {"password", "postgres", "changeme", "changeit", "wordpress", "minioad
 _SETTINGS_FILE = re.compile(r"\.env(?:[-_.].*)?|.*\.env(?:\.(?:bak|backup|old))?|\.envrc|\.dev\.vars",
                             re.IGNORECASE)
 _BIG_FOLDERS = {".git", "node_modules", ".venv", "venv"}
+MAX_FOLDERS = 200_000  # about 2 seconds, or 25 if the disk has to be asked
 MAX_VALUES = 2000  # each is looked for in all output, which takes time
 MAX_SETTINGS = 5 * MAX_FILE  # characters of all `.env` files
+
+
+# Over more than one line, too, as a private key is.
+_QUOTED = re.compile(r"""(["'])((?:\\.|(?!\1)[^\\])*+)\1""", re.DOTALL)
+_ESCAPED = {"n": "\n", "r": "\r", "t": "\t"}
+# Not a value to blank by itself: it tells redact() that what follows is a key, also another one.
+_KEY_EDGE = re.compile(r"[\"']?-----[A-Z ]+-----")
+
+
+def _forms(text: str, m: re.Match[str]) -> Iterator[str]:
+    """A setting's value, in the ways that a command may print it: as it is in the file, or as a
+    shell or a program reads it."""
+    value = m[2].strip()
+    quoted = re.match(r"""(["'])(.*?)\1""", value)
+    yield quoted[2] if quoted else re.split(r"\s#", value, maxsplit=1)[0].strip()
+    if not value.startswith(('"', "'")):
+        return
+    if not quoted:
+        yield value[1:]
+    if whole := _QUOTED.match(text, m.start(2)):
+        raw = whole[2]
+        for form in (raw, re.sub(r"\\([\"'\\$`])", r"\1", raw),
+                     re.sub(r"\\([\"'\\$`nrt])", lambda e: _ESCAPED.get(e[1], e[1]), raw)):
+            yield form
+            if "\n" in form:  # with something before each line, say
+                yield from map(str.strip, form.split("\n"))
 
 
 def private_values(root: Path, beside: Iterable[Path] = ()) -> list[str] | None:
@@ -136,30 +163,34 @@ def private_values(root: Path, beside: Iterable[Path] = ()) -> list[str] | None:
     found: set[str] = set()
     left = MAX_SETTINGS
     outside = ((str(f.parent), list[str](), [f.name]) for f in beside)
-    for folder, folders, names in chain(outside, islice(os.walk(root), 2001)):
+    walk = os.walk(root)
+    for folder, folders, names in chain(outside, islice(walk, MAX_FOLDERS)):
         folders[:] = [f for f in folders if f not in _BIG_FOLDERS]
         for name in names:
             path = os.path.join(folder, name)
             if not _SETTINGS_FILE.fullmatch(name) or _EXAMPLE.fullmatch(name) or not os.path.isfile(path):
                 continue
-            with contextlib.suppress(OSError), open(path, encoding="utf-8", errors="replace") as f:
+            with contextlib.suppress(OSError), open(path, encoding="utf-8-sig", errors="replace") as f:
                 text = f.read(left + 1)
                 left -= len(text)
                 if left < 0:
                     return None
+                end = -1
                 for line in text.split("\n"):
-                    if m := _SETTING.match(line):
-                        value = m[2].strip()
-                        quoted = re.match(r"""(["'])(.*?)\1""", value)
-                        value = quoted[2] if quoted else re.split(r"\s#", value, maxsplit=1)[0].strip()
+                    start, end = end + 1, end + 1 + len(line)
+                    if (m := _SETTING.match(text, start, end)) is None:
+                        continue
+                    for value in _forms(text, m):
                         # A short one stands everywhere. So does a number or a plain word such as
                         # "production", unless its name says that it is a secret.
                         plain = value.isalpha() or value.isdigit()
-                        if len(value) >= 8 and (not plain or _SECRET_NAME.search(m[1])
-                                                and value.lower() not in _COMMON):
+                        if len(value) >= 8 and not _KEY_EDGE.fullmatch(value) and (
+                                not plain or _SECRET_NAME.search(m[1]) and value.lower() not in _COMMON):
                             found.add(value)
                             if len(found) > MAX_VALUES:
                                 return None
+    if next(walk, None):
+        return None
     return sorted(found, key=len, reverse=True)
 
 

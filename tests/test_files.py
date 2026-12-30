@@ -1,6 +1,7 @@
 """What the AI check may see: every test here is a way private data could get out."""
 
 import os
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -10,6 +11,7 @@ import pytest
 
 from unrot import checkout, files
 from unrot.files import ProjectFiles, holds_secrets, private_values, redact
+from unrot.second_look import _blank
 
 
 def git(root: Path, *args: str) -> None:
@@ -284,6 +286,53 @@ def test_more_layouts(layout: str) -> None:
 def test_a_private_field_in_code_stays() -> None:
     code = "private _authToken: string | null = null;\nthis._authToken = response.token\n"
     assert redact(code) == code
+
+
+@pytest.mark.parametrize(("line", "printed"), [
+    (r'K="abc\"defghijkl"', ['abc"defghijkl', r'abc\"defghijkl']),
+    (r"K='abc\'defghijkl' # x", ["abc'defghijkl"]),
+    (r'K="C:\new\\\"dir"', [r'C:\new\"dir', 'C:\new\\"dir']), ('K="not-closed-1', ["not-closed-1"]),
+    ('export K="first-line-1\nsecond-line-2"\nL=third-line-3',
+     ["first-line-1\nsecond-line-2", "| first-line-1\n| second-line-2", "third-line-3"]),
+    ('K="open-1\nL="third-line-3"', ["third-line-3"]), (r'K="line-one\nline-two"', ["line-one\n  line-two"]),
+    ("\ufeffK=after-a-mark", ["after-a-mark"]), ("K= \nL=third-line-3", ["third-line-3"])])
+def test_a_value_in_all_its_forms(tmp_path: Path, line: str, printed: list[str]) -> None:
+    (tmp_path / ".env").write_text(line, encoding="utf-8")
+    values = private_values(tmp_path)
+    assert values
+    for text in printed:
+        for value in values:
+            text = text.replace(value, "")
+        assert not re.search(r"\w", text)
+
+
+def test_a_key_in_the_settings_hides_no_other(tmp_path: Path) -> None:
+    first, last = "-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----"
+    (tmp_path / ".env").write_text(f'KEY="{first}\n{BODY}\n{last}"\n')
+    values = private_values(tmp_path)
+    assert values == [f"{first}\n{BODY}\n{last}", BODY]
+    # Of the others, only their first line says that they are keys.
+    assert "MIIE" not in _blank(f'KEY="{first}\n{BODY}\n{last}"\n{first}\n{BODY[:-1]}c\n{last}', values)
+
+
+def test_quotes_that_never_close_take_no_time(tmp_path: Path) -> None:
+    (tmp_path / ".env").write_text("""A="\\\nA='\\"x\n""" * 100_000)
+    start = time.process_time()
+    private_values(tmp_path)
+    assert time.process_time() - start < 5
+
+
+def test_too_many_folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for n in range(2100):
+        (tmp_path / f"{n}").mkdir()
+        (tmp_path / f"{n}" / ".env").write_text(f"A=value-{n:04}\n")
+    monkeypatch.setattr(files, "MAX_VALUES", 2100)
+    assert len(private_values(tmp_path) or []) == 2100
+    (tmp_path / "node_modules" / "x").mkdir(parents=True)  # doesn't count
+    monkeypatch.setattr(files, "MAX_FOLDERS", 2101)  # with the top one
+    assert private_values(tmp_path) is not None
+    monkeypatch.setattr(files, "MAX_FOLDERS", 2100)
+    assert private_values(tmp_path) is None
 
 
 def test_too_many_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
