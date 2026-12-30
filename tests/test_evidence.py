@@ -2534,3 +2534,50 @@ def test_what_a_command_filled_in_is_not_the_readmes_mistake(
     output = [f"error: unexpected argument '{refused}' found", "", "Usage: demo render <INPUT>"]
     said = clear_error(output, command)
     assert (said and said.what) == kind
+
+
+_SITE = "/home/ubuntu/.local/lib/python3.12/site-packages/"
+
+
+def _importing(error: str, *files: str) -> list[str]:
+    return [line.replace(", in f", ", in <module>") for line in _traceback(error, *files)]
+
+
+def test_a_part_that_the_released_package_lacks() -> None:
+    error = ("ImportError: cannot import name 'pdf' from partially initialized module 'demo.importers' "
+             "(most likely due to a circular import) ({}demo/importers/__init__.py)")
+    said = clear_error(_importing(error.format(_SITE), "/usr/bin/demo", _SITE + "demo/importers/__init__.py"),
+                       "demo")
+    assert said is evidence.INSTALLED_IMPORT
+    # A file of the reader's that has the name of a module.
+    theirs = _importing(error.format(HOME), HOME + "random.py", _SITE + "demo/importers.py")
+    assert clear_error(theirs, "python x.py") is None
+
+
+def test_an_old_typer_with_a_new_click() -> None:
+    said = clear_error(["TypeError: Secondary flag is not valid for non-boolean flag."], "demo run")
+    assert said is evidence.CLASH
+
+
+def test_what_runs_in_an_environment_of_its_own_needs_no_step_before_it() -> None:
+    undone = ["uv pip install --python .venv demo"]
+    for command in ("uvx --python 3.13 --from 'demo[gui]' demo.gui", "pipx run demo", "uv tool run demo"):
+        assert not may_come_from(evidence.INSTALLED_CLASH, undone, command)
+        assert may_come_from(evidence.INSTALLED_CLASH, ["export UV_PYTHON=3.11", *undone], command)
+    for command in ("demo run", "uvx --from . demo", "uvx --from './demo' demo", "uvx --from $PWD demo",
+                    "uvx demo init && demo run"):
+        assert may_come_from(evidence.INSTALLED_CLASH, undone, command)
+
+
+def test_a_sound_library_that_the_readers_desktop_has() -> None:
+    output = _importing("OSError: libpulse.so.0: cannot open shared object file: No such file or directory",
+                        _SITE + "pulse/lib.py")
+    assert clear_error(output, "demo", readme="Requirements: Linux with PipeWire") is None
+    assert clear_error(output, "demo", readme="Casts what you hear") is evidence.LIBRARY
+
+
+def test_a_command_that_is_missing_as_its_plugin_could_not_be_downloaded() -> None:
+    output = ["Warning: Failed to download extension \"x\" (ERROR Could not establish connection)",
+              "Error: No such command 'view'."]
+    assert clear_error(output, "demo tool view x.py") is None
+    assert clear_error(output[1:], "demo tool view x.py") is not None

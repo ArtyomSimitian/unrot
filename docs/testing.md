@@ -89,7 +89,8 @@ says `couldn't-verify` or leaves a note where it used to say `broken`. So the la
 - After the test with 200 projects, unrot learned to ask the installed program itself whether it knows a command that couldn't be run, to ask PyPI and npm
   whether the packages exist in install lines that weren't run, and to work inside the environment that `uv` makes.
 
-The last test measured unrot after all of these. Nothing was changed because of it yet.
+The last test measured unrot after all of these. Since then its one wrong failure and one of those from the setup give `couldn't-verify`,
+and three programs that crash whenever they start, which it had only excused, are called broken. No new test has measured that.
 
 ## What unrot still can't do
 
