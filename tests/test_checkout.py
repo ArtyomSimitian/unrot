@@ -3,6 +3,7 @@ import pwd
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -865,6 +866,12 @@ def test_shares_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     def silent(*args: object, timeout: float, **more: object) -> None:
         assert timeout <= 10  # `unrot plan` waits for it
         raise subprocess.TimeoutExpired("git", timeout)
+    run = subprocess.run
+
+    def slow(command: list[str], **more: Any) -> Any:
+        return silent(timeout=0) if "rev-list" in command else run(command, **more)
+    monkeypatch.setattr(subprocess, "run", slow)
+    assert shares("fork", "demo") is None  # too long a history is no reason to stop
     monkeypatch.setattr(subprocess, "run", silent)
     assert shares("fork", "demo") is None
 

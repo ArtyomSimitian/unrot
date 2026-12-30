@@ -1121,7 +1121,8 @@ _GITHUB = "https://github.com/"
 def shares_history(path: Path, slug: str) -> bool | None:
     """Whether a commit that a branch or a tag of the GitHub repo is at is in
     this one's history: a fork, or the same project. None if anyone who asks
-    GitHub gets no answer: no such repo, a private or empty one, or no network."""
+    GitHub gets no answer: no such repo, a private or empty one, or no network.
+    Or if git here takes too long."""
     try:
         r = subprocess.run(
             [*_ISOLATED_GIT, "ls-remote", "--quiet", "--heads", "--tags", "--", _GITHUB + slug],
@@ -1132,7 +1133,10 @@ def shares_history(path: Path, slug: str) -> bool | None:
     theirs = {line.partition(b"\t")[0].decode(errors="replace") for line in r.stdout.splitlines()}
     if r.returncode or not theirs:
         return None
-    return not theirs.isdisjoint((_git(path, "rev-list", "HEAD") or "").split())
+    try:
+        return not theirs.isdisjoint((_git(path, "rev-list", "HEAD") or "").split())
+    except CheckoutError:  # a history so long that git takes too much time for it
+        return None
 
 
 def has_remote(path: Path) -> bool:
