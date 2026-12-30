@@ -9,7 +9,7 @@ from markdown_it import MarkdownIt
 
 from unrot import report, summary
 from unrot.checkout import Checkout
-from unrot.cli import _clones_the_original, _github_annotations, _released, main
+from unrot.cli import _clones_the_original, _github_annotations, _not_found, _released, main
 from unrot.parser import parse
 from unrot.planner import prepare_all
 from unrot.published import Published
@@ -221,3 +221,8 @@ def test_a_page_without_trouble_has_what_each_step_printed() -> None:
     page = summary.markdown("README.md", r)
     assert "What the passing steps printed last:" in page
     assert "<pre><code class=\"language-text\">line 2: Saved ``` &lt;b&gt;864&lt;/b&gt; rows" in _html(page)
+
+
+def test_the_package_that_pip_does_not_find_is_the_one_it_names() -> None:
+    assert _not_found("ERROR: No matching distribution found for or\n") == "or"
+    assert _not_found("ERROR: something else") == ""

@@ -658,12 +658,19 @@ def _picks(name: str, script: str) -> set[bool]:
     return {picks_version(name, line) for line in lines if pip_installs(name, line)}
 
 
+def _not_found(output: str) -> str:
+    """The package that pip says it can't find: in `pip install demo or demo2` that is `or`."""
+    found = re.findall(r"^ERROR: No matching distribution found for (\S+)",
+                       "\n".join(report.screen_lines(output)), re.MULTILINE)
+    return found[-1] if found else ""
+
+
 def _released(own: set[str], script: str, ours: Published, failed: bool = True,
               not_there: str = "") -> str | None:
     """What to know if a step fails after one of these commands that ran installed the project
     from PyPI, npm or the like: the README may be about a version that isn't out yet. If none `failed`
-    for certain, only if no command may have worked with the repo's own copy. `not_there`: the command that
-    failed because a package doesn't exist."""
+    for certain, only if no command may have worked with the repo's own copy. `not_there`: what pip
+    didn't find, or the command that failed because a package doesn't exist."""
     found = next(((n, "PyPI") for n in sorted(own) if failed and _picks(n, script) == {False}
                   and not installs_repo(script)), None)
     if found is None and not _BY_FOLDER.search(script):
@@ -943,8 +950,8 @@ def _run(args: argparse.Namespace) -> int:
                     released := _released(own, "\n".join(
                         s.script or "" for s, b in [*zip(steps, r.blocks, strict=True)][:_went_wrong_at(r)]
                         if b.status not in ("skipped", "not reached")), ours, r.failed, next(
-                            (b.command or "" for b in r.blocks if b.status == "fail"
-                             and b.evidence_reason == PACKAGE.what), ""))):
+                            (_not_found(b.output or "") or b.command or "" for b in r.blocks
+                             if b.status == "fail" and b.evidence_reason == PACKAGE.what), ""))):
                 r.notes.append(released)
             if target.kind == "local" and shell is not None and (past := _from_github(
                     checkout, [s for s in runnable if s.block.index in results], shell)):
