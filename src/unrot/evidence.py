@@ -2332,7 +2332,9 @@ def bad_line(output: list[str], script: str, whole: bool = True) -> str | None:
             return line.strip()
     if dead := _dead_link(output, script):
         return dead
-    return output[-1].strip() if whole and _ends_in_traceback(output) else None
+    if not whole or not _ends_in_traceback(output):
+        return None
+    return next(line.strip() for line in reversed(output) if line.strip())  # blank ones may be below it
 
 
 # "Error: no API key", "[ERROR] File x not found.", "2026-01-01 10:00:00 - ERROR - ...", but not

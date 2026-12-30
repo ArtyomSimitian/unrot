@@ -2236,6 +2236,13 @@ def test_a_script_that_ends_at_its_own_question(output: str, reason: str) -> Non
     assert r.blocks[0].reason == reason
 
 
+def test_an_error_above_output_that_the_readme_shows() -> None:
+    trace = 'Traceback (most recent call last):\n  File "a.py", line 1, in <module>\nValueError: no\n'
+    [b] = _judged("```console\n$ demo a; false\nshown\n```\n",
+                  BlockResult(0, f"{trace}\nshown\n", None, 0.1, shown_exit=1)).blocks
+    assert (b.status, b.detail) == ("couldn't-verify", "printed an error: ValueError: no")
+
+
 def test_only_a_step_that_can_leave_something_is_an_excuse() -> None:
     def later(skipped: str, *more: BlockResult) -> report.BlockReport:
         md = f"{FIRST}```sh\n{skipped}\n```\n\nThen:\n\n```sh\ndemo run\n```\n"
