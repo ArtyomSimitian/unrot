@@ -1,5 +1,7 @@
 """Files that a README shows and tells its reader to make."""
 
+import warnings
+
 import pytest
 
 from tests.timing import cpu_limit
@@ -48,6 +50,15 @@ def test_shown_files(md: str, guessed: bool) -> None:
 ])
 def test_settings_and_a_manage_py_that_look_like_it(name: str, command: str, code: str) -> None:
     assert _files(_md("In one file:", code=code, command=command)) == [(name, 6, True)]
+
+
+def test_pythons_warnings_about_the_code_are_not_told(capfd: pytest.CaptureFixture[str]) -> None:
+    for action in ("always", "error"):  # as `python -W` sets it
+        with warnings.catch_warnings():
+            warnings.simplefilter(action)
+            assert _files(_md("Settings:", code="A = '\\d'\n\nB = {\n    'a': 1,\n}\n")) == []
+            assert _files(_md("Create `main.py`:", code=f"A = '\\d'\n{APP}")) == [("main.py", 6, False)]
+    assert capfd.readouterr().err == ""
 
 
 @pytest.mark.parametrize("md", [

@@ -18,7 +18,6 @@ import builtins
 import json
 import re
 import sys
-import warnings
 from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass
 from difflib import SequenceMatcher
@@ -32,6 +31,7 @@ from unrot.examples import DEFINES, MARK, stored
 from unrot.parser import Block, InlineCode
 from unrot.rules import READERS_FOLDER, Simple, commands_by_line
 from unrot.script import SHELL_LANGS, language, split_lines
+from unrot.shown import parse_python
 
 # They prepare or look around, and use nothing that was installed.
 _SETUP = {"cd", "pushd", "popd", "git", "source", ".", "export", "set", "mkdir", "touch", "cp", "mv", "rm",
@@ -567,12 +567,6 @@ _SHOWS_ERROR = re.compile(r"Traceback \(|\b(?:raises|suppress|hasattr)\(|^[\w.]*
 _VERSION = re.compile(r"\b(?:v|(?:version|since|in|from) v?)(\d{1,6}(?:\.\d{1,6}){1,3})\b", re.IGNORECASE)
 
 
-def _parse(code: str) -> ast.Module:
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        return ast.parse(code)
-
-
 def _python(text: str, all_of_it: bool) -> str:
     """The Python code of a block, line by line where it was. What a prompt
     or a notebook adds is no code. If the block may be a sketch, what is
@@ -583,7 +577,7 @@ def _python(text: str, all_of_it: bool) -> str:
     lines = ["" if line.startswith(("!", "%")) else line for line in lines]
     for again in range(3):
         try:
-            _parse("\n".join(lines))
+            parse_python("\n".join(lines))
             return "\n".join(lines)
         except SyntaxError as e:
             if all_of_it or not e.lineno:
@@ -643,7 +637,7 @@ def example_imports(examples: Iterable[Example]) -> dict[str, int]:
     """The modules that these examples import, but not in a `try` or a function, and on which README line."""
     found: dict[str, int] = {}
     for x in examples:
-        for node in [] if x.skip else _parse(x.code).body:
+        for node in [] if x.skip else parse_python(x.code).body:
             names = ([a.name for a in node.names] if isinstance(node, ast.Import) else
                      [node.module or ""] if isinstance(node, ast.ImportFrom) and not node.level else [])
             for name in names:
@@ -735,7 +729,7 @@ def _slipped(error: SyntaxError, lines: list[str]) -> bool:
             return False
         lines[at - 1] = mended
         try:
-            _parse("\n".join(lines))
+            parse_python("\n".join(lines))
             return True
         except SyntaxError as e:
             error = e
@@ -758,7 +752,7 @@ def invalid_examples(blocks: Iterable[Block]) -> list[str]:
             break
         lines = ["" if line.startswith(("!", "%")) else line for line in split_lines(dedent(block.text))]
         try:
-            _parse("\n".join(lines))
+            parse_python("\n".join(lines))
         except SyntaxError as e:
             at, end = e.lineno or 0, max(e.lineno or 0, e.end_lineno or 0)
             why = e.msg.partition(" (detected")[0]
@@ -849,7 +843,7 @@ def undefined_names(examples: Collection[Example], readme: str) -> list[str]:
     # `name = ...` in any kind of block, also one that isn't valid Python, and the first such line.
     values = {m[1]: number for number, line in reversed([*enumerate(split_lines(readme), 1)])
               if (m := re.match(r"(?:export )?(\w+) ?=", line))}
-    trees = [(x, _parse(x.code)) for x in examples]
+    trees = [(x, parse_python(x.code)) for x in examples]
     given = {name for _, tree in trees for name in stored(tree)}
     for x, tree in trees:
         names = stored(tree)
