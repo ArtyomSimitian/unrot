@@ -1071,6 +1071,7 @@ class ShellSession:
         self._hooks: list[str] = []  # what each new shell runs, for the tools that unrot installed
         self._awaited: bytes | None = None  # how the sentinel line starts that _control waits for
         self._dropped_errors: list[tuple[int, bytes]] = []
+        self._text = ""  # the running block
         self._count = 0
         self._servers: dict[int, str] = {}  # process group of each server that a block started, by port
         self._entered = ""  # the virtual environment that unrot activated for this step
@@ -2011,7 +2012,7 @@ class ShellSession:
         with self._cond:
             # Output past the buffer limit is dropped, but bash's error
             # messages in it are still needed for the verdict.
-            self._error_pattern, self._dropped_errors = _error_pattern(path), []
+            self._error_pattern, self._dropped_errors, self._text = _error_pattern(path), [], text
 
         try:
             rc, out, truncated, ended = self._control(
@@ -2925,7 +2926,8 @@ class ShellSession:
                         cut = seen
                     if self._error_pattern is not None:
                         self._dropped_errors = _merge_errors(
-                            self._dropped_errors, _matches(self._error_pattern, bytes(self._buf[:cut])))
+                            self._text, self._dropped_errors,
+                            _matches(self._error_pattern, bytes(self._buf[:cut])))
                     del self._buf[:cut]
                     self._base += cut
                     self._dropped = self._dropped or cut > 0
@@ -3505,21 +3507,21 @@ _KEPT_MESSAGE = 200
 _KEPT_ERRORS = 1000
 
 
-def _merge_errors(kept: list[tuple[int, bytes]], new: list[tuple[int, bytes]]) -> list[tuple[int, bytes]]:
+def _merge_errors(script: str, kept: list[tuple[int, bytes]],
+                  new: list[tuple[int, bytes]]) -> list[tuple[int, bytes]]:
     """Error messages from dropped output, bounded: a loop printing the same
-    error for ten minutes must not fill memory. _result only needs, per
-    line, whether bash said something that isn't a warning, so keep the
-    first message of each kind per line, cut short, and at most
-    _KEPT_ERRORS of them: only the first real one decides the result, and a
-    block can print made-up line numbers."""
-    seen = {(n, msg.startswith(b"warning:")) for n, msg in kept}
+    error for ten minutes must not fill memory. _real_errors only
+    needs, per line, whether bash said something that isn't a notice, so keep
+    the first such message per line, cut short, and at most _KEPT_ERRORS of
+    them: only the first real one decides the result, and a block can print
+    made-up line numbers."""
+    seen = {n for n, _ in kept}
     out = list(kept)
     for n, msg in new:
         if len(out) >= _KEPT_ERRORS:
             break
-        key = (n, msg.startswith(b"warning:"))
-        if key not in seen:
-            seen.add(key)
+        if n not in seen and not _is_notice(script, msg):
+            seen.add(n)
             out.append((n, msg[:_KEPT_MESSAGE]))
     return out
 

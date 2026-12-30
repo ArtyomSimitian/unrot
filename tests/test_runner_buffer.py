@@ -11,7 +11,8 @@ from types import SimpleNamespace
 import pytest
 
 from unrot.runner import (_BUFFER_LIMIT, _KEPT_ERRORS, _KEPT_MESSAGE, ShellSession, _error_pattern, _holders,
-                          _installs_now, _last_command, _matches, _NOTE, _note_each, _pipes_download)
+                          _installs_now, _last_command, _matches, _NOTE, _note_each, _pipes_download,
+                          _real_errors)
 
 PATH = "/tmp/unrot/block_1_ab.sh"
 
@@ -26,8 +27,9 @@ class _Pipe:
         return self.chunks.pop(0) if self.chunks else b""
 
 
-def _feed(chunks: list[bytes]) -> ShellSession:
+def _feed(chunks: list[bytes], text: str = "") -> ShellSession:
     s = ShellSession("img")
+    s._text = text
     s._error_pattern = _error_pattern(PATH)
     s._proc = SimpleNamespace(stdout=_Pipe(chunks))  # type: ignore[assignment]
     s._read_loop(s._proc)  # type: ignore[arg-type]
@@ -70,6 +72,20 @@ def test_dropped_errors_stay_bounded() -> None:
     # The first ones are the ones kept: only the first real error counts.
     assert s._dropped_errors[0][0] == 1
     assert len({n for n, _ in s._dropped_errors}) == len(s._dropped_errors)
+
+
+@pytest.mark.parametrize("notices", [
+    [(1, "71 Killed   sleep 9")], [(1, "warning: x")],
+    [(n, "warning: x") for n in range(2, 2 * _KEPT_ERRORS)],
+    [(n, "71 Killed   sleep 9") for n in range(2, 2 * _KEPT_ERRORS)]])
+def test_a_notice_does_not_hide_a_dropped_error(notices: list[tuple[int, str]]) -> None:
+    text = "sleep 9 & kill -9 $!; wait $!; no-such | cat; seq 200000"
+    said = "".join(f"{PATH}: line {n}: {msg}\n" for n, msg in [*notices, (1, "no-such: command not found")])
+    s = _feed([said.encode(), b"1\n" * _BUFFER_LIMIT], text)
+    assert _real_errors(text, s._dropped_errors) == [1]
+    # Without a `kill` of its own, something else ended the job, and that counts.
+    s = _feed([said.encode(), b"1\n" * _BUFFER_LIMIT], "sleep 9")
+    assert _real_errors("sleep 9", s._dropped_errors)[0] in (1, 2)
 
 
 def test_listen_ports_from_proc_net_tcp() -> None:
