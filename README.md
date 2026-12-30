@@ -16,7 +16,6 @@ You need Linux, Python 3.11 or newer, git, and for `unrot run` also
 `python3-venv` too, for the first line below. (It was tried on one Mac with
 Docker Desktop, and never on Windows.)
 
-<!-- unrot: skip "not on PyPI until this release is out" -->
 ```sh
 python3 -m venv ~/.unrot
 source ~/.unrot/bin/activate

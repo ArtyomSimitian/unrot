@@ -36,22 +36,9 @@ after deleting it.
    Dockerfile is new, checks that anyone can download it, and waits for your
    approval. Then it uploads to PyPI.
 4. Try it on a machine that never had unrot: `uvx unrot@0.1.0 run .`
-5. After the first release, take the `skip` comment (below) out of the README in
-   another pull request. Its CI is the first to run the new install lines.
 
 **The README.** In every release, the version in the GitHub Action example
-(`uses: ArtyomSimitian/unrot@v0.1.0`). In the first one, also:
-
-- In that example, the comment "there is no release yet: ..." goes.
-- "Try it": `pip install unrot` in the code block, and `uv tool install unrot` in
-  the text below it.
-- "To update unrot": `--upgrade` instead of `--force-reinstall`.
-- "A second look by AI": `pip install --upgrade "unrot[ai]"`.
-- Right above the code block in "Try it", a line of its own:
-  `<!-- unrot: skip "not on PyPI until this release is out" -->`. CI runs this
-  README with `--strict`, and `pip install unrot` can't work before the upload:
-  without the comment CI is red. With it nothing in the README runs, so CI is
-  green with a warning that nothing was checked.
+(`uses: ArtyomSimitian/unrot@v0.1.0`).
 
 **If the workflow fails**, open the job that is red:
 
