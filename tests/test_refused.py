@@ -46,6 +46,7 @@ class Group(Command):
 _DEMO = '''
 import argparse, socket, sys
 from click.core import Command, Group
+sys.modules["demo_x.gone"] = sys.modules["click.gone"] = None
 def main():
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(required=True)
