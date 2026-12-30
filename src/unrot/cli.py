@@ -1260,8 +1260,9 @@ _PLAIN = re.compile(r"(?:\./)?\w[\w.-]*(?:/\w[\w.-]*)*/?")  # a folder below thi
 _OF_PROJECT = {"cmake": "CMakeLists.txt", "meson": "meson.build"}
 
 
-# `cd build || mkdir build`: the README knows that the folder may not be there.
-_MAY_BE_GONE = re.compile(r"(?:\s*#.*\n|\s)*\(?\s*cd\s[^\n;&]*\|\|")
+# `cd build || mkdir build`: the README knows that the folder may not be there. Each blank line above it in
+# only one way (`*+`), or 30 comments with blank lines between them take minutes.
+_MAY_BE_GONE = re.compile(r"(?:\s*+#.*\n)*+\s*+(?:\(\s*+)?cd\s[^\n;&]*\|\|")
 
 
 # With a folder or a file that needn't be there.
@@ -1328,7 +1329,7 @@ def _back(shell: ShellSession, step: Step, began: list[str], left: tuple[str, st
     inside = _needs(step, needs[0].rstrip("/")) if needs and needs[0].endswith("/") else []
     if needs and (shell.back_to(began, inside) or shell.back_to(began, needs)):
         # A reader sees that the folder is there, and goes on.
-        return replace(step, script=re.sub(r"\A((?:\s*#.*\n|\s)*mkdir) (?!-)", r"\1 -p ", script))
+        return replace(step, script=re.sub(r"\A((?:\s*+#.*\n)*+\s*mkdir) (?!-)", r"\1 -p ", script))
     written = {p for c in commands_in(script) for p in written_by(c)}
     if left and left[0] != left[1] == shell.folder() and shell.back_to([left[0]], [
             p for p in _needs(step) if p not in written]):

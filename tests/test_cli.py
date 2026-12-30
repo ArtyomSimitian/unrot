@@ -11,6 +11,7 @@ import time
 from collections.abc import Collection
 from importlib.metadata import version
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -464,6 +465,21 @@ def test_handled_errors(script: str, line: int, ok: bool) -> None:
     from unrot.runner import _result
     r = _result("0 ", script, [(line, b"x: No such file or directory")], "", 0)
     assert r.ok is ok
+
+
+def test_comments_above_the_first_command_are_read_fast() -> None:
+    comments = "# Do this by hand\n\n  # or\n\n" * 30
+    md = "```sh\nmkdir a\ncd a\n../configure\n```\n"
+    step = prepare_all(parse(md), md)[0]
+    shell: Any = SimpleNamespace(back_to=lambda began, needs: True)
+    with cpu_limit(1):
+        assert cli._begins_where(f"{comments}demo x") == []
+        assert cli._begins_where(f"{comments}cd web || mkdir web") == []
+        assert cli._begins_where(f"{comments}(cd web; make)") == ["web/"]
+        for made, script in (("mkdir a", "mkdir -p a"), ("mkdir -p a", "mkdir -p a")):
+            step = dataclasses.replace(step, script=f"{comments}{made}\ncd a\n../configure")
+            back = cli._back(shell, step, ["/x"], None)
+            assert back and back.script == f"{comments}{script}\ncd a\n../configure"
 
 
 def test_a_long_line_of_quotes_is_fast() -> None:

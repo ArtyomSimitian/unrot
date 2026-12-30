@@ -1449,9 +1449,10 @@ _TESTING = re.compile(r"^\W*(?:\d+\W+)?(?:test(?:s|ing)?|test (?:coverage|suite)
                       r"|test(?:s|ing)? (?:and|&) (?:coverage|lint\w*|checks))\W*$", re.IGNORECASE)
 _TEST_RUNNER = re.compile(r"(?:^|[\s/])(?:pytest|tox|nox|unittest)(?=\s|$)"
                           r"|\s-e \S*\[(?:dev|tests?)\b", re.MULTILINE)
-# Under "Running tests", unless running tests is what the project is for. Or it only gets the code.
+# Under "Running tests", unless running tests is what the project is for. Or it only gets the code: a
+# whole line at a time (`*+`), as a `cd` in it could begin another, which doubles the work with each line.
 _RUNS_TESTS = re.compile(
-    r"\A(?:\s*(?:\$ )?(?:git clone|cd|git submodule)\b[^\n]*)+\s*\Z|"
+    r"\A(?:\s*(?:\$ )?(?:git clone|cd|git submodule)\b[^\n]*+)+\s*\Z|"
     r"(?<![\w-])(?:pytest|py\.test|tox|nox|unittest|ctest|coverage|mypy|ruff)(?![\w-])"
     r"|(?<![A-Za-z-])(?:run_?)?tests?(?![\w-])|\w[_-]tests?\b|\[(?:dev|tests?|testing)\b")
 
@@ -1595,7 +1596,7 @@ _DOCS_TITLE = re.compile(r"docs?\b|documentation|sphinx|zensical|\bsites?\b", re
 _LINTS_IT = re.compile(
     _RUN + r"(?:\S*python[\d.]* -m |uvx )?"
     r"(?:mypy|ruff (?:check|format)|black|flake8|pylint|isort|pyright|ty check)"
-    r"(?: --?[\w-]+)*(?: (?:\./)?(?:src|tests?)\b\S*)+(?: --?[\w-]+)*$")
+    r"(?: -[\w-]+)*(?: (?:\./)?(?:src|tests?)\b\S*)+(?: -[\w-]+)*$")
 _READERS = re.compile(r"\byour?\b", re.IGNORECASE)
 
 

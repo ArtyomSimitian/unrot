@@ -1479,6 +1479,16 @@ def test_a_plugin_for_a_test_tool_runs_tests_for_its_users() -> None:
     assert not block_for_contributors(block)
 
 
+def test_many_clones_or_options_are_read_fast() -> None:
+    clones = "git clone https://x.org/demo && cd demo\n" * 30
+    lints = "mypy " + " ".join(f"--an-option-{i}" for i in range(40))
+    for heading, code, found in (
+            ("Tests", clones, True), ("Tests", f"{clones}make", False),
+            ("Usage", f"{lints} src tests --strict", True), ("Usage", f"{lints} src x", False)):
+        with cpu_limit(1, code[-20:]):
+            assert block_for_contributors(parse(f"# Demo\n\n## {heading}\n\n{_sh(code)}")[0]) is found
+
+
 def test_what_releases_a_project_is_read_fast() -> None:
     with cpu_limit(10):
         for text in ("rm -rf build && " * 6000 + "x\nfoo", "python -m build" + " " * 90_000 + "\nx",
