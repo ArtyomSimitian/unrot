@@ -1845,6 +1845,9 @@ def test_whether_a_requires_python_allows_a_python() -> None:
     for requires in ("==3.11.*", ">=3.13", "^3.13", "~3.11", "~=3.11.0", ">=3.9,<3.12", "!=3.12.*", "<3",
                      ">=3.12.9", "==3.12", "<=3.12", "^2.7", "some words"):
         assert not allows(requires, 12), requires
+    # As pip reads it, 3.12.3 > 3.12. Only npm takes that for 3.13.
+    assert allows(">3.12", 12) and allows(">3.12.0", 12) and allows(">3.11,<4", 12)
+    assert not allows(">3.12.5", 12) and not allows("<=3.12", 12) and not allows(">3.13", 12)
 
 
 @pytest.mark.parametrize(("readme", "output", "command"), [

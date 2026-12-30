@@ -2466,7 +2466,7 @@ def _clause_allows(clause: str, minor: int) -> bool:
         return (3, minor) < asked
     if op == "!=":
         return (3, minor) != asked
-    if op in (">", ">="):
+    if op in (">", ">="):  # 3.12.3 is above 3.12 (PEP 440), only 3.12.0 isn't
         return (3, minor) >= asked
     if op == "^" or op == "~=" and not rest:
         return asked[0] == 3 and minor >= asked[1]
