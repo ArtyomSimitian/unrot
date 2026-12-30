@@ -26,6 +26,7 @@ from importlib.resources import files
 from shlex import quote
 from textwrap import dedent
 
+from unrot.apps import AppStart
 from unrot.check import is_installer, package_name
 from unrot.examples import DEFINES, MARK, stored
 from unrot.parser import Block, InlineCode
@@ -199,20 +200,46 @@ class Start:
     """What brought that one, if it is installed and isn't the project's own."""
     version: str = ""
     """Of that package."""
+    others: str | None = None
+    """If uvx finds no program of this name in its package: those that it has, with a space between them."""
 
 
 # Run like _SCRIPT: does what the program's own command does before it calls its `main`, and the imports that
 # its `main` starts with, and no more.
 _START_SCRIPT = r'''
-import ast, importlib, inspect, os, sys, textwrap
+import ast, importlib, inspect, json, os, re, runpy, select, shutil, signal, sys, textwrap, threading
 from importlib import metadata
 def same(name): return name.lower().replace("_", "-").replace(".", "-")
+out, serving = os.dup(1), False
 programs, modules = {same(p): p for p in sys.argv[2].split(",")}, sys.argv[3].split(",")
 own = {same(name) for name in sys.argv[1].split(",")}
+def keyword(error):  # the module of the function that doesn't take an argument
+    m = re.match(r"([\w.]+)\(\) got an unexpected keyword argument '", str(error))
+    if not m: return ""
+    top = m[1].split(".")[0]
+    named = [getattr(module, "__dict__", {}).get(top) for module in [*sys.modules.values()]]
+    of = {it.__module__ for it in named if getattr(it, "__qualname__", "") == top
+          and all(hasattr(it, name) for name in m[1].split(".")[1:2])}
+    return of.pop() if len(of) == 1 else ""
+def given(it, name):  # some code sets this part of it, but not now, for want of a key maybe
+    its = {c.__module__ for c in (it if isinstance(it, type) else type(it)).__mro__} - {"builtins"}
+    for file in {getattr(m, "__file__", None) for n, m in [*sys.modules.items()]
+                 if n in its or n.split(".")[0] in tops} - {None}:
+        try:
+            with open(file, errors="replace") as text:
+                if re.search(rf"\.{name}[ \t]*(?::[^=\n]*)?=(?!=)", text.read()): return True
+        except OSError: pass
+def after(error):  # comes of handling another failure: no key, no network
+    while error := error.__cause__ or error.__context__:
+        if isinstance(error, Exception) and not isinstance(
+                error, (ImportError, AttributeError, TypeError, LookupError)): return True
 def lacking(error):
-    if isinstance(error, AttributeError):
+    if isinstance(error, TypeError): inside = keyword(error)
+    elif isinstance(error, AttributeError):
         it = getattr(error, "obj", None)
-        if it is None: return "", ""
+        if it is None or serving and type(it) is not type(sys) and (any(
+            "__getattr__" in vars(c) for c in type(it).__mro__)  # settings, by their names
+            or given(it, error.name)): return "", ""
         inside = getattr(it, "__name__", "") if type(it) is type(sys) else (
             getattr(it if isinstance(it, type) else type(it), "__module__", ""))
     elif isinstance(error, ModuleNotFoundError): inside = (error.name or "").rpartition(".")[0]
@@ -236,18 +263,44 @@ def begin(e):
     for node in body[1:] if ast.get_docstring(ast.Module(body, [])) else body:
         if not isinstance(node, (ast.Import, ast.ImportFrom)): break
         exec(compile(ast.Module([node], []), "main", "exec"), {**inspect.unwrap(main).__globals__})
+def tell(kind, *said):
+    sys.stdout.flush()
+    os.write(out, ("\n" + "\t".join((kind, *said)) + "\n").encode("utf-8", "replace"))
 def attempt(program, module, load):
     try: load()
-    except (ImportError, AttributeError) as error:
+    except BaseException as error:
+        while len(getattr(error, "exceptions", ())) == 1: error = error.exceptions[0]  # of a task group
+        # Else it wants a key, a screen or a file of the reader's.
+        if not isinstance(error, (ImportError, AttributeError, TypeError)) or serving and after(error): return
         # The README may be ahead of the release, or wrong: that is for the examples' own check.
         if not program and (module + ".").startswith((getattr(error, "name", "") or "-") + "."): return
         top, package = lacking(error)
         if not package and elsewhere: return
         said = type(error).__name__ + ": " + (str(error).strip().splitlines() or [""])[0]
-        sys.stdout.flush()
-        said = "\t".join(("unrot-start", program, module, top, package, said))
-        os.write(1, ("\n" + said + "\n").encode("utf-8", "replace"))
-    except BaseException: pass  # a key, a screen or a file of the reader's
+        tell("unrot-start", program, module, top, package, said)
+def serve(load, args, env):  # as the app does, up to the answer to its first question
+    global serving
+    serving = True
+    asks, tells = os.pipe()
+    os.write(tells, (json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "app", "version": "1"}
+        }}) + "\n").encode())
+    hears, says = os.pipe()
+    os.dup2(asks, 0)
+    os.dup2(says, 1)
+    os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
+    def listen(tells):
+        got = b""
+        while not re.search(rb'"id" *: *1\b', got):
+            if select.select([hears], [], [], 5)[0]: got = got[-999:] + os.read(hears, 65536)
+            # It took the question and says nothing: a thread that still reads may hide how it failed.
+            elif tells and not select.select([asks], [], [], 0)[0]: tells = os.close(tells)
+        os._exit(0)  # it works, whatever it does when it is stopped
+    threading.Thread(target=listen, args=(tells,), daemon=True).start()
+    sys.argv[1:] = args
+    os.environ.update(env)
+    signal.alarm(20)
+    load()
 tops, elsewhere = set(), False
 for name in sys.argv[1].split(","):
     try: found = metadata.distribution(name)
@@ -256,6 +309,7 @@ for name in sys.argv[1].split(","):
     needs = " ".join(found.requires or ())
     elsewhere = any(s in needs for s in ("sys_platform", "platform_system", "os_name"))
     tops.add(same(name).replace("-", "_"))  # `pip install -e .` lists no modules
+    tell("unrot-own", same(name), found.version)
     for e in found.entry_points:
         if e.group == "console_scripts" and same(e.name) in programs:
             attempt(programs[same(e.name)], e.value.split(":")[0].strip(), lambda: begin(e))
@@ -263,15 +317,35 @@ try: tops |= {top for top, of in metadata.packages_distributions().items() if ow
 except Exception: pass
 for module in modules:
     if module.split(".")[0] in tops: attempt("", module, lambda: importlib.import_module(module))
+if len(sys.argv) > 4:
+    program, module, args, env, by_uvx = json.loads(sys.argv[4])
+    of = [e for name in own for e in metadata.entry_points(group="console_scripts") if e.name == program
+          and e.dist and same(e.dist.name) == name]
+    # uvx also takes what is on the PATH, `sh` say, and macOS and Windows don't tell `Demo` from `demo`.
+    if program and by_uvx and not shutil.which(program) and program.lower() not in map(
+            str.lower, os.listdir(os.path.join(sys.prefix, "bin"))):
+        names = {e.name for e in metadata.entry_points(group="console_scripts")
+                 if e.dist and same(e.dist.name) in own}
+        tell("unrot-none", program, " ".join(sorted(names)))
+    elif of:
+        sys.argv[0] = program
+        attempt(program, of[0].value.split(":")[0].strip(), lambda: serve(lambda: of[0].load()(), args, env))
+    elif module.split(".")[0] in tops:
+        attempt("", module, lambda: serve(
+            lambda: runpy.run_module(module, run_name="__main__", alter_sys=True), args, env))
 sys.stdout.flush()
 os._exit(0)
 '''
 
 
-def start_command(names: Collection[str], programs: Iterable[str], modules: Iterable[str] = ()) -> str:
+def start_command(names: Collection[str], programs: Iterable[str], modules: Iterable[str] = (),
+                  start: AppStart | None = None) -> str:
     """For the README's shell: load these programs and modules of the project's own package, by any of
-    these names."""
+    these names, and `start` this one as an app does."""
     argv = " ".join(quote(",".join(them)) for them in (sorted(names), programs, modules))
+    if start is not None:
+        argv += " " + quote(json.dumps([start.program, start.module, start.args, dict(start.env),
+                                        start.by_uvx]))
     return (r'( \builtin cd -- "$(\builtin command -p mktemp -d)" && \builtin command python -c '
             f"{quote(_START_SCRIPT)} {argv} </dev/null 2>/dev/null )")
 
@@ -284,12 +358,20 @@ def apart(package: str, command: str) -> str:
 
 
 def read_starts(output: str) -> list[Start]:
-    """What start_command() printed: which can't be loaded, and not for want of something else."""
+    """What start_command() printed: which aren't there or can't start, and not for want of something else."""
+    lacks = re.findall(r"^unrot-none\t([^\t\n]+)\t(.{0,300})$", output, re.MULTILINE)
     found = re.findall(r"^unrot-start\t([^\t\n]*)\t([^\t\n]+)\t([^\t\n]*)\t([^\t\n]*)\t(.{1,1000})",
                        output, re.MULTILINE)
-    return [Start(program, module, re.sub(r"(No module named '[^']*')\. .*", r"\1", error), top,
-                  *package.partition(" ")[::2])
-            for program, module, top, package, error in found]
+    return [*(Start(program, "", f"uvx: no program `{program}` in its package", others=others)
+              for program, others in lacks),
+            *(Start(program, module, re.sub(r"(No module named '[^']*')\. .*", r"\1", error), top,
+                    *package.partition(" ")[::2])
+              for program, module, top, package, error in found)]
+
+
+def read_own_versions(output: str) -> dict[str, str]:
+    """Which release of each package of the project's own start_command() has found."""
+    return dict(re.findall(r"^unrot-own\t([^\t\n]+)\t([^\t\n]{1,100})$", output, re.MULTILINE))
 
 
 _SETTINGS_LANGS = {"json", "jsonc", "json5", "toml"}  # not YAML: `command:` is mostly a container's
@@ -400,6 +482,8 @@ def _named(module: str, text: str) -> bool:
 
 def _missing(start: Start) -> tuple[str, bool]:
     """What isn't there, and whether that is a module; "" if the error is another one."""
+    if m := re.match(r"TypeError: ([\w.]+)\(\) got an unexpected keyword argument '(\w+)'", start.error):
+        return f"{m[1]}({m[2]}=...)", False
     m = re.match(r"ModuleNotFoundError: No module named '([\w.]+)'"
                  r"|ImportError: cannot import name '([^']+)'(?: from (?:partially initialized module )?"
                  r"'([^']+)')?|AttributeError: (?:(?:partially initialized |type )?(?:module|object) )?"
@@ -412,6 +496,8 @@ def cant_start(start: Start, readme: str, own: Collection[str]) -> bool:
     doesn't have the module or name, or a module isn't there at all. Not if the README may say what to do
     about it, nor for what Python itself lacks, in this version or on this system."""
     missing, is_module = _missing(start)
+    if start.others is not None:
+        return True
     if not missing or _OTHER_SYSTEM.search(missing):
         return False
     if start.package:
@@ -439,10 +525,19 @@ def what_it_needs(start: Start) -> str:
         else "nothing here installs")
 
 
+def why_not(start: Start) -> str:
+    """Why nobody can start or import it, for the report."""
+    name = f"`{start.program or start.module}`"
+    if start.others is None:
+        return f"{name} needs {what_it_needs(start)}"
+    only = ", ".join(f"`{other}`" for other in start.others.split())
+    return f"uvx finds no program {name} in its package, " + (f"only {only}" if only else "which has none")
+
+
 _PYTHON_LANGS = {"python", "py", "python3", "py3", "pycon", "ipython", "python-repl"}
 _MAX_BLOCK, _MAX_CODE = 50_000, 500_000
 # Code that isn't for the package as it is: of an old version, of one to come, or how not to do it.
-_NOT_NOW = re.compile(
+NOT_NOW = re.compile(
     r"\b(?:migrat\w+|upgrading|change ?log|release notes|what's new|breaking changes?|deprecat\w+|legacy"
     r"|obsolete|removed (?:in|from|since)|renamed|no longer|old|older|previous(?:ly)?|prior to|planned"
     r"|(?-i:Before|BEFORE)(?!(?-i: [a-z]))|before (?:v|version )?\d"
@@ -515,7 +610,7 @@ def _about(block: Block) -> str:
 def for_another_version(block: Block) -> bool:
     """Whether a block may not be for the package as it is now, or shows a mistake."""
     about = _about(block)
-    return _NOT_NOW.search(about) is not None or _ON_PURPOSE.search(about) is not None
+    return NOT_NOW.search(about) is not None or _ON_PURPOSE.search(about) is not None
 
 
 def python_examples(blocks: Iterable[Block]) -> list[Example]:
@@ -532,7 +627,7 @@ def python_examples(blocks: Iterable[Block]) -> list[Example]:
         if not code.strip() or size > _MAX_CODE:
             continue
         about = _about(block)
-        skip = _NOT_NOW.search(about) or _SHOWS_ERROR.search(block.text)
+        skip = NOT_NOW.search(about) or _SHOWS_ERROR.search(block.text)
         # An indented block without an import may be output: `Client(name='x')`.
         output = block.indented and "import" not in code
         found.append(Example(block.start_line, code, output or skip is not None, about))
@@ -577,7 +672,7 @@ def examples_notes(output: str, examples: Iterable[Example], readme: str) -> lis
         comments = " ".join(ln.partition("#")[2] for ln in lines[int(first) - 1:int(last)])
         known = what.endswith("isn't imported") and any(
             imported.get(word, int(first)) < int(first) for word in (name, "*"))
-        if not (newer or known or _READERS_OWN.search(what) or _NOT_NOW.search(comments)
+        if not (newer or known or _READERS_OWN.search(what) or NOT_NOW.search(comments)
                 or module and _comes_otherwise(module, name, readme, own=what.split(" ")[0])):
             said.append(f"line {first}: {what}")
     more = len(said) - 3

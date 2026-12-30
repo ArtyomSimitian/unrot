@@ -8,8 +8,9 @@ from pathlib import Path
 import pytest
 
 from tests.timing import cpu_limit
-from unrot.parser import parse
-from unrot.refused import Call, Refusal, ask_command, calls, may_know_better, only_gets, read_refusals
+from unrot.parser import inline_code, parse
+from unrot.refused import (Call, Refusal, ask_command, calls, inline_calls, may_know_better, not_there,
+                           only_gets, read_refusals)
 
 # argparse is Python's own. Of click, only what is asked here, in the same words.
 _CLICK = '''
@@ -94,6 +95,8 @@ def deaf():
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     signal.signal(signal.SIGALRM, signal.SIG_IGN)
     time.sleep(60)
+def wide():
+    Group(**{f"c{n}": Command() for n in range(10)}).main()
 def alias():
     import sys
     sys.argv[1:] = ["no", "such"]
@@ -120,6 +123,7 @@ def asked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     (info / "METADATA").write_text("Metadata-Version: 2.1\nName: demo-x\nVersion: 1.0\n")
     programs = {"demo": "demo_x:main", "app": "demo_x:app", "own": "demo_x:own", "rich": "demo_x:rich",
                 "mine": "demo_x:mine", "online": "demo_x:online", "alias": "demo_x:alias",
+                "wide": "demo_x:wide",
                 "others": "demo_x:others", "deaf": "demo_x:deaf",
                 "catches": "demo_x:catches", "fallback": "demo_x:fallback",
                 "returns": "demo_x:returns", "inside": "demo_x:inside",
@@ -153,6 +157,7 @@ def test_what_a_programs_parser_does_not_know(asked) -> None:
     # The library's own subclass, which the program loads only when it starts.
     assert asked("rich go\nrich stop") == [(2, "command", "stop", "go")]
     assert asked("catches stop\ncatches run x") == [(1, "command", "stop", "run")]
+    assert asked("wide stop") == [(1, "command", "stop", "c0, c1, c2, c3, c4, c5, c6, c7 and 2 more")]
     # It has these elsewhere, or with another package.
     assert asked("demo tray\napp log-in\napp up") == [(3, "command", "up", "infra, go, a-b")]
 
@@ -225,9 +230,60 @@ def test_a_long_readme_is_searched_fast(text: str) -> None:
         may_know_better(refusal, f"{readme}\ndemo[more]", [], {"demo"}, [text])
 
 
+def test_a_paragraph_with_many_commands_is_read_fast() -> None:
+    codes = inline_code(" and ".join(f"`demo go{n}`" for n in range(2000)))
+    with cpu_limit(1):
+        assert len(inline_calls(codes, {"demo"})) == 2000
+
+
 @pytest.mark.parametrize(("line", "only"), [
     ("pip install demo-x==VERSION", True), ("pip install git+https://github.com/o/Demo_X.git@<tag>", True),
     ("uv pip install -e '.[dev]'", True), ("uv sync", True), ("pip install demo-x demo-x-more", False),
     ("pip install -r x.txt", False), ("npm install demo-x", False)])
 def test_what_installs_only_the_project_itself(line: str, only: bool) -> None:
     assert only_gets(line, {"demo-x"}) is only
+
+
+@pytest.mark.parametrize(("text", "words"), [
+    ("Run `demo pull x`.", ("pull", "x")), ("Run `$ demo pull [--all]`.", ("pull",)),
+    ("Run `uv run demo pull <x>`.", ("pull", "<x>")), ("Run `demo set|get x`, `demo pull {a}`.", ("pull",)),
+    ("Run `demo run|stop`.", None), ("Run `demo <x>`.", None), ("Run `demo --all`.", None),
+    ("Run `demo`.", None), ("Run `other pull`.", None), ("Run `demo a && demo b`.", None),
+    ("Run `KEY=1 demo pull`.", None), ("`demo pull` was removed.", None), ("Soon: `demo pull`.", None),
+    ("With the web plugin, `demo pull`.", None), ("`demo.pull x`", None),
+    ("## Roadmap\n`demo pull`", None), ("## Demo 0.4\n### Fixed\n`demo pull`", None),
+    ("Seit 0.4 hei\u00dft `demo pull` nun `demo get`.", None),
+    ("Run `demo pull --below 0.5`.", ("pull", "--below", "0.5")),
+    ("Replacing `x/demo` with `demo pull`.", None), ("`demo pull` is now `demo get`.", None),
+    ("There's no `demo pull`.", None), ("Run `demo get`, not `demo pull`.", None),
+    ("`demo pull` isn't there.", None), ("`demo pull` isn't implemented.", None),
+    ("`demo pull` will be next.", None), ("Run `demo pull` to start.", ("pull",))])
+def test_what_a_sentence_has_a_program_do(text: str, words: tuple[str, ...] | None) -> None:
+    found = inline_calls(inline_code(f"# Demo\n\n{text}\n"), {"demo"})
+    assert [c for c in found if c.args[0] != "get"] == ([Call(3, "demo", words)] if words else [])
+
+
+@pytest.mark.parametrize(("text", "knows"), [
+    ("Planned:\n\n- `demo go`\n- `demo gone`", True), ("Commands:\n\n- `demo go`\n- `demo gone`", False),
+    ("From the web\nplugin:\n\n| | |\n|---|---|\n| `demo gone` | x |", True),
+    ("# Status\n\nIt has two milestones.\n\nTests:\n\n| | |\n|---|---|\n| `demo gone` | M2 |", True),
+    ("# Planned\n\nx\n\n# Use\n\n- `demo gone`", False),
+    ("1. Planned:\n   `demo gone`", True),
+    ("Planned: `demo go`.\n\nRun `demo gone`.", False), ("- `demo gone`", False)])
+def test_what_the_text_above_a_list_says(text: str, knows: bool) -> None:
+    line = text.split("`demo gone")[0].count("\n") + 1
+    refusal = Refusal(Call(line, "demo", ("gone",)), "command", "gone", "go")
+    assert may_know_better(refusal, text, [], {"demo"}, []) is knows
+
+
+def test_the_notes_on_commands_that_are_not_there() -> None:
+    lost = [Refusal(Call(n, "demo", ("gone",)), "command", "gone", "go, run") for n in (3, 9)]
+    more = Refusal(Call(5, "demo", ("old",)), "command", "old", "")
+    assert not_there([*lost, more]) == [
+        "lines 3, 9: the installed `demo` has no command `gone`, only go, run",
+        "line 5: the installed `demo` has no command `old`"]
+    # The command of a command, and only so many.
+    down = Refusal(Call(3, "demo", ("db", "down", "x")), "command", "down", "up")
+    assert not_there([down, down]) == ["line 3: the installed `demo db` has no command `down`, only up"]
+    many = [Refusal(Call(n, "demo", (f"x{n}",)), "command", f"x{n}", "") for n in range(8)]
+    assert len(said := not_there(many)) == 5 and said[4].endswith("`x4` (and 3 more like these)")
