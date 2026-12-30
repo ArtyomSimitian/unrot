@@ -151,7 +151,7 @@ _BRIEFLY = r"\builtin command -p timeout -k 1"
 
 def _of_its_own(name: str) -> str:
     """For the shell: the Pythons that pipx and `uv tool` have made for this package."""
-    return " ".join(f'"$HOME/.local/share/{at}/{package_name(name)}/bin/python"'
+    return " ".join(f'"$HOME"/.local/share/{at}/{quote(package_name(name))}/bin/python'
                     for at in ("pipx/venvs", "uv/tools"))
 
 

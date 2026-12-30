@@ -186,6 +186,22 @@ def test_no_question_waits_for_a_python_that_hangs(tmp_path: Path, monkeypatch: 
         assert done.stdout == "on\n"
 
 
+def test_the_name_of_a_folder_runs_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = tmp_path / "my home"
+    monkeypatch.setenv("HOME", str(home))
+    for name in "demo-x", 'demo"$(touch ran)', "demo'$(touch ran)", "demo`touch ran`", "demo; touch ran #":
+        for at in "pipx/venvs", "uv/tools":
+            python = home / ".local/share" / at / name / "bin/python"
+            python.parent.mkdir(parents=True)
+            python.write_text(f"#!/bin/sh\necho {at} >>'{tmp_path}/asked'\nexit 1\n")
+            python.chmod(0o755)
+        for asks in commands_command({name}), extras_command(name, "/x", "/y"):
+            subprocess.run(["bash", "-c", asks], cwd=tmp_path, check=False, timeout=60)
+            assert (tmp_path / "asked").read_text().split() == ["pipx/venvs", "uv/tools"], asks
+            (tmp_path / "asked").unlink()
+        assert not (tmp_path / "ran").exists(), name
+
+
 def test_which_extras_an_installed_package_has(tmp_path: Path) -> None:
     repo, original = tmp_path / "demo", tmp_path / "original"
     venv = repo / "app/.venv"
