@@ -1993,6 +1993,44 @@ def test_another_error_shown_below_a_command_over_several_lines() -> None:
     assert "another error" not in b.detail
 
 
+# Line 11 runs in the first block, too, in place of `brew install demo`.
+BROUGHT = "# Demo\n\nRun it:\n\n```sh\nbrew install demo\n{}\n```\n\n```sh\n{}\n```\n\n```sh\n{}\n```\n"
+
+
+def test_a_line_of_a_later_block_that_failed_further_up() -> None:
+    needs = BlockResult(2, "demo: error: the following arguments are required: x\n", 1, 0.1)
+    md = BROUGHT.format("demo --version", "demo serve", "pip install demo")
+    b, later, _ = _judged(md, BAD, needs, GOOD).blocks
+    assert (b.line, b.command) == (15, "pip install demo")
+    # The install didn't happen, so what comes next is no mistake of the README.
+    assert (later.status, later.detail) == ("couldn't-verify", "may depend on line 15 (exit 2 at line 11)")
+
+
+def test_what_a_block_left_undone_below_a_line_of_a_later_one() -> None:
+    md = BROUGHT.format("demo run", "ls", "pip install demo")
+    steps = prepare_all(parse(md), md)
+    r = _judged(md, BAD, GOOD, GOOD)
+    assert [c.line for c in report.lines_not_tried(r, steps, ["demo"], {"demo"})] == [7]
+    # `demo run` is the second command there, though its line comes first.
+    assert report.did_nothing(steps[0], r.blocks[0])
+    r = _judged(md, replace(BAD, failed_line=2), GOOD, GOOD)
+    assert r.blocks[0].line == 7 and not report.did_nothing(steps[0], r.blocks[0])
+
+
+def test_a_line_of_a_later_block_above_the_readers_folder() -> None:
+    md = "```sh\nbrew install demo\ncd your-project\ndemo init\n```\n\n```sh\npip install demo\n```\n"
+    b = _judged(md, BAD, BAD).blocks[0]
+    assert b.detail == "unclear error (exit 1 at line 8)"
+
+
+def test_an_empty_line_between_prompts_hides_nothing_that_was_left_undone() -> None:
+    needs = BlockResult(2, "demo: error: the following arguments are required: x\n", 1, 0.1)
+    for gap in ("", "\n"):
+        md = f"```console\n$ ls\n{gap}$ pip install demo\n$ export A=1\n```\n\n```sh\ndemo serve\n```\n"
+        later = _judged(md, replace(BAD, failed_line=2), needs).blocks[1]
+        assert later.detail.startswith("may depend on line "), gap
+
+
 @pytest.mark.parametrize(("prose", "says"), [("Start it:", True), ("With it on your PATH:", False)])
 def test_a_program_that_was_built_but_is_not_on_the_path(prose: str, says: bool, capsys) -> None:
     md = f"# demo\n\n```sh\ngo build\n```\n\n{prose}\n\n```sh\ndemo\n```\n"

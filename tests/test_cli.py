@@ -1613,6 +1613,21 @@ def test_a_step_that_needs_a_file_and_a_tool_that_is_not_there(fake_run, monkeyp
     assert blocks[1]["reason"] == "needs your file"
 
 
+def test_a_line_that_unrot_runs_further_up_is_told_of_as_it_is(fake_run, monkeypatch) -> None:
+    # Line 11 also runs in the first block, for `brew install demo`.
+    md = "# X\n\nRun it:\n\n```sh\nbrew install demo\ndemo run\n```\n\n```sh\n{}\n```\n"
+    monkeypatch.setattr(FakeShell, "supply", lambda self, tool: True, raising=False)
+    lacks = BlockResult(127, "bash: line 1: uv: command not found\n", 1, 0.1)
+    _, blocks, calls = fake_run(md.format("pip install demo && uv --version"), lacks, OK, OK, strict=False)
+    assert calls[0] == ("run", "pip install demo && uv --version\ndemo run\n")
+    assert [(b["status"], b["missing_tool"]) for b in blocks] == [("pass", "uv"), ("pass", None)]
+    monkeypatch.setattr(FakeShell, "absent", {"tool"})
+    md = md.format("pip install demo && tool input.pdf") + "\n```sh\nls\n```\n"
+    _, blocks, _ = fake_run(md, OK, strict=False)
+    assert blocks[0]["detail"] == (
+        "assumes a tool the README doesn't install: tool (line 11, which needs your file, too)")
+
+
 def test_questions_are_answered(fake_run, monkeypatch) -> None:
     md = "```console\n$ demo init\nName? me\nHello me\n$ demo go\n```\n"
     asks = BlockResult(1, "Name? \nEOFError: EOF when reading a line\n", 1, 0.1)

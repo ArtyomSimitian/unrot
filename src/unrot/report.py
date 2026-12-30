@@ -1162,8 +1162,8 @@ def _with_its_install(i: int, blocks: list[BlockReport], steps: list[Step], mark
         if assumed is None or not any(brings(n, steps[n].block.text) for n in range(i)):
             return b
         return replace(b, detail=b.detail[:assumed.start()] + assumed[1])  # it does install it
-    above = steps[i].block.text.split("\n")[:max((b.line or 0) - b.start_line, 0)]
-    if any(brings(n, steps[n].block.text) for n in range(i)) or brings(i, "\n".join(above)):
+    lines, at_line = _lines_at(steps[i], b.line or b.start_line)
+    if any(brings(n, steps[n].block.text) for n in range(i)) or brings(i, "\n".join(lines[:at_line])):
         return b  # it was to be there already
     install = [n for n in range(i + 1, len(steps)) if brings(n, steps[n].block.text)]
     first = next((n for n in install if blocks[n].status == COULDNT_VERIFY
@@ -1365,7 +1365,7 @@ def tools_for_your_files(steps: list[Step], markdown: str) -> dict[int, str]:
     for s in steps:
         if s.unverified != YOUR_FILE or s.stop_line is None:
             continue
-        line = split_lines(s.block.text)[s.stop_line - s.block.start_line]
+        line = _readme_line(s, s.stop_line)
         shown = prompt(line)
         for _, commands in commands_by_line([line if shown is None else shown.group("cmd") or ""]):
             tool = next((c.name for c in commands if is_tool(c)), None)
@@ -1441,7 +1441,7 @@ def _left_to_install(users: list[tuple[int, Step, BlockReport]], but: Collection
     return any(installs_something(line := text.strip().lstrip("#!% ")) and not (but and only_gets(line, but))
                for _, s, b in users if not (b.skip_reason or "").startswith((OTHER_WAY, OTHER_OS))
                and not (but and language(s.block.info) in ("yaml", "yml"))  # its own CI
-               for text in split_lines(s.block.text)[b.line - s.block.start_line if b.line else 0:])
+               for lines, at in [_lines_at(s, b.line or b.start_line)] for text in lines[at:])
 
 
 def left_to_install(report: RunReport, steps: list[Step], own: Collection[str]) -> bool:
@@ -1456,7 +1456,8 @@ def lines_not_tried(report: RunReport, steps: list[Step], programs: Collection[s
     what may be another reason."""
     return [] if left_to_install(report, steps, own) else [
         c for _, s, b in _not_done(report, steps) if b.status == COULDNT_VERIFY and b.reason != OTHER_OS
-        for c in calls(s.block, programs, b.line or b.start_line) if c.line not in dict(s.left_out)
+        for c in calls(s.block, programs, place_in(s, b.line or b.start_line))
+        if c.line not in dict(s.left_out)
         and not unknown_option(shown_below(s, c.line))]  # the README shows that it is refused
 
 
@@ -1577,7 +1578,7 @@ def _is_unnamed(step: Step, b: BlockReport, markdown: str) -> bool:
     if (tool not in COMMON_TOOLS or b.for_contributors or left_to_reader(tool, markdown)
             or installs(tool, markdown)):
         return False
-    line = split_lines(step.block.text)[(b.line or b.start_line) - b.start_line]
+    line = _readme_line(step, b.line or b.start_line)
     return not pip_does_it_too(line, step.block.prose_before or "")
 
 
@@ -1766,7 +1767,8 @@ def in_readers_folder(step: Step, b: BlockReport, kind: Kind | None, result: Blo
                       markdown: str = "") -> bool:
     """Whether a command failed after `cd your-project`, which went to an empty folder, in a
     way that the reader's own code could make a difference to."""
-    if step.readers_folder is None or b.line is not None and b.line < step.readers_folder[0]:
+    if step.readers_folder is None or (
+            b.line is not None and place_in(step, b.line) < step.readers_folder[0]):
         return False
     if kind is CRASH and not re.search(r"^NameError: ", result.output, re.MULTILINE):
         return True  # a loop over no files, or settings that aren't there
@@ -1878,7 +1880,8 @@ def _clear_kind(step: Step, b: BlockReport, result: BlockResult, markdown: str,
         return None  # only seen once
     if kind is LINK and result.asks_login:
         return None  # a file of a private repository, or of one that isn't public yet
-    if kind in (NEEDS_OPTION, NEEDS_ARGUMENT) and _USAGE_OPTION.search(_readme_line(step, b)):
+    if kind in (NEEDS_OPTION, NEEDS_ARGUMENT) and _USAGE_OPTION.search(
+            _readme_line(step, b.line or b.start_line)):
         return None  # `demo tidy [--all]` only says what there is, not all that it needs
     if kind is FLAG and not runs_only(command, {*own, *result.own_commands}):
         return None  # of a program whose version is the reader's, or the machine's
@@ -1898,15 +1901,32 @@ _BUILD_NEEDS = re.compile(
     re.MULTILINE)
 
 
-def _readme_line(step: Step, b: BlockReport) -> str:
-    lines = split_lines(step.block.text)
-    at = (b.line or b.start_line) - step.block.start_line
-    return lines[at] if 0 <= at < len(lines) else ""
+def place_in(step: Step, line: int) -> int:
+    """The line of the step's own block for a README line that ran in it: of a later block's
+    (Step.brought), that of the command it stood in for."""
+    return next((here for here, number, _ in step.brought if number == line), line)
+
+
+def _lines_at(step: Step, line: int) -> tuple[list[str], int]:
+    """The lines of the step's block, and which of them (from 0) is this README line. One of a
+    later block's that ran here is put in place of the command it stood in for."""
+    lines, start = split_lines(step.block.text), step.block.start_line
+    if (here := place_in(step, line)) == line:
+        return lines, max(line - start, 0)
+    ran = [(number, text) for at, number, text in step.brought if at == here]
+    lines[here - start:here - start + 1] = [text for _, text in ran]
+    return lines, here - start + [number for number, _ in ran].index(line)
+
+
+def _readme_line(step: Step, line: int) -> str:
+    """The text of a README line that a step ran, or was to run."""
+    lines, at = _lines_at(step, line)
+    return lines[at] if at < len(lines) else ""
 
 
 def _shown_at(step: Step, line: int) -> str:
     """The command on that README line."""
-    text = split_lines(step.block.text)[line - step.block.start_line]
+    text = _readme_line(step, line)
     shown = prompt(text)
     return " ".join((text if shown is None else shown["cmd"]).split())
 
@@ -1991,8 +2011,8 @@ def _undone(step: Step, b: BlockReport) -> str:
     several lines bash names the last one, whichever part failed."""
     if b.diff is not None:
         return ""
-    lines = split_lines(_PROMPT.sub("", step.block.text))
-    at = max((b.line or b.start_line) - step.block.start_line, 0)
+    lines, at = _lines_at(step, b.line or b.start_line)
+    lines = [_PROMPT.sub("", line) for line in lines]
     return "\n".join(lines[command_at(lines, at + 1)[0]:])
 
 
@@ -2038,7 +2058,7 @@ def did_nothing(step: Step, b: BlockReport) -> bool:
     """Whether a block failed at its very first command, which isn't there."""
     lines = (step.script or "").split("\n")
     first = next((i for i, ln in enumerate(lines) if ln.strip() and not ln.lstrip().startswith("#")), 0)
-    return b.line is not None and b.line <= step.readme_line(first + 1)
+    return b.line is not None and place_in(step, b.line) <= place_in(step, step.readme_line(first + 1))
 
 
 def _misspelt(path: str, step: Step) -> bool:
@@ -2048,8 +2068,8 @@ def _misspelt(path: str, step: Step) -> bool:
 
 def _scripts_before(step: Step, b: BlockReport, steps: list[Step]) -> str:
     """The README's commands above the one that failed."""
-    lines = split_lines(step.block.text)
-    at = command_at(lines, max((b.line or b.start_line) - step.block.start_line, 0) + 1)[0]
+    lines, at = _lines_at(step, b.line or b.start_line)
+    at = command_at(lines, at + 1)[0]
     earlier = [s.script or "" for s in steps if s.block.start_line < step.block.start_line]
     return "\n".join([*earlier, *lines[:at]])
 

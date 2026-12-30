@@ -16,7 +16,7 @@ from unrot.installs import NPM, PYPI, asked_for, block_for_contributors, without
 from unrot.parser import InlineCode
 from unrot.planner import OTHER_WAY, Step
 from unrot.published import Published
-from unrot.report import NEVER_WORKS, NO_PACKAGE, RunReport, commands_of, shown_below
+from unrot.report import NEVER_WORKS, NO_PACKAGE, RunReport, commands_of, place_in, shown_below
 from unrot.rules import for_other_os, is_blank, simple_commands
 from unrot.script import split_lines
 from unrot.usage import for_another_version
@@ -152,7 +152,7 @@ def to_ask(report: RunReport, steps: Sequence[Step], inline: Collection[InlineCo
         # Up to here it ran. A step that prints an error ran to its end, too.
         done = 0 if b.status == "not reached" or whole else (
             s.block.end_line + 1 if b.status in ("pass", "fail") or b.line is None and b.exit_code == 0
-            else b.line or 0)
+            else place_in(s, b.line or 0))
         text = split_lines(s.block.text)
         told = told_to_users(s.block.prose_before or "", s.block.headings)
         for line, _, words in commands_of(s.block):

@@ -84,6 +84,13 @@ GONE = "gone pypi:demo-pro\ngone npm:@demo/pro\ngone npm:demo-pro\ngone npm:pro"
 FAILS = BlockResult(1, "cat: mine.txt: No such file or directory\n", 1, 0.1)
 
 
+def test_what_comes_after_a_line_of_a_later_block_that_failed_is_asked_about() -> None:
+    # Line 7 also runs in the first block, for `brew install demo`.
+    md = "```sh\nbrew install demo\ndemo run\npip install demo-pro\n```\n\n```sh\npip install demo\n```\n"
+    b = _after(md, FAILS, GOOD, says=GONE).blocks[0]
+    assert (b.status, b.line) == ("fail", 4)
+
+
 @pytest.mark.parametrize("command", ["pipx install demo-pro", "npm install -g @demo/pro",
                                      "demo check 'npx -y @demo/pro'", "npx demo-pro"])
 def test_a_package_that_is_not_there_whatever_ran_before(command: str) -> None:
