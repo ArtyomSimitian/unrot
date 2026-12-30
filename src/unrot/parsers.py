@@ -55,7 +55,8 @@ def _stop(*said: str) -> NoReturn:
 def _refuse(kind: str, word: str, has: Iterable[object] = ()) -> NoReturn:
     if kind == "command" and _catches:  # `demo hello` may then be short for `demo run hello`
         _stop()
-    _stop(kind, word, ", ".join(map(str, [*has][:8])))
+    names = [*map(str, has)]
+    _stop(kind, word, ", ".join(names[:8]) + f" and {len(names) - 8} more" * (len(names) > 8))
 
 
 def _refuse_command(word: str, has: Iterable[object], everywhere: Iterable[object]) -> NoReturn:

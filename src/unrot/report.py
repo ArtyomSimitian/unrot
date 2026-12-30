@@ -58,7 +58,7 @@ from unrot.second_look import (MODEL, MODEL_NAME, NOT_ASKED, NO_ANSWER, NO_OUTPU
 from unrot.shown import ShownFile
 from unrot.supply import install_command
 from unrot.usage import (Import, Start, does_something, installs as installs_something, only_installs,
-                         picks_version, what_it_needs)
+                         picks_version, what_it_needs, why_not)
 from unrot.verdict import (ASSUMES_TOOL, COMMON_TOOLS, COULDNT_VERIFY, DOWNLOAD, MAY_DEPEND, NEEDS_VENV,
                            NEW_TERMINAL, PORT_TAKEN, PRINTED_ERROR, SHOWN_FIRST, SSH_KEY, UNCLEAR_ERROR,
                            WORKS_SO_FAR, before_tool, command_at, downloads, installs, installs_repo,
@@ -1444,14 +1444,18 @@ def _left_to_install(users: list[tuple[int, Step, BlockReport]], but: Collection
                for text in split_lines(s.block.text)[b.line - s.block.start_line if b.line else 0:])
 
 
+def left_to_install(report: RunReport, steps: list[Step], own: Collection[str]) -> bool:
+    """Whether what couldn't be installed may bring more commands to the project's programs, a plugin say: the
+    project itself is there, or it had no programs."""
+    return _left_to_install(_not_done(report, steps), own)
+
+
 def lines_not_tried(report: RunReport, steps: list[Step], programs: Collection[str],
                     own: Collection[str]) -> list[Call]:
     """The lines that start one of the project's programs and didn't get to do so, or did and went wrong for
-    what may be another reason. None if what couldn't be installed may bring more to them, a plugin say:
-    the project itself is there, or it had no programs."""
-    users = _not_done(report, steps)
-    return [] if _left_to_install(users, own) else [
-        c for _, s, b in users if b.status == COULDNT_VERIFY and b.reason != OTHER_OS
+    what may be another reason."""
+    return [] if left_to_install(report, steps, own) else [
+        c for _, s, b in _not_done(report, steps) if b.status == COULDNT_VERIFY and b.reason != OTHER_OS
         for c in calls(s.block, programs, b.line or b.start_line) if c.line not in dict(s.left_out)
         and not unknown_option(shown_below(s, c.line))]  # the README shows that it is refused
 
@@ -1468,23 +1472,24 @@ def shown_below(step: Step, line: int) -> list[str]:
 
 def refuses(report: RunReport, refusal: Refusal, steps: list[Step]) -> None:
     """Take in that a program doesn't know what a line has it do: that can't work for anyone."""
-    at, program, word = refusal.call.line, refusal.call.program, refusal.word
+    at, program = refusal.call.line, refusal.call.program
     for i, s, b in _not_done(report, steps):
         if b.status == COULDNT_VERIFY and s.block.start_line <= at <= s.block.end_line:
             has = f", only {refusal.has}" if refusal.has else ""
             report.blocks[i] = replace(
                 b, status="fail", line=at, reason=REFUSED, evidence=CLEAR, evidence_reason=REFUSED,
-                detail=f"line {at} can't work: `{program}` has no {refusal.kind} `{word}`{has}",
+                detail=f"line {at} can't work: `{refusal.of()}` has no {refusal.kind} `{refusal.word}`{has}",
                 command=_shown_at(s, at), skip_reason=None,
                 output=f"(unrot didn't run this line, it only asked the parser of the installed {program})")
             report.only_installs = False
 
 
 def wont_start(report: RunReport, start: Start, steps: list[Step], line: int | None,
-               alone: bool = False) -> None:
+               alone: bool = False, started: bool = False) -> None:
     """Take in that a program or a module of the project can't be loaded. It is a failure of the README
     `line` that has its reader run or import it, as that can't work for anyone. But a step that didn't
-    work may have been to install what is missing, if this wasn't tried `alone`."""
+    work may have been to install what is missing, if this wasn't tried `alone`. `started`: as an app does it,
+    and not only loaded."""
     users = _not_done(report, steps)
     sure = alone or not _left_to_install(users)
     for i, s, b in users if sure and line else []:
@@ -1492,8 +1497,8 @@ def wont_start(report: RunReport, start: Start, steps: list[Step], line: int | N
             continue
         report.blocks[i] = replace(
             b, status="fail", line=line, reason=CANT_START, evidence=CLEAR, evidence_reason=IMPORT.what,
-            detail=f"line {line} can't work: `{start.program or start.module}` needs {what_it_needs(start)} "
-                   "(only the import was tried)",
+            detail=f"line {line} can't work: {why_not(start)} "
+                   f"({'unrot started it as the app would' if started else 'only the import was tried'})",
             command=_shown_at(s, line or 0),
             output=f"{b.output or ''}{start.error}\n", skip_reason=None)
         report.only_installs, report.wont_start = False, None

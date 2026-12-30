@@ -18,6 +18,7 @@ import pytest
 from tests.test_checkout import _make_repo
 from tests.timing import cpu_limit
 from unrot import cli, report, runner
+from unrot.apps import AppStart
 from unrot.checkout import Checkout, Copy, from_local, top_folder
 from unrot.cli import EXIT_ERROR, EXIT_FAIL, EXIT_PASS, main
 from unrot.parser import parse
@@ -1222,8 +1223,9 @@ class FakeShell:
         return self.registries
 
     def try_start(self, names: set[str], programs: list[str], modules: dict[str, int], timeout: float,
-                  package: str = "") -> list[Start]:
-        self.calls.append(("try_start", *programs, *modules, *[package] * (package != "")))
+                  package: str = "", app: AppStart | None = None) -> list[Start]:
+        name = (app.program or app.module,) if app else ()
+        self.calls.append(("try_start", *programs, *modules, *[package] * (package != ""), *name))
         return self.starts
 
     def old_release(self, name: str) -> OldRelease | None:
@@ -2675,10 +2677,69 @@ def test_a_program_that_no_step_ran_is_loaded(tmp_path, monkeypatch, capsys) -> 
         _write(repo, f"```sh\npip install demo\n```\n\n```sh\n{more}demo --token your-token\n```\n\n"
                      "## Contributing\n\n```sh\npip install -q -e .\n```\n")
         monkeypatch.setattr(FakeShell, "try_start",
-                            lambda self, *asked, there=alone: there if asked[-1] == "demo" else [lost])
+                            lambda self, *asked, there=alone: there if asked[4] == "demo" else [lost])
         FakeShell.results = [OK, OK]
         main(["run", str(repo), "--json"])
         assert json.loads(capsys.readouterr().out)["verdict"] == verdict
+
+
+def test_what_an_app_of_the_readers_is_to_start(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    lost = Start("demo", "demo.main", "AttributeError: 'Server' object has no attribute 'x'", "lib", "lib",
+                 "2.0")
+    monkeypatch.setattr(FakeShell, "starts", [lost])
+    repo = _make_repo(tmp_path)
+    (repo / "pyproject.toml").write_text('[project]\nname = "demo"\n')
+
+    def run(command: str, *steps: tuple[str, BlockResult], more: str = "") -> tuple[str, list[int], int]:
+        text = "".join(f"```sh\n{step}\n```\n\n" for step, _ in steps)
+        words = command.split()
+        settings = json.dumps({"command": words[0], "args": words[1:]})
+        _write(repo, f"An MCP server.\n\n{text}```json\n{settings}\n```\n{more}")
+        FakeShell.results, FakeShell.calls = [result for _, result in steps], []
+        main(["run", str(repo), "--json"])
+        data = json.loads(capsys.readouterr().out)
+        return data["verdict"], [b["line"] for b in data["blocks"] if b["status"] == "fail"], len(
+            [c for c in FakeShell.calls if c[0] == "try_start"])
+
+    odd = BlockResult(1, "odd\n", 1, 0.1)
+    install = ("pip install demo", OK)
+    assert run("uvx demo --all", install) == ("fail", [8], 1)
+    # It has an environment of its own, so another step has no part in it.
+    assert run("uvx demo", install, ("make x", odd)) == ("fail", [12], 1)
+    # The README's own lines start it, or another release, or it isn't the project's.
+    assert run("uvx demo", ("uvx demo", OK))[:2] == ("pass", [])
+    assert run("uvx demo==1.0", install)[:2] == ("pass", [])
+    assert run("uvx other", install)[:2] == ("pass", [])
+    # The README may know.
+    assert run("uvx demo", install, more="\nIt needs lib<2.\n")[:2] == ("pass", [])
+    monkeypatch.setattr(FakeShell, "starts", [])
+    assert run("uvx demo", install) == ("pass", [], 1)
+
+
+def test_a_command_in_a_table_that_the_program_does_not_have(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    monkeypatch.setattr(FakeShell, "commands", ("demo",))
+    repo = _make_repo(tmp_path)
+
+    def run(text: str) -> tuple[str, list[str]]:
+        _write(repo, f"```sh\npip install demo\n```\n\n{text}\n")
+        FakeShell.results, FakeShell.calls = [OK], []
+        main(["run", str(repo), "--json"])
+        data = json.loads(capsys.readouterr().out)
+        return data["verdict"], [n for n in data["notes"] if "has no command" in n]
+
+    said = "the installed `demo` has no command `gone`, only go"
+    table = "| Command | |\n|---|---|\n| `demo gone <x>` | y |\n| `demo go` | z |"
+    assert run(f"{table}\n\nOr `demo gone --all`.") == ("pass", [f"lines 7, 10: {said}"])
+    assert run("Run `demo gone`.") == ("pass", [f"line 5: {said}"])
+    assert run("`demo gone` was removed in 2.0.") == ("pass", [])
+    assert run("## Contributing\n\nRun `demo gone`.") == ("pass", [])
+    assert run("Run `demo go`, `demo`, `gone` or `other gone`.") == ("pass", [])
+    # Nobody knows what a plugin adds.
+    assert run("Run `demo gone`.\n\n```sh\npip install <your-plugin>\n```")[1] == []
 
 
 def test_the_registries_are_asked_for_what_did_not_run(fake_run, monkeypatch) -> None:
@@ -2842,7 +2903,7 @@ def test_who_is_blamed_for_a_program_that_cant_start(
     monkeypatch.setenv("PYTHONPATH", str(there))
     monkeypatch.setenv("PATH", str(Path(sys.executable).parent), prepend=os.pathsep)
 
-    def try_start(self, names, programs, modules, timeout, package="") -> list[Start]:
+    def try_start(self, names, programs, modules, timeout, package="", app=None) -> list[Start]:
         if package:
             return []  # it isn't on PyPI
         return read_starts(subprocess.run(["bash", "-c", start_command(names, programs, modules)],

@@ -40,7 +40,8 @@ from typing import IO, NamedTuple, Self, TypeVar
 
 from unrot import causes
 from unrot.answer import called_off, plain, press_enter
-from unrot.check import CONDAS
+from unrot.apps import AppStart
+from unrot.check import CONDAS, package_name
 from unrot.checkout import COPY, Checkout, Copy, git_parts, in_copy, write_config
 from unrot.image import IMAGE_PYTHON, check_name, default_tag
 from unrot.needs import command_from, commands_in, enter_is_no
@@ -52,8 +53,8 @@ from unrot.supply import environment_command, install_command, python_command, s
 from unrot.usage import (IMPORT_TIMEOUT, Example, Extras, Import, OldRelease, Start, apart,
                          commands_command,
                          examples_command, extras_command, import_command, installs, read_commands,
-                         read_extras, read_import, read_packages, read_release, read_starts,
-                         release_command, start_command)
+                         read_extras, read_import, read_own_versions, read_packages,
+                         read_release, read_starts, release_command, start_command)
 
 BLOCK_DIR = "/tmp/unrot"
 TEMPLATE_DIR = "/opt/unrot/repo"  # clean copy of the repo under test; never modified
@@ -1856,12 +1857,13 @@ class ShellSession:
         return read_import(_decode(out))
 
     def try_start(self, names: Collection[str], programs: Collection[str], modules: Collection[str],
-                  timeout: float, package: str = "") -> list[Start]:
-        """Those of these programs and modules of the project's own package that can't even be loaded, in
-        the shell as the README left it, or in an environment that has nothing but this `package`."""
-        if self._dead or not programs and not modules:
+                  timeout: float, package: str = "", start: AppStart | None = None) -> list[Start]:
+        """Those of these programs and modules of the project's own package that can't even be loaded, or
+        `start`ed as an app does it, in the shell as the README left it, or in an environment that has
+        nothing but this `package`."""
+        if self._dead or not programs and not modules and start is None:
             return []
-        command = start_command(names, programs, modules)
+        command = start_command(names, programs, modules, start)
         command = apart(package, command) if package else command
         try:
             status, out, _, _ = self._control(command, timeout=timeout)
@@ -1869,7 +1871,14 @@ class ShellSession:
             self._dead = True
             return []
         self._dead = status is None  # it still runs
-        return read_starts(_decode(out))
+        starts = read_starts(_decode(out))
+        if package and starts:
+            # pip may have brought an old release, if the newest is for another Python or system.
+            name = package.partition("[")[0]
+            newest = read_extras(self._ask_pypi(_ASK_PYPI, name))
+            if newest is None or read_own_versions(_decode(out)).get(package_name(name)) != newest.version:
+                return []
+        return starts
 
     def refusals(self, asked: list[Call], timeout: float) -> list[Refusal]:
         """Those of these lines that the project's own programs don't take, whatever the reader fills in."""

@@ -2586,3 +2586,80 @@ def test_a_command_that_is_missing_as_its_plugin_could_not_be_downloaded() -> No
 def test_a_step_of_only_comments_before_a_program_that_never_starts() -> None:
     assert evidence._without_setup("# demo setup\n", {"demo"}) == ""
     assert evidence._without_setup("demo setup\nmake x\n", {"demo"}) == "make x"
+
+
+@pytest.mark.parametrize("said", [
+    "An executable named `demo-x` is not provided by package `demo`.\n"
+    "The following executables are available:\n- demo",
+    "Package `demo` does not provide any executables."])
+def test_a_program_that_the_package_for_uvx_does_not_have(said: str) -> None:
+    kind = clear_error(said.split("\n"), "uvx demo-x")
+    assert kind is not None and kind.sure
+    # No plugin or setup brings it. Another index has another package, and another Python another release.
+    assert not may_come_from(kind, ["pip install demo-web", "demo init", "git clone https://github.com/o/x"])
+    assert may_come_from(kind, ["export UV_INDEX_URL=https://pip.x.io/simple"])
+    assert may_come_from(kind, ["uv python pin 3.13"])
+
+
+@pytest.mark.parametrize(("command", "readme", "lead_in", "clear"), [
+    ("uvx --from . demo-x", "", "", True), ("uvx --from . demo-x", "", "In the `cli` folder, run:", False),
+    ("demo setup", "", "", False), ("uv tool run demo-x", "", "", True),
+    ("uvx demo-x", "export UV_INDEX_URL=https://pip.x.io/simple", "", False),
+    ("uvx demo-x", "Or `uvx --index x=https://pip.x.io/simple demo`.", "", False),
+    ("uvx demo-x", "[[tool.uv.index]]\nname = 'x'", "", False),
+    ("uvx demo-x", "uvx --default-index https://pypi.tuna.tsinghua.edu.cn/simple demo", "", True),
+    ("uvx demo-x", '```toml\n[project]\nname = "demo-x"\n```', "", False)])
+def test_whose_package_uvx_took(command: str, readme: str, lead_in: str, clear: bool) -> None:
+    said = ["An executable named `demo-x` is not provided by package `demo-x`.", "- x"]
+    assert (clear_error(said, command, readme=readme, lead_in=lead_in) is not None) is clear
+
+
+@pytest.mark.parametrize(("readme", "clear"), [
+    ("Install Poetry.", True), ("Needs Poetry 2.1.", True), ("Needs Poetry 1.8.", False),
+    ("poetry>=1.2,<2", False), ("poetry self add poetry-plugin-shell", False), ("Poetry (< 2)", False),
+    ("poetry run demo --epochs 1", True), ("poetry add x==1.0", True),
+    ("Version 1.8 of Poetry", False), ("1. Install Poetry", True), ("With the shell plugin of Poetry", False),
+    ("In Poetry 2, `eval $(poetry env activate)`", False)])
+def test_the_shell_command_that_poetry_no_longer_has(readme: str, clear: bool) -> None:
+    said = ["", "Since Poetry (2.0.0), the shell command is not installed by default. You can use,", ""]
+    kind = clear_error(said, "poetry shell", readme=readme)
+    assert (kind is not None) is clear
+    if kind:  # a script may bring an older Poetry, but not another product
+        assert may_come_from(kind, ["./setup.sh"]) and not may_come_from(kind, ["ollama pull x"])
+
+
+@pytest.mark.parametrize(("readme", "clear"), [
+    ("Works on Linux and macOS.", True), ("A window for macOS.", False),
+    ("On Linux, install `python3-gi`.", False), ("Ubuntu: apt install libwebkit2gtk-4.1-0", False),
+    ("- [ ] Linux", False), ("| Linux | ❌ |", False), ("Linux: in progress", False),
+    ("Linux support is planned.", False), ("Doesn't run on Linux yet.", False),
+    ("On a Linux server, use `demo serve`.", False), ("For macOS.\nLinux: tested on Fedora.", True)])
+def test_a_window_without_gtk_or_qt(readme: str, clear: bool) -> None:
+    said = ["webview.errors.WebViewException: You must have either QT or GTK with Python extensions "
+            "installed in order to use pywebview."]
+    assert (clear_error(said, "demo", readme=readme) is not None) is clear
+    # The program goes on without a window, and ends for something else.
+    said = ["No window (You must have either QT or GTK with Python extensions installed): opening a browser",
+            "odd"]
+    assert clear_error(said, "demo", readme=readme) is None
+
+
+def test_what_pip_says_inside_pipx() -> None:
+    said = ["Fatal error from pip prevented installation. Full pip output in file:", "    /home/x.log", "",
+            "Some possibly relevant errors from pip install:",
+            "    ERROR: Could not find a version that satisfies the requirement demo (from versions: none)",
+            "    ERROR: No matching distribution found for demo", "", "Error installing demo."]
+    kind = clear_error(said, "pipx install demo")
+    assert kind is not None and kind.what == "package not found"
+    said[-1] = "Error installing demo from spec 'demo[x]'."
+    assert clear_error(said, "pipx install 'demo[x]'") == kind
+    # As for pip itself: the README may show another index, or the reader's own package.
+    assert clear_error(said, "pipx install demo", readme="extra-index-url = https://pip.x.io/simple") is None
+    assert clear_error(said, "pipx install demo", readme='```toml\n[project]\nname = "demo"\n```') is None
+    # It has no release for this Python, but for another one.
+    said.insert(4, "    ERROR: Ignored the following versions that require a different python version: "
+                   "1.0 Requires-Python >=3.13")
+    kind = clear_error(said, "pipx install demo")
+    assert kind is not None and kind.what == "needs another Python version, which the README doesn't say"
+    # Words of pip that something else shows.
+    assert clear_error(said[:-1], "demo setup") is None

@@ -30,6 +30,7 @@ from typing import NamedTuple, NoReturn
 from unrot import causes
 from unrot.advice import outside_blocks, python_or_python3
 from unrot.annotate import command
+from unrot.apps import AppStart, app_starts, installed_as
 from unrot.checkout import (COPY, NEW_CLONE, Checkout, CheckoutError, Copy, clone, clone_folder,
                             cloned_slugs, clones_another, clones_into, clones_itself, copy_size,
                             enters_from_above, from_local, git_parts, github_page, github_path, has_remote,
@@ -41,7 +42,7 @@ from unrot.installs import (adds_to_project, block_for_contributors, example_for
 from unrot.parser import heading_lines, inline_code, parse
 from unrot.registry import MOST_NAMES, Asked, cant_work, to_ask
 from unrot.published import Published, built_here, other_index, published, read_settings, with_neighbours
-from unrot.refused import TIMEOUT as REFUSED_TIMEOUT, Call, may_know_better
+from unrot.refused import TIMEOUT as REFUSED_TIMEOUT, Call, inline_calls, may_know_better, not_there
 from unrot.runner import (DEFAULT_LIFETIME, DEFAULT_MEMORY, DEFAULT_PIDS, BlockResult, Limits, SessionError,
                           ShellSession)
 from unrot import report, summary
@@ -58,9 +59,9 @@ from unrot.shown import ShownFiles
 from unrot.verdict import (NEEDS_VENV, PRINTED_ERROR, SHOWN_FIRST, UNCLEAR_ERROR, WORKS_SO_FAR, installs,
                            installs_repo, uses_repo)
 from unrot.usage import (APART_TIMEOUT, READ_TIMEOUT, START_TIMEOUT, Example, Start, cant_start,
-                         example_imports, examples_notes, invalid_examples, names_called, old_release_note,
-                         picks_version, programs_not_run, python_examples, runs_apart, undefined_names,
-                         what_it_needs)
+                         example_imports, examples_notes, for_another_version, invalid_examples, names_called,
+                         old_release_note, picks_version, programs_not_run, python_examples, runs_apart,
+                         undefined_names, what_it_needs)
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
 _README_NAMES = ("readme.md", "readme.markdown")  # in order of preference
@@ -728,30 +729,41 @@ def _ask_registries(r: report.RunReport, steps: list[Step], shell: ShellSession,
 
 def _ask_parsers(r: report.RunReport, steps: list[Step], shell: ShellSession, markdown: str,
                  names: set[str], worked: list[str], left: Callable[[], float]) -> None:
-    """Take in which lines that weren't run the project's own programs wouldn't take from anyone."""
+    """Take in which lines that weren't run the project's own programs wouldn't take from anyone, and note
+    which commands of a sentence or a table they don't have."""
     lines: list[Call] = []
+    beside: list[Call] = []
     held = any(b.status == COULDNT_VERIFY and not b.for_contributors for b in r.blocks)
-    has = shell.commands_of(names, in_folder=True) if held and left() > 0 else ()
+    codes = [c for tables in (False, True) for c in inline_code(markdown, tables=tables)
+             if " " in c.text and not for_contributors(c.headings)]
+    has = shell.commands_of(names, in_folder=True) if (held or codes) and left() > 0 else ()
     with contextlib.suppress(UnrotError), _judging():
-        lines = report.lines_not_tried(r, steps, has, names)
-    if not lines:
+        lines = report.lines_not_tried(r, steps, has, names) if held else []
+        beside = [] if report.left_to_install(r, steps, names) else [
+            c for c in inline_calls(codes, has) if c not in lines]
+    if not lines and not beside:
         return
-    print("unrot: asking its programs' parsers about the lines that couldn't run ...", file=sys.stderr)
-    refusals = shell.refusals(lines, min(2 * REFUSED_TIMEOUT, max(1.0, left())))
+    print("unrot: asking its programs' parsers about the commands that didn't run ...", file=sys.stderr)
+    refusals = shell.refusals(lines + beside, min(2 * REFUSED_TIMEOUT, max(1.0, left())))
     with contextlib.suppress(UnrotError), _judging():
+        refusals = [x for x in refusals if not may_know_better(x, markdown, [s.block for s in steps], names,
+                                                               worked)]
         for refusal in refusals:
-            if not may_know_better(refusal, markdown, [s.block for s in steps], names, worked):
+            if refusal.call in lines:
                 report.refuses(r, refusal, steps)
+        r.notes += not_there([x for x in refusals if x.call in beside and x.kind == "command"])
 
 
 def _try_starts(r: report.RunReport, steps: list[Step], shell: ShellSession, markdown: str,
-                names: set[str], examples: list[Example], ran: list[str], left: Callable[[], float]) -> None:
+                names: set[str], examples: list[Example], ran: list[str], worked: list[str],
+                left: Callable[[], float]) -> None:
     """Load what the README shows of the project's own package and no step ran: its programs, and the
-    modules that its Python examples import. It is the last question, as one that hangs takes the shell
-    with it."""
+    modules that its Python examples import. And start what an app of the reader's is to start. It is the
+    last question, as one that hangs takes the shell with it."""
     programs: dict[str, int | None] = {}
     modules: dict[str, int] = {}
     apart: dict[str, tuple[int, str]] = {}
+    apps: list[AppStart] = []
     unsaid: list[str] = []
     has = shell.commands_of(names) if r.steps_work else ()
     with contextlib.suppress(UnrotError), _judging():
@@ -761,20 +773,25 @@ def _try_starts(r: report.RunReport, steps: list[Step], shell: ShellSession, mar
         programs = dict([*programs_not_run(has, ran, blocks, inline, names).items()][:MOST_PROGRAMS])
         modules = example_imports(examples) if r.steps_work else {}
         called = names_called(ran)
-        apart = {p: it for p, it in runs_apart(blocks, names).items() if p not in called}
+        now = [b for b in blocks if not for_another_version(b)]
+        apart = {p: it for p, it in runs_apart(now, names).items() if p not in called}
+        apps = [a for a in app_starts(now, names, markdown, installed_as(names, (
+            s.script or "" for s in steps if not block_for_contributors(s.block)))) if not a.ran_in(worked)
+                ][:MOST_APPS]
         if not (programs or apart or called & {*has} or programs_not_run(
                 has, [], [s.block for s in steps], inline_code(markdown), names)):
             unsaid = [*has[:MOST_PROGRAMS]]
 
-    def load(programs: Collection[str], modules: Collection[str], package: str = "") -> Start | None:
+    def load(programs: Collection[str], modules: Collection[str], package: str = "",
+             app: AppStart | None = None) -> Start | None:
         starts = shell.try_start(names, programs, modules, min(
-            APART_TIMEOUT if package else START_TIMEOUT, max(1.0, left())), package)
+            APART_TIMEOUT if package else START_TIMEOUT, max(1.0, left())), package, app)
         with contextlib.suppress(UnrotError), _judging():
             return next((x for x in starts if missing_need([x.error]) is None
                          and cant_start(x, markdown, names)), None)
         return None
 
-    if (programs or modules or apart or unsaid) and left() > 0:
+    if (programs or modules or apart or apps or unsaid) and left() > 0:
         print(f"unrot: checking that what {report.about(r.readme, 'the README')} installs can start ...",
               file=sys.stderr)
     if (programs or modules) and left() > 0 and (start := load(programs, modules)):
@@ -794,7 +811,10 @@ def _try_starts(r: report.RunReport, steps: list[Step], shell: ShellSession, mar
             report.may_have_changed(n, steps, r.blocks) for n in {*names, start.package} - {""}):
         r.notes.append(f"the README installs a program that it never has anyone run, `{start.program}`, and "
                        f"that can't start: it needs {what_it_needs(start)}")
-    if apart and not r.failed and left() > 0:
+    for app in apps:
+        if not r.failed and left() > 0 and (start := load([], [], app.package, app)):
+            report.wont_start(r, start, steps, app.line, alone=True, started=True)
+    if apart and {*apart}.isdisjoint(a.program for a in apps) and not r.failed and left() > 0:
         # `uvx` gives each program an environment of its own. One is enough.
         program, (at, package) = next(iter(apart.items()))
         if start := load([program], [], package):
@@ -917,12 +937,11 @@ def _run(args: argparse.Namespace) -> int:
                     with contextlib.suppress(UnrotError), _judging():
                         r.notes += examples_notes(told, examples, markdown)
                 ran = [s.script or "" for s in steps if s.block.index in results]
+                worked = [s.script or "" for s in steps if (it := results.get(s.block.index)) and it.ok]
                 if not old_release and not r.failed:
-                    _ask_parsers(r, steps, shell, markdown, names, [
-                        s.script or "" for s in steps if (it := results.get(s.block.index)) and it.ok], left)
+                    _ask_parsers(r, steps, shell, markdown, names, worked, left)
                 if not old_release and not r.failed:
-                    _try_starts(r, steps, shell, markdown, names, examples,
-                                ran, left)
+                    _try_starts(r, steps, shell, markdown, names, examples, ran, worked, left)
             if python is not None and python != IMAGE_PYTHON:
                 r.notes.append(f"ran with Python 3.{python}, which the README asks for")
             if lacks_python is not None:
@@ -1228,6 +1247,7 @@ def _run(args: argparse.Namespace) -> int:
 _UNPACKS = re.compile(r"\b(?:tar\s+-?-?\w*x|unzip\s|git submodule\b)")  # the source of something else, maybe
 
 MOST_PROGRAMS = 5  # to load, of a project that has many
+MOST_APPS = 2  # to start as an app does, each in an environment of its own
 
 _NOT_ASKED = {
     WORKS_SO_FAR: "every step that unrot could check works, and the rest needs something only the reader has",

@@ -1565,7 +1565,10 @@ takes the shell with it, and what only contributors are shown isn't asked about.
 
 What `uvx` or `pipx run` starts, itself or in an app's settings, is always loaded in an environment of its own with nothing else in it, made with
 `venv` and pip and removed afterwards (90 seconds for the install), as no other step matters to it: so it is tried even if another step went wrong. One such program is enough, and only one that
-takes any version of the project's own package: not `demo@1.2`, `git+...` or `--with x`.
+takes any version of the project's own package: not `demo@1.2`, `git+...` or `--with x`. A block about another version
+(`Migrating from 1.x`) doesn't count, nor an environment that hasn't the newest release on PyPI: that one may be for another Python or system.
+Settings for an app of the reader's (an MCP server) are also started (`apps.py`), two commands at most, each in an environment of its own, with the app's first question on stdin, up to the
+first answer: what goes wrong later, or in handling a missing key, isn't the README's. Not if they are for a clone (`cwd`, `PYTHONPATH`) or another index (`UV_...`).
 
 The README's line is then a failure (`can't start`), a "probably broken" one, as it was never run, but can't work for anyone. Most are packages that need another one without an upper limit, whose next major
 version broke them. Only two things count, and wherever the README may know better, unrot says nothing:
@@ -1595,6 +1598,9 @@ A program without one of the three isn't asked, nor one that uses another such l
 Such a line is a `fail` (`no such option or command`), a "probably broken" one. Not if the word may be a blank or the line is syntax (`[--x]`, `a|b`, `COMMAND`); if a step was to install something else than the project and didn't, a plugin
 say; if the line sets a variable (`DEMO_BETA=1 demo x`); if the text right above speaks of a plugin or a new version; for a subcommand, if the program's source adds one of that name that isn't there now (it may need another package or system), if the README names an extra that no step which worked installed, or has the word as a key, a table, a value or in quotes, as settings do, as a function or a file; nor if the text says that it is about another version,
 or a mistake on purpose. A value that isn't among an option's choices, or an argument too many, says nothing: too often a file, a model or a server decides that.
+
+The same question about the commands that a sentence or a table names (`` `demo pull x` ``) only gives a note, as code in a sentence can be
+about anything. There is none if the text, its headings or what stands above its list or table speaks of a version, a plan, a plugin or what is gone or wrong, or if a step was to install something else and didn't.
 
 **What the Python examples use** (`examples.py`). unrot runs only shell commands, so a README can pass whose Python
 example fails on its first line: `from demo import x`, where the released `demo` has no `x`. Whatever the verdict, if
