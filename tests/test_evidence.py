@@ -2581,3 +2581,8 @@ def test_a_command_that_is_missing_as_its_plugin_could_not_be_downloaded() -> No
               "Error: No such command 'view'."]
     assert clear_error(output, "demo tool view x.py") is None
     assert clear_error(output[1:], "demo tool view x.py") is not None
+
+
+def test_a_step_of_only_comments_before_a_program_that_never_starts() -> None:
+    assert evidence._without_setup("# demo setup\n", {"demo"}) == ""
+    assert evidence._without_setup("demo setup\nmake x\n", {"demo"}) == "make x"
