@@ -13,7 +13,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Sequence
-from typing import IO
+from typing import IO, NamedTuple
 
 QUIET = 2.0  # seconds without output before the first Enter, and after each one that led to something
 _LONGEST_QUIET = 30.0
@@ -21,7 +21,8 @@ _MOST_ENTERS = 40
 _MOST_REPEATS = 3
 _KEPT = 64 * 1024
 # How a full-screen program gets the terminal to itself, and how it gives it back.
-_SCREEN = re.compile(r"\x1b\[\?1049([hl])")
+_SCREEN = re.compile(rb"\x1b\[\?1049([hl])")
+_SCREEN_LENGTH = len(b"\x1b[?1049h")
 
 _ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_=>])")
 _NONE_SELECTED = re.compile(
@@ -46,41 +47,52 @@ def called_off(output: str) -> bool:
     return bool(_CALLED_OFF.search(_last_lines(output, 5)))
 
 
+class _Printed(NamedTuple):
+    """What a command has printed by now."""
+    length: int = 0
+    tail: bytes = b""  # the last _KEPT bytes of it
+    full_screen: bool = False
+
+    def since(self, length: int) -> str:
+        """What came after that many bytes, as far as it is kept."""
+        return self.tail[max(0, len(self.tail) - (self.length - length)):].decode("utf-8", "replace")
+
+
 def press_enter(command: Sequence[str], timeout: float, quiet: float = QUIET) -> tuple[int | None, str]:
     """Run a command that passes its stdin on to a terminal, and press Enter
     when it waits. Its exit code, or None if it still asks after a number of
     Enters or runs out of time, and its output."""
     p = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     assert p.stdin is not None and p.stdout is not None
-    chunks: list[bytes] = []
-    reader = threading.Thread(target=_read, args=(p.stdout, chunks), daemon=True)
+    latest = [_Printed()]  # replaced as a whole, so that its parts belong together
+    reader = threading.Thread(target=_read, args=(p.stdout, latest), daemon=True)
     reader.start()
     code: int | None = None
     try:
         until = time.monotonic() + timeout
-        seen = 0  # chunks
+        seen = entered = 0  # how much it had printed at the last look, and at the last Enter
         last_output = time.monotonic()
         wait, pressed, repeats = quiet, 0, 0
-        on_screen, full_screen = 0, False
-        said, asked = "", ""  # since the last Enter, and before it
+        on_screen = 0
+        asked = ""  # before the last Enter
         while time.monotonic() < until:
             try:
                 code = p.wait(timeout=0.1)
                 break
             except subprocess.TimeoutExpired:
                 pass
-            if len(chunks) > seen:
-                said += b"".join(chunks[seen:]).decode("utf-8", "replace")
-                seen, last_output = len(chunks), time.monotonic()
+            printed = latest[0]
+            if printed.length > seen:
+                seen, last_output = printed.length, time.monotonic()
                 continue
             if time.monotonic() - last_output < wait:
                 continue
+            said = printed.since(entered)
             # A command that is only slow says nothing: ask less and less often.
             wait = quiet if plain(said).strip() else min(2 * wait, _LONGEST_QUIET)
             now = _last_lines(said, 3)
             working = plain(said).endswith("\n") and not _QUESTION.search(now)
-            full_screen = (_SCREEN.findall(said) or ["h" if full_screen else "l"])[-1] == "h"
-            if full_screen:  # with a few more it would have ended, if Enter ends it
+            if printed.full_screen:  # with a few more it would have ended, if Enter ends it
                 on_screen += 1
                 if on_screen > _MOST_REPEATS:
                     break
@@ -102,24 +114,26 @@ def press_enter(command: Sequence[str], timeout: float, quiet: float = QUIET) ->
                 p.stdin.flush()
             except OSError:
                 pass  # it is about to exit
-            said, last_output = "", time.monotonic()
+            entered, last_output = seen, time.monotonic()
     finally:
         if p.poll() is None:
             p.kill()
         p.wait()
         reader.join(timeout=10)
-        for pipe in (p.stdin, p.stdout):
-            try:
-                pipe.close()
-            except OSError:
-                pass
-    return code, b"".join(chunks)[-_KEPT:].decode("utf-8", "replace")
+        try:
+            p.stdin.close()
+        except OSError:
+            pass
+    return code, latest[0].since(0)
 
 
-def _read(stdout: IO[bytes], chunks: list[bytes]) -> None:
-    kept = 0
-    while chunk := stdout.read1(65536):  # type: ignore[attr-defined]
-        chunks.append(chunk)
-        kept += len(chunk)
-        if kept > 64 * _KEPT:  # a program that prints without end
-            return
+def _read(stdout: IO[bytes], latest: list[_Printed]) -> None:
+    """To the end, however much it is: a command whose output nobody reads would wait for that."""
+    length, tail, full_screen = latest[0]
+    with stdout:  # closed here, as close() elsewhere would wait for a read1() that is under way
+        while chunk := stdout.read1(65536):  # type: ignore[attr-defined]
+            # The last that was said about the screen, also across two chunks.
+            if said := _SCREEN.findall(tail[1 - _SCREEN_LENGTH:] + chunk):
+                full_screen = said[-1] == b"h"
+            length, tail = length + len(chunk), (tail + chunk)[-_KEPT:]
+            latest[0] = _Printed(length, tail, full_screen)

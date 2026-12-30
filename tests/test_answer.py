@@ -1,5 +1,6 @@
 """answer.py on the machine's own `script`; in a container: test_runner.py."""
 
+import io
 import shutil
 import sys
 import time
@@ -7,7 +8,7 @@ import time
 import pytest
 
 from unrot import answer
-from unrot.answer import called_off, plain, press_enter
+from unrot.answer import _KEPT, _Printed, _read, called_off, plain, press_enter
 
 pytestmark = pytest.mark.skipif(
     shutil.which("script") is None or not sys.platform.startswith("linux"), reason="no `script`")
@@ -72,3 +73,38 @@ def test_a_full_screen_program_is_left_soon() -> None:
     assert time.monotonic() - start < 20
     code, _ = _ask(r"print('\x1b[?1049h'); input('Go on? '); print('\x1b[?1049lDone')")
     assert code == 0  # Enter was all it wanted
+
+
+def test_a_command_that_prints_a_lot_ends_as_it_does() -> None:
+    code, output = _ask("print('0123456789' * 500_000); input('Go on? '); print('Done')")
+    assert code == 0 and len(output) == _KEPT and plain(output).endswith("\nGo on? \nDone\n")
+
+
+def test_a_program_that_prints_without_end_has_until_the_time_limit() -> None:
+    start = time.monotonic()
+    code, output = _ask("while 1: print('y')", 2)
+    assert code is None and len(output) == _KEPT and time.monotonic() - start < 10
+
+
+def test_what_keeps_the_output_open_is_not_waited_for() -> None:
+    start = time.monotonic()
+    assert press_enter(["sh", "-c", "sleep 25 & echo hi"], 20) == (0, "hi\n")
+    assert time.monotonic() - start < 20
+
+
+@pytest.mark.parametrize("size", [1, 3, 7, 65536])
+def test_what_is_kept_of_the_output(size: int) -> None:
+    class Pipe(io.BytesIO):
+        def read1(self, _: int | None = -1) -> bytes:
+            return super().read1(size)
+
+    latest = [_Printed()]
+    said = "\x1b[?1049h" + "\u00e9" * _KEPT
+    _read(Pipe(said.encode()), latest)
+    now = latest[0]
+    assert now.full_screen and now.length == len(said.encode()) and len(now.tail) == _KEPT
+    # Whole characters, wherever a chunk ended; nothing twice, and nothing left out.
+    assert now.since(0) == "\u00e9" * (_KEPT // 2) and now.since(now.length - 4) == "\u00e9" * 2
+    assert now.since(now.length) == ""
+    _read(Pipe(b"\x1b[?1049lDone"), latest)
+    assert not latest[0].full_screen and latest[0].since(now.length) == "\x1b[?1049lDone"
