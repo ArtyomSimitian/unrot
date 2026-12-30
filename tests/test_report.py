@@ -2236,6 +2236,11 @@ def test_a_script_that_ends_at_its_own_question(output: str, reason: str) -> Non
     assert r.blocks[0].reason == reason
 
 
+def test_a_title_that_never_ends_is_no_question() -> None:
+    r = _judged("```sh\n./go.sh\n```\n", BlockResult(1, "\x1b]0;Name?", 1, 0.1))
+    assert r.blocks[0].reason == "unclear error"
+
+
 def test_an_error_above_output_that_the_readme_shows() -> None:
     trace = 'Traceback (most recent call last):\n  File "a.py", line 1, in <module>\nValueError: no\n'
     [b] = _judged("```console\n$ demo a; false\nshown\n```\n",

@@ -467,7 +467,7 @@ def _unless_needs(r: BlockReport, result: BlockResult, before: str, lines: list[
     if need is None and result.no_build:
         return _no_build(r, result)
     if need is None and result.exit_code == 1 and (
-            only_reads(command) or re.search(r"\w\? ?\Z", result.output) and not went_wrong(output)
+            only_reads(command) or output and re.search(r"\w\? ?\Z", result.output) and not went_wrong(output)
             and not re.search(r"(?i)\bdid you mean\b", output[-1])):
         need = PROMPT  # "What is your name?", without a line end
     if need is None and refuses_key(output, command, "\n".join([before, *lines])):
