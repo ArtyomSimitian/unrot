@@ -12,14 +12,15 @@ import json
 import re
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
+from functools import lru_cache
 from importlib.resources import files
 from shlex import quote
 
 from unrot.check import package_name
-from unrot.parser import Block
+from unrot.parser import Block, InlineCode
 from unrot.rules import commands_by_line
 from unrot.script import language, split_lines
-from unrot.usage import for_another_version
+from unrot.usage import NOT_NOW, for_another_version
 
 TIMEOUT = 60  # for all of them
 MARK = "unrot-refused"
@@ -44,6 +45,12 @@ class Refusal:
     has: str
     """For a command: some that it has."""
 
+    def of(self) -> str:
+        """The program, or that of its commands which doesn't have it: `demo db`."""
+        args = self.call.args
+        above = args[:args.index(self.word)] if self.kind == "command" and self.word in args else ()
+        return " ".join((self.call.program, *above))
+
 
 # Extras that bring no command.
 _FOR_THE_DEVELOPER = {"dev", "test", "tests", "docs", "lint"}
@@ -58,10 +65,20 @@ _STANDS_FOR_ONE = re.compile(r"(?:sub)?(?:command|cmd|task)\d*|args?|options?|fl
                              r"|(?:do-)?something|my[a-z]+|(?:your|my|some)[-_].*")
 
 # "With the demo-web plugin installed:", "New in 1.2:", "After a typo:", above a block.
+_GONE = re.compile(
+    r"\b(?:removed|dropped|replac(?:ed|es|ing)|formerly|instead of|soon|todo|there(?: is|['’]s) no"
+    r"|does(?:n['’]t| not)|is(?:n['’]t| not) (?:an?|there|available|supported|implemented)"
+    r"|not implemented|will be|wip|in development|(?:in|for) a (?:future|later))\b"
+    r"|\b(?:is now|not|no|than|unlike) `", re.IGNORECASE)
 _BROUGHT_BY = re.compile(
     r"\b(?:(?:plug-?in|extension|add-?on|(?:separate|companion|optional) package|typo)s?"
     r"|(?:your(?: own)?|custom) (?:commands?|tasks?|recipes?|scripts?|config\w*|settings)"
     r"|(?:new|coming|added|available|since) (?:in |with |from )?v?\d+\.\d+|unknown)\b", re.IGNORECASE)
+# A text with a version, in any language, may be about another one. Not `demo --below 0.5`.
+_A_VERSION = re.compile(r"(?<![\w./-])v?\d+\.\d+(?![\w.]*:)")
+_CODE = re.compile(r"`[^`]*`")
+_PLANS = re.compile(r"\b(?:road ?map|planned|milestones?|upcoming|coming soon)\b", re.IGNORECASE)
+_IN_A_LIST = re.compile(r"\s|[-*+] |\d+[.)] |\||$")
 
 
 def only_gets(line: str, own: Collection[str]) -> bool:
@@ -94,6 +111,45 @@ def calls(block: Block, programs: Collection[str], first: int = 0) -> list[Call]
     return found
 
 
+def inline_calls(codes: Iterable[InlineCode], programs: Collection[str]) -> list[Call]:
+    """What a sentence or a table has one of these programs do, as `demo pull [--all]`, up to where it stops
+    being a command. Not what the text calls old, planned or wrong."""
+    found = []
+    for code in codes:
+        if _not_as_it_is(" ".join([*code.headings[-2:], code.prose])):
+            continue
+        text = _PROMPT.sub("", code.text, count=1).split("\n")[0]
+        if m := _SYNTAX.search(text):  # `demo run|stop`: neither
+            text = text[:m.start()] if text[:m.start()].endswith(" ") else text[:m.start()].rpartition(" ")[0]
+        commands = [c for _, line in commands_by_line([text]) for c in line]
+        words = [w.text for w in commands[0].words] if len(commands) == 1 and not commands[0].assigns else []
+        words = words[2:] if words[:2] == ["uv", "run"] else words
+        if len(words) > 1 and words[0] in programs and _A_COMMAND.fullmatch(words[1]):
+            found.append(Call(code.line, words[0], tuple(words[1:])))
+    return [*dict.fromkeys(found)]
+
+
+@lru_cache(maxsize=2)  # a long paragraph has many commands
+def _not_as_it_is(text: str) -> bool:
+    """Whether a text may be about what was, will be, is wrong or comes with something else."""
+    return any(said.search(text) for said in (NOT_NOW, _GONE, _BROUGHT_BY)) or (
+        _A_VERSION.search(_CODE.sub("", text)) is not None)
+
+
+def _above_list(readme: str, line: int) -> tuple[str, str]:
+    """If a README line is in a list or a table: the paragraph above that, "Planned:", and all of its section
+    up to there."""
+    above = re.split(r"\r\n?|\n", readme)[:line]
+    if not above or not _IN_A_LIST.match(above[-1]):
+        return "", ""
+    start = next((i for i in range(len(above) - 1, -1, -1) if re.match(r"#{1,6} ", above[i])), 0)
+    section = above[start:]
+    while above and _IN_A_LIST.match(above[-1]):
+        above.pop()
+    start = next((i for i in range(len(above) - 1, -1, -1) if not above[i].strip()), -1)
+    return "\n".join(above[start + 1:]), "\n".join(section)
+
+
 def may_know_better(refusal: Refusal, readme: str, blocks: Collection[Block], own: Collection[str],
                     worked: Iterable[str]) -> bool:
     """Whether the README may say why the program doesn't have it: the block is about another version, shows a
@@ -104,6 +160,10 @@ def may_know_better(refusal: Refusal, readme: str, blocks: Collection[Block], ow
     if of and (for_another_version(of) or _BROUGHT_BY.search(
             f"{of.headings[-1] if of.headings else ''} {of.prose_before or ''}")):
         return True
+    if of is None:
+        above, section = _above_list(readme, refusal.call.line)
+        if _not_as_it_is(above) or _PLANS.search(section):
+            return True
     if refusal.kind != "command":
         return False
     text, word = readme, re.sub("[-_]", "[-_]", refusal.word)  # it has only letters and digits else
@@ -155,3 +215,15 @@ def read_refusals(output: str, asked: Iterable[Call]) -> list[Refusal]:
                 _A_COMMAND.fullmatch(word) and not _STANDS_FOR_ONE.fullmatch(word)):
             found.append(Refusal(call, kind, word, has))
     return found
+
+
+def not_there(refusals: Iterable[Refusal]) -> list[str]:
+    """The notes on commands that a sentence or a table names and the program doesn't have."""
+    of: dict[tuple[str, str, str], set[int]] = {}
+    for x in refusals:
+        of.setdefault((x.of(), x.word, x.has), set()).add(x.call.line)
+    said = [f"line{'s' * (len(at) > 1)} {', '.join(map(str, sorted(at)[:5]))}: the installed `{program}` has "
+            f"no command `{word}`" + (f", only {has}" if has else "")
+            for (program, word, has), at in of.items()]
+    more = len(said) - 5
+    return [*said[:4], f"{said[4]} (and {more} more like these)"] if more > 0 else said

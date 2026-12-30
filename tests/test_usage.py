@@ -6,12 +6,14 @@ import re
 import subprocess
 import sys
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 import pytest
 
 from tests.timing import cpu_limit
 from unrot import report
+from unrot.apps import AppStart
 from unrot.parser import inline_code, parse
 from unrot.planner import prepare_all
 from unrot.runner import BlockResult, SessionError, ShellSession, _ShellGone
@@ -253,6 +255,24 @@ def test_an_older_release_than_the_newest(newest: str, requires: str | None, rel
     assert shell.old_release("demo") == want
     monkeypatch.setattr(ShellSession, "_docker", lambda *_, **__: "")  # no network
     assert shell.old_release("demo") is None
+
+
+def test_a_program_of_an_old_release_says_nothing_of_the_newest(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = ShellSession("none")
+    out = b"\nunrot-own\tdemo\t1.0\n\nunrot-own\tdemo-core\t3.0\n\nunrot-none\tdemo\tdemo-srv\n"
+    monkeypatch.setattr(session, "_control", lambda *_, **__: ("0", out, False, False))
+    asked: list[str] = []
+
+    def pypi(script: str, name: str, told: str) -> str:
+        asked.append(name)
+        return told
+
+    for told, found in ("version 1.0\n", 1), ("version 2.0\n", 0), ("", 0):
+        monkeypatch.setattr(session, "_ask_pypi", partial(pypi, told=told))
+        assert len(session.try_start({"demo"}, [], [], 5, "demo[x]", AppStart(1, "demo[x]", "demo"))) == found
+    assert asked == ["demo"] * 3
+    # What the README itself installed is another question.
+    assert len(session.try_start({"demo"}, ["demo"], [], 5)) == 1
 
 
 def test_a_readme_that_picks_a_version_wants_it() -> None:
@@ -717,6 +737,9 @@ def test_loading_a_program_as_its_command_does(tmp_path: Path, monkeypatch: pyte
     assert [(s.program, s.module, s.package) for s in loaded(modules=(
         "demo_a", "demo_b", "demo_c.cli", "demo_c.gone", "demo_d", "libx.gone", "no_such"))] == [
         ("", "demo_c.cli", ""), ("", "demo_d", "Lib_X")]
+    # An odd error in one doesn't keep the others from being tried.
+    (tmp_path / "demo_g.py").write_text("raise TypeError('odd')\n")
+    assert {s.program for s in loaded("space", "name")} == {"space", "name"}
     said = "unrot-start\tx\ty\t\t\tModuleNotFoundError: No module named 'z'. See https://x.dev for more\n"
     assert read_starts(said) == [Start("x", "y", "ModuleNotFoundError: No module named 'z'")]
     assert [s.program for s in loaded("LOST")] == ["LOST"]  # as the README spells it
