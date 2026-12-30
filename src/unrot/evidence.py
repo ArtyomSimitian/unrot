@@ -1817,7 +1817,7 @@ def _without_setup(script: str, programs: Collection[str]) -> str:
     """Without `demo setup`, for a `demo` that can't do that either."""
     lines = split_lines(_PROMPT.sub("", script))
     found = list(commands_by_line(lines))
-    ends = [*(at for at, _ in found[1:]), len(lines)]
+    ends = [*(at for at, _ in found[1:]), len(lines)][:len(found)]  # none of only comments
     return "\n".join("\n".join(lines[at:end]) for (at, line), end in zip(found, ends, strict=True)
                      if not line or not all(c.words and program(c)[0] in programs for c in line))
 

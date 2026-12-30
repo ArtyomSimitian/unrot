@@ -60,6 +60,7 @@ def test_what_a_command_asks_for(command: str, asks: list[str]) -> None:
     ("uv pip install '.[dev]'", False),
     ("uv install demo", True),
     ("pip install demo", False),
+    ("sudo", False), ("A=1", False), ("", False),  # no command at all
 ])
 def test_what_uv_never_takes(command: str, never: bool) -> None:
     assert (refused(tuple(shlex.split(command))) is not None) == never

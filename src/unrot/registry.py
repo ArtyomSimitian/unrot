@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass, replace
+from itertools import pairwise
 from functools import lru_cache
 
 from unrot.check import package_name
@@ -88,7 +89,7 @@ def refused(words: tuple[str, ...]) -> str | None:
     words = without_prefix(words)
     if words[:2] == ("uv", "install"):
         return "uv has no command `install`"
-    given = [b if a == "--extra" else a[8:] for a, b in zip(words, (*words[1:], ""), strict=True)
+    given = [b if a == "--extra" else a[8:] for a, b in pairwise((*words, ""))
              if a == "--extra" or a.startswith("--extra=")]
     if words[:2] == ("uv", "add") and any(re.fullmatch(r"[\w.-]+(?:,[\w.-]+)+", e) for e in given):
         return "`uv add` takes one name for each `--extra`"
