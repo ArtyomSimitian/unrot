@@ -1983,6 +1983,16 @@ def test_an_error_that_the_readme_shows_differently() -> None:
         assert "another error" not in b.detail
 
 
+def test_another_error_shown_below_a_command_over_several_lines() -> None:
+    md = "```console\n$ demo a \\\n    --b\nError: cannot do a\n$ demo b\nError: b\n```\n"
+    for line in (1, 2):
+        [b] = _judged(md, BlockResult(1, "Error: a is a list\n", line, 0.1)).blocks
+        assert b.detail.endswith("and the README shows another error in line 4")
+    # One that never ends.
+    [b] = _judged("```sh\ndemo a \\\n```\n", BlockResult(1, "Error: a is a list\n", 1, 0.1)).blocks
+    assert "another error" not in b.detail
+
+
 @pytest.mark.parametrize(("prose", "says"), [("Start it:", True), ("With it on your PATH:", False)])
 def test_a_program_that_was_built_but_is_not_on_the_path(prose: str, says: bool, capsys) -> None:
     md = f"# demo\n\n```sh\ngo build\n```\n\n{prose}\n\n```sh\ndemo\n```\n"

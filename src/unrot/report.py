@@ -1622,9 +1622,10 @@ def _other_error_shown(step: Step, b: BlockReport, result: BlockResult) -> int |
     command printed another one."""
     if not result.exit_code or b.missing_tool is not None or b.line not in step.line_map:
         return None
-    lines, output = (step.script or "").split("\n"), screen_lines(result.output)
-    first, command = command_at(lines, step.line_map.index(b.line) + 1)
-    end = first + command.count("\n") + 1
+    output, at_line = screen_lines(result.output), step.line_map.index(b.line)
+    # An unclosed one ends below the script's last line.
+    end = min(next((z for a, z in statements(step.script or "") if a <= at_line < z), at_line + 1),
+              len(step.line_map))
     after = step.line_map[end] if end < len(step.line_map) else step.block.end_line + 1
     shown = next(((at, text) for at, text in step.expected
                   if step.line_map[end - 1] < at < after and _AN_ERROR.search(text[:1000])), None)
