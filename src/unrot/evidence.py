@@ -1205,7 +1205,8 @@ def pip_does_it_too(line: str, lead_in: str) -> bool:
 
 
 def _pip_install_of(name: str) -> re.Pattern[str]:
-    package = re.sub(r"[-_.]+", "[-_.]", name)
+    # It may be the name of a folder, which can have any character: `demo(1`.
+    package = "[-_.]".join(map(re.escape, re.split(r"[-_.]+", name)))
     return re.compile(
         rf"(?<!uv )\bpip3? install(?:[ ]+[^\s`]+){{0,20}}?[ ]+[\"']?{package}(?![\w-]|\.\w)", re.IGNORECASE)
 

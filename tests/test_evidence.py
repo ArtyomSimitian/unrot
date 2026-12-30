@@ -1923,6 +1923,16 @@ def test_other_ways_to_get_a_command(text: str, ran: str, found: bool) -> None:
     assert comes_otherwise("demo", text, ran) is found
 
 
+def test_the_name_of_a_folder_is_no_pattern() -> None:
+    out = "error: No virtual environment found; run `uv venv` to create an environment"
+    for name in "demo(1", "demo[", "*demo", "demo\\", "demo (1)", "g++", "Demo_x.y":
+        assert _what(out, "uv pip install x", own={name}) is not None, name
+        assert _what(out, "uv pip install x", own={name}, readme=f"pip install {name}") is None, name
+        assert not pip_installs(name, "pip install demo g"), name
+    assert pip_installs("demo-x.y", "pip install Demo_x-y")
+    assert not pip_installs("demo.x", "pip install demo1x")
+
+
 def test_long_lines_take_no_time() -> None:
     n = 20_000
     gone = ["ModuleNotFoundError: No module named 'demo'"]
