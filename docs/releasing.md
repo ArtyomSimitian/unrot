@@ -20,9 +20,9 @@ after deleting it.
    for your click before it goes to PyPI. If you skip this, a release goes to
    PyPI without asking.
 3. **The image.** In Actions > Image, press "Run workflow". It builds the image
-   for x86_64 and ARM, runs the Docker tests in it, and pushes it as a private
-   package. Then open the package from your GitHub profile > Packages, go to
-   Package settings > Change visibility, and make it public.
+   for x86_64 and ARM, runs the Docker tests in it, and pushes it. Done on
+   December 29, 2026: the package was public at once, like the repo, so there was
+   nothing to click.
 
 ## Every release
 
