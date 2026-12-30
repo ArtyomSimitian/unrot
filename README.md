@@ -71,7 +71,7 @@ If the README is right, put <!-- unrot: skip "why" --> on a line of its own abov
 | A block's status | What it means |
 |---|---|
 | `pass` | Its commands worked. If the README shows their output, that appeared too (versions, dates, paths and extra lines may differ; [some isn't compared](#what-it-cant-check)). Or a command failed with just the error that the README shows for it. |
-| `fail` | It went wrong. unrot stops there, as a new user would, so fix it and run again to see what comes next. |
+| `fail` | It went wrong, or a line that didn't run can't work for anyone, such as an option that your program doesn't have. unrot stops at a step that goes wrong, as a new user would, so fix it and run again to see what comes next. |
 | `couldn't-verify` | It needs something the container doesn't have, such as an API key, or its error doesn't show whose mistake it is. The next blocks still run. |
 | `skipped` | Not a shell command, only for another system, a second way to do the same, an uninstall that would get in the way, or left out by [a comment](#when-unrot-guesses-wrong). |
 | `not reached` | An earlier block failed. |
@@ -80,7 +80,7 @@ If the README is right, put <!-- unrot: skip "why" --> on a line of its own abov
 |---|---|---|
 | `pass` | Every step for users works. A step for contributors that couldn't be checked is in a note. | 0 |
 | `works as far as unrot can check` | The same, but for a list of steps that only you can check, such as one with an API key. | 0 |
-| `couldn't-verify` | Nothing failed for certain, but some steps went wrong or couldn't be checked, or what ran works, but another way to install or the program itself can't. | 0 |
+| `couldn't-verify` | Nothing failed for certain, but some steps went wrong or couldn't be checked, or what ran works, but another install command in the README or the program itself can't. | 0 |
 | `probably broken, please check` | A step failed, with an error that could also be unrot's own mistake. | 1 |
 | `broken` | A step failed with an error that is usually the README's mistake, such as a package that doesn't exist. | 1 |
 
@@ -90,7 +90,7 @@ unrot presses Enter when a program such as an installer asks something, and keep
 web server running for the steps after it. If the README uses a tool such as uv or Poetry without
 saying how to get it or that it is needed, unrot installs the tool, goes on and leaves a note
 (with `--strict`, that is a failure). The same goes for a tool that is only there in a new terminal, if the README
-doesn't say to open one, and for a step that begins in another folder than where the last one ended, as if a `cd ..` was
+doesn't say to open one, for a virtual environment that uv needs and the README doesn't mention, and for a step that begins in another folder than where the last one ended, as if a `cd ..` was
 forgotten (with `--strict`, a failure unless a heading stands in between). `--json` prints everything for a script to read, and `unrot run --help`
 lists the limits: 10 minutes for a block (longer while it still installs
 something), 30 minutes in total and 8 GB of memory. A step that is cut off by the total time is
@@ -105,7 +105,8 @@ something), 30 minutes in total and 8 GB of memory. A step that is cut off by th
   `sudo` or of another branch comes from GitHub, and so does `git+https://...` with uv. A note then says so.
 - **Output that the README shows** for a block that installs something, in a comment, or as JSON.
 - **Code that isn't a shell command**, such as a Python example, and commands inside a sentence,
-  except an install command if no code block has one.
+  except an install command if no code block has one. It only reads the rest, and a note says
+  what it finds: a function that your installed package doesn't have, or a package that isn't on PyPI or npm.
 - **A `pip install` without a virtual environment.** It works in the container, but Ubuntu and Debian
   themselves refuse it. `python3 -m venv` works there too, but Ubuntu and Debian first need the package
   `python3-venv`.

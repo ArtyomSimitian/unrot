@@ -80,10 +80,38 @@ def test_block_is_skipped_when_the_rest_uses_what_brew_installs() -> None:
     ("**On Linux**: Download `x-linux` from [the releases page](https://x.org/releases) and run\n\n", False),
     ("**macOS**: There is no package yet, so clone the repo with all of its submodules and run\n\n", False),
     ("**macOS**: Get it from the App Store. For all others, download the archive and run\n\n", False),
+    ("## Local use (Apple Silicon)\n\n", True),
+    ("## Install\n\nFor Python 3.13+ on Windows, you may need the headers:\n\n", True),
+    ("## Install\n\nFor Python 3.13+ on Windows and elsewhere, you may need the headers:\n\n", False),
+    ("## Install\n\nFor anything but Python on Windows: use this:\n\n", False),
+    ("## Install\n\nFor systems other than those running on Windows, use pip:\n\n", False),
+    ("## Install\n\nIf you saw it in the talk on Windows, get it like this:\n\n", False),
+    # Which chip, not which system.
+    ("## CPU / Apple Silicon\n\n", False), ("## Apple Silicon or NVIDIA\n\n", False),
+    ("## Install\n\nApple Silicon (MPS) or CPU:\n\n", False),
+    ("## macOS (Apple Silicon, CPU only)\n\n", True),
+    # The summary goes for all of its <details>.
+    ("<details><summary>Linux and macOS</summary>\n\n### macOS\n\nIts log is there:\n\n", True),
+    ("<details><summary>macOS</summary>\n\nIt has a watcher.\n\nIts log is there:\n\n", True),
+    ("<details><summary>macOS is supported, too</summary>\n\nIts log is there:\n\n", False),
+    ("<details><summary>macOS and Linux</summary>\n\nIts log is there:\n\n", False),
 ])
 def test_text_around_the_block(before: str, skipped: bool) -> None:
     [s] = _steps(f"# X\n\n{before}```bash\npip install x\n```\n")
     assert (s.skip_reason == "other OS") is skipped
+
+
+def test_a_step_after_one_for_macos_in_the_same_list_item_is_for_all() -> None:
+    first, then = _steps("# X\n\n1. On macOS, install libomp first:\n\n"
+                         "   ```bash\n   brew install libomp\n   ```\n\n"
+                         "   Install the package:\n\n   ```bash\n   pip install x\n   ```\n")
+    assert first.skip_reason == "other OS" and then.script == "pip install x\n"
+
+
+def test_apple_silicon_beside_another_chip_drops_no_command() -> None:
+    [s] = _steps("# X\n\n```bash\n# Apple Silicon / CPU\npip install x\n\n"
+                 "# Apple Silicon\npip install y\n```\n")
+    assert "install x" in (s.script or "") and "install y" not in (s.script or "")
 
 
 # -- placeholders ------------------------------------------------------------------

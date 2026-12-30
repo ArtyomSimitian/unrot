@@ -587,6 +587,7 @@ def _build(md: str, *results: BlockResult, own: Collection[str] = (), strict: bo
     "Error: listen EADDRINUSE: address already in use :::3000\n",
     "ERROR: [Errno 98] error while attempting to bind on address ('0.0.0.0', 8000): address already in use\n",
     "Watching for file changes with StatReloader\nError: That port is already in use.\n",
+    "demo: cannot listen on port 8080: the port is already in use by another program; choose another port\n",
     "Port 8000 is already in use\n" + "x\n" * 30, "Error: port 8501 is taken\n",
 ])
 def test_a_port_that_an_earlier_server_of_the_readme_has(output: str) -> None:
@@ -786,6 +787,46 @@ def test_steps_for_contributors_do_not_keep_a_readme_from_passing() -> None:
     assert r.verdict == "works-so-far" and report.to_json(r)["notes"][:2] == [
         "left for the reader to check: line 10 (has a blank for the reader to fill in)",
         "not verified, but only for contributors: line 16"]
+
+
+def test_a_module_of_the_project_is_its_own_command() -> None:
+    md = "# Demo\n\n```sh\npip install my-demo\n```\n\n## Development\n\n```sh\nuv run -m my_demo.x\n```\n"
+    steps = prepare_all(parse(md), md)
+    ok, bad = BlockResult(0, "", None, 0.1), BlockResult(1, "boom\n", 1, 0.1)
+    for text, verdict in ((md, "couldn't-verify"), (md.replace("my_demo.x", "tools.x"), "pass")):
+        steps = prepare_all(parse(text), text)
+        r = report.build("README.md", steps, {0: ok, 1: bad}, markdown=text, own={"my-demo"})
+        assert (r.verdict, r.blocks[1].for_contributors) == (verdict, True)
+
+
+_NONE = "ERROR: No matching distribution found for acme\n"
+
+
+@pytest.mark.parametrize(("above", "code", "output", "status"), [
+    ("If you get an error that it can't find `x.h`, try:", "pip install acme", _NONE, "couldn't-verify"),
+    ("If you see problems, run:", "pip install acme\ndemo fix", _NONE, "fail"),
+    ("If you like it, run:", "pip install acme", _NONE, "fail"),
+    ("If you see no errors, add the plugin:", "pip install acme", _NONE, "fail"),
+    ("The SDK is not on public PyPI. Get it from its vendor:", "pip install acme", _NONE, "couldn't-verify"),
+])
+def test_a_step_for_some_readers_fails_for_none(above: str, code: str, output: str, status: str) -> None:
+    md = f"# Demo\n\n{above}\n\n```sh\n{code}\n```\n"
+    r = report.build("README.md", prepare_all(parse(md), md), {0: BlockResult(2, output, 1, 0.1)},
+                     markdown=md, own={"demo"})
+    assert r.blocks[0].status == status, r.blocks[0].detail
+
+
+@pytest.mark.parametrize(("above", "code"), [
+    ("## Creating a release", "demo run"), ("## Release process", "uvx demo run"),
+    ("## Usage\n\nRun this before opening a pull request:", "demo run"),
+])
+def test_a_tool_for_releases_or_reviews_shows_its_users_how(above: str, code: str) -> None:
+    md = f"# Shipping Helper\n\n{above}\n\n```sh\n{code}\n```\n"
+    output = ("usage: demo [-h] {check}\n"
+              "demo: error: argument cmd: invalid choice: 'run' (choose from check)\n")
+    r = report.build("README.md", prepare_all(parse(md), md), {0: BlockResult(2, output, 1, 0.1)},
+                     markdown=md, own={"demo"})
+    assert r.blocks[0].status == "fail" and not r.blocks[0].for_contributors
 
 
 def _judged(md: str, *results: BlockResult, **more: Any) -> report.RunReport:
@@ -1023,6 +1064,29 @@ def test_a_setting_that_only_the_reader_knows(code: str, verdict: str) -> None:
         assert "DEMO_URL is not set" in (r.blocks[2].output or "")
 
 
+def test_a_setting_that_a_table_lists() -> None:
+    md = f"{FIRST}```sh\ndemo run\n```\n\n| Name | |\n|---|---|\n| `DEMO_URL` | Your server |\n"
+    r = _judged(md, GOOD, BlockResult(1, "Error: DEMO_URL is not set\n", 1, 0.1))
+    assert (r.verdict, r.blocks[1].detail) == (
+        "works-so-far", "placeholder: DEMO_URL, which the README names (exit 1 at line 10)")
+
+
+@pytest.mark.parametrize(("says", "verdict"), [
+    ("It needs [Redis](https://redis.io).", "works-so-far"), ("It is fast.", "couldn't-verify")])
+def test_a_server_that_is_not_there(says: str, verdict: str) -> None:
+    refused = BlockResult(1, "Error: connect ECONNREFUSED 127.0.0.1:6379\n", 1, 0.1)
+    r = _judged(f"{FIRST}{says}\n\n```sh\ndemo run\n```\n", GOOD, refused)
+    assert r.verdict == verdict
+
+
+def test_no_parser_is_asked_about_what_the_readme_shows_refused() -> None:
+    md = (f"{FIRST}```console\n$ demo up\n$ demo list --al\ndemo: error: unrecognized arguments: --al\n"
+          "$ demo show --al\n```\n")
+    steps = prepare_all(parse(md), md)
+    r = _judged(md, GOOD, BlockResult(1, "Error: DEMO_API_KEY is not set\n", 1, 0.1))
+    assert [c.line for c in report.lines_not_tried(r, steps, ["demo"], {"demo"})] == [10, 13]
+
+
 @pytest.mark.parametrize(("says", "name", "verdict"), [
     ("## Requirements\n\n- [Blender](https://blender.org)", "Blender", "works-so-far"),
     # It may be the project's own.
@@ -1096,6 +1160,26 @@ def test_a_key_does_not_hide_that_the_install_went_wrong() -> None:
     assert _judged(md, GOOD, asks).verdict == "works-so-far"
 
 
+@pytest.mark.parametrize(("asks", "lacks", "verdict"), [
+    ("demo[cli,gui]", ["gui"], "pass"),
+    ("demo[cli,gui,web]", ["gui", "web"], "pass"),
+    ("demo[cli,gui]", ["cli", "gui"], "fail"),
+    ("demo[gui]", ["gui"], "fail"),
+    ("demo[cli,gui]' 'demo[gui]", ["gui"], "fail"),
+])
+def test_one_extra_of_several_that_is_not_there(asks: str, lacks: list[str], verdict: str) -> None:
+    md = f"# Demo\n\n```sh\npip install '{asks}'\n```\n"
+    output = "".join(f"WARNING: demo 1.0 does not provide the extra '{e}'\n" for e in lacks)
+    warns = dataclasses.replace(GOOD, output=output, lacks_extra=True)
+    r = _judged(md, warns)
+    assert r.verdict == verdict
+    assert any("the installer only warns" in n for n in r.notes) == (verdict == "pass")
+    assert _judged(md, warns, strict=True).verdict == "fail"
+    # Something else went wrong, too.
+    also = dataclasses.replace(warns, output=f"{output}cat: x: No such file or directory\n")
+    assert _judged(md.replace("\n```\n", "\ncat x; true\n```\n"), also).verdict == "fail"
+
+
 def test_an_environment_that_the_readme_makes_excuses_no_other_need() -> None:
     md = "# Demo\n\n```sh\nconda create -n demo python=3.12\npip install demo\n```\n\n```sh\ndemo\n```\n"
     r = _judged(md, GOOD, BlockResult(1, "KeyError: 'DEMO_API_KEY'\n", 1, 0.1))
@@ -1105,7 +1189,7 @@ def test_an_environment_that_the_readme_makes_excuses_no_other_need() -> None:
 def test_the_projects_own_copy_lacks_an_extra() -> None:
     warns = dataclasses.replace(GOOD, lacks_extra=True,
                                 output="WARNING: demo 1.0 does not provide the extra 'gui'\n")
-    md = "# Demo\n\n{}```sh\npip install '.[cli,gui]'\ndemo --version\n```\n"
+    md = "# Demo\n\n{}```sh\npip install '.[gui]'\ndemo --version\n```\n"
     for strict in (False, True):
         r = _judged(md.format(""), warns, strict=strict)
         assert (r.verdict, r.sure, r.blocks[0].line) == ("fail", False, 4)
@@ -2214,6 +2298,12 @@ def test_the_package_has_no_command_at_all() -> None:
     md = f"{FIRST}```sh\ndemo run\n```\n"
     b = _judged(md, GOOD, gone).blocks[1]
     assert (b.status, b.detail) == ("fail", "the package has no command demo (exit 127 at line 10)")
+    other = dataclasses.replace(gone, own_commands=("x-app",))
+    assert _judged(md, GOOD, other).blocks[1].detail == (
+        "the package has no command demo, but x-app (exit 127 at line 10)")
+    # It is there, but not on the PATH.
+    there = dataclasses.replace(gone, own_commands=("demo", "x-app"))
+    assert _judged(md, GOOD, there).blocks[1].status == "couldn't-verify"
     way = "\nOr `curl -fsSL https://demo.dev/install.sh | sh`.\n"
     both = f"# demo\n\n```sh\npip install demo\ndemo run\n```\n{way}"  # who follows this has only pip's
     assert _judged(both, dataclasses.replace(gone, failed_line=2, output=gone.output.replace(

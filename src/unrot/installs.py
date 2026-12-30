@@ -553,7 +553,8 @@ _INSTALL_HEADING = re.compile(r"\binstall(?:ation|ing)?\b|安装", re.IGNORECASE
 _LOCAL = re.compile(r"[.]|-r ")
 # Where an install from source is a contributor's step of its own, not one
 # more way to install.
-_CONTRIBUTING = re.compile(r"contribut|\bdevelop(?:ment|ers?|ing)?\b(?! version| on )|\bhacking\b|开发|贡献",
+_CONTRIBUTING = re.compile(r"contribut|\bdevelop(?:ment|ers?|ing)?\b(?! version| on )|\bhacking\b|开发|贡献"
+                           r"|^\W*(?:\d+\W+)?dev (?:setup|environment|install\w*)\b",
                            re.IGNORECASE)
 # The same in other languages: "Instalación para desarrollo".
 _DEVELOPING = re.compile(r"desarroll|desenvolv|développe|entwickl|sviluppa|разработ|開発|開發|개발",
@@ -1409,18 +1410,21 @@ _TESTS = re.compile(
     r"|^\W*(?:\d+\W+)?build(?:ing)? (?:and|&) test(?:ing|s)?\b", re.IGNORECASE)
 # "Development" and "Contributing" in other languages, as a whole heading.
 _ABOUT_CONTRIBUTING_ELSEWHERE = re.compile(
-    r"^\W*(?:\d+\W+)?(?:(?:lokale )?entwicklung|mitwirken|desarrollo(?: local)?"
+    r"^\W*(?:\d+\W+)?(?:(?:lokale )?entwicklung|mitwirken|desarrollo(?: y [\w ]{1,30})?(?: local)?"
     r"|contribuir|desenvolvimento(?: local)?"
     r"|développement(?: local)?|contribuer|sviluppo(?: locale)?|contribuire"
-    r"|(?:локальная )?разработка|участие в разработке|(?:本地)?開[發発]|貢獻|개발)\W*$", re.IGNORECASE)
+    r"|(?:локальная )?разработка|участие в разработке"
+    r"|работа над (?:исходным )?кодом|(?:本地)?開[發発]|貢獻|개발)\W*$", re.IGNORECASE)
 # What a distribution does, with what the project publishes.
 _PACKAGING = re.compile(r"^\W*(?:\d+\W+)?build(?:ing)? (?:the )?(?:debian|deb|rpm) packages?\W*$",
                         re.IGNORECASE)
-_DEVELOPERS = re.compile(r"\b(?:windows|mac(?:os)?|linux) developers\b", re.IGNORECASE)
+_DEVELOPERS = re.compile(
+    r"\b(?:windows|mac(?:os)?|linux|python|(?:java|type)script|node(?:\.?js)?|java|go|rust|web) developers\b"
+    r"|^\W*(?:quick ?start|getting started) (?:&|and) (?:[a-z]+ )?developers?\b[^\n]*", re.IGNORECASE)
 # What the reader develops with the project: "AI-Assisted Game Development", "Developer Kits".
 _READERS_WORK = re.compile(
     r"\b(?:game|plugin|app|agentic|ai|[a-z]+-(?:driven|assisted|powered)) develop(?:ment|ers?)\b"
-    r"|\bdeveloper kits?\b|\bper developer\b", re.IGNORECASE)
+    r"|\bdeveloper (?:kits?|experience)\b|\bper developer\b", re.IGNORECASE)
 
 
 def for_contributors(headings: tuple[str, ...]) -> bool:
@@ -1438,7 +1442,8 @@ _FOR_CONTRIBUTORS = re.compile(
     r"\W*(?:for|to) (?:an? )?(?:local |secondary )?(?:repository |repo )?"
     r"(?:develop(?:ment|ers?)?|contribut(?:e|ors?|ing))\b"
     r"(?! (?:versions?|releases?|servers?|mode|builds?|on|with|an?|your|apps?|applications?)\b)"
-    r"|\W*to (?:work|hack) on (?:the [\w`*.-]+ (?:itself|code|codebase)|(?:the )?[\w`*.-]+ itself)\b",
+    r"|\W*to (?:work|hack) on (?:the [\w`*.-]+ (?:itself|code|codebase)|(?:the )?[\w`*.-]+ itself"
+    r"|the (?:code|codebase|implementation)(?=\W*(?:[,:]|$)))\b",
     re.IGNORECASE)
 _TESTING = re.compile(r"^\W*(?:\d+\W+)?(?:test(?:s|ing)?|test (?:coverage|suite)|checks"
                       r"|test(?:s|ing)? (?:and|&) (?:coverage|lint\w*|checks))\W*$", re.IGNORECASE)
@@ -1523,7 +1528,7 @@ _GETS_READY = re.compile(r"cd docs?/?$|\S*python[\d.]* -m venv\b|(?:source|\.) \
 
 _LINTS = re.compile(
     r"(?:(?:uv|poetry|hatch|pdm) run )?(?:\S*python[\d.]* -m )?"
-    r"(?:mypy|ruff|black|flake8|pylint|isort|pyright|bandit)(?= )")
+    r"(?:mypy|ruff|black|flake8|pylint|isort|pyright|bandit|(?:pre-commit|prek) (?:install|run))(?=\s|$)")
 # "# development tools, for contributors", behind the one command of a block.
 _BESIDE_FOR_THEM = re.compile(r"\A[^\n#]*\s#(?:[^\n]*,)?\s*for contributors\W*\Z",
                               re.IGNORECASE)
@@ -1542,7 +1547,8 @@ _ITS_BENCHMARKS = re.compile(
 _TASK_TITLE = re.compile(r"\b(?:tests?|testing|cargo|make|just|task|ci|bench\w*)\b", re.IGNORECASE)
 
 
-_LINTER_TITLE = re.compile(r"mypy|ruff|black|flake8|pylint|isort|pyright|bandit|lint|formatt", re.IGNORECASE)
+_LINTER_TITLE = re.compile(
+    r"pre-?commit|mypy|ruff|black|flake8|pylint|isort|pyright|bandit|lint|formatt", re.IGNORECASE)
 
 
 # `go test`, `npm test`: the tests of the folder they run in. `npx jest` may be the reader's.
@@ -1570,6 +1576,47 @@ def _makes_its_docs(block: Block) -> bool:
         return False  # what the reader may do with a tool for that
     return any(map(_MAKES_DOCS.match, commands)) and all(
         _MAKES_DOCS.match(c) or _GETS_READY.match(c) for c in commands)
+
+
+# What builds or shows a site with the project's documentation, and what only gets ready for that.
+_RUN = r"(?:\w+=\S+ )*(?:(?:uv|poetry|hatch|pdm) run (?:--(?:extra|group|with) (?!-)\S+ |--\S+ )*)?"
+_ITS_DOCS = re.compile(
+    _RUN + r"(?:(?:\S*python[\d.]* -m )?(?:(?:mkdocs|zensical) (?:serve|build)"
+    r"|sphinx(?:-(?:auto)?build|-apidoc)?)"
+    r"|make -C \S*docs?/?(?: \S+)?$|(?:make|just|task|poe|(?:npm|yarn|pnpm|bun)(?: run)?)"
+    r" (?:[a-z]+[-_:])*(?:mk)?docs?(?:[-_:][\w:-]+)?$)(?![\w-])|cd (?:\./)?(?:mk)?docs?/?$")
+_FOR_DOCS = re.compile(
+    r"(?:npm|yarn|pnpm|bun) (?:ci|install|(?:run )?(?:dev|build|start|preview))$|(?:xdg-)?open \S+$|uv sync\b"
+    r"|make (?:html|clean|init|[a-z-]*install[a-z-]*)$|\S*python[\d.]* -m venv\b|(?:source|\.) \S+/activate$"
+    r"|(?:\S*python[\d.]* -m |uv )?pip3? install \S*(?:docs?\b|sphinx|mkdocs|zensical)"
+    r"|(?:\S*python[\d.]* -m |uv )?pip3? install (?:-e|-r) \S*docs?\b")
+_DOCS_TITLE = re.compile(r"docs?\b|documentation|sphinx|zensical|\bsites?\b", re.IGNORECASE)
+# `ruff check src tests`: the project's own code. Not `ruff check .`, which may be the reader's.
+_LINTS_IT = re.compile(
+    _RUN + r"(?:\S*python[\d.]* -m |uvx )?"
+    r"(?:mypy|ruff (?:check|format)|black|flake8|pylint|isort|pyright|ty check)"
+    r"(?: --?[\w-]+)*(?: (?:\./)?(?:src|tests?)\b\S*)+(?: --?[\w-]+)*$")
+_READERS = re.compile(r"\byour?\b", re.IGNORECASE)
+
+
+def _works_on_it(block: Block) -> bool:
+    """A block that does nothing but build the project's documentation, or lint its code and run
+    its tests, whatever the text around it says: a README that isn't about a tool for that
+    has it for people who work on the project."""
+    commands = [re.sub(r"(?<!\s)\s+#.*", "", c) for c in _pieces(block)[0]]
+    last = re.split(r"[.!?]\s+", (block.prose_before or "").strip())[-1]
+    if _READERS.search(last):
+        return False
+    title = "".join(block.headings[:1]) if block.heading_levels[:1] == (1,) else ""
+    # `make docs` and `cd docs` are the project's own; `mkdocs serve` alone may be on the reader's.
+    said = title and _DOCS_TITLE.search("\n".join([last, *block.headings[1:][-1:]]))
+    builds = [c for c in commands if _ITS_DOCS.match(c)]
+    if any(said or c.split()[0] in ("cd", "make", "just", "task", "poe", "npm") for c in builds) and (
+            not _DOCS_TITLE.search(title) and all(
+                c in builds or _FOR_DOCS.match(c) or _TESTS_FOLDER.match(c) for c in commands)):
+        return len(commands) > 1 or not commands[0].startswith("cd ")
+    return any(map(_LINTS_IT.match, commands)) and not _LINTER_TITLE.search(title) and all(
+        _LINTS_IT.match(c) or _TESTS_IT.match(c) for c in commands)
 
 
 def _tests_the_project(block: Block, last: str) -> bool:
@@ -1678,20 +1725,42 @@ _PUBLISHES_IT = re.compile(
     r"|git tag (?!-l\b|--list\b)\S|gh (?:release (?:create|upload)|workflow run)\b"
     r"|(?:make|just|task|mise run) (?:prepare-)?(?:release|publish)(?![\w])"
     r"|(?:(?:\S*python[\d.]*|bash|sh) )?(?:[\w.-]*/)*(?:release|publish)[\w-]*\.(?:sh|py)(?=\s|$)")
+# What the sections for a new release are called, that hold more than the commands for it.
+_FOR_MAINTAINERS = re.compile(
+    r"^\W*(?:\d+\W+)?(?:releasing(?: (?:a )?new versions?)?"
+    r"|(?:making|cutting|creating|preparing|publishing) (?:a )?(?:new )?release"
+    r"|release (?:process|checklist|procedure|workflow)|publishing to pypi"
+    r"|(?:notes )?for maintainers|maintainer (?:workflow|notes|guide)|maintainers(?: only)?)\W*$"
+    r"|\((?:for )?maintainers(?: only)?\)\W*$", re.IGNORECASE)
+_TAGS_IT = re.compile(r"git tag (?:-\S+ )*[\"']?v?\d[^\n]*$")
 _COMMITS_IT = re.compile(r"^[ \t]*(?:\$ )?git commit\b[^;&|]{0,200}\brelease\b", re.IGNORECASE | re.MULTILINE)
 
 
-def _is_a_release(block: Block) -> bool:
+_TOOL = re.compile(r"(?:(?:uv|poetry|hatch|pdm|pipx) run |uvx )?(?:\S*python[\d.]* -m )?([\w-]+)")
+
+
+def _is_a_release(block: Block, names: Collection[str]) -> bool:
     """A block under "Release" or "Publishing to PyPI" with a command for that, in
-    a README that shows none of its own there; or one that uploads what was built."""
+    a README that shows none of its own there (`names` are the project's); or one that
+    uploads what was built."""
     commands, _ = _pieces(block)
     own = slug("".join(block.headings[:1]))
     if any(own and c.split()[0].lower().startswith(own.split("-")[0]) for c in commands):
         return False
+    # Making releases is what it is for: `uvx demo new 1.0`.
+    tools = {package_name(m[1]) for c in commands if (m := _TOOL.match(c))}
+    if tools & {own, *map(package_name, names)}:
+        return False
     if any(_INSTALLS_IT.match(c) and not _installs_only(c, _FOR_RELEASES) for c in commands):
         return False  # "Install from PyPI:", once it is there
-    levels = zip(block.headings, block.heading_levels, strict=True)
-    if any(_ITS_RELEASES.match(h) for i, (h, level) in enumerate(levels) if i or level > 1):
+    sections = [h for i, (h, level) in enumerate(
+        zip(block.headings, block.heading_levels, strict=True)) if i or level > 1]
+    # The title, too: "Publishing a New Release" may be all that a README is about.
+    if any(map(_FOR_MAINTAINERS.match, block.headings)) or any(
+            map(_FOR_MAINTAINERS.search, sections)) or any(map(_TAGS_IT.match, commands)) and all(
+            c.startswith("git ") for c in commands) and not _READERS.search(block.prose_before or ""):
+        return True
+    if any(map(_ITS_RELEASES.match, sections)):
         return _COMMITS_IT.search(block.text) is not None or any(
             _PUBLISHES_IT.match(c) or _installs_only(c, _FOR_RELEASES) for c in commands)
     return len(commands) > 1 and any(
@@ -1711,17 +1780,40 @@ def said_for_contributors(block: Block) -> bool:
             and _TEST_RUNNER.search(block.text) is not None)
 
 
-def block_for_contributors(block: Block) -> bool:
+def _only_gets_it(block: Block) -> bool:
+    """Whether a block does nothing but install what the project has released, by its name:
+    a step for users, wherever it stands."""
+    own = slug("".join(block.headings[:1]).split(":")[0])
+    commands, _ = _pieces(block)
+    return bool(own and commands) and all(
+        (m := _GETS_RELEASE.fullmatch(c)) is not None and slug(m[1]) in (own, f"py{own}") for c in commands)
+
+
+_GETS_RELEASE = re.compile(r"(?:(?:\S*python[\d.]* -m |uv )?pip3? install|uv add|(?:uv tool|pipx) install)"
+                           r"(?: (?:-U|--upgrade))? ([\w.-]+)(?:\s+#.*)?")
+
+
+def block_for_contributors(block: Block, names: Collection[str] = ()) -> bool:
     """The same, or by what it does: it only runs the project's tests, or
-    publishes it."""
+    publishes it. `names`: the project's own."""
+    if _only_gets_it(block):
+        return False
     prose = (block.prose_before or "").strip()
     last, sentence = re.split(r"[.!?]\s+|\n", prose)[-1], re.split(r"[.!?]\s+", prose)[-1].replace("\n", " ")
     return (said_for_contributors(block) or _tests_the_project(block, last) or _releases_the_project(block)
             or _IN_CHECKOUT.match(sentence) is not None or _makes_its_docs(block)
             or _BESIDE_FOR_THEM.match(block.text) is not None or _runs_its_checks(block)
-            or _is_a_release(block) or _for_its_tests(block)
+            or _is_a_release(block, names) or _works_on_it(block) or _for_its_tests(block)
             or _tests_its_folder(block, sentence) or _IT_IS_FOR.match(sentence) is not None
             or _TO_RUN_TESTS.match(sentence) is not None and all(map(_COMMON.match, _pieces(block)[0])))
+
+
+_BEGINS = re.compile(r"(?!.*(?:contribut|\bhack)).*\b(?:quick[ -]?start|getting started)\b", re.IGNORECASE)
+
+
+def example_for_users(block: Block) -> bool:
+    """Whether an example is for the package's users. "Quickstart for Python Developers" is, too."""
+    return not block_for_contributors(block) or _BEGINS.match(" ".join(block.headings)) is not None
 
 
 # `pip install -r requirements-dev.txt`: what the project's own tests need.
@@ -2680,3 +2772,83 @@ def without(text: str, lines: tuple[int, ...], left: list[LeftOut]) -> tuple[str
             kept.append((line, number))
     return "".join(f"{line}\n" for line, _ in kept), tuple(number for _, number in kept)
 
+
+# -- what a command asks its index for (registry.py) ------------------------------
+
+PYPI, NPM = "PyPI", "npm"
+_INDEX_OF = {"pip": PYPI, "easy_install": PYPI, "uv": PYPI, "pipx": PYPI, "poetry": PYPI, "pdm": PYPI,
+             "pipenv": PYPI, "npm": NPM, "yarn": NPM, "pnpm": NPM, "bun": NPM}
+# npm's programs that run a package's command: `npx x`.
+_BY_NODE: tuple[tuple[str, ...], ...] = (
+    ("npx",), ("npm", "exec"), ("npm", "x"), ("pnpm", "dlx"), ("pnpx",), ("bunx",), ("bun", "x"),
+    ("yarn", "dlx"))
+# Another place than the usual index, or not all that it has.
+_NOT_ITS_INDEX = re.compile(
+    r"-i|-f|--(?:[a-z-]*index[a-z-]*|registry|workspace|find-links|source|git|path|pypi-mirror)")
+# Options without a value. After any other that isn't known, the next word may be one.
+_ALONE = {
+    "-U", "--upgrade", "-q", "--quiet", "-y", "--yes", "--user", "--pre", "--force", "--no-deps", "-D",
+    "--dev", "--save-dev", "--save", "-S", "-g", "--global", "--system", "--break-system-packages",
+    "--no-cache-dir", "--no-cache", "--force-reinstall", "--include-deps", "-v", "--verbose", "--reinstall",
+    "-E", "--exact", "--save-exact", "--no-build-isolation", "--ignore-installed", "--no-install",
+    "--locked", "--isolated", "--legacy-peer-deps", "--native-tls", "-I"}
+
+
+def asked_for(words: tuple[str, ...]) -> tuple[str, list[str], bool]:
+    """The index that a command gets packages from ("" if it doesn't), them as it names them, and
+    whether npm would first look for a program of that name nearby."""
+    words = _unwrap(words)
+    if any(_NOT_ITS_INDEX.fullmatch(w.partition("=")[0]) for w in words[1:]):
+        return "", [], False
+    if run := next((r for r in _BY_NODE if words[:len(r)] == r), None):
+        args = list(words[len(run):])
+        while args and args[0].startswith("-"):
+            option, _, value = args.pop(0).partition("=")
+            if option in ("-p", "--package"):
+                return NPM, [value or "".join(args[:1])], False
+            if option not in ("-y", "--yes", "-q", "--quiet"):
+                return "", [], False
+        return NPM, args[:1], run != ("yarn", "dlx")
+    tool, args = _tool(words), list(words[1:])
+    if tool == "uvx":
+        tool, args = "uv", ["tool", "run", *args]
+    verb = next((v for v in _VERBS.get(tool, ()) if tuple(args[:len(v)]) == v), None)
+    if verb is None or tool not in _INDEX_OF:
+        return "", [], False
+    runs, found = verb[-1:] == ("run",), []
+    args = args[len(verb):]
+    while args:
+        word = args.pop(0)
+        if not word.startswith("-"):
+            found.append(word)
+            if runs:
+                break
+        elif runs and word.partition("=")[0] in ("--from", "--spec"):
+            found = [word.partition("=")[2] or "".join(args[:1])]
+            break
+        elif "=" not in word and word not in _ALONE or word in _VALUES.get(tool, ()):
+            if runs and word not in _VALUES.get(tool, ()):
+                return "", [], False  # `uvx --offline x y`: nobody knows whether x is its value
+            del args[:1]
+    return _INDEX_OF[tool], found, False
+
+
+def without_prefix(words: tuple[str, ...]) -> tuple[str, ...]:
+    """A command without `sudo`, `A=1` and `python -m`."""
+    return _unwrap(words)
+
+
+# A package that isn't for everyone or not out yet, or that the reader writes; or an old or a wrong name, such
+# as one that the project keeps an agent from installing.
+_NOT_FOR_ALL = re.compile(
+    r"\b(?:private|internal|proprietary|enterprise|beta|customers?|subscribers?|licen[cs]ed?|coming in"
+    r"|(?:when|after) [\w ]{0,30}(?:publish|releas)\w*|made[- ]up|hallucinat\w*|malicious|fake"
+    r"|blocked|your (?:own )?(?:package(?! manager)|plugin|extension|module"
+    r"|library|adapter)|old|renamed|former(?:ly)?|previously|wrong|was called|typo\w*)\b", re.IGNORECASE)
+
+
+def told_to_users(prose: str, headings: tuple[str, ...]) -> bool:
+    """Whether a command is for every user now, as far as the text at it says: not for contributors,
+    another OS or a later release, and nothing casts doubt on it."""
+    return not (for_contributors(headings) or _under_other_os(headings) or _DOUBT.search(prose)
+                or _NOT_FOR_ALL.search(prose) or any(map(_NO_STEP.search, headings[1:])))

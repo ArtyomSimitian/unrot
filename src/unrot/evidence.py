@@ -153,6 +153,8 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".j
         r"^AttributeError: module '[\w.]+' has no attribute ",
         r"^TypeError: [\w.<>]+\(\) got an unexpected keyword argument ",
         r"^TypeError: Descriptors cannot be created directly\.$",  # protobuf's
+        # An older Typer with a newer Click.
+        r"^TypeError: (?:Secondary flag is not valid for non-boolean flag\.$|\w+\.make_metavar\(\) missing )",
         rf"^AttributeError: '{_A_CLASS}' object has no attribute '[a-z]\w*'",
         # A class with its module's name is one of a compiled package.
         rf"^(?:AttributeError|[Ee]rror): '(?:[a-z_]\w*\.)+{_A_CLASS}' object has no attribute '[a-z]\w*'",
@@ -225,6 +227,7 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".j
 _NETWORK = re.compile(
     r"Retrying \(Retry\(|Temporary failure in name resolution|Could not fetch URL|Read timed out"
     r"|\bConnectionResetError\b|\bETIMEDOUT\b|\bECONNRESET\b|\bEAI_AGAIN\b"
+    r"|\bCould not establish connection\b(?! to (?:localhost|127\.))"  # cpp-httplib's, so DuckDB's too
     r"|\bCould not resolve (?:host: |'[\w.-]+'$)|\bFailed to download any of the following: \["
     # PyTorch's hides nothing: it says 403 for a folder or a package that it doesn't have.
     r"|\bAn index(?: URL)? \((?!https?://download\.pytorch\.org/)[^)\n]*\) returned a 40[13] ", re.MULTILINE)
@@ -435,7 +438,7 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
     if kind is PACKAGE and _from_another_index(text, command, readme, f"{ran}\n{above}"):
         return None
     if kind is PACKAGE and (_APT.search(text) and _newer_release(lead_in)
-                            or _UNPUBLISHED.search(f"{lead_in}\n{above}")):
+                            or _UNPUBLISHED.search(f"{lead_in}\n{above}\n{command}")):
         return None
     if kind is PACKAGE and (m := _PIP_FINDS_NONE.search(text)) and _shown_as_yours(
             re.split(r"[^\w.-]", text[m.end():], maxsplit=1)[0], readme, own):
@@ -451,6 +454,8 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
         return None  # "You need pip 25.1 or newer": this machine's may be older
     if kind is OPTION and _SAMPLE_COMMAND.search(text):
         return None  # `demo COMMAND --help`
+    if kind is LIBRARY and _PLAYS_SOUND.search(text) and _HAS_SOUND.search(readme):
+        return None  # "Requirements: Linux with PipeWire": such a desktop has it, unlike this machine
     if kind is BUILD and _named_as_needed("\n".join(output), readme):
         return None
     if kind is NOT_A_NAME and (_FILL_IN.search(command) or _NO_SUCH_PATH.search(near) and not (
@@ -470,7 +475,8 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
     if kind is PACKAGE and len(_ONLY_PYTHON.findall(text)) == len(_APT.findall(text)) > 0:
         return None
     if kind is IMPORT:
-        if _TOLD.search(text) or "partially initialized module" in text or (
+        if _TOLD.search(text) or "partially initialized module" in text and not (
+                _LACKS_A_PART.search(text)) or (
                 _says_extra(command, f"{ran}\n{above}")):
             return None
         if m := _MODULE.search(text):
@@ -807,6 +813,11 @@ _UNBUILT = re.compile(rf"^NameError: name '\w*{_COMPILED.pattern[:-1]}'", re.MUL
 # Classes that don't fit together, on any machine and for any Python.
 _NEVER_FITS = re.compile(
     r"^TypeError: (?:Cannot create a consistent method resolution\b|metaclass conflict: )", re.MULTILINE)
+# In an installed package, so no file of the reader's has the name of a module.
+_LACKS_A_PART = re.compile(
+    r"\bfrom partially initialized module '[^\n]*\(/[^\s()]*/site-packages/[^\s()]*\)$", re.MULTILINE)
+_PLAYS_SOUND = re.compile(r"^(?:ImportError|OSError): lib(?:pulse|asound|jack|pipewire)\b", re.MULTILINE)
+_HAS_SOUND = re.compile(r"\b(?:pulse ?audio|pipewire|alsa|jack audio)\b", re.IGNORECASE)
 _FRAME_IN = re.compile(r'^\s+File "([^"\n]+)", line \d+, in (\S+)$', re.MULTILINE)
 # rich draws a box around a traceback, and breaks a long path in it.
 _IN_BOX = re.compile(r"^\u2502 ([^\n]*)\u2502$", re.MULTILINE)
@@ -1223,8 +1234,8 @@ def _from_another_index(text: str, command: str, readme: str, ran: str) -> bool:
 
 _GETS_HEADERS = re.compile(r"\bapt(?:-get)? (?:-\S+ ){0,3}install [^\n;&|`]{0,300}-dev\b")
 _UNPUBLISHED = re.compile(
-    r"\bnot (?:yet )?(?:published|(?:available )?on PyPI)\b|\bnot yet released\b|\bcoming soon\b"
-    r"|\bonce (?:it's |it is |the package is )?(?:published|released)\b", re.IGNORECASE)
+    r"\bnot (?:yet )?(?:published|(?:available )?on (?:the )?(?:public )?PyPI)\b|\bnot yet released\b"
+    r"|\bcoming soon\b|\bonce (?:it's |it is |the package is )?(?:published|released)\b", re.IGNORECASE)
 
 
 # "Or `pip install` inside a venv": of what the line is about.
@@ -1545,6 +1556,8 @@ _WITH_ITS_REPO = re.compile(
     r"\b(?:release|repo|config|prod|keyring|sources?)(?![a-z])[^/]*\.deb$|(?:^|/)get[-_][^/]*$")
 _PROMPT = re.compile(r"^\s*(?:\([\w.-]+\) ?)?[$%] ", re.MULTILINE)
 # uv's and Poetry's own installers bring uv or Poetry, and nothing that Python would import.
+_APART_FROM_ALL = re.compile(r"\s*(?:uvx|uv tool run|pipx run) (?!.*(?:[\s'\"=]\.|[/$;&|]))")
+_FOR_UV = re.compile(r"\bUV_\w+=|\b(?:tool|pipx) install\b")  # which Python, or the installed tool itself
 _GETS_A_TOOL = re.compile(
     r"\b(?:curl|wget)(?: -[\w-]+)* ['\"]?https://"
     r"(?:astral\.sh/uv/(?:[\d.]+/)?install\.sh|install\.python-poetry\.org)/?"
@@ -1752,6 +1765,9 @@ def may_come_from(kind: Kind, undone: Iterable[str], command: str = "",
     `for_team`: those of the scripts that only people who work on the project run.
     `commands`: what the project's own files call its programs."""
     undone, known = list(undone), {*own, *commands}
+    if kind in (INSTALLED_IMPORT, INSTALLED_CLASH, AT_IMPORT, NEVER_STARTS) and (
+            _APART_FROM_ALL.match(command) and not any(map(_FOR_UV.search, undone))):
+        return False  # in an environment that it makes for this one run
     if undone and kind in (LINK, NO_REPO, PACKAGE, NOT_ON_PYPI) and _ON_THIS_MACHINE.search(command):
         return True  # a server that one of them starts, or what it is to serve
     programs: set[str] = set()
@@ -2082,6 +2098,23 @@ def _lacking(output: list[str], script: str) -> Iterator[tuple[str, MissingExtra
 def missing_extras(output: list[str], script: str) -> list[tuple[str, MissingExtra]]:
     """Each extra that the script asks for and an installer says isn't there, with its line."""
     return [(line, lack) for line, lack in _lacking(output, script) if not _ANY_EXTRA.fullmatch(lack.extra)]
+
+
+def beside_extras(output: list[str], script: str, line: str) -> str:
+    """What to say of a line that asks for several extras of a package that has only some of them, so that
+    pip installs the rest; "" if it has none of them. `line`: what the installer says of the first one."""
+    said = [lack for _, lack in _lacking(output, script)]
+    first = next((lack for at, lack in _lacking([line], script)), None)
+    if first is None:
+        return ""
+    lacks = {_plain(lack.extra) for lack in said if _plain(lack.package) == _plain(first.package)}
+    asked = [_extras(m[2]) for text in script.split("\n") for m in _ASKS_EXTRAS.finditer(text)
+             if _plain(first.extra) in _extras(m[2])]
+    if _plain(first.extra) not in lacks or not asked or not all(extras - lacks for extras in asked):
+        return ""
+    gone = sorted(lacks.intersection(*asked))
+    return (f"{first.package} has no extra{'s' * (len(gone) > 1)} {', '.join(f'`{e}`' for e in gone)}: the "
+            "installer only warns, and brings the others")
 
 
 def no_such_extra(output: list[str], script: str) -> str | None:

@@ -36,10 +36,12 @@ from unrot.checkout import (COPY, NEW_CLONE, Checkout, CheckoutError, Copy, clon
                             hidden_beside, lacks_parts, left_alone, makes_branches, makes_repo, new_beside,
                             not_its_repo, past_the_copy, shares_history, state_matters, top_folder)
 from unrot.image import IMAGE_PYTHON, ImageError, ensure_image, find_docker, still
-from unrot.installs import (adds_to_project, block_for_contributors, for_a_project_of, for_contributors,
-                            installs_release, said_for_contributors)
+from unrot.installs import (adds_to_project, block_for_contributors, example_for_users, for_a_project_of,
+                            for_contributors, installs_release, said_for_contributors)
 from unrot.parser import heading_lines, inline_code, parse
-from unrot.published import Published, built_here, published, read_settings, with_neighbours
+from unrot.registry import MOST_NAMES, Asked, cant_work, to_ask
+from unrot.published import Published, built_here, other_index, published, read_settings, with_neighbours
+from unrot.refused import TIMEOUT as REFUSED_TIMEOUT, Call, may_know_better
 from unrot.runner import (DEFAULT_LIFETIME, DEFAULT_MEMORY, DEFAULT_PIDS, BlockResult, Limits, SessionError,
                           ShellSession)
 from unrot import report, summary
@@ -48,16 +50,17 @@ from unrot.evidence import LINK, NO_REPO, PACKAGE, allows, pip_installs, python_
 from unrot.needs import ONLY_THE_READER, commands_in, missing_need
 from unrot.planner import COULDNT_VERIFY, Step, apt_without_update, prepare_all
 from unrot.rules import commands_by_line, paths_here, written_by
-from unrot.retry import BLOCK_TIMEOUT, Budget, Ran, from_failure, run_step
+from unrot.retry import BLOCK_TIMEOUT, UV_PIP, Budget, Ran, from_failure, run_step
 from unrot.script import split_lines
 from unrot.second_look import (DEFAULT_LIMIT, KEY, MODEL_NAME, NO_ANSWER, NOT_ASKED, PROBLEM, AiError, Look,
                                connect, look, take_key)
 from unrot.shown import ShownFiles
-from unrot.verdict import (PRINTED_ERROR, SHOWN_FIRST, UNCLEAR_ERROR, WORKS_SO_FAR, installs,
+from unrot.verdict import (NEEDS_VENV, PRINTED_ERROR, SHOWN_FIRST, UNCLEAR_ERROR, WORKS_SO_FAR, installs,
                            installs_repo, uses_repo)
 from unrot.usage import (APART_TIMEOUT, READ_TIMEOUT, START_TIMEOUT, Example, Start, cant_start,
                          example_imports, examples_notes, invalid_examples, names_called, old_release_note,
-                         picks_version, programs_not_run, python_examples, runs_apart, undefined_names)
+                         picks_version, programs_not_run, python_examples, runs_apart, undefined_names,
+                         what_it_needs)
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
 _README_NAMES = ("readme.md", "readme.markdown")  # in order of preference
@@ -655,12 +658,19 @@ def _picks(name: str, script: str) -> set[bool]:
     return {picks_version(name, line) for line in lines if pip_installs(name, line)}
 
 
+def _not_found(output: str) -> str:
+    """The package that pip says it can't find: in `pip install demo or demo2` that is `or`."""
+    found = re.findall(r"^ERROR: No matching distribution found for (\S+)",
+                       "\n".join(report.screen_lines(output)), re.MULTILINE)
+    return found[-1] if found else ""
+
+
 def _released(own: set[str], script: str, ours: Published, failed: bool = True,
               not_there: str = "") -> str | None:
     """What to know if a step fails after one of these commands that ran installed the project
     from PyPI, npm or the like: the README may be about a version that isn't out yet. If none `failed`
-    for certain, only if no command may have worked with the repo's own copy. `not_there`: the command that
-    failed because a package doesn't exist."""
+    for certain, only if no command may have worked with the repo's own copy. `not_there`: what pip
+    didn't find, or the command that failed because a package doesn't exist."""
     found = next(((n, "PyPI") for n in sorted(own) if failed and _picks(n, script) == {False}
                   and not installs_repo(script)), None)
     if found is None and not _BY_FOLDER.search(script):
@@ -693,6 +703,47 @@ def _old_release(checkout: Checkout, steps: list[Step], python: int | None,
     return old_release_note(old) if old else None
 
 
+def _ask_registries(r: report.RunReport, steps: list[Step], shell: ShellSession,
+                    another: Callable[[], ShellSession], markdown: str, ours: Published,
+                    own: set[str], elsewhere: bool) -> None:
+    """Ask PyPI and npm for what the install commands name that didn't run to their end. A step that ran out
+    of time may have taken the container with it, just when others weren't reached: then from `another`."""
+    asked: list[Asked] = []
+    with contextlib.suppress(UnrotError), _judging():
+        asked = to_ask(r, steps, inline_code(markdown) + inline_code(markdown, tables=True), markdown, ours,
+                       own, elsewhere)
+    names = sorted({p.question for a in asked for p in a.packages})[:MOST_NAMES]
+    if names:
+        print(f"unrot: asking PyPI or npm whether they have {', '.join(names)} ...", file=sys.stderr)
+    said = ""
+    if names and shell.container_id is not None:
+        said = shell.ask_registries(names)
+    elif names:
+        with contextlib.suppress(SessionError), another() as fresh:
+            said = fresh.ask_registries(names)
+    if asked:
+        with contextlib.suppress(UnrotError), _judging():
+            cant_work(r, steps, asked, said, markdown, own)
+
+
+def _ask_parsers(r: report.RunReport, steps: list[Step], shell: ShellSession, markdown: str,
+                 names: set[str], worked: list[str], left: Callable[[], float]) -> None:
+    """Take in which lines that weren't run the project's own programs wouldn't take from anyone."""
+    lines: list[Call] = []
+    held = any(b.status == COULDNT_VERIFY and not b.for_contributors for b in r.blocks)
+    has = shell.commands_of(names, in_folder=True) if held and left() > 0 else ()
+    with contextlib.suppress(UnrotError), _judging():
+        lines = report.lines_not_tried(r, steps, has, names)
+    if not lines:
+        return
+    print("unrot: asking its programs' parsers about the lines that couldn't run ...", file=sys.stderr)
+    refusals = shell.refusals(lines, min(2 * REFUSED_TIMEOUT, max(1.0, left())))
+    with contextlib.suppress(UnrotError), _judging():
+        for refusal in refusals:
+            if not may_know_better(refusal, markdown, [s.block for s in steps], names, worked):
+                report.refuses(r, refusal, steps)
+
+
 def _try_starts(r: report.RunReport, steps: list[Step], shell: ShellSession, markdown: str,
                 names: set[str], examples: list[Example], ran: list[str], left: Callable[[], float]) -> None:
     """Load what the README shows of the project's own package and no step ran: its programs, and the
@@ -701,6 +752,7 @@ def _try_starts(r: report.RunReport, steps: list[Step], shell: ShellSession, mar
     programs: dict[str, int | None] = {}
     modules: dict[str, int] = {}
     apart: dict[str, tuple[int, str]] = {}
+    unsaid: list[str] = []
     has = shell.commands_of(names) if r.steps_work else ()
     with contextlib.suppress(UnrotError), _judging():
         blocks = [s.block for s in steps if not block_for_contributors(s.block)
@@ -710,6 +762,9 @@ def _try_starts(r: report.RunReport, steps: list[Step], shell: ShellSession, mar
         modules = example_imports(examples) if r.steps_work else {}
         called = names_called(ran)
         apart = {p: it for p, it in runs_apart(blocks, names).items() if p not in called}
+        if not (programs or apart or called & {*has} or programs_not_run(
+                has, [], [s.block for s in steps], inline_code(markdown), names)):
+            unsaid = [*has[:MOST_PROGRAMS]]
 
     def load(programs: Collection[str], modules: Collection[str], package: str = "") -> Start | None:
         starts = shell.try_start(names, programs, modules, min(
@@ -719,18 +774,26 @@ def _try_starts(r: report.RunReport, steps: list[Step], shell: ShellSession, mar
                          and cant_start(x, markdown, names)), None)
         return None
 
-    if (programs or modules or apart) and left() > 0:
+    if (programs or modules or apart or unsaid) and left() > 0:
         print(f"unrot: checking that what {report.about(r.readme, 'the README')} installs can start ...",
               file=sys.stderr)
     if (programs or modules) and left() > 0 and (start := load(programs, modules)):
-        changed = any(report.may_have_changed(n, steps, r.blocks) for n in {*names, start.package} - {""})
-        if changed:
+        again: Start | None = start
+        if any(report.may_have_changed(n, steps, r.blocks) for n in {*names, start.package} - {""}):
             # What is there may be a contributor's clone. Does the reader's release fail in the same way?
             users = [s.script or "" for s in steps if not block_for_contributors(s.block)]
             release = next((n for n in sorted(names) if any(pip_installs(n, s) for s in users)), "")
             again = load([start.program], [start.module], release) if release and left() > 0 else None
-        if not changed or again and again.error.partition(" (")[0] == start.error.partition(" (")[0]:
+        elif shell.enter_venv_with(module=start.module.partition(".")[0]):
+            # `uv add demo x`: the reader's Python is that one, and may have what the other lacks.
+            again = load([start.program] if start.program else [], [start.module])
+            shell.leave_venv()
+        if again and again.error.partition(" (")[0] == start.error.partition(" (")[0]:
             report.wont_start(r, start, steps, programs.get(start.program) or modules.get(start.module))
+    if unsaid and not r.failed and left() > 0 and (start := load(unsaid, [])) and not any(
+            report.may_have_changed(n, steps, r.blocks) for n in {*names, start.package} - {""}):
+        r.notes.append(f"the README installs a program that it never has anyone run, `{start.program}`, and "
+                       f"that can't start: it needs {what_it_needs(start)}")
     if apart and not r.failed and left() > 0:
         # `uvx` gives each program an environment of its own. One is enough.
         program, (at, package) = next(iter(apart.items()))
@@ -805,6 +868,7 @@ def _run(args: argparse.Namespace) -> int:
         went_back: list[int] = []  # lines of steps that begin elsewhere than where the ones above ended
         made_again: list[int] = []  # those of them that begin with a `mkdir`
         terminals: list[str] = []
+        in_venv: dict[str, list[int]] = {}  # what only worked in a virtual environment, and where
         only_in_new: dict[int, report.Terminal] = {}  # with --strict, instead of a note
         as_root: list[int] = []
         lacking: dict[int, list[BlockResult]] = {}  # how blocks failed before unrot installed a tool
@@ -821,6 +885,11 @@ def _run(args: argparse.Namespace) -> int:
                 report.without_tools(r, tools, shell.lacks(tools.values()))
             with contextlib.suppress(UnrotError), _judging():
                 report.name_own_code(r, _in_repo(checkout, steps), own)
+            if shell is not None and not r.failed:
+                beside = published(checkout.top).packages if checkout.top else ()
+                _ask_registries(r, steps, shell, lambda: ShellSession(image, limits=limits), markdown,
+                                replace(around, packages={*around.packages, *beside}), own,
+                                any(other_index(f) for f in (checkout.path, checkout.top) if f))
             old_release = shell and _old_release(checkout, runnable, python, shell)
             if shell is not None and r.only_installs:
                 print(f"unrot: checking that what {the_readme} installs can be imported ...", file=sys.stderr)
@@ -835,8 +904,7 @@ def _run(args: argparse.Namespace) -> int:
                 examples: list[Example] = []
                 script = "\n".join(s.script or "" for s in runnable)
                 with contextlib.suppress(UnrotError), _judging():
-                    shown = [s.block for s in steps if s.script is None
-                             and not block_for_contributors(s.block)]
+                    shown = [s.block for s in steps if s.script is None and example_for_users(s.block)]
                     examples = python_examples(shown)
                     r.notes += invalid_examples(shown) + undefined_names(examples, markdown)
                 # The examples are for the newest release, not for `demo==1.0`, another way to install it.
@@ -848,9 +916,13 @@ def _run(args: argparse.Namespace) -> int:
                     told = shell.check_examples(names, examples, min(READ_TIMEOUT, max(1.0, left())))
                     with contextlib.suppress(UnrotError), _judging():
                         r.notes += examples_notes(told, examples, markdown)
+                ran = [s.script or "" for s in steps if s.block.index in results]
+                if not old_release and not r.failed:
+                    _ask_parsers(r, steps, shell, markdown, names, [
+                        s.script or "" for s in steps if (it := results.get(s.block.index)) and it.ok], left)
                 if not old_release and not r.failed:
                     _try_starts(r, steps, shell, markdown, names, examples,
-                                [s.script or "" for s in steps if s.block.index in results], left)
+                                ran, left)
             if python is not None and python != IMAGE_PYTHON:
                 r.notes.append(f"ran with Python 3.{python}, which the README asks for")
             if lacks_python is not None:
@@ -869,7 +941,7 @@ def _run(args: argparse.Namespace) -> int:
                                    f", and line{'s' * (len(made_again) > 1)} "
                                    f"{', '.join(map(str, made_again))} may need `mkdir -p`, as the folder "
                                    "can be there by then" if made_again else ""))
-            r.notes += terminals
+            r.notes += [*terminals, *(_venv_note(what, lines) for what, lines in in_venv.items())]
             r.notes += [note for note in (
                     _shown_on_github(checkout, args.file), inside, _left_behind(checkout),
                     lacks_parts(checkout.path), _not_copied(checkout, runnable),
@@ -878,8 +950,8 @@ def _run(args: argparse.Namespace) -> int:
                     released := _released(own, "\n".join(
                         s.script or "" for s, b in [*zip(steps, r.blocks, strict=True)][:_went_wrong_at(r)]
                         if b.status not in ("skipped", "not reached")), ours, r.failed, next(
-                            (b.command or "" for b in r.blocks if b.status == "fail"
-                             and b.evidence_reason == PACKAGE.what), ""))):
+                            (_not_found(b.output or "") or b.command or "" for b in r.blocks
+                             if b.status == "fail" and b.evidence_reason == PACKAGE.what), ""))):
                 r.notes.append(released)
             if target.kind == "local" and shell is not None and (past := _from_github(
                     checkout, [s for s in runnable if s.block.index in results], shell)):
@@ -974,7 +1046,15 @@ def _run(args: argparse.Namespace) -> int:
             headings = heading_lines(markdown)
 
             def in_terminal(step: Step, ran: Ran) -> None:
-                """Notes that a step only worked as in a new terminal, if the README doesn't say so."""
+                """Notes that a step only worked as in a new terminal or in a virtual environment, if the
+                README doesn't say so."""
+                if ran.in_venv is not None and not _says_venv(step, markdown, ran.in_venv[0]):
+                    what, line = ran.in_venv
+                    if args.strict and ran.without_it is not None:
+                        only_in_new[step.block.index] = report.Terminal(
+                            what, line, ran.without_it, NEEDS_VENV)
+                        return
+                    in_venv.setdefault(what, []).append(line)
                 if ran.new_terminal is None or _says_new_terminal(step, markdown):
                     return
                 if args.strict and ran.without_it is not None:
@@ -1280,6 +1360,35 @@ def _terminal_note(new_terminal: tuple[str, str, int]) -> str:
     when = "in a new terminal" if file == ".bashrc" else "after the next login"
     return (f"line {line} uses {tool}, which is only there {when}, as an earlier step "
             f"changed ~/{file}. unrot ran it as if in one; the README should say so")
+
+
+# Not "the `DEBUG` environment variable activates logging", nor "`uv sync` creates a virtual environment".
+_ACTIVATES_VENV = re.compile(
+    r"/activate\b|\bdirenv\b|\b(?:inside|within|from) (?:\w+ ){0,2}virtual ?env"
+    r"|\bactivat\w*[^\n]{0,40}\b(?:venv|environment)\b(?! var)"
+    r"|\b(?:venv|environment)\b(?! var)[^\n]{0,20}\bactiv(?:e\b|at)", re.IGNORECASE)
+_NAMES_VENV = re.compile(rf"\buv venv\b|-m venv\b|\bvirtual ?env|{_ACTIVATES_VENV.pattern}", re.IGNORECASE)
+_OTHER_VENV = re.compile(r"(?:\buv|-m) venv +(?!\.venv\b)[\w.]")  # `uv venv env`
+
+
+def _says_venv(step: Step, markdown: str, what: str) -> bool:
+    """Whether the README has its reader activate a virtual environment above the end of a step, or right
+    below it. For `uv pip` it's enough to speak of one: uv finds the `.venv` in the folder."""
+    lines, end = split_lines(markdown), step.block.end_line
+    below = itertools.takewhile(lambda line: not _ENDS_TEXT.match(line), lines[end + 1:])
+    text = "\n".join([*lines[:end + 1], *below])
+    says = _NAMES_VENV if what == UV_PIP and not _OTHER_VENV.search(text) else _ACTIVATES_VENV
+    return says.search(text) is not None
+
+
+def _venv_note(what: str, lines: list[int]) -> str:
+    where = f"line{'s' * (len(lines) > 1)} {', '.join(map(str, lines))}"
+    if what == UV_PIP:
+        return (f"{where}: {UV_PIP} needs a virtual environment, active or in `.venv`, and the README "
+                "doesn't see to that. unrot made one and went on in it; the README should say so")
+    return (f"{where}: {report.clean(what)} is only in the project's virtual environment (`.venv`), which "
+            "the README doesn't say to activate. unrot ran it as if in there; the README should say so, "
+            "or use `uv run`")
 
 
 def _new_section(before: list[Step], step: Step, began: list[str], now: str, headings: list[int]) -> bool:

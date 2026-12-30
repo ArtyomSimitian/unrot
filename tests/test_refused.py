@@ -1,0 +1,233 @@
+"""refused.py and parsers.py: the lines that the project's own program doesn't take, asked of its parser."""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from tests.timing import cpu_limit
+from unrot.parser import parse
+from unrot.refused import Call, Refusal, ask_command, calls, may_know_better, only_gets, read_refusals
+
+# argparse is Python's own. Of click, only what is asked here, in the same words.
+_CLICK = '''
+class NoSuchOption(Exception):
+    def __init__(self, option_name): self.option_name = option_name
+class Context:
+    ignore_unknown_options = False
+    def __init__(self, command, info_name=None, parent=None): self.command, self.parent = command, parent
+    def find_root(self): return self.parent.find_root() if self.parent else self
+class Parser:
+    def __init__(self, options): self.options = options
+    def parse_args(self, args):
+        while args and args[0].startswith("--"):
+            if args[0] not in self.options: raise NoSuchOption(args[0])
+            del args[:2]
+        return {}, args, []
+class Command:
+    context_class, context_settings = Context, {}
+    def __init__(self, *options, **commands): self.options, self.commands = options, commands
+    def make_parser(self, context): return Parser(self.options)
+    def make_context(self): return self
+    def main(self, args=None, prog_name=None, standalone_mode=True):
+        self.make_context() and open("ran", "w").close()
+    def __call__(self): return self.main()
+class Group(Command):
+    def get_command(self, context, name): return self.commands.get(name)
+    def list_commands(self, context): return [*self.commands]
+    def resolve_command(self, context, args):
+        name = args[0].replace("_", "-")
+        if name not in self.commands: raise ValueError(f"No such command {name!r}")
+        return name, self.commands[name], args[1:]
+'''
+_DEMO = '''
+import argparse, socket, sys
+from click.core import Command, Group
+def main():
+    parser = argparse.ArgumentParser()
+    commands = parser.add_subparsers(required=True)
+    run = commands.add_parser("run")
+    run.add_argument("file", type=argparse.FileType())
+    run.add_argument("--key", required=True, type=int)
+    if sys.platform == "none": commands.add_parser("tray")
+    parser.parse_args()
+    open(__file__ + ".ran", "w").close()
+app = Group("--all", infra=Group(up=Command("--gpu")), go=Command(), **{"a-b": Command()})
+class Own(Group):
+    def get_command(self, context, name): return None
+own = Own()
+def rich():
+    from rich_click.rich_group import RichGroup
+    RichGroup(go=Command())()
+class Mine(Group):
+    def main(self, args=None): self.make_context() and open("ran", "w").close()
+mine = Mine()
+if "no_such" in sys.modules:
+    @app.command()
+    def log_in(): pass
+def online():
+    socket.create_connection(("127.0.0.1", 9))
+    main()
+def catches():
+    try: main()
+    except BaseException: open("ran", "w").close()
+class Tells(argparse.ArgumentParser):
+    def error(self, message): raise ValueError(message)
+def fallback(parser=Tells):
+    parser = parser()
+    parser.add_subparsers().add_parser("run")
+    try: parser.parse_args()
+    except (ValueError, argparse.ArgumentError): open("ran", "w").close()
+def returns(): fallback(lambda: argparse.ArgumentParser(exit_on_error=False))
+def inside():
+    app.main(standalone_mode=False)
+def by_hand():
+    open("ran", "w").close()
+    main()
+def others():
+    import fire, os
+    os.mkdir("ran")
+def deaf():
+    import signal, time
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    signal.signal(signal.SIGALRM, signal.SIG_IGN)
+    time.sleep(60)
+def alias():
+    import sys
+    sys.argv[1:] = ["no", "such"]
+    main()
+'''
+
+
+@pytest.fixture
+def asked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "click").mkdir()
+    (tmp_path / "click/__init__.py").touch()
+    (tmp_path / "click/core.py").write_text(_CLICK)
+    (tmp_path / "rich_click").mkdir()
+    (tmp_path / "rich_click/__init__.py").write_text("from rich_click.rich_group import RichGroup\n")
+    (tmp_path / "rich_click/rich_group.py").write_text(
+        "from click.core import Group\nclass RichGroup(Group):\n"
+        "    def main(self, args=None): open('ran', 'w').close()\n")
+    (tmp_path / "fire.py").touch()
+    (tmp_path / "demo_x.py").write_text(_DEMO)
+    (tmp_path / "plain_x.py").write_text("def main(): open(__file__ + '.ran', 'w').close()\n")
+    info = tmp_path / "demo_x-1.0.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text("Metadata-Version: 2.1\nName: demo-x\nVersion: 1.0\n")
+    programs = {"demo": "demo_x:main", "app": "demo_x:app", "own": "demo_x:own", "rich": "demo_x:rich",
+                "mine": "demo_x:mine", "online": "demo_x:online", "alias": "demo_x:alias",
+                "others": "demo_x:others", "deaf": "demo_x:deaf",
+                "catches": "demo_x:catches", "fallback": "demo_x:fallback",
+                "returns": "demo_x:returns", "inside": "demo_x:inside",
+                "by-hand": "demo_x:by_hand", "plain": "plain_x:main", "lost": "no_such:main"}
+    (info / "entry_points.txt").write_text(
+        "[console_scripts]\n" + "".join(f"{name} = {at}\n" for name, at in programs.items()))
+    for name in programs:
+        (tmp_path / "bin" / name).write_text(f"#!{sys.executable}\n")
+        (tmp_path / "bin" / name).chmod(0o755)
+
+    def ask(script: str) -> list[tuple[int, str, str, str]]:
+        found = calls(parse(f"```sh\n{script}\n```\n")[0], programs)
+        env = {**os.environ, "PATH": f"{tmp_path}/bin:{os.environ['PATH']}", "PYTHONPATH": str(tmp_path)}
+        out = subprocess.run(["bash", "-c", ask_command(found)], env=env, cwd=tmp_path, check=False,
+                             capture_output=True, text=True).stdout
+        assert not [*tmp_path.glob("*.ran"), *tmp_path.glob("ran")]  # only asked
+        return [(r.call.line - 1, r.kind, r.word, r.has) for r in read_refusals(out, found)]
+
+    return ask
+
+
+def test_what_a_programs_parser_does_not_know(asked) -> None:
+    # Neither a missing file, a missing option nor a wrong value.
+    assert asked("demo run no-such.txt\ndemo run x.txt --key abc") == []
+    assert asked("demo run x.txt --key 1 --fast\ndemo stop\ndemo run x.txt -z=1") == [
+        (1, "option", "--fast", ""), (2, "command", "stop", "run"), (3, "option", "-z", "")]
+    assert asked("app go x.txt\napp --all 1 infra up --gpu auto\napp a_b\napp") == []
+    assert asked("app deploy --gpu auto\napp infra down\napp infra up --fast\nuv run app gone") == [
+        (1, "command", "deploy", "infra, go, a-b"), (2, "command", "down", "up"), (3, "option", "--fast", ""),
+        (4, "command", "gone", "infra, go, a-b")]
+    # The library's own subclass, which the program loads only when it starts.
+    assert asked("rich go\nrich stop") == [(2, "command", "stop", "go")]
+    assert asked("catches stop\ncatches run x") == [(1, "command", "stop", "run")]
+    # It has these elsewhere, or with another package.
+    assert asked("demo tray\napp log-in\napp up") == [(3, "command", "up", "infra, go, a-b")]
+
+
+def test_which_programs_are_not_asked(asked) -> None:
+    # Its commands may come from the reader's settings, it talks to others before it reads its words, it puts
+    # others in their place, it writes a file, it has no parser or another kind too, or it can't start.
+    # One with a `main` of its own stops there.
+    assert asked("own x\nmine x\nonline stop\nalias stop\nby-hand stop\nplain stop\nlost stop\n"
+                 "others stop") == []
+
+
+def test_a_program_that_copes_with_an_unknown_command(asked) -> None:
+    # `demo hello` may be short for `demo run hello` there, but it knows an option or not.
+    assert asked("fallback hello\nreturns hello\ninside hello") == []
+    assert asked("inside --fast go") == [(1, "option", "--fast", "")]
+
+
+def test_a_program_that_no_signal_ends_is_killed(asked, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("unrot.refused.TIMEOUT", 4)
+    assert asked("deaf stop") == []  # and comes back
+
+
+@pytest.mark.parametrize("line", [
+    "demo <command>", "demo COMMAND", "demo command", "demo my-task", "demo ./x", "demo add [--fast]",
+    "demo add ... --fast", "demo run|stop", "other stop", "DEMO_BETA=1 demo stop",
+    "demo task1", "demo mytask", "demo --option x", "demo --your-key x"])
+def test_a_blank_is_not_the_readmes_word(line: str) -> None:
+    said = "\n".join(f"unrot-refused\t0\t{kind}\t{word}\tx" for word in line.split()[1:]
+                     for kind in ("command", "option"))
+    assert read_refusals(said, calls(parse(f"```sh\n{line}\n```\n")[0], {"demo"})) == []
+
+
+def test_the_lines_of_a_block_that_start_a_program() -> None:
+    block = parse("```console\n$ cd x && demo a '[1]' | wc\ndemo b\n$ demo c\n```\n")[0]
+    assert calls(block, {"demo"}) == [Call(2, "demo", ("a", "[1]")), Call(4, "demo", ("c",))]
+    assert calls(block, {"demo"}, 3) == [Call(4, "demo", ("c",))]
+
+
+@pytest.mark.parametrize(("readme", "knows"), [
+    ("```sh\ndemo gone\n```\n", False),
+    ("## Coming soon\n\n```sh\ndemo gone\n```\n", True),
+    ("A typo gives an error:\n\n```sh\ndemo gone  # wrong\n```\n", True),
+    ("```sh\ndemo gone\n```\n\nIt needs `pip install 'demo[more]'`.\n", True),
+    ("```sh\ndemo gone\n```\n\nIt needs the `more` extra.\n", True),
+    ("```sh\ndemo gone\n```\n\nOr `uv sync --extra more`.\n", True),
+    ("```sh\ndemo gone\n```\n\nIt is in demo-gone, on PyPI.\n", True),
+    ("With the web plugin installed:\n\n```sh\ndemo gone\n```\n", True),
+    ("```sh\ndemo gone\n```\n\n```python\n@task\ndef gone(c): ...\n```\n", True),
+    ("```sh\ndemo gone\n```\n\n```toml\n[tasks.gone]\nrun = 'x'\n```\n", True),
+    ("```sh\ndemo gone\n```\n\n```yaml\ntasks:\n  - name: gone\n```\n", True),
+    ("New in 1.2:\n\n```sh\ndemo gone\n```\n", True),
+    ("Your own commands work too:\n\n```sh\ndemo gone\n```\n", True),
+    ("```sh\ndemo gone\n```\n\nSave this as `commands/gone.py`.\n", True),
+    ("```sh\ndemo gone\n```\n\nTo test it, `pip install -e '.[dev]'`.\n", False),
+    ("```sh\ndemo gone\n```\n\n```python\ngone = demo.all('gone')\n```\n", False),
+    ("```sh\ndemo gone\n```\n\n```toml\n[aliases]\ngone = 'go -x'\n```\n", True)])
+def test_whether_the_readme_says_why_it_is_not_there(readme: str, knows: bool) -> None:
+    blocks = parse(readme)
+    call = next(c for b in blocks for c in calls(b, {"demo"}))
+    refusal = Refusal(call, "command", "gone", "go")
+    assert may_know_better(refusal, readme, blocks, {"demo"}, ["pip install demo"]) is knows
+
+
+@pytest.mark.parametrize("text", ["\n" * 200_000, "- " * 100_000, "[" * 200_000, "|\n" * 100_000])
+def test_a_long_readme_is_searched_fast(text: str) -> None:
+    readme = f"```sh\ndemo gone\n```\n\n{text}"
+    refusal = Refusal(Call(2, "demo", ("gone",)), "command", "gone", "go")
+    with cpu_limit(2):
+        may_know_better(refusal, f"{readme}\ndemo[more]", [], {"demo"}, [text])
+
+
+@pytest.mark.parametrize(("line", "only"), [
+    ("pip install demo-x==VERSION", True), ("pip install git+https://github.com/o/Demo_X.git@<tag>", True),
+    ("uv pip install -e '.[dev]'", True), ("uv sync", True), ("pip install demo-x demo-x-more", False),
+    ("pip install -r x.txt", False), ("npm install demo-x", False)])
+def test_what_installs_only_the_project_itself(line: str, only: bool) -> None:
+    assert only_gets(line, {"demo-x"}) is only

@@ -74,7 +74,7 @@ tested alone and the study can cache stage outputs.
 
 Input: a markdown file. Output: a list of `Block(index, lang, info, text,
 start_line, end_line, prose_before, headings, heading_levels, directive,
-indented)`.
+indented, summary)`.
 
 - Use a real CommonMark parser (`markdown-it-py`), not regexes. Fences inside
   lists, indented fences, `~~~` fences and HTML comments all break regex
@@ -89,6 +89,8 @@ indented)`.
   tags (`<details><summary>On macOS</summary>`), may come between; a closing
   tag such as `</details>`, `<hr>` or other text ends the comment's reach, and
   that of a `<summary>`'s text.
+- Each block keeps the `<summary>` of every `<details>` around it: it says for whom all the blocks in
+  there are, not only the first.
 - Heading text is cut at 500 characters: each block under it carries a copy.
 
 Likely source of bugs: line numbers for fences nested in list items, and
@@ -134,7 +136,8 @@ Rules run in order; the first match wins, and the match is the reason:
    (`ghcr.io/me/app:1.0`), a URL or JSON, a line for a `requirements.txt` (`x==1.0`, `x @ https://...`), or
    a value that bash sets (`"$OSTYPE"`) -> `tagged bash, not commands`. So is a block of
    nothing but table rows (three or more, with the same columns and wide gaps: `commands.is_table`), and one
-   without a well-known command, one of the README's or a call (`java -jar x.jar`) below a text that only says "Output:". It is also skipped
+   without a well-known command, one of the README's or a call (`java -jar x.jar`) below a text that only says "Output:", or
+   that ends in "should look like:" if a line can't be a command (`├─ x`, `[-] x`). It is also skipped
    if from its first command on it only shows
    syntax -> `usage syntax`: a bracketed word that isn't an option (`tool
    [options] FILE`, `tool [+I x ...]`), a choice (`<s | m | l>`, `--size s|m|l`), or a blank for the command
@@ -147,6 +150,7 @@ Rules run in order; the first match wins, and the match is the reason:
    assistant (`/plugin install x`, `/seo:audit`: a first word with one slash,
    at its start) are left out, or the block is skipped if it has nothing
    else -> `typed in an AI assistant`.
+   A note between commands that lacks its `#` (`OR`, `or from a clone:`, `// with pip`) is made a comment.
    What a command prints, below it in a shell-tagged fence without prompts, is left out
    (`not a command`), each line of it, up to what may be a command, a comment or a blank line: it
    starts with a symbol (`┏━━`, `✅`), a label (`Options:`, `Query: x`), `[INFO]`, a rule of dashes or a table's
@@ -161,8 +165,9 @@ Rules run in order; the first match wins, and the match is the reason:
    `~ $ ` count too if the first line that isn't a comment has one.
 4. Other OS: `brew`, `choco`, `winget`, `dnf`, `pacman`, PowerShell and the
    like, or a comment such as `# Windows`, drop the command. A label right
-   before the block ("On macOS:") or the innermost heading that names an OS
-   drops the block. The first command that uses
+   before the block ("On macOS:", "For Python 3.13 on Windows, ..."), the `<summary>` of the `<details>` it
+   is in, or the innermost heading that names an OS drops the block, but not "Apple Silicon / CPU". The first
+   command that uses
    what only a dropped one installs (`cmake ..` after `brew install cmake`)
    ends the block there, `couldn't-verify: other OS`, unless the image has it
    (`git`, `python`, `node`, ...): what follows may need what it makes.
@@ -307,7 +312,8 @@ and its first code block assumes that already happened. A human would run
 it, so the planner adds inline code that looks like an install command
 (`pip install x`, `npm install x`, ...) as a step before the next block.
 A block that only uninstalls what a later block runs is skipped: nobody follows a README in
-that order. So is one that only uninstalls the project, if nothing runs after it: unrot still checks
+that order. If other commands come first in it (`pip install -U demo`, then `pip uninstall demo`), those run, and the
+uninstalls at its end are left out. Skipped is also a block that only uninstalls the project, if nothing runs after it: unrot still checks
 the Python examples and the programs that the README names (section 4), which needs the project. This counts for pip, pipx,
 uv, npm, pnpm, yarn, bun and cargo. If one of the last five installs anything in between, the uninstall runs, as they
 don't put a program where another package has one.
@@ -495,6 +501,19 @@ carry over between blocks, as they do for a human in one terminal. One thing doe
 bash found each program. It looks again in every block, as in a new terminal, so that a program that the README
 builds is used from then on, also if an earlier download of the same name, further down the PATH, couldn't start here. `pipenv shell` would open a second
 shell, so this one takes over its environment and the settings of its `.env` instead.
+
+**uv's virtual environments** (`retry._enters_venv`; decided Dec 29). uv puts what it installs into the project's `.venv`,
+and whoever uses uv often has one active, so a README easily leaves out the activation or `uv run`. If a step lacks a
+program, or its `python` a module, that is in the `.venv` that uv made (its `pyvenv.cfg` says so) in the shell's folder, in one above it or in
+the reader's project, the rest of the step runs again as if that were active, and only that step. If `uv pip install` finds no
+environment, unrot makes one with uv in a folder of its own, outside of the project: it has pip, and finds what pip installed before.
+Its programs and its Python stay on the PATH, but it is active only for that step, or a later `uv venv` and `uv pip install` would
+install past the project's `.venv`. A note says so, unless the README speaks of a virtual environment (for a program that is in the `.venv`: has
+its reader activate it) above the step or right below it. With `--strict` it is a failure then, "needs an active virtual environment, which the
+README doesn't mention". If an earlier step made the environment that `uv venv` is to make, uv asks whether to replace it,
+and fails without a terminal. Most such READMEs show two ways to make it, and a reader takes one. unrot goes on with the one that is there, as
+later steps may need what the first way put into it. If `uv venv` names a Python, it gets `--allow-existing`: that keeps all if the Python
+is the same, and else changes to the one that the README asks for.
 
 How a block runs (accepted Dec 21, revised after the second audit):
 
@@ -906,8 +925,8 @@ folder, may depend on that block, however clear its error is (`needs_first_shell
 error, such as a dead link, is excused only by what the block still had to do.
 
 A port that answers neither HTTP nor HTTPS (with any certificate) proves less: a training run opens one for its
-workers. Such a block goes on until its time is up, and is then
-`couldn't-verify: still serving`, with no shell left for the blocks after it.
+workers. Nor is something that goes on talking surely a server: a job may have a page of its own, too. Such a block
+goes on until its time is up, and is then stopped and `couldn't-verify: still serving`. The next blocks run in a new shell.
 
 Only the last command, and only as its own command: a server in the middle
 of a block, `cd app && uvicorn ...` or `uvicorn ... | tee` run in the
@@ -1090,8 +1109,8 @@ tests (how many pass changes all the time). After `pip install demo`, `demo run`
   happened is in `server_error`), `README timeout`, `assumes a tool` (its
   name is in `missing_tool`, which is also set with `exit code` when the
   README does say how to install the tool), `install by download`,
-  `installed further down`, `needs a new terminal`, `another product` and `another Python version` (the
-  same), `SSH key`, `can't start`, `unclear error`, `printed an error` and `may depend on an earlier step`
+  `installed further down`, `needs a new terminal`, `needs an active virtual environment`, `another product` and `another Python version` (the
+  same), `SSH key`, `can't start`, `no such option or command` (of a line that wasn't run), `no such package`, `never works`, `unclear error`, `printed an error` and `may depend on an earlier step`
   (what went wrong is in `detail` and the other fields), or for a step unrot
   doesn't run `placeholder`, `secret`, `GPU`, `needs Docker`, `needs your
   file`, `opens an editor` or `other OS`. `still serving` is a server on `port` that the plan
@@ -1222,7 +1241,7 @@ Decided: three verdicts, always with a reason.
 | Verdict | Example reasons |
 |---|---|
 | `pass` | exit 0, shown output matched; exit 1, as the README shows |
-| `fail` | exit 1 at README line 42; output differs; timed out; shell exited; assumes a tool the README doesn't install |
+| `fail` | exit 1 at README line 42; output differs; timed out; shell exited; assumes a tool the README doesn't install; can't start; no such package; no such option or command |
 | `couldn't-verify` | placeholder, secret, GPU, needs Docker, needs your file, opens an editor, other OS, SSH key, display, prompt, needs your device, needs your Git repository, needs your project, needs your conda environment, rate limit, root, systemd, folder already there, another product, another Python version, no network, no build for this machine, out of memory, out of disk space, install by download, installed further down, port taken, runs until stopped, noted by hand, unclear error, printed an error, may depend on an earlier step |
 
 `SSH key`: a `git clone git@github.com:...` is never intercepted, so real git
@@ -1425,7 +1444,7 @@ each `fail` says whether its error shows what's wrong with the README:
 
 - `clear`: a package or version that doesn't exist or doesn't fit, an extra
   that doesn't exist, a build that fails, `uv pip install` without a virtual
-  environment, an import that fails right after its install, versions that
+  environment if unrot couldn't make one (3.3), an import that fails right after its install, versions that
   clash, a file that isn't in the repo's folder but in another one, code too
   old for this Python, a missing system library, a requirement that pip can't read, a dead link, a download
   address that has moved, a GitHub repository that a stranger can't clone, because it's gone
@@ -1522,6 +1541,20 @@ that name is anywhere for any Python. Any other error may be for what that step 
 nothing after a `git checkout` counts either.
 A file that the way needs and the repo doesn't have is no sign: a source package lacks some that the clone has.
 
+**A package that isn't there, whatever ran before** (`registry.py`). Whether PyPI or npm has a package of a literal name
+doesn't depend on any step. So after the run, if nothing failed, unrot asks them, from the container, for the names in the install
+commands for users that didn't run to their end: not reached, held back, undone by an earlier step, left out for another
+way, or as code in a sentence or a table. Only names go out, 40 at most, 8 at a time, 20 seconds in all; most READMEs need
+none. Only a 404, given twice by a registry that does have a well-known package, counts: a dead network, a proxy or a limit
+says nothing. In a block it is a `fail` (`no such package`), and what excuses pip's own error excuses this one, too ("not on
+PyPI yet"). Another way, or a command in a sentence, only gets a note, as above. Not asked: a file, an address, a blank or a
+sample name (`my-plugin`), a command, a README, a repo or a container with another index, what the repo has a project for (it may
+not be out yet), the steps for contributors and other systems, one that the text calls private, planned, old, wrong or the reader's own, a line of the output shown below a prompt, one that the README shows to fail,
+in a sentence what isn't called like the project, and `npx x` without a scope unless it is and no npm may have put an `x` there.
+The same goes for what uv never takes (`never works`): `uv add x --extra a,b`, `uv pip install . --extra a`, `uv install`.
+An extra that the newest release lacks, as far as PyPI knows its extras, in a command that didn't run, is only a note. So is one next to others that are there, in one
+that did: pip installs those (but a `fail` with `--strict`).
+
 **A program or an import that no step tried** (`usage.start_command`, `cant_start`, `cli._try_starts`). If all that ran works, unrot loads two things of the
 project's own package: a command that the README has its reader run and that no step ran, and the modules that its Python examples import, but not in a `try` or a function.
 The README has it run with a line of a shell block that starts with it (or with `uv run`), or with the value of `command` in an app's JSON or TOML settings; a package
@@ -1542,38 +1575,54 @@ version broke them. Only two things count, and wherever the README may know bett
   a step may have to write; not what Python itself lacks in some version (`cgi`) or on some system (`winreg`), or what only a host program or a system package brings (`rospy`, `bpy`); not a settings module, which
   the reader is to write; not if the package needs other things on another system (`sys_platform` in its metadata).
 
+Nor if it loads in the `.venv` that uv made, if the package is in there, too (`uv add demo x`).
 Nor if pip took an older release for this Python. In the recorded runs of 3,963 READMEs, 13 imported their own package in an example, passed the conditions of then and couldn't be imported: read by hand,
 all 13 were broken for everyone. Without such an example it was 8 of 11 (the rest: a Keras without its backend, twice, and a beta that a second install replaces), so there it stays a note.
 Two doubts are left. A step that installs something and didn't work, or wasn't run (but not one for another system, or another way), may have had to bring what is missing: then the README is `couldn't-verify`, with a note for a
 program. And a step for contributors may have put a clone, or other versions, in the release's place: then the release that the README installs is tried once more in an environment of its own, and has to
 fail in the same way. If the README installs none for its users, nothing is said.
+A program that the README installs and never has anyone run is loaded too, but if it can't start, that is a note and no more.
 A held-back step whose program isn't there at all is `couldn't-verify: assumes a tool` (`report.without_tools`), only for a file of the reader's: with
 a blank, too many such lines aren't commands.
+
+**A line that its own program doesn't take** (`refused.py`, `cli._ask_parsers`). A step that needs a key, a file of the reader's or a GPU isn't run, nor is what stands below it in its block, and
+a step that went wrong may do so for an earlier one. But if the project's installed program has no such subcommand or option, the line can't work for anyone. So if nothing failed, unrot asks the parsers of these
+programs about such lines, those for contributors aside: at most 200 lines, 10 seconds each. The program isn't asked for its help, whose words say little. `parsers.py`, run by the Python that the program's script in `bin` names, starts
+it as that script does, up to where it hands the line's words to argparse, click or Typer, and is stopped there. From there on only the parser that it has built is asked, and without its types, defaults and required options, which are about values.
+A program that gets to know what its parser refuses (`standalone_mode=False`, `exit_on_error=False`, an `error()` that doesn't exit) isn't blamed for an unknown subcommand: it may take `demo hello` for a question.
+A program without one of the three isn't asked, nor one that uses another such library too, nor one that goes online, starts another program or writes a file before that (it may do anything else, in the container, as the last thing there), changes the words first, or finds its commands in a way of its own (a click group with a `get_command`).
+
+Such a line is a `fail` (`no such option or command`), a "probably broken" one. Not if the word may be a blank or the line is syntax (`[--x]`, `a|b`, `COMMAND`); if a step was to install something else than the project and didn't, a plugin
+say; if the line sets a variable (`DEMO_BETA=1 demo x`); if the text right above speaks of a plugin or a new version; for a subcommand, if the program's source adds one of that name that isn't there now (it may need another package or system), if the README names an extra that no step which worked installed, or has the word as a key, a table, a value or in quotes, as settings do, as a function or a file; nor if the text says that it is about another version,
+or a mistake on purpose. A value that isn't among an option's choices, or an argument too many, says nothing: too often a file, a model or a server decides that.
 
 **What the Python examples use** (`examples.py`). unrot runs only shell commands, so a README can pass whose Python
 example fails on its first line: `from demo import x`, where the released `demo` has no `x`. Whatever the verdict, if
 the package got installed, unrot compares its Python blocks, untagged ones and Python tagged as shell too, with the source of the
 project's own installed package, in the README's Python or else in the `.venv` of the folder, or of the one that unrot makes for `uv add`. Nothing is imported or run: a script reads both as syntax trees, with the README's Python
 (3.9 or newer) in isolated mode. After 20 seconds it tells what it has found by then, and it reads only regular files of the package, no links, up to 1 MB each. Each thing that can't work
-gets a note, at most three, and never changes the verdict: "line 14: `run()` of demo 1.2 takes no `speed`". There are four: an import, or an
+gets a note, at most three, and never changes the verdict: "line 14: `run()` of demo 1.2 takes no `speed`". There are six: an import, or an
 attribute of a module, a class or an object, that isn't there; an argument by name that a function doesn't take; one that it
-needs; and too many. An object is known if the examples or the package make it by calling its class (`self.jobs = Jobs()`, but not `jobs = Jobs()` in the
+needs; too many; a use that can't work (an object without `__enter__` in a `with`, one that takes no `[...]`, a module that is called, a missing `await`; not an object that is called, as `handle(x)` may be a function of the reader's);
+and a class or function of the package that the example uses and never imports, though it imports others of it (not with a star import, nor if an import above has the name). An object is known if the examples or the package make it by calling its class (`self.jobs = Jobs()`, but not `jobs = Jobs()` in the
 class itself, as in an ORM), or if an annotation names that class: what a function returns, an attribute, what is set on `self`.
-Not if another class of the package inherits from it, also under another name, as the object may be one of those. Python's own plain `@dataclass` takes its fields; Pydantic's, for one, may take others.
+Not if another class of the package inherits from it, also under another name, as the object may be one of those. Python's own plain `@dataclass` takes its fields; Pydantic's, for one, may take others. What a class gets from Python's own classes, `pydantic.BaseModel` or `msgspec.Struct` is known, too.
 A module of someone else's that nothing seems to install isn't told: a step that didn't run, an extra or another package may bring it.
 It must be right, so unrot says nothing about what the source doesn't tell for sure: a name bound in an `if` or a `try`, or to two things in the
-examples; what has another decorator, a metaclass or a `__new__`, or a class whose base is from another package; a name that code elsewhere in the package sets; `__getattr__`, `setattr`, `globals()`, `exec`, `extend_path`;
-a compiled module, or one with a `.pyi` beside it; a call shortened with `...` or a comment; a lambda or a comprehension. Nor about a block for contributors, an indented one without an import, which may be output, or one that shows an error, or whose
+examples; what has another decorator (but not `@contextmanager`, `@cache`, `@abstractmethod`, `@final` or `@override`), a metaclass or a `__new__`, or a class whose base is from another package (but those just named); a name that code elsewhere in the package sets; `__getattr__`, `setattr`, `globals()`, `exec`, `extend_path`;
+a compiled module, or one with a `.pyi` beside it; a call shortened with `...` or a comment; a lambda or a comprehension. Nor about a block for contributors (one under "Quickstart" or "Getting started" is for users, also if it says "for Python developers"), an indented one without an import, which may be output, or one that shows an error, or whose
 heading, sentence above or comments speak of a later version, an old one, a migration, a plan or what doesn't work; what the README has the code of,
-or a name like `MyTool` or `some_function`, which the reader writes; a module that an extra or another package in the README may
+or a name like `MyTool`, `mytool` or `some_function`, which the reader writes; a module that an extra or another package in the README may
 bring; an older release than the newest on PyPI, if the README installs both; or a package whose `requires-python` isn't for this Python, as pip then takes an older release.
 Two more notes come from the text of the examples alone, each at most once: the first line, and how many more there are.
 One is for a block tagged as Python that isn't valid Python. It needs a line that looks like code and one of a few of Python's messages, such
 as a bracket that is never closed, a comma missing at a line's end or an unexpected indent; a bare "invalid syntax" counts only on an import, as it is
-mostly a signature, a sketch, output or a newer Python's syntax. Nothing is said about a prompt (`>>>`), a diff, an example of what is wrong, code cut out
+mostly a signature, a sketch, output or a newer Python's syntax. With any other line, it is a slip if a few small repairs of one kind (`_mend`: a comma,
+a colon, a value for `"a": ,`, a date that isn't in quotes) make the whole block valid, also in a line with an f-string. Nothing is said about a prompt (`>>>`, `In [1]:`), a diff, an example of what is wrong, code cut out
 of an indented place, a line with an f-string (its rules changed in Python 3.12), or a blank to fill in (`...`, `<name>`, `{{ }}`) on those lines or beside them.
 The other is for a name that nothing gives: `true`, `false` or `null`, or a well-known module (`np.`, `os.`) that nothing above imports, in an example
-or in words; a star import may give any. It needs a block with imports of its own, without `...` or any other unknown name; else that is a piece of something,
+or in words; a star import may give any; or a slip for another name of the example (`usage._meant`): one that is spelled almost like what it imports, or almost like, or with a word of, a value that it
+gives and never uses (`info = ...`, `print(info_text)`), but not `api_key` or `user_id`, which the reader fills in. It needs a block with imports of its own, without `...` or any other unknown name; else that is a piece of something,
 as is what goes into a file such as `settings.py`. Blocks with a line of over 2,000 characters are left out, as Python itself can take long for them.
 
 Decided (Dec 25): a block that exits 0 but shows that one of its commands failed (`evidence.bad_line`)
@@ -1585,7 +1634,8 @@ its Python, curl's HTTP errors (and what Express, FastAPI and Go say of a route 
 address that the block names (not on this machine, where a server may need more time, nor with `--retry` or in a loop
 that tries again). A command that expects to fail
 (`cat x || touch x`) doesn't count, and what fails later isn't excused by it.
-One of these is a failure, a "probably broken" one, also with `--strict`: an extra that no reader gets.
+One of these is a failure, a "probably broken" one, also with `--strict`: an extra that no reader gets
+(without `--strict`, not one next to others that are there, see above).
 That is so if the newest release on PyPI doesn't have it either: unrot asks PyPI from the container
 (`ShellSession.lacks_extra`), as pip may have taken an older release for its Python. And if the block installs the
 project's own copy (`.[gui]`, a path, a wheel, `demo[gui] @ git+...`): there the installed package's metadata tell
@@ -1613,17 +1663,21 @@ but don't get a verdict. A README's verdict is `fail` if any block fails,
 otherwise `couldn't-verify` if any block couldn't be verified, otherwise
 `pass`. Steps for contributors (under "Development" or "Running tests", below a line
 like "For development:" or "To run tests:", a block that only runs the project's tests or
-checks, one that installs `requirements-dev.txt` and does nothing for users in a section that isn't about installing or using it, or one with a command that publishes a release: the heading "Releases" alone isn't enough)
+checks or builds its documentation, one that installs `requirements-dev.txt` and does nothing for users in a section that isn't about installing or using it, or one with a command that publishes a release: the heading "Releases" alone isn't enough,
+but "Making a release" or "For maintainers" is, unless the block runs the project's own command; one that only installs the released project by its name is always for users)
 that couldn't be verified don't count if a step for users passed that installs or
 uses something, and all of those steps ran: the README can still pass, with a note
 that names those lines. One that fails still counts, and so does one that runs the
-project's own command: `demo run` under "Running tests" may be what the project is
+project's own command, or stopped at a module of its own (`python -m demo`): `demo run` under "Running tests" may be what the project is
 for. So does a start command (`npm start`, `npm run dev`) that `package.json` doesn't have, if the repo publishes no
 package and the README shows its users no other way to start it: "Development" is then how everyone runs that app.
 The same goes for a step that only sets a value of the reader's own (`export API_KEY=your-key`,
 also after an install in the same block): there is nothing to check, and a command that needs the key is a
 step that couldn't be verified itself. The terminal summary ends with `README:` and the verdict in words if any block has one.
 For another file it has that file's path in place of `README`, and unrot's own sentences and notes have its name.
+
+A step below "If you get an error that ..., try:" doesn't fail the README, unless it runs the project's own
+command: most readers don't get there. Nor does an install that finds nothing below a text that says it is "not on public PyPI".
 
 A step that fails after one that only the reader can do is still theirs, for the same reason ("needs Docker, as
 line 12 does"), if its error says so itself (`needs.waits_for`): it names the command that wasn't run ("Run `demo
@@ -1636,7 +1690,10 @@ connection", "demo is not set up": `needs.not_set_up`), if the undone step has t
 for settings, `demo index` for an index, but not `demo login`), the error tells to run no other command, the failed
 command doesn't name what is missing, and nothing else above went undone. And for one that ends with "DEMO_URL is not
 set", if the undone step exports it and no other command speaks of it (`needs.unset_setting`). That the README names
-the variable isn't enough: it may call it optional, or leave out how to set it.
+the variable isn't enough: it may call it optional, or leave out how to set it. A table that lists it as one to set is
+(`needs.named_setting`), but not with a default there. And a refused connection to the usual port of a server that the
+README names (6379, Redis) needs another product (`needs.absent_server`), unless a command may be there to start it
+(`make services`, `demo up`).
 
 A release file that the text above has the reader download (`chmod +x demo-linux-x64`) `needs your file`, unless a
 command gets a release: then one of the names may be wrong. If the README never has its reader get the repo, so do JSON,
@@ -1890,6 +1947,7 @@ stopped and started at any time.
   (`fail_for_no_virtual_environment` in `summary.json`). The study counts
   every one. Since Dec 27 unrot itself doesn't blame a README that shows a plain `pip install` of
   its package, too: as with a missing uv, a new user has the package then.
+  Since Dec 29 it makes one and says so in a note, and only `--strict` counts it as a failure (3.3).
 - **Missing tools are a number of their own.** Decided (Dec 23), after a pilot
   in which most failures were a missing tool. A
   README that stops for want of one of the usual tools (`TOOLS` in `batch.py`:
@@ -1993,6 +2051,9 @@ src/unrot/
   check.py       # output matching (shown output vs real)
   evidence.py    # whether an error shows that the README is at fault
   usage.py       # whether what the README installs can be imported, and its programs start
+  refused.py     # which lines that couldn't run the project's own program doesn't take anyway
+  parsers.py     # asks its parser that: runs in the container
+  registry.py    # which install commands that didn't run name a package that PyPI or npm doesn't have
   examples.py    # what the Python examples use that the installed package lacks: runs in the container
   answer.py      # presses Enter when a command asks something
   verdict.py     # why a block failed: SSH key, a tool never installed

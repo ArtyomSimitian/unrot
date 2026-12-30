@@ -46,6 +46,17 @@ class FakeShell:
     def open_terminal_for(self, tool: str) -> str | None:
         return self.startup.get(tool)
 
+    in_venv: frozenset[str] = frozenset()  # the programs and modules in uv's `.venv`
+
+    def enter_venv_with(self, program: str = "", module: str = "") -> bool:
+        return (program or module) in self.in_venv
+
+    def make_venv(self) -> bool:
+        self.ran.append("a venv")
+        return True
+
+    def leave_venv(self) -> None: ...
+
     def stop_server_on(self, told: str) -> bool:
         self.stopped.append(told)
         return True
@@ -258,6 +269,61 @@ def test_what_an_installer_put_there_for_a_new_terminal(monkeypatch: pytest.Monk
     missing = _missing("uv", 2)
     shell, ran = _run("curl -L https://x.dev/uv/install.sh | sh\nuv sync", missing, missing, OK)
     assert ran.new_terminal == ("uv", ".bashrc", 5) and len(shell.ran) == 2 and not shell.supplied
+
+
+def test_what_uv_put_into_the_projects_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(FakeShell, "in_venv", frozenset({"thing", "pytest", "yaml"}))
+    shell, ran = _run("echo a\nthing run\necho b", _missing("thing", 2), OK)
+    assert shell.ran[1:] == ["\nthing run\necho b\n"] and ran.in_venv == ("thing", 5) and ran.result.ok
+    assert ran.without_it == _missing("thing", 2) and not ran.lacked and not shell.supplied
+
+    def python(command: str, module: str) -> tuple[FakeShell, Ran]:
+        said = f"ModuleNotFoundError: No module named '{module}'\n"
+        return _run(f"cd app && {command}", BlockResult(1, said, 1, 0.1), OK)
+
+    for command, module in ("python -m pytest", "pytest"), ("python3 a.py", "yaml.nodes"):
+        shell, ran = python(command, module)
+        assert shell.ran[1:] == [f" {command}\n"] and ran.in_venv == (module.split(".")[0], 4), command
+    # Another program has a Python of its own, and what isn't in there is missing for everyone.
+    for command, module in ("demo run", "yaml"), ("python a.py", "numpy"):
+        shell, ran = python(command, module)
+        assert len(shell.ran) == 1 and ran.in_venv is None and not ran.result.ok, command
+
+
+def test_an_installed_project_without_its_program_isnt_looked_for_elsewhere(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(FakeShell, "in_venv", frozenset({"my-demo", "thing"}))
+    for tool, own, tries in ("my-demo", {"my_demo"}, 1), ("my-demo", (), 2), ("thing", {"my_demo"}, 2):
+        shell, _ = _run(f"{tool} run", _missing(tool, 1), OK, own=own)
+        assert len(shell.ran) == tries, (tool, own)
+
+
+NO_VENV = "error: No virtual environment found; run `uv venv` to create an environment, or pass `--system`\n"
+
+
+def test_uv_pip_wants_a_virtual_environment() -> None:
+    shell, ran = _run("cd app && uv pip install x\nx run", _missing("uv", 1), BlockResult(2, NO_VENV, 1, 0.1),
+                      OK)
+    assert shell.ran[2:] == ["a venv", " uv pip install x\nx run\n"] and ran.in_venv == ("`uv pip`", 4)
+    # Only once, and not if something else says so.
+    failed = BlockResult(2, NO_VENV, 1, 0.1)
+    assert _run("uv pip install -p 3.9 x", failed, failed)[1].result == replace(failed, duration=0.2)
+    assert _run("./install.sh --all", failed)[1].in_venv is None
+    other = replace(failed, output=NO_VENV.replace("found;", "found for Python 3.9;"))
+    assert _run("uv pip install -p 3.9 x", other)[1].in_venv is None
+
+
+def test_a_virtual_environment_that_is_there_already() -> None:
+    there = BlockResult(2, "error: Failed to create virtual environment\n"
+                           "  cause: A virtual environment already exists at: .venv\n", 2, 0.1)
+    shell, ran = _run("echo a\nuv venv --python 3.13 && . .venv/bin/activate\nuv pip install x", there, OK)
+    assert ran.result.ok and ran.in_venv is None and shell.ran[1:] == [
+        "\nuv venv --allow-existing --python 3.13 && . .venv/bin/activate\nuv pip install x\n"]
+    # The words after it, in a comment too, stay what they are.
+    old = replace(there, output=there.output.replace("cause", "Caused by"))
+    shell, _ = _run("echo a\n(uv venv)  # makes .venv; then go & on\nuv pip install x", old, OK)
+    assert shell.ran[1:] == ["\n(: uv venv)  # makes .venv; then go & on\nuv pip install x\n"]
+    assert len(_run("echo a\n./setup.sh", there)[0].ran) == 1
 
 
 def test_a_tool_that_is_still_missing_is_not_tried_twice() -> None:

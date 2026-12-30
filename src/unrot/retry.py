@@ -22,8 +22,8 @@ from unrot.needs import (PROMPT, command_from, commands_in, enter_is_no, gets_in
 from unrot.planner import Step
 from unrot.published import Published
 from unrot.rules import Simple, commands_by_line
-from unrot.runner import (BLOCK_DIR, BlockResult, ShellSession, after_and, ends_itself, questions, took_no,
-                          unhandled)
+from unrot.runner import (BLOCK_DIR, BlockResult, ShellSession, after_and, ends_itself, questions,
+                          took_no, unhandled)
 from unrot.script import split_lines, statements
 from unrot.supply import install_command
 from unrot.verdict import command_at, installs, missing_tool
@@ -72,7 +72,10 @@ class Ran:
     new_terminal: tuple[str, str, int] | None = None
     """A tool that was only there as in a new terminal, the startup file that has it, and the README line."""
     without_it: BlockResult | None = None
-    """How the step failed before that."""
+    """How the step failed before that, or outside of a virtual environment."""
+    in_venv: tuple[str, int] | None = None
+    """What only worked in a virtual environment that no step activates: a program or module that uv put
+    into the project's, or `uv pip install`, which needs one; and the README line."""
 
 
 def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget, markdown: str,
@@ -90,6 +93,7 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
     asked: tuple[BlockResult, int, int] | None = None  # as it was when the script itself asked
     new_terminal: tuple[str, str, int] | None = None
     without_it: BlockResult | None = None
+    in_venv: tuple[str, int] | None = None
     for _ in range(_MAX_TRIES):
         # First of all: what the README shows needs no mending.
         result, since = _past_shown(shell, step, result, since, budget, markdown)
@@ -136,6 +140,14 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
                 break
             result = answered
             continue
+        elif in_venv is None and (found := _enters_venv(shell, step, steps, result, markdown, own, budget)):
+            # Whoever uses uv often has one active, and `uv run` or the activation is easily left out.
+            rest, what = found[0], found[1]
+            without_it, in_venv = without_it or result, (what, step.readme_line(rest[1] + 1))
+            print(f"unrot: {report.clean(what)} needs a virtual environment; again, in one ...",
+                  file=sys.stderr)
+        elif _VENV_IS_THERE.search(result.output) and (rest := _keeps_venv(step, result)) is not None:
+            print("unrot: that virtual environment is there already; again, with it ...", file=sys.stderr)
         elif new_terminal is None and (lack := _lacks(step, steps, result, markdown, own, True)) and (
                 rest := from_failure(step, replace(result, failed_line=lack[1]), lack[0])) and (
                 file := shell.open_terminal_for(lack[0])) is not None:
@@ -213,7 +225,7 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
             if result.exit_code != 127 and ours is not None:
                 also = own_programs(f"{earlier}\n{step.script or ''}", ours)
                 result = replace(result, own_commands=(*result.own_commands, *sorted(also)))
-            if result.exit_code == 127 and not result.own_commands:
+            if result.exit_code == 127:
                 result = replace(result, own_packages=shell.packages_of(own))
     if not result.ok and not result.shell_exited and not result.timed_out:
         with budget.paused():
@@ -228,7 +240,60 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
     if as_root and not got_to and result.exit_code is not None and not result.shell_exited:
         got_to = statements(step.script or "")[-1][0] + 1  # bash names no line for its last command
     worked = tuple(step.readme_line(at + 1) for at, end in as_root if result.ok or got_to > end)
-    return Ran(result, lacked, worked, since, new_terminal, without_it)
+    shell.leave_venv()
+    return Ran(result, lacked, worked, since, new_terminal, without_it, in_venv)
+
+
+UV_PIP = "`uv pip`"
+_NO_VENV = re.compile(r"^error: No virtual environment found\b(?! for)", re.MULTILINE)
+_UV_PIP = re.compile(r"(?<![\w./-])uv pip (?:install|sync)\b")
+_PYTHON = re.compile(r"python[\d.]*")
+
+
+def _enters_venv(shell: ShellSession, step: Step, steps: list[Step], result: BlockResult, markdown: str,
+                 own: Collection[str], budget: Budget) -> tuple[tuple[str, int], str] | None:
+    """If the step failed only for want of an active virtual environment, and one is active now: what is
+    left to run of it (from_failure), and what needed that."""
+    if step.server_line is None and result.failed_line is not None:
+        command = command_at((step.script or "").split("\n"), result.failed_line)[1]
+        output = "\n".join(report.screen_lines(result.output))
+        if _NO_VENV.search(output) and _UV_PIP.search(command):
+            with budget.paused():
+                rest = from_failure(step, result, "uv pip") if shell.make_venv() else None
+            return (rest, UV_PIP) if rest else None
+        # What the `.venv` has is nothing to a program from elsewhere, which has its own Python.
+        python = next((c.name for c in commands_in(command) if _PYTHON.fullmatch(c.name)), None)
+        if python and (modules := _NO_MODULE.findall(output)):
+            name = modules[-1].split(".")[0]
+            rest = from_failure(step, result, python)
+            return (rest, name) if rest and name not in sys.stdlib_module_names and (
+                shell.enter_venv_with(module=name)) else None
+    lack = _lacks(step, steps, result, markdown, own, True)
+    if lack is None or (rest := from_failure(step, replace(result, failed_line=lack[1]), lack[0])) is None:
+        return None
+    if package_name(lack[0]) in {*map(package_name, own)} and shell.packages_of(own):
+        return None  # it is installed outside of that, too, and has no such program: the README's mistake
+    return (rest, lack[0]) if shell.enter_venv_with(lack[0]) else None
+
+
+_VENV_IS_THERE = re.compile(r"^[ \t]*(?:cause|Caused by): A virtual environment already exists at",
+                            re.MULTILINE)
+_UV_VENV = re.compile(r"(?<![\w./-])uv venv(?=[\s;&|)]|$)")
+_ASKS_PYTHON = re.compile(r"\s(?:-p|--python)\b")
+
+
+def _keeps_venv(step: Step, result: BlockResult) -> tuple[str, int] | None:
+    """The rest of a step from its `uv venv` on, if an earlier one has made that environment, with another
+    tool say: a reader takes one of the two ways. At a terminal uv asks, and Enter replaces it. Here it
+    stays as it is, as a later step may need what is in there, unless this one asks for another Python."""
+    if (rest := from_failure(step, result, "uv venv")) is None:
+        return None
+    lines, at = rest[0].split("\n"), rest[1]
+    command = command_at(lines, at + 1)[1]
+    # With the same Python, `--allow-existing` keeps what is in there.
+    instead = "uv venv --allow-existing" if _ASKS_PYTHON.search(command) else ": uv venv"
+    again, found = _UV_VENV.subn(instead, "\n".join(lines[at:]), count=1)
+    return ("\n".join([*lines[:at], again]), at) if found else None
 
 
 # How an install or a build fails depends on the machine, and hides in a long log.
