@@ -687,7 +687,7 @@ def _shown_as_yours(package: str, readme: str, own: Collection[str]) -> bool:
     as the module of a plugin. One in `[project.scripts]` is the repo's own."""
     if not package or _plain(package) in map(_plain, own):
         return False
-    name = re.sub(r"[-_.]+", "[-_.]", package)
+    name = "[-_.]".join(map(re.escape, re.split(r"[-_.]+", package)))
     made = re.compile(rf"^[ \t]*name *= *[\"']{name}[\"']"
                       rf"|^[ \t]*\[project\.entry-points\.[^\n]*\]\n(?:(?![ \t]*\[)[^\n]*\n)*?"
                       rf"[ \t]*{name} *= *[\"']{name}[\"']",

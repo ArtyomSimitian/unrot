@@ -1983,6 +1983,8 @@ def test_the_name_of_a_folder_is_no_pattern() -> None:
         assert not pip_installs(name, "pip install demo g"), name
     assert pip_installs("demo-x.y", "pip install Demo_x-y")
     assert not pip_installs("demo.x", "pip install demo1x")
+    out = "Package `demo(1` does not provide any executables."
+    assert _what(out, "uvx x", readme='```toml\nname = "demo(1"\n```') is None
 
 
 def test_long_lines_take_no_time() -> None:
