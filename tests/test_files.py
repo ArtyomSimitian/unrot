@@ -4,10 +4,11 @@ import os
 import subprocess
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from unrot import files
+from unrot import checkout, files
 from unrot.files import ProjectFiles, holds_secrets, private_values, redact
 
 
@@ -50,6 +51,24 @@ def test_a_file_git_does_not_track_stays_private(repo: Path) -> None:
     assert "notes" not in project.list() and ".env" not in project.list()
     assert "hunter2" not in project.read("notes.txt") + project.read(".env")
     assert "none of the files" in project.search("hunter2")
+
+
+def test_what_git_has_encrypted_stays_private(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (repo / ".gitattributes").write_text(
+        "[attr]hidden filter=git-crypt-team\nsrc/*.yml hidden\nsrc/ü* filter=crypt\n*.bin filter=lfs\n")
+    for name in ("src/a.yml", "src/ü b.txt", "src/c.bin"):
+        track(repo, name, "hunter2\n")
+    for _ in range(2):
+        assert ProjectFiles(repo).names == ["README.md", "src/c.bin", "src/cli.py"]
+        assert ProjectFiles(repo / "src").names == ["c.bin", "cli.py"]
+        assert ProjectFiles(repo / "src").text("a.yml") is None
+        git(repo, "config", "filter.git-crypt-team.smudge", '"git-crypt" smudge --key-name=team')
+    ask = checkout._run_git
+
+    def fails(path: Path, *args: str, **more: Any) -> subprocess.CompletedProcess[bytes]:
+        return ask(path, *(("check-attr", "--no-such") if args[0] == "check-attr" else args), **more)
+    monkeypatch.setattr(checkout, "_run_git", fails)
+    assert ProjectFiles(repo).names == []
 
 
 @pytest.mark.parametrize("name", [

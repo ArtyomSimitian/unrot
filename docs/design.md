@@ -1188,7 +1188,7 @@ rules alone, and the AI's answer stands next to them, marked as AI.
 - **What leaves the computer.** The README, the end of each block's output and
   the files Claude opens go to Anthropic; unrot says so before it asks. Files are only those
   git tracks, as they are on the disk, never through a link, without those that usually hold secrets
-  (`.env`, private keys). If the README in your own folder is a link to a file outside that list, nothing is sent.
+  (`.env`, private keys) or that git-crypt or transcrypt encrypts. If the README in your own folder is a link to a file outside that list, nothing is sent.
   Well-known kinds of keys are blanked in all that is sent. What git ignores isn't
   copied into the container, but a command can print what a `.env` holds that git doesn't ignore, or in a
   folder without git: its values are blanked in the output too. With more than 2000 values, or 5 MB of `.env` files, Claude gets no

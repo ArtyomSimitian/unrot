@@ -307,13 +307,23 @@ def _tracked(top: Path) -> dict[str, bool]:
     """What git tracks in a repo, and whether that may be a secret on the disk: git is told to
     ignore changes in it (`git update-index --skip-worktree`: S, or `--assume-unchanged`: lower
     case), or has it encrypted, by git-crypt or transcrypt."""
-    listed = (_git_bytes(top, "ls-files", "-v", "-z") or b"").split(b"\0")
+    listed = [raw for raw in (_git_bytes(top, "ls-files", "-v", "-z") or b"").split(b"\0") if raw]
     filters = _git(top, "config", "--name-only", "--get-regexp", r"^filter\..*crypt.*\.smudge$") or ""
-    crypt = [f":(top,attr:filter={f.split('.', 1)[1].removesuffix('.smudge')})" for f in filters.split()]
-    found = _git_bytes(top, "ls-files", "-z", "--", *crypt) if crypt else None
-    plain = {*(found or b"").split(b"\0")}
-    return {os.fsdecode(raw[2:]): raw[:1] == b"S" or raw[:1].islower() or raw[2:] in plain
-            for raw in listed if raw}
+    # Without one the files are on the disk as they are in git: encrypted.
+    here = {os.fsencode(f.split(".", 1)[1].removesuffix(".smudge")) for f in filters.split()}
+    crypt = _encrypted(top, [raw[2:] for raw in listed]) if here else {}
+    return {os.fsdecode(raw[2:]): raw[:1] == b"S" or raw[:1].islower()
+            or crypt is None or crypt.get(raw[2:]) in here for raw in listed}
+
+
+def _encrypted(folder: Path, names: list[bytes]) -> dict[bytes, bytes] | None:
+    """Which of these files git has encrypted, by git-crypt, transcrypt or the like, and the name of the
+    filter that .gitattributes gives them for that. None if git doesn't say."""
+    r = _run_git(folder, "check-attr", "-z", "--stdin", "filter", given=b"".join(n + b"\0" for n in names))
+    told = r.stdout.split(b"\0")[:-1]  # name, "filter", value
+    if r.returncode or told[::3] != names:
+        return None
+    return {name: value for name, value in zip(names, told[2::3], strict=True) if b"crypt" in value.lower()}
 
 
 def _with_submodules(top: Path, name: str = "") -> list[str]:
@@ -1139,7 +1149,8 @@ def _git_bytes(path: Path, *args: str) -> bytes | None:
     return r.stdout if r.returncode == 0 else None
 
 
-def _run_git(path: Path, *args: str, excludes: str = os.devnull) -> subprocess.CompletedProcess[bytes]:
+def _run_git(path: Path, *args: str, excludes: str = os.devnull,
+             given: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
     """Only for commands that read: the folder may be another user's (a mounted
     one, or root's in a container), which git refuses unless told it's fine.
     Its own config must not start a program or a download either: git asks an
@@ -1151,13 +1162,14 @@ def _run_git(path: Path, *args: str, excludes: str = os.devnull) -> subprocess.C
     env = _git_env() | {"GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1", "GIT_CONFIG_GLOBAL": str(mine)}
     return _run([*_ISOLATED_GIT, "-c", "safe.directory=*", "-c", "core.fsmonitor=false",
                  "-c", f"core.excludesFile={excludes}", "-C", str(path), *args],
-                env, f"git {args[0]} in {path}")
+                env, f"git {args[0]} in {path}", given)
 
 
-def _run(command: list[str], env: dict[str, str], what: str) -> subprocess.CompletedProcess[bytes]:
+def _run(command: list[str], env: dict[str, str], what: str,
+         given: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
     try:
-        return subprocess.run(command, capture_output=True, check=False, stdin=subprocess.DEVNULL, env=env,
-                              timeout=60)
+        return subprocess.run(command, capture_output=True, check=False, env=env, timeout=60, input=given,
+                              stdin=subprocess.DEVNULL if given is None else None)
     except FileNotFoundError:
         raise CheckoutError(NO_GIT) from None
     except subprocess.TimeoutExpired:
@@ -1168,7 +1180,8 @@ def git_files(path: Path) -> list[str]:
     """The files that git tracks in a folder, relative to it; none if it isn't
     in a repo. Without links and submodules, which can lead out of it, and
     without names that can't be shown on one line, or files that git is told
-    to ignore changes in: that is how people keep a secret in a tracked file."""
+    to ignore changes in, or has encrypted: that is how people keep a secret in
+    a tracked file."""
     listed = _git_bytes(path, "ls-files", "-v", "--stage", "-z", "--", ".") or b""
     names = set()  # in a merge a file is listed once per side
     for entry in listed.split(b"\0"):
@@ -1177,4 +1190,6 @@ def git_files(path: Path) -> list[str]:
         inside = not name.startswith("/") and not {"..", ".git"} & set(name.lower().split("/"))
         if meta.startswith((b"H 100", b"M 100")) and name.isprintable() and inside:
             names.add(name)
-    return sorted(names)
+    # Whether or not the filter is set up here: encrypted, there is nothing to read in them.
+    crypt = _encrypted(path, [os.fsencode(name) for name in names]) if names else {}
+    return [] if crypt is None else sorted(name for name in names if os.fsencode(name) not in crypt)
