@@ -2663,3 +2663,38 @@ def test_what_pip_says_inside_pipx() -> None:
     assert kind is not None and kind.what == "needs another Python version, which the README doesn't say"
     # Words of pip that something else shows.
     assert clear_error(said[:-1], "demo setup") is None
+
+
+@pytest.mark.parametrize(("said", "readme", "clear"), [
+    ("AttributeError: module 'ctypes' has no attribute 'WINFUNCTYPE'. Did you mean: 'CFUNCTYPE'?",
+     "仅 Windows", False),
+    ("ImportError: cannot import name 'windll' from 'ctypes' (/usr/lib/python3.12/ctypes/__init__.py)",
+     "For Windows.", False),
+    ("ImportError: cannot import name 'windll' from 'ctypes' (/usr/lib/python3.12/ctypes/__init__.py)",
+     "For everyone.", True),
+    ("AttributeError: module 'os' has no attribute 'add_dll_directory'", "仅支持Windows系统", False),
+    ("ModuleNotFoundError: No module named 'winreg'", "支持Win10/11", False)])
+def test_what_python_has_only_on_windows(said: str, readme: str, clear: bool) -> None:
+    trace = ["Traceback (most recent call last):", '  File "/x/site-packages/demo/a.py", line 3, in <module>',
+             "    x", said]
+    assert (clear_error(trace, "demo run", readme=readme, own=["demo"]) is not None) is clear
+
+
+def test_a_command_that_a_plugin_in_the_settings_brings() -> None:
+    said = ["error: unknown command 'gone'"]
+    assert clear_error(said, "demo gone", readme="```yaml\nplugins: more\n```") is None
+    assert clear_error(said, "demo gone", readme="It has no plugins: none.") is not None
+    assert clear_error(said, "demo gone", readme="```js\n  plugins: [react()],\n```") is not None
+    said = ["error: unknown command 'instal'"]
+    assert clear_error(said, "npm instal demo", readme="plugins: x") is not None
+    said = ["demo: error: argument command: invalid choice: 'gone' (choose from a, b)"]
+    for readme in "plugins:\n  - more", "[plugins]", "[tool.demo.plugins]", '{ "plugins": ["more"] }':
+        assert clear_error(said, "demo gone", readme=readme) is None
+    assert clear_error(said, "demo gone") is not None
+
+
+def test_a_word_that_stands_for_the_argument_itself() -> None:
+    said = "x.py: error: argument brand_name: invalid choice: '{}' (choose from a, b)"
+    for word in "brand_name", "Brand-Name", "<brand_name>":
+        assert clear_error([said.format(word)], f"python x.py user '{word}'") is None
+    assert clear_error([said.format("acme")], "python x.py user acme") is not None

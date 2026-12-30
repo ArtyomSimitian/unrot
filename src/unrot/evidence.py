@@ -271,9 +271,10 @@ _GOES = re.compile(r"^\s*(?:cd|pushd)\s|&&\s*cd\s", re.MULTILINE)
 _COMPILED = re.compile(r"_(?:C|ext\w*|cpp\w*|\w*cuda\w*)$")
 # They are shared by packages of their own (google-genai, azure-core).
 _NAMESPACES = {"google", "azure", "zope", "sphinxcontrib", "backports", "jaraco"}
-# A subcommand that isn't there. An option's value may depend on the machine.
+# A subcommand that isn't there. An option's value may depend on the machine, and `demo export brand` with
+# "argument brand" is for a word of the reader's.
 _NO_CHOICE = re.compile(
-    r"^[\w. -]+: error: argument [^-\s][^:\n]*: invalid choice: '([^'\n]+)'", re.MULTILINE)
+    r"^[\w. -]+: error: argument ([^-\s][^:\n]*): invalid choice: '([^'\n]+)'", re.MULTILINE)
 # "Please install pytorch manually": it knows that the README leaves it to the reader.
 _TOLD = re.compile(r"\b(?:please|you (?:need|have) to) (?:\w+ )?install\b", re.IGNORECASE)
 # In one line. From the first of the two on (`?>`), or a line with thousands of them takes minutes.
@@ -316,6 +317,18 @@ _FOR_LINUX_TOO = re.compile(
     r"[^\n]*\b(?:linux|ubuntu|debian|fedora)\b",
     re.IGNORECASE | re.MULTILINE)
 _WINDOWS_ONLY = re.compile(r"(?:win32\w*|pythoncom|pywintypes|comtypes|winreg|winsound|msvcrt|_winapi)$")
+# What Python's own modules have only there.
+_WINDOWS_PART = re.compile(
+    r"\b(?:module '(?:ctypes|os|signal|asyncio|subprocess)' has no attribute '|cannot import name ')"
+    r"(?:WINFUNCTYPE|windll|oledll|WinDLL|OleDLL|WinError|FormatError|HRESULT|startfile|add_dll_directory"
+    r"|CTRL_\w+_EVENT|STARTUPINFO|(?:STARTF|SW|CREATE)_[A-Z_]+|Windows\w+Policy|ProactorEventLoop)'")
+# "Windows10", too, or between Chinese letters, which count as letters for `\b`.
+_SAYS_WINDOWS = re.compile(r"(?<![a-z])win(?:dows|1[01])(?![a-z])", re.IGNORECASE)
+# "plugins: demo", in the settings that the README shows for the program. Not `plugins: [react()]`.
+_LOADS_PLUGINS = re.compile(
+    r"^[ \t]*(?:\{ ?)?\"?plugins\"? ?[:=](?![^\n]*\()|^[ \t]*\[(?:[\w.-]+\.)?plugins[\].]", re.MULTILINE)
+_NO_PLUGINS = re.compile(r"(?:^|&&|;)\s*(?:sudo )?(?:python\S* -m )?(?:pip\w?|uvx?|pipx|npm|npx|yarn|pnpm"
+                         r"|bun\w?|conda|apt(?:-get)?|brew|git|docker|cargo|go|make)\s", re.MULTILINE)
 # Ubuntu has them ready-made for its own Python; the image's Python has to build them.
 _FROM_APT = re.compile(r"\bpython3-(?:gi|gobject|cairo|dbus|pyqt\w{1,20})\b", re.IGNORECASE)
 _BUILDS_APTS = re.compile(r"\b(?:pygobject|pycairo|dbus-python|pyqt\w*)\b", re.IGNORECASE)
@@ -388,6 +401,11 @@ def is_in_named_folder(output: list[str], text: str, heading: str, above: str,
                for folder, has in folders.items())
 
 
+def _by_a_plugin(command: str, readme: str) -> bool:
+    """Whether a plugin that the README's settings load may bring the program's command."""
+    return _LOADS_PLUGINS.search(readme) is not None and not _NO_PLUGINS.search(command)
+
+
 def clear_error(output: list[str], command: str, above: str = "", readme: str = "",
                 own: Collection[str] = (), lead_in: str = "", ran: str = "") -> Kind | None:
     """What went wrong, if the error of a failed command (as screen lines)
@@ -441,8 +459,9 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
             name in command for name in refused):
         return None  # what the command in $(...) printed, which may be another thing in a terminal
     if kind is None and (m := _NO_CHOICE.search(text)) and (
-            m[1] in command.split() or f'"{m[1]}"' in command or f"'{m[1]}'" in command):
-        return None if _IN_WORKSPACE.search(lead_in) and not _GOES.search(above) else OPTION
+            m[2] in command.split() or f'"{m[2]}"' in command or f"'{m[2]}'" in command):
+        return None if _IN_WORKSPACE.search(lead_in) and not _GOES.search(above) or (
+            _plain(m[1]) == _plain(m[2].strip("<>")) or _by_a_plugin(command, readme)) else OPTION
     if kind is None and _asks_for_unnamed(text, readme):
         return NEVER_STARTS if _stops_at_once(near) else IMPORT
     if kind is None and _NEVER_FITS.search(text) and _fails_in_own_module(near, own):
@@ -493,6 +512,10 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
         return None  # "constraints-$PYTHON_VERSION.txt": there may be one for the reader's Python
     if kind is OPTION and _PIPS_OWN.search(text) and _NAMES_PIP.search(readme):
         return None  # "You need pip 25.1 or newer": this machine's may be older
+    if kind is OPTION and not _NO_SUCH_OPTION.search(text) and _by_a_plugin(command, readme):
+        return None
+    if kind is not OPTION and _WINDOWS_PART.search(text) and _SAYS_WINDOWS.search(readme):
+        return None
     if kind is OPTION and _SAMPLE_COMMAND.search(text):
         return None  # `demo COMMAND --help`
     if kind is LIBRARY and _PLAYS_SOUND.search(text) and _HAS_SOUND.search(readme):
@@ -529,8 +552,7 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
                 _says_extra(command, f"{ran}\n{above}")):
             return None
         if m := _MODULE.search(text):
-            if _WINDOWS_ONLY.match(m[1].split(".")[0]) and re.search(
-                    r"\bWindows\b", readme, re.IGNORECASE):
+            if _WINDOWS_ONLY.match(m[1].split(".")[0]) and _SAYS_WINDOWS.search(readme):
                 return None
             if m[1] == "setuptools" and pip_works(readme, own):
                 return None  # `python setup.py install`, beside pip: a tool like any other

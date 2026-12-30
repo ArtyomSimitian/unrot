@@ -1575,7 +1575,7 @@ version broke them. Only two things count, and wherever the README may know bett
 
 - An installed package of someone else's doesn't have the module, name or attribute. Not if the README pins that package or gives it an upper limit (`x<2`, `x 1.x`), or names the missing module, nor for a name that only Windows or macOS has (`win_service_iter`).
 - A module isn't there at all. Not if the README names it, its package (`yaml` is PyYAML) or its first part (LangChain, for `langchain_core`), or speaks of more to install (an extra, `.[viz]`, `--with viz`, `requirements-viz.txt`, optional dependencies that it doesn't list), unless that is for contributors (`.[dev]`); not a part of the project's own package, which
-  a step may have to write; not what Python itself lacks in some version (`cgi`) or on some system (`winreg`), or what only a host program or a system package brings (`rospy`, `bpy`); not a settings module, which
+  a step may have to write (but in an environment of its own no step does); not what Python itself lacks in some version (`cgi`) or on some system (`winreg`), or what only a host program or a system package brings (`rospy`, `bpy`); not a settings module, which
   the reader is to write; not if the package needs other things on another system (`sys_platform` in its metadata).
 
 Nor if it loads in the `.venv` that uv made, if the package is in there, too (`uv add demo x`).

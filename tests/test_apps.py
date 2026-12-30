@@ -213,3 +213,15 @@ def test_a_program_that_uvx_does_not_find(tried) -> None:
         "uvx finds no program `demo-x` in its package, only `demo-srv`")
     assert why_not(Start("a", "", "", others="")) == "uvx finds no program `a` in its package, which has none"
     assert tried("pass", "demo-x") == []
+
+
+def test_a_part_of_its_own_that_the_release_lacks(tried) -> None:
+    [start] = tried("import demo_x.schema")
+    assert cant_start(start, "", {"demo-x"}, alone=True) and not cant_start(start, "", {"demo-x"})
+    assert not cant_start(start, "Its `--provider schema` stands for yours.", {"demo-x"}, alone=True)
+    [start] = tried("import demo_x.settings")  # the reader's to write
+    assert not cant_start(start, "", {"demo-x"}, alone=True)
+    # Whoever writes tests has it, but not whoever starts a program.
+    lacks = "ModuleNotFoundError: No module named 'hypothesis'"
+    assert cant_start(Start("demo-x", "demo_x", lacks), "", {"demo-x"})
+    assert not cant_start(Start("", "demo_x.testing", lacks), "", {"demo-x"})

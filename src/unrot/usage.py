@@ -459,6 +459,7 @@ _OTHER_SYSTEM = re.compile(
     r"|(?i:(?<![a-z])win(?:32|_|dows|dll)|darwin|macos|osx)")
 # What only another program or a system package brings, whatever a README calls that.
 _OF_A_HOST = re.compile(r"rospy|rclpy|\w+_msgs|bpy|hou|maya|pcbnew|idaapi|arcpy|qgis|RPi|osgeo|gi|wx|MySQLdb")
+_FOR_TESTS = re.compile(r"_?pytest|hypothesis")  # whoever writes tests has them
 _READERS_SETTINGS = re.compile(
     r"(?!pydantic_settings$)(?:.*_)?(?:settings|config|conf|secrets?|credentials|local)$")
 # How a README may call what brings a module. A `py` or `python-` in front needs no entry.
@@ -491,10 +492,11 @@ def _missing(start: Start) -> tuple[str, bool]:
     return (".".join(filter(None, m.group(1, 3, 2, 4, 5))), bool(m[1])) if m else ("", False)
 
 
-def cant_start(start: Start, readme: str, own: Collection[str]) -> bool:
+def cant_start(start: Start, readme: str, own: Collection[str], alone: bool = False) -> bool:
     """Whether nobody can start it after what the README installs: an installed package of someone else's
     doesn't have the module or name, or a module isn't there at all. Not if the README may say what to do
-    about it, nor for what Python itself lacks, in this version or on this system."""
+    about it, nor for what Python itself lacks, in this version or on this system. `alone`: it was tried as
+    its release is, where no step of the README's writes a file."""
     missing, is_module = _missing(start)
     if start.others is not None:
         return True
@@ -507,10 +509,13 @@ def cant_start(start: Start, readme: str, own: Collection[str]) -> bool:
                 rf"(?<![\w-]){name}(?:\[[\w,.-]*\])?`? ?(?:>=? ?[\w.]+ ?, ?)?"
                 r"(?:(?:==|<|~=)=? ?\d|\d+\.[\dx])", readme, re.IGNORECASE))
     top = missing.split(".")[0]
-    # A part of its own may be for a step to write.
     if not is_module or top.lstrip("_") in _PARTS_OF_PYTHON or _OF_A_HOST.fullmatch(top) or (
-            _READERS_SETTINGS.match(missing.rpartition(".")[2]) or top == start.module.split(".")[0]
-            or package_name(top) in own):
+            _READERS_SETTINGS.match(missing.rpartition(".")[2])) or (
+            not start.program and _FOR_TESTS.fullmatch(top)):
+        return False
+    if top == start.module.split(".")[0]:  # A step may have to write this part of it, or a setting names it.
+        return alone and re.search(rf"\b{missing.rpartition('.')[2]}\b", readme) is None
+    if package_name(top) in own:
         return False
     names = "|".join("[-_.]".join(map(re.escape, name.split("-"))) for name in own)
     first = top.split("_")[0]  # LangChain, for langchain_core

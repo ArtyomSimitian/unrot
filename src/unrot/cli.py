@@ -788,7 +788,7 @@ def _try_starts(r: report.RunReport, steps: list[Step], shell: ShellSession, mar
             APART_TIMEOUT if package else START_TIMEOUT, max(1.0, left())), package, app)
         with contextlib.suppress(UnrotError), _judging():
             return next((x for x in starts if missing_need([x.error]) is None
-                         and cant_start(x, markdown, names)), None)
+                         and cant_start(x, markdown, names, alone=bool(package))), None)
         return None
 
     if (programs or modules or apart or apps or unsaid) and left() > 0:
