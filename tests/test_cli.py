@@ -482,6 +482,13 @@ def test_comments_above_the_first_command_are_read_fast() -> None:
             assert back and back.script == f"{comments}{script}\ncd a\n../configure"
 
 
+def test_a_long_line_of_settings_is_read_fast() -> None:
+    for text in ("; a=xx", ";\ta=x", ";a=" + "x" * 50, " \n"):
+        for pattern in (cli._BY_FOLDER, cli._RUNS_ADDED, cli._BUILDS_ALL, cli._AT_ROOT):
+            with cpu_limit(1, text):
+                assert pattern.search(text * (100_000 // len(text))) is None
+
+
 def test_a_long_line_of_quotes_is_fast() -> None:
     from unrot.runner import _handled
     for line in ("x " + '"\\' * 100_000, "x '" * 100_000, "x " + '\\"' * 100_000, "# " * 100_000):

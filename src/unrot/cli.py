@@ -1473,11 +1473,11 @@ def _paths_up(step: Step) -> list[str]:
 
 
 _AT_ROOT = re.compile(
-    r"(?:^|\s)\.{1,2}/|\s\.(?=\s|$)|^\s*(?:(?:cargo|go) (?:build|run|test)|pytest|tox)\b", re.MULTILINE)
+    r"(?:^|\s)\.{1,2}/|\s\.(?=\s|$)|^[^\S\n]*(?:(?:cargo|go) (?:build|run|test)|pytest|tox)\b", re.MULTILINE)
 
 
 # At the start of a command, after what it sets.
-_CALLS = r"(?:^|&&|;)[ \t]*(?:\w+=\S*[ \t]+)*"
+_CALLS = r"(?:^|&&|;)[ \t]*(?:\w+=\S{0,1000}[ \t]+){0,20}"
 # What works with the project in the folder where it is typed: with the repo's, for all we know.
 _BY_FOLDER = re.compile(
     _CALLS + r"(?:(?:npm|yarn|pnpm|bun)(?:[ \t]+(?:run|ci|start|test|build|dev|serve|lint|link)\b"

@@ -178,7 +178,7 @@ def may_know_better(refusal: Refusal, readme: str, blocks: Collection[Block], ow
     extras = {e.strip() for found in re.findall(rf"(?i)(?:\b(?:{names})|[\s'\"]\.)\[([\w, -]+)\]", readme)
               for e in found.split(",")} - _FOR_THE_DEVELOPER
     # `uv sync --extra x` puts it in an environment that may not be the one asked.
-    also = {*re.findall(r"--extra[ =]([\w-]+)|`([\w-]+)`\W* extra\b", readme)}
+    also = {*re.findall(r"--extra[ =]([\w-]+)|`([\w-]+)`\W{0,50} extra\b", readme)}
     installed = "\n".join(worked)
     return bool({e for pair in also for e in pair if e} - _FOR_THE_DEVELOPER) or not all(
         re.search(rf"\[[^\[\]]*\b{re.escape(e)}\b", installed) for e in extras)

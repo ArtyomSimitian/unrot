@@ -283,6 +283,12 @@ def test_installs_the_repo_itself(text: str, found: bool) -> None:
     assert installs_repo(text) is found
 
 
+def test_many_open_brackets_are_no_folder() -> None:
+    with cpu_limit(1):
+        assert not installs_repo("pip install" + " .[ x" * 30_000)
+    assert installs_repo("pip install x[ .[a,b]")
+
+
 def test_git_lfs_is_a_tool_of_its_own() -> None:
     error = "git: 'lfs' is not a git command. See 'git --help'.\n"
     assert missing_tool(error, 1, 1) == "git-lfs"

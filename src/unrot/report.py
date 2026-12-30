@@ -404,7 +404,7 @@ def _unless_unanswered(b: BlockReport, step: Step, result: BlockResult, steps: l
 
 # "Could not find conda environment: myenv"
 _YOURS = re.compile(
-    r"^(?:Environment\w+NotFound|critical libmamba)[^\n]*[ /](?i:my|your|existing)[\w-]*'?\s*$",
+    r"^(?:Environment\w{1,40}NotFound|critical libmamba)[^\n]*[ /](?i:my|your|existing)[\w-]*'?\s*$",
     re.MULTILINE)
 # Python's and most others', Node's, and what start scripts say.
 _PORT_TAKEN = re.compile(
@@ -1229,7 +1229,8 @@ _NOT_ANYWHERE = re.compile(
     r"^ERROR: No matching distribution found for |\b(?:was|were) not found in the package registry\b",
     re.MULTILINE)
 _FOR_OTHER_PYTHON = "Ignored the following versions that require a different python version"
-_OTHER_BRANCH = re.compile(r"\bgit (?:checkout|switch)\b|\bgit clone\b[^\n]*\s(?:-b|--branch)\b")
+_OTHER_BRANCH = re.compile(
+    r"\bgit (?:checkout|switch)\b|^(?>[^\n]*?\bgit clone\b)[^\n]*\s(?:-b|--branch)\b", re.MULTILINE)
 
 
 def _broken_ways(steps: list[Step], blocks: list[BlockReport],
@@ -1513,7 +1514,8 @@ _FROM_SOURCE = re.compile(
     r"\bfrom (?:the )?(?:local )?source(?: code)?\b(?! (?:of|to|files?|dir\w*|repo\w*)\b)"
     r"|\bfrom an? (?:local |git |source )?(?:checkout|clone)\b"
     r"|\bsource (?:install(?:ation)?|checkout)\b|^\W*source build\b|源码(?:安装|构建)|从源码", re.IGNORECASE)
-_GIT_CLONE = re.compile(r"\bgit clone\b[^\n;&|]*?[/:]([\w.-]+?)(?:\.git)?/?(?=[\s;&|\"']|$)")
+_GIT_CLONE = re.compile(
+    r"\bgit clone\b(?:(?!\bgit clone\b)[^\n;&|])*?[/:]([\w.-]+?)(?:\.git)?/?(?=[\s;&|\"']|$)")
 
 
 def _installs_published(step: Step, own: Collection[str]) -> bool:
@@ -2050,7 +2052,7 @@ def _only_sets(script: str) -> bool:
         for c in commands)
 
 
-_PROMPT = re.compile(r"^\s*[$%>] ", re.MULTILINE)
+_PROMPT = re.compile(r"^(?<!\n\n)\s*[$%>] ", re.MULTILINE)  # not from each empty line on
 _STARTUP = re.compile(r"/\.(?:(?:bash|zsh)rc|zshenv|(?:bash_|z)?profile)$")
 
 
@@ -2121,7 +2123,7 @@ def _repo_installed_later(b: BlockReport, markdown: str, own: Collection[str]) -
 # What a command that ran too early would have made isn't there.
 _NOT_THERE = re.compile(
     r"no such file|not found|cannot find|can(?:'|no)t open|does(?:n't| not) exist|\bENOENT\b", re.IGNORECASE)
-_STOPS_ONE = re.compile(r"(?:^|[;&|]|\bsudo )\s*(?:pkill|killall|kill|fuser -k)\s", re.MULTILINE)
+_STOPS_ONE = re.compile(r"(?:^[^\S\n]*|(?:[;&|]|\bsudo )\s*)(?:pkill|killall|kill|fuser -k)\s", re.MULTILINE)
 
 
 # -- the terminal tables ------------------------------------------------------

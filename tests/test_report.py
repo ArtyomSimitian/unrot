@@ -2262,6 +2262,15 @@ def test_a_long_readme_takes_no_time_to_search_for_keys() -> None:
             report._unnamed_key(["DEMO_API_KEY is not set"], f"your token {text}", {"demo"})
 
 
+def test_a_long_line_of_the_same_command_takes_no_time() -> None:
+    for pattern, text in ((report._OTHER_BRANCH, "git clone "), (report._GIT_CLONE, "git clone "),
+                          (report._PROMPT, "\n"), (report._STOPS_ONE, " \n"),
+                          (report._YOURS, "EnvironmentxNotFound")):
+        with cpu_limit(1, text):
+            assert pattern.sub("", text * (150_000 // len(text))) is not None
+    assert report._GIT_CLONE.findall("git clone a/x.git && git clone b git clone c/y") == ["x", "y"]
+
+
 def test_a_route_that_the_readme_shows_is_not_there() -> None:
     gone = BlockResult(0, '{"detail":"Not Found"}\n', None, 0.1)
     md = "# Demo\n\n```sh\ncurl -s localhost:8000/users/1\n```\n"
