@@ -11,6 +11,7 @@ from unrot import report
 from unrot.parser import parse
 from unrot.planner import prepare_all
 from unrot.published import Published
+from unrot.refused import Call, Refusal
 from unrot.retry import Budget, Ran, run_step
 from unrot.runner import BlockResult
 from unrot.usage import Extras
@@ -918,3 +919,17 @@ def test_pipenv_shell_after_a_question(monkeypatch) -> None:
     monkeypatch.setattr(FakeShell, "answer", answer)
     _run("./install.sh\npipenv shell\npython a.py", BlockResult(1, "", 1, 0.1))
     assert "pipenv shell" not in told[0] and "pipenv run" in told[0] and told[0].count("\n") == 3
+
+
+@pytest.mark.parametrize(("has", "status"), [({"init", "update"}, "couldn't-verify"), ({"init"}, "fail"),
+                                             (set(), "fail")])
+def test_commands_with_slashes_between_them(has: set[str], status: str, monkeypatch) -> None:
+    def refusals(self: FakeShell, asked: list[Call], timeout: float) -> list[Refusal]:
+        return [Refusal(c, "command", c.args[-1], "") for c in asked if has and c.args[-1] not in has]
+
+    monkeypatch.setattr(FakeShell, "refusals", refusals, raising=False)
+    said = "Usage: demo [OPTIONS] COMMAND [ARGS]...\n\nError: No such command 'init/update'.\n"
+    _, ran = _run("demo init/update", BlockResult(2, said, 1, 0.1))
+    md = "# T\n\n```sh\ndemo init/update\n```\n"
+    b = report.build("README.md", prepare_all(parse(md), md), {0: ran.result}, markdown=md).blocks[0]
+    assert (b.status, b.reason) == (status, "unclear error" if status != "fail" else "exit code")

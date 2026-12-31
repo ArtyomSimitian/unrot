@@ -10,7 +10,7 @@ import pytest
 from tests.timing import cpu_limit
 from unrot.parser import inline_code, parse
 from unrot.refused import (Call, Refusal, ask_command, calls, inline_calls, may_know_better, not_there,
-                           only_gets, read_refusals)
+                           only_gets, read_refusals, shorthand)
 
 # argparse is Python's own. Of click, only what is asked here, in the same words.
 _CLICK = '''
@@ -289,3 +289,22 @@ def test_the_notes_on_commands_that_are_not_there() -> None:
     assert not_there([down, down]) == ["line 3: the installed `demo db` has no command `down`, only up"]
     many = [Refusal(Call(n, "demo", (f"x{n}",)), "command", f"x{n}", "") for n in range(8)]
     assert len(said := not_there(many)) == 5 and said[4].endswith("`x4` (and 3 more like these)")
+
+
+@pytest.mark.parametrize(("line", "parts", "stand_for_it"), [
+    ("app infra/go --all", ["infra", "go"], True), ("uv run app go/a-b", ["go", "a-b"], True),
+    ("cd x && app infra up/down", ["up", "down"], False), ("app src/go", ["src", "go"], False),
+    ("app jane/infra", ["jane", "infra"], False)])
+def test_a_word_for_several_commands(asked, line: str, parts: list[str], stand_for_it: bool) -> None:
+    word = "/".join(parts)
+    these = shorthand(line, f"Error: No such command '{word}'.", 1)
+    assert [c.args[-1] for c in these] == [*parts, "-".join(parts)]
+    refused = [n for n, *_ in asked("\n".join(" ".join((c.program, *c.args)) for c in these))]
+    assert (refused == [len(these)]) == stand_for_it
+    assert shorthand(line, "Error: No such command 'x'.", 1) == []
+
+
+def test_a_path_or_an_address_is_no_word_for_several_commands() -> None:
+    for word in ("src/app.py", "./go/infra", "/go/infra", "go/", "https://x.dev/go/infra", "Jane/go", "go",
+                 "command/task"):
+        assert shorthand(f"app {word}", f"Error: No such command '{word}'.", 1) == []

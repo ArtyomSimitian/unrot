@@ -892,6 +892,9 @@ class BlockResult:
     """A command of the block asked something, and passed once unrot pressed
     Enter for the defaults."""
 
+    shorthand: bool = False
+    """The word that the program refused stands for some of its commands: `demo start/stop`."""
+
     shown_exit: int | None = None
     """With exit code 0: a command of the block failed with this one, just as the README shows,
     and what came after it worked (retry.py)."""

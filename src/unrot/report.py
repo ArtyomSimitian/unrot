@@ -1951,6 +1951,8 @@ def _clear_kind(step: Step, b: BlockReport, result: BlockResult, markdown: str,
             screen_lines(result.output), step.block.prose_before or "", "".join(b.headings[-1:]), above,
             folders or {}):
         return None  # "In `web`:"
+    if result.shorthand:
+        return None  # `demo start/stop`: the reader takes one of the two
     if result.on_index and kind in (NOT_ON_PYPI, PACKAGE, BUILD):
         return None  # PyPI was down for a moment, or the command looks somewhere else
     if kind is BUILD and _BUILD_NEEDS.search("\n".join(split_lines(markdown)[step.block.end_line:])):
