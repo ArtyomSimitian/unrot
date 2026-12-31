@@ -80,6 +80,18 @@ def test_a_command_that_prints_a_lot_ends_as_it_does() -> None:
     assert code == 0 and len(output) == _KEPT and plain(output).endswith("\nGo on? \nDone\n")
 
 
+@pytest.mark.parametrize("size", [3, 7, 65536])
+def test_all_of_the_output_is_looked_at_in_whole_lines(size: int) -> None:
+    class Pipe(io.BytesIO):
+        def read1(self, _: int | None = -1) -> bytes:
+            return super().read1(size)
+
+    said = b"nope: not found\n" + b"0123456789\n" * 10_000 + b"." * (_KEPT + 9) + b"\nGo on? "
+    seen: list[bytes] = []
+    _read(Pipe(said), [_Printed()], seen.append)
+    assert b"".join(seen) == said and seen[0].startswith(b"nope: not found\n") and seen[-1] == b"Go on? "
+
+
 def test_a_program_that_prints_without_end_has_until_the_time_limit() -> None:
     start = time.monotonic()
     code, output = _ask("while 1: print('y')", 2)

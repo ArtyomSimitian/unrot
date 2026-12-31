@@ -12,7 +12,7 @@ import re
 import subprocess
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import IO, NamedTuple
 
 QUIET = 2.0  # seconds without output before the first Enter, and after each one that led to something
@@ -58,14 +58,16 @@ class _Printed(NamedTuple):
         return self.tail[max(0, len(self.tail) - (self.length - length)):].decode("utf-8", "replace")
 
 
-def press_enter(command: Sequence[str], timeout: float, quiet: float = QUIET) -> tuple[int | None, str]:
+def press_enter(command: Sequence[str], timeout: float, quiet: float = QUIET,
+                each: Callable[[bytes], None] = lambda lines: None) -> tuple[int | None, str]:
     """Run a command that passes its stdin on to a terminal, and press Enter
     when it waits. Its exit code, or None if it still asks after a number of
-    Enters or runs out of time, and its output."""
+    Enters or runs out of time, and the end of its output. All of that goes through
+    `each`, in whole lines."""
     p = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     assert p.stdin is not None and p.stdout is not None
     latest = [_Printed()]  # replaced as a whole, so that its parts belong together
-    reader = threading.Thread(target=_read, args=(p.stdout, latest), daemon=True)
+    reader = threading.Thread(target=_read, args=(p.stdout, latest, each), daemon=True)
     reader.start()
     code: int | None = None
     try:
@@ -127,9 +129,11 @@ def press_enter(command: Sequence[str], timeout: float, quiet: float = QUIET) ->
     return code, latest[0].since(0)
 
 
-def _read(stdout: IO[bytes], latest: list[_Printed]) -> None:
+def _read(stdout: IO[bytes], latest: list[_Printed],
+          each: Callable[[bytes], None] = lambda lines: None) -> None:
     """To the end, however much it is: a command whose output nobody reads would wait for that."""
     length, tail, full_screen = latest[0]
+    begun = b""  # the line that hasn't ended yet
     with stdout:  # closed here, as close() elsewhere would wait for a read1() that is under way
         while chunk := stdout.read1(65536):  # type: ignore[attr-defined]
             # The last that was said about the screen, also across two chunks.
@@ -137,3 +141,9 @@ def _read(stdout: IO[bytes], latest: list[_Printed]) -> None:
                 full_screen = said[-1] == b"h"
             length, tail = length + len(chunk), (tail + chunk)[-_KEPT:]
             latest[0] = _Printed(length, tail, full_screen)
+            lines, newline, begun = (begun + chunk).rpartition(b"\n")
+            if len(begun) > _KEPT:  # a progress bar's, say
+                newline, begun = newline + begun, b""
+            if newline:
+                each(lines + newline)
+        each(begun)

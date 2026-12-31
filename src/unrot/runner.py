@@ -2413,17 +2413,16 @@ class ShellSession:
             self._ask(rf'{{ \builtin export -p; \builtin printf "cd -- %q\n" "$PWD"; }} >|{where}')
             self._docker("exec", "-i", self.container_id, "sh", "-c", 'cat > "$1"', "sh", f"{where}.cmd",
                          input=command.encode() + b"\n")
+            said = _Said(f"{where}.cmd", command, asked)
             code, output = press_enter(
                 [self.docker, "exec", "-i", self.container_id, "bash", "-c", _IN_A_TERMINAL, "bash", where],
-                min(timeout, ANSWER_TIME))
+                min(timeout, ANSWER_TIME), each=said.look)
             if code is None:  # only the `docker exec` is gone
                 self._docker("exec", "-u", "root", self.container_id, "sh", "-c", _STOP_SESSION, "sh",
                              f"{where}.pid", timeout=30)
         except (SessionError, _ShellGone):
             return None
-        errors = _bash_errors(f"{where}.cmd", output.replace("\r\n", "\n").encode())
-        if code != 0 or called_off(output) or _real_errors(command, errors) or (
-                asked and not came_to(asked, output)):
+        if code != 0 or called_off(output) or _real_errors(command, said.errors) or not said.came_to:
             # A process killed for its memory here isn't the next block's.
             self._oom_kills = self._ran_out_of_memory()
             return None
@@ -3027,6 +3026,21 @@ def came_to(asked: Collection[str], output: str) -> bool:
     """Whether one of these questions is in what a script printed, by its longest part without a variable."""
     parts = [max((p.strip() for p in re.split(r"\n", _FILLED_IN.sub("\n", q))), key=len) for q in asked]
     return any(len(part) > 2 and part in plain(output) for part in parts)
+
+
+class _Said:
+    """What counts of all that an answered command prints, of which only the end is kept: bash's errors
+    in the file at `path`, and whether one of the questions `asked` came, if there are any."""
+
+    def __init__(self, path: str, command: str, asked: Collection[str]) -> None:
+        self.errors: list[tuple[int, bytes]] = []
+        self.came_to = not asked
+        self._path, self._command, self._asked = path, command, asked
+
+    def look(self, lines: bytes) -> None:
+        self.errors = _merge_errors(self._command, self.errors,
+                                    _bash_errors(self._path, lines.replace(b"\r\n", b"\n")))
+        self.came_to = self.came_to or came_to(self._asked, _decode(lines))
 
 
 def ends_itself(source: str, output: str) -> bool:

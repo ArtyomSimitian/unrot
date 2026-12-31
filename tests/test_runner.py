@@ -1962,6 +1962,15 @@ def test_an_answered_command_fails_as_in_a_block(shell: ShellSession) -> None:
     assert done is not None and done.ok, done
 
 
+def test_all_that_an_answered_command_prints_counts(shell: ShellSession) -> None:
+    # Of 280 KB, the end is what is kept.
+    assert shell.answer("nope | cat; seq 50000\n", 1) is None
+    ask = "read -p 'Go on? ' x; seq 50000\n"
+    done = shell.answer(ask, 1, asked=["Go on? "])
+    assert done is not None and done.ok and "Go on?" not in done.output, done
+    assert shell.answer(ask, 1, asked=["Your name? "]) is None
+
+
 def test_a_command_that_needs_more_than_the_environment_is_not_answered(shell: ShellSession) -> None:
     assert shell.run("DIR=x\nexport OUT=y\nask() { python3 -c 'input()'; }\nalias q=ls\n").ok
     ask = "python3 -c 'input()'"
