@@ -625,6 +625,8 @@ def test_handled_or_harmless_failures_pass(shell: ShellSession, text: str, outpu
         ("echo ${1a}\necho after\n", 1),
         ("shopt -s failglob\necho /nope*\necho after\n", 2),
         ("set -o pipefail\nfalse | cat\necho never\n", 2),
+        # bash's message doesn't start its line
+        ("printf 'Building... '\ncd nodir && make\necho built\n", 2),
     ],
 )
 def test_real_failures_fail(shell: ShellSession, text: str, line: int | None) -> None:

@@ -2036,6 +2036,7 @@ class ShellSession:
         out = _NOTE.sub(b"", out)
         for command, instead in replaced:
             out = out.replace(instead.encode(), command.encode())
+        out = _on_own_lines(path, out)
         output = _tail(out, truncated)
         truncated = truncated or len(out) > MAX_OUTPUT
         with self._cond:
@@ -3357,9 +3358,19 @@ def _command_lines(lines: list[str], n: int) -> tuple[int, int]:
 
 
 def _error_pattern(path: str) -> re.Pattern[bytes]:
-    # At the start of a line, as bash prints it; a `set -x` trace starts
-    # with PS4 ("+ ") instead.
-    return re.compile(rb"(?:^|\n)" + re.escape(path.encode()) + rb": line (\d+): ([^\n]*)")
+    return re.compile(re.escape(path.encode()) + rb": line (\d+): ([^\n]*)")
+
+
+def _before_it(raw: bytes, m: re.Match[bytes]) -> bytes | None:
+    """What is on the line in front of a message of bash's, such as `printf 'Building... '`; None if it is
+    no message, but in what `set -x` shows, which starts with PS4 ("+ ") and has it in quotes."""
+    before = raw[raw.rfind(b"\n", 0, m.start()) + 1:m.start()]
+    return None if before.startswith(b"+") or before.endswith((b"'", b'"')) else before
+
+
+def _on_own_lines(path: str, raw: bytes) -> bytes:
+    """The output with each message of bash's on a line of its own, where all that reads them looks."""
+    return _error_pattern(path).sub(lambda m: (b"\n" if _before_it(raw, m) else b"") + m[0], raw)
 
 
 _READ_PORTS = "{ cat /proc/net/tcp /proc/net/tcp6 2>/dev/null || :; }"
@@ -3514,7 +3525,7 @@ def _below(top: int, parents: dict[int, int], keep: Collection[int]) -> list[int
 
 
 def _matches(pattern: re.Pattern[bytes], raw: bytes) -> list[tuple[int, bytes]]:
-    return [(int(n), msg) for n, msg in pattern.findall(raw)]
+    return [(int(m[1]), m[2]) for m in pattern.finditer(raw) if _before_it(raw, m) is not None]
 
 
 _KEPT_MESSAGE = 200

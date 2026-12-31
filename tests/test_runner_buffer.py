@@ -10,9 +10,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from unrot.runner import (_BUFFER_LIMIT, _KEPT_ERRORS, _KEPT_MESSAGE, ShellSession, _error_pattern, _holders,
-                          _installs_now, _last_command, _matches, _NOTE, _note_each, _pipes_download,
-                          _real_errors)
+from unrot.runner import (_BUFFER_LIMIT, _KEPT_ERRORS, _KEPT_MESSAGE, ShellSession, _bash_errors,
+                          _error_pattern, _holders, _installs_now, _last_command, _matches, _NOTE, _note_each,
+                          _on_own_lines, _pipes_download, _real_errors)
 
 PATH = "/tmp/unrot/block_1_ab.sh"
 
@@ -49,6 +49,20 @@ def test_trim_keeps_whole_lines() -> None:
     assert s._dropped_errors == []
     assert _matches(_error_pattern(PATH), bytes(s._buf)) == []
     assert s._buf.startswith(b"+ ")
+
+
+def test_an_error_after_an_unfinished_line() -> None:
+    error = f"{PATH}: line 2: nope: command not found\n".encode()
+    for before in (b"Building... ", b"50%\r", b"\0" * 9, b"\nBuilding... "):
+        assert _bash_errors(PATH, before + error) == [(2, b"nope: command not found")]
+        assert _on_own_lines(PATH, before + error + error) == before + b"\n" + error + error
+    # What `set -x` shows of `x=$(nope 2>&1)`, with a PS4 of the README's own too.
+    for trace in (b"+ x='", b"+ ", b"> x='"):
+        assert _bash_errors(PATH, trace + error) == []
+        assert _on_own_lines(PATH, trace + error) == trace + error
+    # A line without an end, as long as it gets.
+    assert _feed([b"." * _BUFFER_LIMIT, error, b"1\n" * _BUFFER_LIMIT])._dropped_errors == [
+        (2, b"nope: command not found")]
 
 
 def test_a_flood_after_the_sentinel_does_not_drop_it() -> None:
