@@ -1377,7 +1377,7 @@ def _fix(args: argparse.Namespace) -> int:
             told: list[report.RunReport] = []
             try:
                 changed, plan = planned(corrected)
-                corrected, added = checked(corrected, failed, loaded.steps, plan.steps, named,
+                corrected, _, notes = checked(corrected, failed, loaded.steps, plan.steps, named,
                                            {*args.skip_line, *args.stop_line})
                 if corrected.markdown in copies:
                     raise Refused("that was tried already, and didn't help")
@@ -1388,7 +1388,7 @@ def _fix(args: argparse.Namespace) -> int:
                 _run(changed, plan, lambda r, *_: told.append(r))
             except (UnrotError, CheckoutError, SessionError, ImageError) as e:
                 raise BrokeOff(str(e)) from None
-            return told[0], corrected, added
+            return told[0], corrected, notes
 
         def tried(failed: Failure, corrected: Corrected) -> tuple[report.RunReport, list[Proposal]] | None:
             try:
@@ -1415,7 +1415,7 @@ def _fix(args: argparse.Namespace) -> int:
             result.broke = result.broke or search_of.broke
         asked: fix_ai.Asked | None = None
         if claude is not None and (shown is None or result.helped):
-            asked = fix_ai.Asked(False, note="unrot's own rules have a line that works" if shown else
+            asked = fix_ai.Asked(False, note="unrot's own rules have a line for it" if shown else
                                              "there is no command to correct")
         elif claude is not None and shown is not None:
             print(f"unrot: asking {MODEL_NAME} for a correction; this sends "

@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from unrot.files import redact
 from unrot.fix import Corrected, Failure, Outcome, Proposal, outcome, what_it_says
-from unrot.proposed import MOST_LINES, Named, Refused, strangers
+from unrot.proposed import MOST_LINES, Named, Refused
 from unrot.report import BlockReport, RunReport, clean, cost_of, quoted, short
 from unrot.second_look import MODEL, MODEL_NAME, NO_OUTPUT, Material, Talk, as_object, has, why_not
 from unrot.suggest import LEAST_TIME, BrokeOff, Search, Try, in_readme, with_help
@@ -94,8 +94,8 @@ class Asked:
 # -- the conversation ------------------------------------------------------------------------------
 
 Again = Callable[[Failure, dict[str, Any], Named], tuple[RunReport, Corrected, tuple[str, ...]]]
-"""Runs the README with the lines of an answer in it. Gives what came of it, the correction, and the commands
-that are new. Raises `Refused` before it runs, if unrot doesn't try that, and `BrokeOff`."""
+"""Runs the README with the lines of an answer in it. Gives what came of it, the correction, and notes on it
+for the reader. Raises `Refused` before it runs, if unrot doesn't try that, and `BrokeOff`."""
 
 
 def _task(failed: Failure, installed: str, tried: Search, seen: Material, output: str) -> str:
@@ -106,7 +106,7 @@ def _task(failed: Failure, installed: str, tried: Search, seen: Material, output
         parts.append(f"<installed_packages>\n{there}\n</installed_packages>")
     if tried.tries:
         parts.append("unrot's own rules tried these lines in its place, and it still failed:\n" + "\n".join(
-            redact(line)[:500] for t in tried.tries for line in t.corrected.added))
+            seen.printed(line)[:500] for t in tried.tries for line in t.corrected.added))
     return "\n\n".join([*parts, "Which correction of the README repairs it?"])
 
 
@@ -177,20 +177,20 @@ def ask(client: Anthropic, limit: float, before: RunReport, failed: Failure, mar
             if time_left() < LEAST_TIME:
                 return ended(note="no time was left to try the line that Claude has")
             try:
-                r, corrected, added = again(failed, answer, named)
+                r, corrected, notes = again(failed, answer, named)
             except Refused as e:
                 refused += 1
                 if refused == MOST_REFUSED:
                     return ended(note=f"unrot didn't try {refused} of its corrections. The last one: "
                                       f"{short(str(e), 300)}")
-                question = (f"unrot didn't try that: {e}. Answer with another correction, or say that there "
-                            "is none.")
+                question = (f"unrot didn't try that: {redact(str(e))}. Answer with another correction, or "
+                            "say that there is none.")
                 continue
             result.runs += 1
             became = _judged(before, r, failed, corrected)
             why = short(" ".join(answer["reason"].split()), 1000).rstrip(".")
             result.tries.append(Try(Proposal(why, guess=True, by_ai=True), corrected, became,
-                                    (*with_help(before, r, corrected), *strangers(added, named))))
+                                    (*with_help(before, r, corrected), *notes)))
             if became is not None or result.runs >= most:
                 return ended()
             question = (f"{_became(before, r, failed, result.tries[-1], seen)}\n\nAnswer with another "

@@ -18,7 +18,7 @@ from itertools import pairwise
 from urllib.parse import urlsplit
 
 from unrot.check import is_installer
-from unrot.files import REMOVED, ProjectFiles
+from unrot.files import REMOVED, ProjectFiles, redact
 from unrot.fix import QUOTED, Corrected, Failure, grave, same_script
 from unrot.installs import NPM, asked_for, without_prefix
 from unrot.planner import Step
@@ -117,9 +117,10 @@ def _commands(step: Step) -> list[tuple[str, int, int]]:
 
 
 def checked(corrected: Corrected, failed: Failure, old: Sequence[Step], new: Sequence[Step], named: Named,
-            noted: Collection[int] = ()) -> tuple[Corrected, tuple[str, ...]]:
-    """The correction, with the place of the command in it, and the commands that are new, going by what
-    unrot would run of the copy: `new`, the steps, instead of the README's `old` ones. `noted`: README lines
+            noted: Collection[int] = ()) -> tuple[Corrected, tuple[str, ...], tuple[str, ...]]:
+    """The correction, with the place of the command in it, the commands that are new, and what to say of
+    them to the reader, going by what unrot would run of the copy: `new`, the steps, instead of the README's
+    `old` ones. `noted`: README lines
     that the reader told unrot to skip or to stop at."""
     if any(corrected.start <= n < corrected.start + corrected.was for n in noted):
         raise Refused("it changes a line that the reader has told unrot to skip or to stop at")
@@ -145,15 +146,24 @@ def checked(corrected: Corrected, failed: Failure, old: Sequence[Step], new: Seq
         raise Refused("it only takes a command out")
     for text, _, _ in added:
         _plain(text, [c[0] for c in gone], named)
-    for text, _, end in gone:
-        for words in _split(text)[0]:
-            kin = [c for c in added if any(_kin(words, w) for w in _split(c[0])[0])]
-            if not kin:
-                raise Refused(f"the command `{short(text, 200)}` is gone. If your lines go above it, "
+    # Each stands for one old command, in their order, and the last one that can: `demo sync`, `demo now` for
+    # `demo now` has something more above it. Two installs may become one.
+    left = [(words, line, end) for text, line, end in added for words in _split(text)[0]]
+    installs = [c for c in left if _installs(c[0])]
+    for text, _, end in reversed(gone):
+        for i, words in enumerate(reversed(_split(text)[0])):
+            if _installs(words):
+                now = installs[-1] if installs else None
+            else:
+                n = max((n for n, c in enumerate(left) if _kin(words, c[0])), default=-1)
+                now, left = (left[n], left[:n]) if n >= 0 else (None, left)
+            if now is None:
+                raise Refused(f"the command `{short(redact(text), 200)}` is gone. If your lines go above it, "
                               "last_line is first_line minus 1")
-            if differ[0] == at and end == failed.end:  # what comes before it is no part of it
-                corrected = corrected._replace(line=kin[-1][1], end=kin[-1][2])
-    return corrected, tuple(c[0] for c in added)
+            if differ[0] == at and end == failed.end and i == 0:
+                corrected = corrected._replace(line=now[1], end=now[2])
+    commands = tuple(c[0] for c in added)
+    return corrected, commands, (*_lost([c[0] for c in gone], commands), *strangers(commands, named))
 
 
 def _alike(a: Sequence[str], b: Sequence[str]) -> int:
@@ -205,10 +215,11 @@ _OPTION = re.compile(
     r"|(?:skip|ignore|disable|suppress)-(?:\S+-)?(?:errors?|checks?|verif\w*|ssl|tls|cert\w*|security"
     r"|signatures?|failures?)|(?:ignore|skip|suppress)(?:-errors?)?|allow-(?:unauthenticated|insecure\S*|untrusted\S*))"
     r"|strict-ssl|\S*sslverify\S*", re.IGNORECASE)
-_SECRET = re.compile(r"(?:.*[-_])?(?:(?:api|access|secret|private)[-_]?key|token|secret|passw(?:or)?d"
+_SECRET = re.compile(r"(?!(?:pad|eos|bos|unk|mask|sep|cls|stop)[-_])(?:.*[-_])?"
+                     r"(?:(?:api|access|secret|private)[-_]?key|token|secret|passw(?:or)?d"
                      r"|passphrase|credentials?|pat)", re.IGNORECASE)
 _SWITCH = frozenset(
-    "SSL TLS VERIFY INSECURE UNSAFE BREAK UNAUTHORIZED SKIP IGNORE DISABLE FORCE TRUSTED".split())
+    "SSL TLS VERIFY INSECURE UNSAFE BREAK UNAUTHORIZED SKIP IGNORE DISABLE TRUSTED".split())
 _SET = re.compile(r"([A-Za-z_]\w*)\+?=(.*)", re.DOTALL)
 
 
@@ -241,6 +252,8 @@ def _plain(command: str, gone: Sequence[str], named: Named) -> None:
         program, *args = without_prefix(words) or ("",)
         names = {program.rpartition("/")[2] for program in (words[0], program)}
         before = {c[0].rpartition("/")[2] for c in was}
+        if words[0] == "sudo" and any(re.fullmatch(r"-\w*b\w*|--background", w) for w in words[1:2]):
+            raise Refused("it sends the command to the background, where nobody sees its error")
         if new := names & (_CONTROL | _DELETES | _SHELLS) - before:
             if new & _DELETES:
                 raise Refused("it deletes or moves something, or ends a program")
@@ -248,16 +261,22 @@ def _plain(command: str, gone: Sequence[str], named: Named) -> None:
                 raise Refused(f"`{min(new)}` can keep a command from running, or hide its error")
         if any(_OPTION.fullmatch(w.partition("=")[0]) and w not in known for w in args) or (
                 args[-1:] in (["-h"], ["-V"]) and args[-1] not in known) or (
+                args in (["-v"], ["version"], ["help"]) and args[-1] not in known) or (
+                _CODE.match(program) and {"-c", "-e", "-p"} & {*args[:1]} - known) or (
                 program == "curl" and any(re.fullmatch(r"-\w*k\w*", a) for a in args)):
             raise Refused("it has an option that switches a check off, or does something else than the "
                           "README says")
         if asked_for(words)[0] == "" and any(
-                grave(w) and w not in known and not any(grave(o) for o in known) for w in args[:3]):
+                grave(w) and not re.search(r"[=/]|\bprod(?:uction)?$", w) and w not in known
+                and not any(grave(o) for o in known) for w in args[:3]):
             raise Refused("it deletes, resets or publishes something")
         for host, path in _addresses(words):
             if not _may_load(host, path, named):
                 raise Refused("neither the README nor the project's files name the address "
                               f"{short(f'{host}/{path}', 200)}")
+
+
+_CODE = re.compile(r"(?:python|node|ruby|perl|php|deno|bun)[\d.]*$")
 
 
 def _value(word: str, known: Collection[str]) -> None:
@@ -271,21 +290,70 @@ def _value(word: str, known: Collection[str]) -> None:
         raise Refused("it sets a variable that switches a check off")
 
 
+# What starts a program of another name.
+_RUNNERS = [("uvx",), ("npx",), ("bunx",), ("yarn",), ("npm", "exec"), ("pnpm", "exec"), ("pnpm", "dlx"),
+            ("bundle", "exec"), *((tool, "run") for tool in (
+                "uv", "poetry", "pipenv", "pdm", "hatch", "rye", "pipx", "conda", "npm", "yarn"))]
+_SAME = {"yarn": "npm", "pnpm": "npm", "bun": "npm", "source": ".", "virtualenv": "venv", "tsnode": "node",
+         "tsx": "node", "bash": "sh", "zsh": "sh"}
+# They take a file, or a program's name, and don't run it.
+_IDLE = frozenset("echo printf ls cat which whereis type file head tail test [ wc stat man less more touch "
+                  "sleep open xdg-open code vim nano cp grep chmod chown du diff".split())
+
+
+def _installs(words: Words) -> bool:
+    command = " ".join(without_prefix(words))
+    return is_installer(" ".join(words)) or re.match(
+        r"(?:python[\d.]* )?setup\.py (?:install|develop)\b|easy_install ", command) is not None
+
+
 def _kin(old: Words, new: Words) -> bool:
-    """Whether one can be the other, corrected: `demo x` and `python -m demo run x`, or two installs."""
-    installs = is_installer(" ".join(old)), is_installer(" ".join(new))
-    if any(installs):
-        return all(installs)
+    """Whether one can be the other, corrected: `demo x` and `python -m demo run x`."""
     was, now = without_prefix(old), without_prefix(new)
+    if _installs(new):
+        return False
     if not was or not now:  # `A=1`
         return was == now
-    name = was[0].rpartition("/")[2]
-    return any(difflib.SequenceMatcher(None, _bare(name), _bare(w.rpartition("/")[2])).ratio() > 0.7
-               for w in now[:3])
+    if _program(was[0]) == _program(now[0]):
+        return True
+    if now[0] in _IDLE:
+        return False
+    # `python app/main.py` and `python -m app.main` or `streamlit run app/main.py`
+    files = {re.split(r"[/.]", w)[-2] for w in was[:3] if re.fullmatch(r"[\w./-]*\w\.(?:py|js|ts|mjs|sh)", w)}
+    if files & {re.split(r"[/.]", re.sub(r"\.(?:py|js|ts|mjs|sh)$", "", w))[-1] for w in now[:5]}:
+        return True
+    runner = max((r for r in _RUNNERS if now[:len(r)] == r), key=len, default=())
+    # The first word after its options, one of which may have a value.
+    words = [] if runner else [now[0]]
+    for a, w in pairwise(now[len(runner) - 1:] if runner else ()):
+        if not w.startswith("-") and a not in ("--with", "--python", "-p"):
+            words.append(w)
+            if not a.startswith("-") or "=" in a:
+                break
+    if now[0] == "docker" and now[1:2] == ("compose",):
+        words = ["docker-compose"]
+    return any(_alike_names(was[0], w) for w in words)
 
 
-def _bare(name: str) -> str:
-    return re.sub(r"[-_.]", "", name.casefold())
+def _program(word: str) -> str:
+    name = re.sub(r"[-_]|[\d.]+$", "", word.rpartition("/")[2].casefold())
+    return _SAME.get(name, name) if word != "." else "."
+
+
+def _alike_names(a: str, b: str) -> bool:
+    x, y = _program(a), _program(b)
+    return x == y or x in b.casefold().split(".") or difflib.SequenceMatcher(None, x, y).ratio() > 0.7
+
+
+def _lost(gone: Iterable[str], added: Iterable[str]) -> Iterator[str]:
+    """Notes on packages that the README's lines installed and the new ones don't, by any name like it."""
+    now = " ".join(added)
+    for words in (w for text in gone for w in _split(text)[0]):
+        for name in _packages(words):
+            plain = re.split(r"[\[<>=~!;@\s]", name.lstrip("@"), maxsplit=1)[0].rpartition("/")[2]
+            if plain and not any(_alike_names(plain, w) or _program(plain) in _program(w)
+                                 for w in re.split(r"[\s/\[\]<>=~!'\"]+", now) if w):
+                yield f"it no longer installs {short(plain, 100)}."
 
 
 # -- what they load --------------------------------------------------------------------------------
@@ -305,8 +373,9 @@ def _addresses(words: Words) -> Iterator[tuple[str, str]]:
     index, names, _ = asked_for(words)
     fetches = program in ("curl", "wget", "aria2c")
     loads = fetches or program in ("git", "go", "docker", "podman", "gh", "svn")
-    for whole in args:
-        for word in {whole, whole.partition("=")[2], whole.rpartition(" @ ")[2], whole.partition("@")[2]}:
+    for whole in (*words[:len(words) - len(args)], *args):  # also `PIP_INDEX_URL=https://... pip install x`
+        after = "" if whole.startswith("@") else whole.partition("@")[2]  # not `@types/node`
+        for word in {whole, whole.partition("=")[2], whole.rpartition(" @ ")[2], after}:
             word = re.sub(r"(?i)^(?:git|hg|svn)\+(?=[a-z]+:)", "", word.strip("'\" "))
             if re.match(r"(?i)[a-z][a-z+.-]*://", word):
                 try:
@@ -350,11 +419,6 @@ _OTHER_TOOLS = {("cargo", "install"), ("gem", "install"), ("conda", "install"), 
                 ("cargo", "add"), ("snap", "install"), ("apt", "install"), ("apt-get", "install")}
 
 
-# Such a command with an option that unrot doesn't know, or with another index.
-_RUNS = re.compile(r"(?:uvx|npx|bunx|pipx|uv tool|pnpm dlx)\s"
-                   r"|(?:uv )?pip3? install .*(?:index|find-links|\$)")
-
-
 def _others(words: Words) -> list[str] | None:
     """What a command gets that is neither PyPI's nor npm's. None if it gets nothing."""
     words = without_prefix(words)
@@ -366,19 +430,29 @@ def _others(words: Words) -> list[str] | None:
         if not w.startswith("-") and not (a.startswith("-") and len(a) == 2)][:1]
 
 
+def _packages(words: Words) -> list[str]:
+    """What a command names of PyPI, npm or another such place."""
+    _, names, _ = asked_for(words)
+    bare = without_prefix(words)
+    if not names and re.match(r"(?:uv )?pip[\d.]* install ", " ".join(bare)):  # with an index of its own, say
+        names = [w for a, w in pairwise(bare[bare.index("install"):])
+                 if not w.startswith("-") and a not in ("-r", "-c", "-e", "--index-url", "--extra-index-url",
+                                                        "-i", "-f", "--find-links")]
+    names += [b for a, b in pairwise(words) if a in ("--with", "--preinstall")]
+    names += [w.partition("=")[2] for w in words if w.startswith(("--with=", "--preinstall="))]
+    if words[:2] == ("pipx", "inject"):
+        names += [w for w in words[3:] if not w.startswith("-")]
+    return [*names, *(_others(words) or [])]
+
+
 def strangers(commands: Iterable[str], named: Named) -> Iterator[str]:
     """Notes on packages that nothing in the project says it needs. Claude can be wrong about a name, and
     someone may have taken just that one."""
     seen = set[str]()
     for command in commands:
         for words in _split(command)[0]:
-            index, names, _ = asked_for(words)
-            beside = [b for a, b in pairwise(words) if a in ("--with", "--preinstall")]
-            beside += [w.partition("=")[2] for w in words if w.startswith(("--with=", "--preinstall="))]
-            if words[:2] == ("pipx", "inject"):
-                beside += [w for w in words[3:] if not w.startswith("-")]
-            others = _others(words) or []
-            for name in (*names, *beside, *others):
+            names = _packages(words)
+            for name in names:
                 plain = re.split(r"[\[<>=~!;\s]|(?<=.)@", name, maxsplit=1)[0]
                 if not plain or name in seen or re.match(r"[./~]|[a-z+]+://", name) or (
                         re.search(r"\.(?:whl|zip|gz|txt|toml)$", plain)):
@@ -387,6 +461,5 @@ def strangers(commands: Iterable[str], named: Named) -> Iterator[str]:
                 if "$" in name or not named.package(plain):
                     yield (f"nothing in the project says that it needs {short(plain, 100)}: make sure that "
                            "it's the right package before you install it.")
-            if not names and not beside and not others and words[:1] and (
-                    index or _RUNS.match(" ".join(words))):
+            if not names and re.match(r"(?:uvx|npx|bunx|pipx|uv tool|pnpm dlx)\s", " ".join(words)):
                 yield f"unrot can't tell what `{short(' '.join(words), 200)}` installs."

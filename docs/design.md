@@ -1282,7 +1282,37 @@ proposes one that it has seen run, and never changes the README. No AI: fixed ru
 - **It runs isn't it is right**, and the output says so each time. Hence a person decides.
 - **Exit code** and `--json` are those of `unrot run`. The JSON also has `fix`: null if there was nothing to
   correct, else `line`, `command`, `error`, `not_tried` (a number) and `tries`, each with `line`, `remove`, `add`,
-  `why`, `guess`, `result` (`works`, `past the error`, `still fails`) and `then`, what goes wrong next.
+  `why`, `guess`, `by_ai`, `result` (`works`, `past the error`, `still fails`) and `then`, what goes wrong next.
+
+### 3.8 A corrected line by AI: `unrot fix --ai` (optional)
+
+When no rule of 3.7 has a line that helps, Claude proposes one (`fix_ai.py`). Off unless asked for. The key, the
+spending limit, the 15 minutes and what leaves the computer are those of 3.6, whose code it uses (`Talk` and
+`Material` in `second_look.py`). In addition, the names and versions of the packages in the container are sent,
+and what came of each try.
+
+- **Why.** On the 32 broken READMEs of 3.7, Claude agents that saw the project and could try a line found 22 right
+  ones, 5 that only work around the problem and 1 wrong one (Dec 31; other Claude agents judged that). That was a
+  measurement by hand, not this command: `unrot fix --ai` has never been run with the real API.
+- **It only proposes.** It can list, read and search files, and answers with README lines to replace. unrot puts them into
+  a copy, which runs from the start in a new container, and tells Claude what came of it, up to 5 tries
+  together with those of the rules. Two of the 5 are kept for Claude, so with `--ai` the rules have 3.
+- **What unrot tries** (`proposed.py`). A step can also pass because its command is gone or its error hidden, and what Claude
+  has read may have talked it into something. So the lines are compared as commands, not as text:
+  one place, in the step that failed or one above it; at most 12 lines; each command that they replace is still
+  there, in the same order, by its program or its file, also behind `uv run`, `npx` or `python -m`; an install
+  may become another install, with a note if a package is gone. New `|`, `&&`, `;`, `&`, `if`, `set`, `exit`, `bash -c` and the like
+  are refused, as are `rm`, `--help`, `--force`, an invented key and an address that neither the README nor
+  a file names. Claude hears why, and after 3 refusals unrot stops.
+- **What it can't tell** is a note in the report: a package that no README, dependency file or script of the project names. An `import`
+  doesn't count, as anybody can take a module's name on PyPI. It's no sandbox against a clever attacker: the
+  container is, and the reader sees the line.
+- **What counts as helped** is stricter than for a rule: not if the old error is still in the output, whatever the exit
+  code, nor if any step above does worse.
+- **Not possible:** a new code block, two places at once, a change of the settings that a README shows for an AI app,
+  and a step that unrot found broken without running it.
+- `fix_ai` in the JSON: null without `--ai`, else `model`, `status` (`suggested`, `nothing`, `no answer`, `not asked`),
+  `reason` (Claude's, if it has no line), `note` and `cost_usd`.
 
 ## 4. Verdicts
 

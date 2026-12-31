@@ -233,8 +233,9 @@ def _lines(r: RunReport, failed: Failure | None, found: Search, markdown: str) -
     if found.broke:
         yield f"A try broke off: {clean(found.broke)}"
     if found.left:
+        own = " of its own" if any(t.proposal.by_ai for t in found.tries) else ""
         yield (f"{found.left} more {'was' if found.left == 1 else 'were'} not tried: unrot stops after "
-               f"{found.most} tries or {EXTRA_TIME // 60} minutes.")
+               f"{found.most} tries{own} or {EXTRA_TIME // 60} minutes.")
 
 
 def as_json(r: RunReport, failed: Failure | None, found: Search) -> dict[str, Any]:
