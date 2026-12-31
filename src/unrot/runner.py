@@ -3287,7 +3287,7 @@ def _dead_download(script: str, out: bytes) -> int | None:
 def _real_errors(script: str, errors: list[tuple[int, bytes]]) -> list[int]:
     """The lines of bash's errors that the script doesn't handle itself."""
     lines = script.split("\n")
-    return [n for n, msg in errors if not _is_notice(script, msg) and not _handled(lines, n)]
+    return [n for n, msg in errors if not _is_notice(script, n, msg) and not _handled(lines, n)]
 
 
 # As the last command of a line. One that ended with SIGHUP, SIGINT or SIGTERM was told to: a crash
@@ -3340,11 +3340,25 @@ _ENDED = re.compile(rb"\s*\d+ (?:Killed|Terminated|Hangup|Quit)\b *([^\n]*)")
 _KILLS = re.compile(r"\b(?:p?kill|killall|fuser)\b")
 
 
-def _is_notice(script: str, message: bytes) -> bool:
+def _is_notice(script: str, n: int, message: bytes) -> bool:
     """Whether bash's message is a warning, or tells that a job ended by the
     script's own `kill`: "67 Killed   python3 -m x". Without one, a command
     crashed or ran out of memory, or see _ended_by_another."""
-    return message.startswith(b"warning:") or bool(_ENDED.match(message) and _KILLS.search(script))
+    return message.startswith(b"warning:") or bool(_ENDED.match(message) and _KILLS.search(script)) or (
+        (own := _READONLY.fullmatch(message)) is not None and _runs_anyway(script, n, own[1].decode()))
+
+
+_READONLY = re.compile(rb"(\w+): readonly variable\s*")
+
+
+def _runs_anyway(script: str, n: int, name: str) -> bool:
+    """Whether 1-based line n sets a variable of bash's own, such as UID, only in front of commands:
+    `UID=$(id -u) make up`. bash then runs those with the value it has. But of `UID=1; make up` it runs
+    nothing, and `export UID=1` fails."""
+    lines = script.split("\n")
+    commands = commands_in("\n".join(lines[slice(*_command_lines(lines, n))]))
+    sets = [c for c in commands if name in dict(c.assigns)]
+    return bool(sets) and all(c.words and c.name not in ("export", "readonly") for c in sets)
 
 
 def _ended_by_another(script: str, n: int, message: bytes) -> bool:
@@ -3589,7 +3603,7 @@ def _merge_errors(script: str, kept: list[tuple[int, bytes]],
     for n, msg in new:
         if len(out) >= _KEPT_ERRORS:
             break
-        if (key := (n, _ENDED.match(msg) is None)) not in seen and not _is_notice(script, msg):
+        if (key := (n, _ENDED.match(msg) is None)) not in seen and not _is_notice(script, n, msg):
             seen.add(key)
             out.append((n, msg[:_KEPT_MESSAGE]))
     return out

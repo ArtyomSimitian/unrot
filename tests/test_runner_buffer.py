@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import tarfile
 import threading
@@ -278,3 +279,17 @@ def test_nothing_is_waited_for_after_a_copy_is_interrupted(tmp_path, monkeypatch
     with pytest.raises(KeyboardInterrupt):
         session._copy_in(tmp_path, "/there")
     assert waited_for == []
+
+
+@pytest.mark.parametrize(("script", "line", "counts"), [
+    ('UID="$(id -u)" npm start', 1, False), ("UID=$(id -u) GID=$(id -g) \\\n  make up", 1, False),
+    ("cd x\nUID=1 a && UID=2 b", 2, False), ("UID=$(id -u)\nmake up", 1, True), ("UID=1; make up", 1, True),
+    ("GID=1 UID=1", 1, True), ("UID=1 a && UID=1", 1, True), ("export UID=1 && make up", 1, True),
+    ("readonly UID=1", 1, True), ("UID=1 make up\nread UID", 2, True)])
+def test_a_variable_of_bash_itself_in_front_of_a_command(script: str, line: int, counts: bool) -> None:
+    # bash itself: only then does what comes with it run.
+    said = subprocess.run(["bash", "-c", re.sub(r"make up|npm start|\b[ab]\b", "echo ran", script)],
+                          check=False, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    assert said.stderr.count("UID: readonly variable") >= 1
+    assert counts or "ran" in said.stdout
+    assert _real_errors(script, [(line, b"UID: readonly variable")]) == [line] * counts
