@@ -1,6 +1,6 @@
 # How unrot was tested, and how often it is wrong
 
-In the last test, unrot ran the READMEs of 300 Python projects that it had never seen.
+In the last full test, unrot ran the READMEs of 300 Python projects that it had never seen.
 
 **It called 43 of them broken. 32 are, 4 aren't, and 4 can be argued either way.** The other 3 failed only because of the
 test's own setup. It let 110 through, and in 6 of those a command in the README doesn't work. For 144 it gave no answer (`couldn't-verify`).
@@ -8,11 +8,14 @@ test's own setup. It let 110 through, and in 6 of those a command in the README 
 **It finds about half.** 60 of the READMEs have a command for users that doesn't work and that no note names. unrot called 32 of them
 broken and didn't report 28. That is no better than in the test before: with 300 other projects, it was 28 of 52. Before that it was 26 of 59, and 11 of 34.
 
-AI agents (Claude) judged the answers. No person checked them. 43 is also a small number: from this test
-alone, the share of its failures that are wrong could be anything from about 1 in 40 to 1 in 4. So look at a failure
+**A second test on the same day** ran 300 other projects, and only the failures were judged: 23 called broken, of which 17 are, 4 aren't, 1 can be argued
+either way, and 1 failed only because of the setup. Both tests together: 66 called broken, 49 rightly and 8 wrongly.
+
+AI agents (Claude) judged the answers. No person checked them. 66 is also a small number: from these two tests
+alone, the share of its failures that are wrong could be anything from about 1 in 18 to 1 in 4. So look at a failure
 yourself before you trust it.
 
-## The last test in detail
+## The last full test in detail
 
 December 31, 2026, version 0.1.1, without `--strict`.
 
@@ -46,6 +49,10 @@ problems, and found no new one in 16 random others. The table keeps the first an
 **What the setup got in the way of:** the projects were the source archives from PyPI, which can lack files that the
 repository has. The network blocked some sites. A step had 3 minutes, a README 8.
 
+**The second test** ran in the same way, after two more small fixes. Its 4 wrong failures: a program for Macs only, packages from another
+apt repository that the README names, a branch name that stands for the reader's own, and a line that belongs in a requirements file.
+All 43 failures of the first test came back with the newer code, so its lower number of failures comes from the projects.
+
 ## Earlier rounds
 
 All of these were random projects from PyPI too, and new ones every time. What a round found was fixed after it, so each row is
@@ -63,7 +70,8 @@ an older unrot. From the second row on, failures that came only from the test's 
 | 8 | 200 | 15 | 1 |
 | 9 | 300 | 30 | 1 |
 | 10 | 300 | 36 | 4 |
-| 11, the last test | 300 | 40 | 4 |
+| 11, the last full test | 300 | 40 | 4 |
+| 12, only the failures judged | 300 | 22 | 4 |
 
 "Wrongly" counts only what the judges agreed on, without the debatable ones. unrot also blames fewer READMEs than it did, partly because it now
 says `couldn't-verify` or leaves a note where it used to say `broken`. So the last rows don't prove how much better it got at telling a README's mistakes from its own.
@@ -95,7 +103,7 @@ says `couldn't-verify` or leaves a note where it used to say `broken`. So the la
   would. On projects of older tests that found about 20 more that can't start for anyone.
 - After the second test with 300 projects, its 4 wrong failures and a crash of unrot itself were repaired, and so were about 45 smaller mistakes that two audits had found.
 
-The last test measured unrot after all of these. Nothing has been changed because of it yet, so its 4 wrong failures are still there.
+The last two tests measured unrot after all of these. Nothing has been changed because of them yet, so their 8 wrong failures are still there.
 
 ## What unrot still can't do
 
@@ -103,7 +111,7 @@ The last test measured unrot after all of these. Nothing has been changed becaus
   have blamed 127 of them wrongly.
 - **Run commands in sentences and tables**, except some installs. It only leaves a note if the project's own program has no such command.
 - **Tell every time that a program refused the README's own command.** It asks the program only when that uses one of Python's usual command line libraries.
-- **See what an earlier excuse hides.** When a step can't be checked, a later error may come from that, so unrot doesn't blame it. In the last test this hid
+- **See what an earlier excuse hides.** When a step can't be checked, a later error may come from that, so unrot doesn't blame it. In the last full test this hid
   about 8 real problems.
 - **Check steps that need Docker, a GPU, a screen or an account.**
 - **Run on Windows.** It was tried on one Mac, and never on Windows.
