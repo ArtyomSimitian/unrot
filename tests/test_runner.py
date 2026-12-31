@@ -1265,6 +1265,16 @@ def test_stopping_a_background_job_is_no_error(shell: ShellSession) -> None:
     assert "Killed" in r.output and r.ok, r
 
 
+def test_a_job_that_a_script_stops_is_no_error(shell: ShellSession) -> None:
+    script = "echo 'kill -9 $(cat /tmp/pid); echo stopped' > /tmp/stop.sh\n"
+    assert shell.run(f"{script}sleep 100 &\necho $! >/tmp/pid\n").ok
+    r = shell.run("bash /tmp/stop.sh\nsleep 0.5\necho done\n")
+    assert "Killed" in r.output and r.ok, r
+    # But the command itself is one, wherever bash's message comes.
+    r = shell.run("bash -c 'k=ill; k$k -9 $$' >/tmp/log && echo ok\necho end\n")
+    assert "Killed" in r.output and (r.ok, r.failed_line) == (False, 1), r
+
+
 def test_a_crash_is_an_error(shell: ShellSession) -> None:
     # Only bash's notice shows it, as with a background job.
     r = shell.run("python3 -c 'import os; os.abort()' && echo ok\necho end\n")

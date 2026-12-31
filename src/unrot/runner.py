@@ -3270,7 +3270,7 @@ def _dead_download(script: str, out: bytes) -> int | None:
 def _real_errors(script: str, errors: list[tuple[int, bytes]]) -> list[int]:
     """The lines of bash's errors that the script doesn't handle itself."""
     lines = script.split("\n")
-    return [n for n, msg in errors if not _is_notice(script, msg) and not _handled(lines, n)]
+    return [n for n, msg in errors if not _is_notice(script, n, msg) and not _handled(lines, n)]
 
 
 # As the last command of a line. One that ended with SIGHUP, SIGINT or SIGTERM was told to: a crash
@@ -3319,15 +3319,21 @@ def _result(rc: str, script: str, errors: list[tuple[int, bytes]], output: str,
                        earlier_error=next((n for n in real if n <= start), None))
 
 
-_ENDED = re.compile(rb"\s*\d+ (?:Killed|Terminated|Hangup|Quit)\b")
+_ENDED = re.compile(rb"\s*\d+ (?:Killed|Terminated|Hangup|Quit)\b *([^\n]*)")
 _KILLS = re.compile(r"\b(?:p?kill|killall|fuser)\b")
 
 
-def _is_notice(script: str, message: bytes) -> bool:
-    """Whether bash's message is a warning, or tells that a job ended by the
-    script's own `kill`: "67 Killed   python3 -m x". Without one, a command
-    crashed or ran out of memory."""
-    return message.startswith(b"warning:") or bool(_ENDED.match(message) and _KILLS.search(script))
+def _is_notice(script: str, n: int, message: bytes) -> bool:
+    """Whether bash's message about 1-based line n is a warning, or tells that a job ended by the
+    script's own `kill`: "67 Killed   python3 -m x". Or by what that line runs, such as `./stop.sh`,
+    if the job isn't of that line. Else a command crashed or ran out of memory."""
+    if (ended := _ENDED.match(message)) is None:
+        return message.startswith(b"warning:")
+    lines = script.split("\n")
+    command = "\n".join(lines[slice(*_command_lines(lines, n))])
+    # Only its first words: bash writes the rest its own way, `>log` as `> log`.
+    return _KILLS.search(script) is not None or any(
+        word not in command for word in _decode(ended[1]).split()[:2])
 
 
 _QUOTED = re.compile(r"'[^']*(?:'|$)|\"(?:[^\"\\]|\\.)*(?:\"|$|\\$)")
@@ -3561,7 +3567,7 @@ def _merge_errors(script: str, kept: list[tuple[int, bytes]],
     for n, msg in new:
         if len(out) >= _KEPT_ERRORS:
             break
-        if n not in seen and not _is_notice(script, msg):
+        if n not in seen and not _is_notice(script, n, msg):
             seen.add(n)
             out.append((n, msg[:_KEPT_MESSAGE]))
     return out

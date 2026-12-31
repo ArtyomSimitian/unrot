@@ -102,6 +102,16 @@ def test_a_notice_does_not_hide_a_dropped_error(notices: list[tuple[int, str]]) 
     assert _real_errors("sleep 9", s._dropped_errors)[0] in (1, 2)
 
 
+@pytest.mark.parametrize(("line", "message", "counts"), [
+    (2, "71 Killed                  ./worker.sh --all", False),  # by ./stop.sh
+    (2, "71 Hangup                  sleep 100", False), (1, "71 Killed   ./worker.sh --all", True),
+    (3, "71 Killed   python3 big.py > log 2>&1", True), (4, "71 Killed   cat x | python3 big.py", True),
+    (2, "71 Segmentation fault   ./worker.sh --all", True), (3, "71 Killed", True)])
+def test_a_job_that_another_line_ended(line: int, message: str, counts: bool) -> None:
+    script = "./worker.sh  --all &\n./stop.sh; sleep 1\npython3 big.py >log 2>&1\ncat x |\n  python3 big.py\n"
+    assert _real_errors(script, [(line, message.encode())]) == [line] * counts
+
+
 def test_listen_ports_from_proc_net_tcp() -> None:
     from unrot.runner import _listen_ports
 
