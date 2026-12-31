@@ -395,7 +395,9 @@ def test_long_lines_are_fast() -> None:
     for text in ("a " * 200_000, "./" * 200_000, "bin/" * 200_000, 'X="' + "a " * 200_000,
                  "X=1 " * 100_000, "make " + "| " * 100_000, "a.b-" * 100_000,
                  "a/b" * 100_000, "a (" * 100_000, "x [" * 100_000, "x <a |" * 50_000, "x [a <b " * 50_000,
-                 "[a \n" * 100_000, " " * 200_000 + "[", "a  " * 100_000, "* " * 100_000, "from a" * 100_000):
+                 "[a \n" * 100_000, " " * 200_000 + "[", "a  " * 100_000, "* " * 100_000, "from a" * 100_000,
+                 "1 " * 100_000, "SELECT 1;" * 50_000, "UPDATE a " * 50_000 + ";", "CREATE A " * 50_000 + ";",
+                 "RUN x\\\n" * 50_000):
         with cpu_limit(3, text[:9]):
             _looks(text)
             cannot_be_commands(text.split("\n"))
@@ -482,3 +484,35 @@ def test_a_powershell_line_does_not_hide_the_linux_one() -> None:
     [step] = _steps('```\n# On Windows:\npowershell -c "irm https://x.dev/i.ps1 | iex"\n\n'
                     "# On Linux:\ncurl -LsSf https://x.dev/i.sh | sh\n```\n")
     assert step.action == "run" and "i.sh" in (step.script or "") and "ps1" not in (step.script or "")
+
+
+@pytest.mark.parametrize("text", [
+    "FROM python:3.12\nRUN pip install x\nCOPY . /app",
+    "# syntax=docker/dockerfile:1\nARG V=3\nFROM x:$V AS x\n\nRUN apt update && \\\n    make\nCMD [\"x\"]",
+    "SELECT * FROM t;", "CREATE TABLE t (\n  a int,  -- it's; one\n  b text\n);\n\nselect a\nfrom t;",
+    "-- all\nINSERT INTO t VALUES ('a;b');\nDROP TABLE IF EXISTS t;",
+    "0 3 * * * /usr/bin/demo --run",
+    "# nightly\n*/5 1-3 * jan,feb MON-FRI cd /x && \\\n  demo --run\n@daily demo",
+])
+def test_text_for_docker_a_database_or_cron(text: str) -> None:
+    md = f"```bash\n{text}\n```\n"
+    [step] = prepare_all(parse(md), md)
+    assert (step.action, step.reason) == ("skip", "tagged bash, not commands")
+
+
+@pytest.mark.parametrize("text", [
+    "FROM python:3.12\nRUN pip install x\nmake", "FROM python:3.12\ndemo build", "RUN pip install x",
+    "SELECT * FROM t;\ndemo load;", "SELECT 1; -- don't\ndemo 'x';", "SELECT * FROM t",
+    "select x in a b; do demo; done;", "create user bob;", "update x;",
+    "cat > crontab <<E\n0 3 * * * demo\nE", "0 3 * * * demo \\\n  --run\ndemo x",
+])
+def test_what_may_be_a_command_beside_such_text_runs(text: str) -> None:
+    md = f"```bash\n{text}\n```\n"
+    assert prepare_all(parse(md), md)[0].script == text + "\n"
+
+
+def test_a_line_for_a_crontab_between_commands() -> None:
+    md = "```bash\n0 3 * * * demo run\ndemo init\n0 0 * * 0 demo x\nmystart now\n```\n"
+    [step] = prepare_all(parse(md), md)
+    assert step.script == "demo init\nmystart now\n"
+    assert step.left_out == ((2, "not a command"), (4, "not a command"))

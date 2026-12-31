@@ -158,7 +158,9 @@ Rules run in order; the first match wins, and the match is the reason:
    is a sentence (`Running init!`, `Then set it up`, but not `Rscript run.R`). What could be a command
    runs, also right below such a line: `config done`, `Task default`, `Pip install x`, and whatever starts
    with a program of the repo. If it isn't one, the block doesn't pass. The output isn't compared with
-   what the command really prints.
+   what the command really prints. So is a line for a crontab (`0 3 * * * demo run`, `@daily demo run`).
+   A shell-tagged block that is all lines of a Dockerfile, from its `FROM` on, of a crontab, or SQL with a `;`
+   after each statement is skipped as `not commands`; with any other line in it, it runs.
 3. Prompt style: in `console` blocks or blocks where lines start with `$ ` or
    `% `, only prompt lines are commands; the other lines are the expected
    output shown in the README. In shell blocks, `> `, `➜ `, `❯ `, `λ ` and
