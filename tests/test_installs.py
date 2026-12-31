@@ -1916,6 +1916,10 @@ def test_a_virtual_environment_that_is_made_after_all_is_activated() -> None:
     (["# macOS\nbrew install libfoo\n# Linux\nsudo apt install libfoo-dev\n\npip install foo"],
      "sudo apt install libfoo-dev\npip install foo\n"),
     (["sudo add-apt-repository ppa:me/foo\nsudo apt install libfoo-dev\npip install foo"], None),
+    (["wget https://foo.dev/x.deb\nsudo apt install ./x.deb\npip install foo"], "pip install foo\n"),
+    # `foo backup` would wait for the reader's key, too.
+    (["export FOO_DIR=/path/to/foo\nexport A=1\npip install foo\nexport FOO_API_KEY=your-key"],
+     "export A=1\npip install foo\n"),
 ])
 def test_a_later_option_brings_what_it_needs(blocks: list[str], script: str | None) -> None:
     md = _sh("conda install foo\nfoo backup", *blocks)

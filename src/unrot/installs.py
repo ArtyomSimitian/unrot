@@ -24,7 +24,7 @@ from itertools import pairwise, takewhile
 from unrot.check import CONDAS, is_installer, package_name
 from unrot.parser import Block, InlineCode, first_heading
 from unrot.published import Published
-from unrot.rules import OTHER_SHELL_LANGS, WINDOWS_LANGS, for_other_os, for_this_os, names_ours
+from unrot.rules import OTHER_SHELL_LANGS, WINDOWS_LANGS, Rules, for_other_os, for_this_os, names_ours
 from unrot.script import Scanner, language, prompt, split_lines
 from unrot.verdict import installs as mentions_install
 
@@ -2530,7 +2530,7 @@ def _with_what_it_needs(parsed: list[list[_Command]], here: list[set[int]], out:
                         n: int, chosen: _Option) -> list[tuple[int, _Command]]:
     """An install that is to run in step n, and with their steps the `apt install libx-dev` and `export A=1`
     above it, in its block or in ones of their own right before that, and the `export PATH=...` right
-    below it."""
+    below it. Not `export KEY=your-key`, which step n would end at."""
     step, at = chosen.step, chosen.command
     above = [(step, c) for c in parsed[step][max(at - 20, 0):at]]  # all of them would be quadratic
     for m in range(step - 1, max(n, step - 4), -1):
@@ -2538,8 +2538,10 @@ def _with_what_it_needs(parsed: list[list[_Command]], here: list[set[int]], out:
             break
         above[:0] = [(m, c) for c in parsed[m][-20:]]
     ready = [(m, c) for m, c in above if _gets_ready(c) and c.first in here[m]
-             and not any(part.first <= c.first <= part.last for part in out.get(m, []))]
-    below = [(step, c) for c in takewhile(_exports, parsed[step][at + 1:at + 5]) if c.first in here[step]]
+             and not any(part.first <= c.first <= part.last for part in out.get(m, []))
+             and not any(map(_is_for_reader, c.parts))]
+    below = [(step, c) for c in takewhile(_exports, parsed[step][at + 1:at + 5]) if c.first in here[step]
+             and not any(map(_is_for_reader, c.parts))]
     return [*ready, (step, parsed[step][at]), *below]
 
 
@@ -2547,11 +2549,18 @@ def _exports(command: _Command) -> bool:
     return bool(command.parts) and all(words[0] == "export" or not _unwrap(words) for words in command.parts)
 
 
+def _is_for_reader(words: tuple[str, ...]) -> bool:
+    """`export KEY=your-key`, or another command that a step can't go beyond."""
+    line = shlex.join(words)
+    return Rules([], line).check(line, (1,)) is not None
+
+
 def _gets_ready(command: _Command) -> bool:
-    """`export A=1`, or an `apt install`, for which unrot runs the `apt update` itself."""
+    """`export A=1`, or an `apt install`, for which unrot runs the `apt update` itself. Not of a
+    `./x.deb`, which something else has to get."""
     tools = [(_tool(bare), bare) for words in command.parts if (bare := _unwrap(words))]
     return _exports(command) or any("install" in bare[1:3] for _, bare in tools) and all(
-        tool == "apt" for tool, _ in tools)
+        tool == "apt" and not any(w.endswith(".deb") for w in bare) for tool, bare in tools)
 
 
 def _between(numbers: list[int], low: int, high: int) -> bool:
