@@ -179,12 +179,39 @@ def _is_prose(lines: list[str]) -> bool:
         _SENTENCE.match(ln.strip()) or "━" in ln or "═" in ln or "───" in ln for ln in lines)
 
 
+# "0 3 * * * demo run", "@daily demo run"
+_CRON = re.compile(r"(?:(?:[\d*][\d*/,-]*[ \t]+){3}"
+                   r"(?:(?:[\d*][\d*/,-]*|[A-Za-z]{3}(?:[,-][A-Za-z]{3})*)[ \t]+){2}"
+                   r"|@(?:reboot|yearly|annually|monthly|weekly|daily|midnight|hourly)[ \t]+)[\w./~$\"'(\[]")
+_DOCKERFILE = re.compile(r"(?:FROM|RUN|CMD|LABEL|MAINTAINER|EXPOSE|ENV|ADD|COPY|ENTRYPOINT|VOLUME|USER"
+                         r"|WORKDIR|ARG|ONBUILD|STOPSIGNAL|HEALTHCHECK|SHELL)\s")
+_SQL = re.compile(
+    r"(?:SELECT|WITH|EXPLAIN|USE|SHOW|SET|GRANT|REVOKE|TRUNCATE|BEGIN|COMMIT)\b|INSERT\s+INTO\s|DELETE\s+FROM\s"
+    r"|UPDATE\s[^;]*\sSET\s|(?:CREATE|ALTER|DROP)\s+(?:[A-Z]+\s+){0,4}?(?:TABLE|INDEX|VIEW|DATABASE|SCHEMA"
+    r"|EXTENSION|USER|ROLE|TYPE|SEQUENCE)\s"
+    r"|select\s[^;]*\sfrom\s|insert\s+into\s|delete\s+from\s|create\s+table\s[^;]*\(")
+_SQL_OPAQUE = re.compile(r"--(?:[ \t].*)?$|'[^'\n]*'|\"[^\"\n]*\"", re.MULTILINE)
+
+
+def _is_other_code(lines: list[str]) -> bool:
+    """Whether every line of a block is for a Dockerfile, from its FROM on, or for a crontab,
+    or it has nothing but SQL, each statement with its `;`."""
+    whole = [ln for ln in "\n".join(lines).replace("\\\n", " ").split("\n") if ln.strip()]
+    first = next((ln for ln in whole if not ln.startswith("ARG ")), "")
+    if first.startswith("FROM ") and all(map(_DOCKERFILE.match, whole)) or whole and all(
+            _CRON.match(ln.strip()) for ln in whole):
+        return True
+    text = _SQL_OPAQUE.sub(lambda m: " " if m[0][0] == "-" else "Q", "\n".join(lines))
+    *found, rest = text.split(";")
+    return bool(found) and not rest.strip() and all(_SQL.match(part.strip()) for part in found)
+
+
 def cannot_be_commands(lines: Iterable[str]) -> bool:
     """Whether a shell-tagged block is something else: its first line can't
     be a command (output, a file tree, config, a list of options), and no
     other line is one we know."""
     lines = [ln for ln in lines if ln.strip() and not ln.lstrip().startswith("#")]
-    if _OUTPUT_START.match("\n".join(lines[:2])) or _is_help(lines):
+    if _OUTPUT_START.match("\n".join(lines[:2])) or _is_help(lines) or _is_other_code(lines):
         return True
     first = True
     for line in lines:
@@ -275,7 +302,7 @@ def printed_lines(lines: list[str], names: Collection[str] = ()) -> set[int]:
     """The lines of a shell-tagged block without prompts that are what a command above them
     prints: from one that no command looks like, up to what may be a command, a comment or a
     blank line, or past that if what follows is indented more than the commands, as the
-    lines below a label ("Options:") are."""
+    lines below a label ("Options:") are. Or lines for a crontab."""
     found: set[int] = set()
     scan: Scanner | None = None
     indent: int | None = None
@@ -288,6 +315,9 @@ def printed_lines(lines: list[str], names: Collection[str] = ()) -> set[int]:
         if not text:
             after = next((ln for ln in lines[i:i + 3] if ln.strip()), "")
             printing = printing and indent is not None and len(after) - len(after.lstrip()) > indent
+            continue
+        if _CRON.match(text) and not text.endswith("\\"):
+            found.add(i)
             continue
         if text.startswith("#") or _is_command(text, names):
             printing = False

@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import time
+import tomllib
 from collections.abc import Collection
 from importlib.metadata import version
 from pathlib import Path
@@ -21,7 +22,7 @@ from tests.timing import cpu_limit
 from unrot import cli, report, runner
 from unrot.apps import AppStart
 from unrot.checkout import Checkout, Copy, from_local, top_folder
-from unrot.cli import EXIT_ERROR, EXIT_FAIL, EXIT_PASS, main
+from unrot.cli import EXIT_ERROR, EXIT_FAIL, EXIT_PASS, _why_late, main
 from unrot.parser import parse
 from unrot.planner import prepare_all
 from unrot.refused import Call, Refusal
@@ -3633,3 +3634,36 @@ def test_an_error_out_of_the_projects_own_code_names_the_place(tmp_path, base_im
     [first, second] = json.loads(capsys.readouterr().out)["blocks"]
     assert first["status"] == "pass" and first["raised_in"] is None
     assert second["raised_in"] == {"file": "run.py", "line": 3, "installed": False}
+
+
+@pytest.mark.parametrize(("install", "supplied", "why"), [
+    ("uv venv", True, ", which unrot could install only later"),  # its first try had no network, say
+    ("pip install uv", True, " before the README installs it"),
+    ("make setup", False, " before the README installs it")])
+def test_a_note_on_a_step_that_ran_late(install: str, supplied: bool, why: str) -> None:
+    md = f"```sh\nuv sync\n```\n\n```sh\n{install}\n```\n"
+    steps = prepare_all(parse(md), md)
+    assert _why_late("uv", steps[0], steps, supplied) == f"{why}, so it ran again at the end"
+
+
+def test_ctrl_c_while_unrot_loads_ends_it_quietly() -> None:
+    settings = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text(encoding="utf-8"))
+    module, _, name = settings["project"]["scripts"]["unrot"].partition(":")
+    press = ("import os, signal, sys\nclass Loads:\n    def find_spec(self, name, *_):\n"
+             "        if name == 'unrot.planner':\n            os.kill(os.getpid(), signal.SIGINT)\n"
+             "sys.meta_path.insert(0, Loads())\n")
+    for start in ("import runpy; runpy.run_module('unrot', run_name='__main__')",
+                  f"from {module} import {name}; sys.exit({name}())"):
+        r = subprocess.run([sys.executable, "-c", press + start, "--version"], capture_output=True, text=True,
+                           check=False)
+        assert (r.returncode, r.stdout, r.stderr) == (130, "", "")
+
+
+@pytest.mark.parametrize("args", [["run", "--", "x", "--json"], ["run", "x", "--", "--json"],
+                                  ["plan", "--", "x", "--json"]])
+def test_an_option_after_two_dashes(args: list[str], capsys) -> None:
+    assert main(args) == EXIT_ERROR
+    err = capsys.readouterr().err
+    assert "nothing after `--` is read as an option: put --json in front of the `--`" in err
+    assert main(["run", "--nope", "--", "x"]) == EXIT_ERROR
+    assert "there is no option --nope" in capsys.readouterr().err

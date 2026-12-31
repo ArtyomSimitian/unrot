@@ -21,6 +21,7 @@ from unrot.needs import (PROMPT, command_from, commands_in, enter_is_no, gets_in
                          needs_first_shell, only_reads, other_error, prepares, starts, went_wrong)
 from unrot.planner import Step
 from unrot.published import Published
+from unrot.refused import TIMEOUT as REFUSED_TIMEOUT, shorthand
 from unrot.rules import Simple, commands_by_line
 from unrot.runner import (BLOCK_DIR, BlockResult, ShellSession, after_and, ends_itself, questions,
                           took_no, unhandled)
@@ -439,8 +440,6 @@ _NOT_FROM_PYPI = re.compile(r"^[ \t]*Looking in indexes: (?!.*//pypi\.org/)|^[ \
 _LOOKS_FOR_LESS = re.compile(r"\s--(?:no-index|only-binary|no-binary|platform|python-version|abi)\b")
 _APT_FINDS_NONE = re.compile(
     r"^E: (?:Unable to locate package |Package '[^'\n]+' has no installation candidate)", re.MULTILINE)
-# `pip install x || true`, `apt install x | tee log`: the block goes on if it fails.
-_LET_PASS = re.compile(r"\b(?:pip[\d.]*|apt(?:-get)?) [^\n|]*\|")
 _INSTALLER = re.compile(r"\b(?:pip[\d.]*|apt(?:-get)?) ")
 
 
@@ -451,7 +450,9 @@ def _failed_later(output: str, script: str, failed_line: int | None) -> bool:
         return bool(ends)
     lines = script.split("\n")
     first, command = command_at(lines, failed_line)
-    let_pass = len(_LET_PASS.findall("\n".join(lines[:first])))
+    # `pip install x || true`, `apt install x | tee log`: the block goes on if it fails.
+    let_pass = sum(_INSTALLER.search(part) is not None
+                   for line in lines[:first] for part in line.split("|")[:-1])
     return failed_line is not None and _INSTALLER.search(command) is None and 0 < len(ends) <= let_pass
 
 
@@ -471,6 +472,9 @@ def _asked_why(shell: ShellSession, result: BlockResult, script: str, earlier: s
                        no_build=f"{name} on {' '.join(says[1:])}" if says[:1] == ("elsewhere",) else "")
     if _APT_FINDS_NONE.search(output):
         return replace(result, index_down=shell.apt_is_down())
+    if short := shorthand(command_at(script.split("\n"), result.failed_line)[1], output, 0):
+        refused = [x.call for x in shell.refusals(short, REFUSED_TIMEOUT)]
+        return replace(result, shorthand=refused == short[-1:])
     no_build, of = _for_others(shell, output, script, result.failed_line, earlier)
     return replace(result, no_build=no_build, no_build_of=of)
 
