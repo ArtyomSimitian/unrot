@@ -23,7 +23,7 @@ from unrot.rules import (OTHER_OS, OTHER_SHELL, OTHER_SHELL_LANGS, WINDOWS_LANGS
                          as_on_unix, commands_by_line, for_other_os, for_other_shell, for_this_os,
                          in_other_shell, project_for_other_os, split_by_os, unix_venvs)
 from unrot.script import (PROMPT_LANGS, SHELL_LANGS, Scanner, asks_for_input, fence_language, from_prompts,
-                          language, prompt, split_lines, statements, with_dollars)
+                          language, prompt, shows_a_session, split_lines, statements, with_dollars)
 from unrot.shown import ShownFile
 from unrot.verdict import sets_up_repo, uses_repo
 
@@ -307,8 +307,9 @@ def _with_shown_output(steps: list[Step], lines_md: list[str]) -> list[Step]:
     steps = list(steps)
     for i in range(len(steps) - 1):
         step, nxt = steps[i], steps[i + 1]
-        if (step.script is None and step.unverified is None) or step.expected or _prints_nothing(step):
-            continue
+        if (step.script is None and step.unverified is None) or step.expected or _prints_nothing(step) or (
+                step.unverified is None and shows_a_session(split_lines(step.block.text))):
+            continue  # what the block prints is in it already, compared or not
         lead_in = _output_fence_lead_in(step.block, nxt.block, lines_md)
         if lead_in is None or _is_other_option(step, nxt, lead_in) or (
                 nxt.action != SKIP and _is_next_command(step, nxt, lead_in)):

@@ -104,6 +104,13 @@ def test_a_fence_with_what_is_typed_into_a_program() -> None:
     assert second.reason == "output shown for line 2 (with input, not compared)"
 
 
+@pytest.mark.parametrize("session", ["demo> make a", "sqlite> .quit", "root@host:/# make a"])
+def test_a_command_below_a_session_is_not_its_output(session: str) -> None:
+    md = f"```\n$ python3 demo.py\n{session}\n```\n\nYou can see its files:\n\n```\n$ ls sub/\na b\n```\n"
+    first, second = prepare_all(parse(md), md)
+    assert second.script == "ls sub/\n" and [text for _, text in second.expected] == ["a b"]
+
+
 @pytest.mark.parametrize(("entered", "asked"), [
     ("cd sub", "sub$ "), ("cd sub/", "~/x/sub$ "), ("mkdir -p a/sub && cd a/sub", "(venv) sub $ "),
     ("cd ./sub", "~/sub$ "),

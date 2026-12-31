@@ -199,6 +199,16 @@ def from_prompts(lines: list[str], start_line: int) -> Script | None:
     return Script("\n".join(script) + "\n", tuple(numbers), tuple(expected))
 
 
+def shows_a_session(lines: list[str]) -> bool:
+    """Whether a prompt-style block shows output that isn't compared, as it takes input or another shell."""
+    if not any(asks_for_input(ln) or "$ " in ln or "# " in ln for ln in lines) or (
+            found := from_prompts(with_dollars(lines), 0)) is None:
+        return False
+    shown = [ln for i, ln in enumerate(lines) if i not in found.line_map]
+    return any(asks_for_input(ln) or _IN_FOLDER.match(ln.lstrip())
+               or (m := prompt(ln)) and m["who"] and m["cmd"] for ln in shown)
+
+
 _COMMENT = re.compile(r"^\s*#(?:\s|$)")
 
 _OPENERS = {"if": "fi", "case": "case", "for": "for", "select": "for", "while": "while", "until": "while",
