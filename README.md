@@ -35,7 +35,7 @@ the real thing. In your project's folder:
 unrot run --strict .
 ```
 
-`--strict` is for your own README: any step that goes wrong counts as a failure. unrot
+`--strict` is for your own README: most steps that go wrong count as failures then. unrot
 prints a line for each code block, then what the failing one said:
 
 ```text
