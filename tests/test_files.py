@@ -322,11 +322,20 @@ def test_a_value_that_is_printed_between_quotes(tmp_path: Path) -> None:
     ask = subprocess.run(["bash", "-c", "export -p | grep ' K='; set | grep ^K=; set -x; : \"$K\""],
                          capture_output=True, text=True, check=True, env={**os.environ, "K": value})
     yaml = value.replace("'", "''")
-    printed = [json.dumps(value), f"'{yaml}'", *(ask.stdout + ask.stderr).splitlines()]
-    assert len(printed) == 5
+    printed = [json.dumps(value), f"'{yaml}'", repr({"K": value}), *(ask.stdout + ask.stderr).splitlines()]
+    assert len(printed) == 6
     for text in printed:
         assert not re.search("it|a|x", _blank(text, private_values(tmp_path) or []).replace(files.REMOVED, "")
                              .replace("declare -x", ""))
+
+
+@pytest.mark.parametrize(("env", "printed"), [
+    ("# Database ================", "================== 5 passed =================="),
+    ("# API_KEY = required", "error: the following arguments are required: name"),
+    ("# TOKEN=optional", "[optional]"), ("# see docs: a = some words here", "some words here")])
+def test_a_comment_in_the_settings_blanks_no_ordinary_output(tmp_path: Path, env: str, printed: str) -> None:
+    (tmp_path / ".env").write_text(f"{env}\n")
+    assert _blank(printed * 5, private_values(tmp_path) or []) == printed * 5
 
 
 def test_a_key_in_the_settings_hides_no_other(tmp_path: Path) -> None:

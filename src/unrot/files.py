@@ -125,7 +125,7 @@ _SECRET_NAME = re.compile(r"(?:^|[_.]|DB|PG)"
                           re.IGNORECASE)
 # Set as a password in many examples, but words of ordinary output.
 _COMMON = {"password", "postgres", "changeme", "changeit", "wordpress", "minioadmin", "keycloak",
-           "production", "development", "localhost"}
+           "production", "development", "localhost", "required", "optional"}
 _SETTINGS_FILE = re.compile(r"\.env(?:[-_.].*)?|.*\.env(?:\.(?:bak|backup|old))?|\.envrc|\.dev\.vars",
                             re.IGNORECASE)
 _BIG_FOLDERS = {".git", "node_modules", ".venv", "venv"}
@@ -142,12 +142,13 @@ _KEY_EDGE = re.compile(r"[\"']?-----[A-Z ]+-----")
 
 
 def _as_quoted(value: str) -> Iterator[str]:
-    """It, and as it is printed between quotes: by JSON, `export -p`, YAML, `set`."""
+    """It, and as it is printed between quotes: by JSON, `export -p`, YAML, `set`, Python."""
     yield value
     yield re.sub(r'(["\\])', r"\\\1", value)
     yield re.sub(r'(["\\$`])', r"\\\1", value)
     yield value.replace("'", "''")
     yield value.replace("'", r"'\''")
+    yield re.sub(r"(['\\])", r"\\\1", value)
 
 
 def _forms(text: str, m: re.Match[str]) -> Iterator[str]:
@@ -197,16 +198,17 @@ def private_values(root: Path, beside: Iterable[Path] = ()) -> list[str] | None:
                         continue
                     for value in _forms(text, m):
                         # A short one stands everywhere. So does a number or a plain word such as
-                        # "production", unless its name says that it is a secret.
+                        # "production", unless its name says that it is a secret. `# Database =====` is a
+                        # title.
                         plain = value.isalpha() or value.isdigit()
-                        if len(value) >= 8 and not _KEY_EDGE.fullmatch(value) and (
+                        if len(value) >= 8 and len({*value}) > 1 and not _KEY_EDGE.fullmatch(value) and (
                                 not plain or _SECRET_NAME.search(m[1]) and value.lower() not in _COMMON):
-                            found.update(_as_quoted(value))
+                            found.add(value)
                             if len(found) > MAX_VALUES:
                                 return None
     if next(walk, None):
         return None
-    return sorted(found, key=len, reverse=True)
+    return sorted({text for value in found for text in _as_quoted(value)}, key=len, reverse=True)
 
 
 class ProjectFiles:
