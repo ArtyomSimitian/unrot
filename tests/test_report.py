@@ -2918,29 +2918,6 @@ def test_a_server_that_unrot_left_out_excuses_no_other() -> None:
     assert _strict("README.md", steps, {0: fine, 1: no}, markdown=md).blocks[1].status == "fail"
 
 
-@pytest.mark.parametrize(("npm", "own", "status"), [
-    ("npm install -g moo", "x", "couldn't-verify"), ("npm i moo --global", "x", "couldn't-verify"),
-    ("npm install moo", "x", "fail"), ("npm install -g moo-x", "x", "fail"),
-    ("npm install -g moo", "moo", "fail")])  # the same program, wherever it comes from
-def test_two_programs_of_one_name(npm: str, own: str, status: str) -> None:
-    md = f"```sh\npip install moo\n```\n\n## At a terminal\n\n```sh\n{npm}\nmoo hi\n```\n"
-    said = "usage: moo [-h] -t TEXT\nmoo: error: the following arguments are required: -t/--text\n"
-    results = {0: GOOD, 1: BlockResult(2, said, 2, 0.1)}
-    b = report.build("README.md", prepare_all(parse(md), md), results, markdown=md, own={own}).blocks[1]
-    assert b.status == status
-
-
-@pytest.mark.parametrize("either", [
-    "npm install -g moo  # or: pip install moo", "npm install -g moo\n```\n\nor\n\n```sh\npip install moo"])
-def test_one_program_that_pip_and_npm_have(either: str) -> None:
-    md = f"## Install\n\n```sh\n{either}\n```\n\n## Use\n\n```sh\nmoo hi\n```\n"
-    said = "usage: moo [-h] -t TEXT\nmoo: error: the following arguments are required: -t/--text\n"
-    steps = prepare_all(parse(md), md)
-    results = {s.block.index: GOOD for s in steps if s.script is not None}
-    results[len(steps) - 1] = BlockResult(2, said, 1, 0.1)
-    assert report.build("README.md", steps, results, markdown=md, own={"x"}).blocks[-1].status == "fail"
-
-
 def test_many_blank_lines_are_fast() -> None:
     with cpu_limit(2):
         assert report._only_sets(" \n" * 100_000 + "$ export A=1\n\n % export B=2")

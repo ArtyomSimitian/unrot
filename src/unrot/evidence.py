@@ -1222,16 +1222,6 @@ def pip_installs(name: str, readme: str) -> bool:
     return _pip_install_of(name).search(readme) is not None
 
 
-def two_of_a_name(program: str, ran: str) -> bool:
-    """Whether a program of this name was installed both with pip and with npm: `cowsay`, say. A README that
-    has the two for a reader to choose from has one program."""
-    name = re.escape(program)
-    ran = re.sub(r"(?m)(?:^|(?<=\s))#.*", "", ran)  # `pip install demo  # or npm install -g demo`
-    return bool(program) and pip_installs(program, ran) and re.search(
-        r"\bnpm (?:i|install|add)(?=[^\n;&|]{0,200} (?:-g|--global)\b)"
-        rf"[^\n;&|]{{0,200}} {name}(?![\w./-])", ran) is not None
-
-
 _PIP_BY_PATH = re.compile(
     r"^[ \t]*+(?:\$ )?(?:[^#\n]*&& *)?(\S{1,300})/bin/(?:python[\d.]* -m )?pip[\d.]* install "
     r"(?:-U |--upgrade )?[\"']?([\w.-]+)", re.MULTILINE)
