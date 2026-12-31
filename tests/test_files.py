@@ -381,7 +381,8 @@ def test_quotes_that_never_close_take_no_time(tmp_path: Path) -> None:
     (tmp_path / ".env").write_text("""A="\\\nA='\\"x\n""" * 100_000)
     start = time.process_time()
     private_values(tmp_path)
-    assert time.process_time() - start < 5
+    # About 2 on a fast machine and 5 on GitHub's; minutes if each line looks through the rest.
+    assert time.process_time() - start < 15
 
 
 @pytest.mark.parametrize("text", [
