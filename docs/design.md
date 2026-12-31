@@ -1206,7 +1206,8 @@ rules alone, and the AI's answer stands next to them, marked as AI.
   the user name with an empty password. Of a local `.env`, these values
   are not blanked in the output: shorter than 8 characters; only letters or only digits, unless the name
   has PASSWORD, SECRET, TOKEN, KEY or the like as a word of its own; common words such as `postgres`; in a value
-  of several lines, a line shorter than 8 characters, if something stands before each line; written as `KEY: value` in a comment (that is mostly prose: `# Note: ...`).
+  of several lines, a line shorter than 8 characters, if something stands before each line; written as `KEY: value` in a comment (that is mostly prose: `# Note: ...`);
+  a default (`${KEY:-value}`), a value below its name (`KEY: |`), or one set in another way than `KEY=value`, `export KEY=value` or `KEY: value`.
 - **The key.** Only from the environment variable `ANTHROPIC_API_KEY`, and only
   with `--ai`. unrot takes it out of its environment first, so it isn't passed on to git, Docker or
   the container, and it isn't saved or printed. (On Linux another program of the same user can
