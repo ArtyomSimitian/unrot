@@ -1094,7 +1094,8 @@ def _run(args: argparse.Namespace) -> int:
                 with still_running(step):
                     ran = run_step(shell, step, steps, budget, markdown, own, ours)
                 if first:  # the output above that line is of the first time
-                    ran = replace(ran, since=max(ran.since, step.readme_line(first)))
+                    ran = replace(ran, since=max(ran.since, step.readme_line(first),
+                                                 key=lambda line: report.place_in(step, line)))
                 if ran.result.shell_exited or ran.result.timed_out and not ran.result.went_on:
                     return False
                 late = {**results, step.block.index: ran.result}
@@ -1435,12 +1436,13 @@ def _differs(step: Step, ran: Ran) -> Mismatch | None:
     taken for one and finished is a command like any other.
     Nor can output of commands that didn't run be there, or of
     those before the one that had to run again."""
-    result = ran.result
-    expected = tuple(shown for shown in step.expected if shown[0] >= ran.since
-                     and (step.stop_line is None or shown[0] < step.stop_line))
+    result, since = ran.result, report.place_in(step, ran.since)
+    expected = tuple(shown for shown in step.expected if shown[0] >= since
+                     and (step.stop_line is None or shown[0] < report.place_in(step, step.stop_line)))
     is_server = step.background and not (
         (step.server_guessed or step.server_may_end) and result.port is None)
-    if result.kept_terminal and (result.at_line is None or step.readme_line(result.at_line) >= ran.since):
+    if result.kept_terminal and (
+            result.at_line is None or report.place_in(step, step.readme_line(result.at_line)) >= since):
         is_server = True  # and nothing ran next to it
     if not result.ok or not expected or is_server or result.answered:
         return None

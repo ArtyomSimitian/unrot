@@ -1636,6 +1636,17 @@ def test_a_step_that_needs_a_file_and_a_tool_that_is_not_there(fake_run, monkeyp
     assert blocks[1]["reason"] == "needs your file"
 
 
+def test_output_below_a_line_of_a_later_block_that_ran_again_is_compared(fake_run) -> None:
+    md = ("```console\n$ brew install demo\n$ demo x\nas shown\n```\n\n"
+          "```sh\napt-get install demo\n```\n")
+    denied = BlockResult(100, "E: Could not open lock file /var/lib/dpkg/lock-frontend - open "
+                              "(13: Permission denied)\nE: Unable to acquire the dpkg frontend lock, are you "
+                              "root?\n", 1, 0.1)
+    _, blocks, calls = fake_run(md, denied, BlockResult(0, "other\n", None, 0.1), OK)
+    assert ("run", "sudo apt-get install demo\ndemo x\n") in calls
+    assert blocks[0]["detail"] == "output differs at line 4"
+
+
 def test_a_line_that_unrot_runs_further_up_is_told_of_as_it_is(fake_run, monkeypatch) -> None:
     # Line 11 also runs in the first block, for `brew install demo`.
     md = "# X\n\nRun it:\n\n```sh\nbrew install demo\ndemo run\n```\n\n```sh\n{}\n```\n"
