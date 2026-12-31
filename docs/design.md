@@ -1269,25 +1269,26 @@ proposes one that it has seen run, and never changes the README. No AI: fixed ru
   guess, nothing for 28. With the rules for packages that moved on and for one thing after the other, written after
   that, 10 of the same 32: not a forecast. Claude judged this, no person.
 - **Never proposed:** what makes an install less safe or hides an error (`--force`, `--break-system-packages`,
-  `--insecure`, `--passWithNoTests`), what may delete something (`reset`, `--overwrite`), the opposite of what the
+  `--insecure`, `--passWithNoTests`), what may delete something (`reset`, `--overwrite`, any
+  option for what "already exists"), a file of the tests, the opposite of what the
   README says (`--cache` for `--no-cache`), a value that the reader has to fill in, and a package only because
   it's called like the missing module: anybody can take such a name on PyPI. So only packages from a
-  list, or that the project's own files name.
+  list, or that the project's own files name, and its own only if PyPI's page of it links to this repository.
 - **Where the line goes.** An added line is always one of its own. `cd demo && pip install .` is split for that:
   in `a && b && c`, bash's `set -e` goes on after a `b` that fails, and the test would call it repaired. An option
   isn't added to a command with `|` or `&&`, as it may be the other command's.
 - **The test.** Each proposal goes into a copy of the README's text, which is planned and run from the start in
   a new container, with the same options. It helps if the command now passes, or fails at nothing before a later
-  line, and no step above it is worse than before. If it stops at what only the reader has (a key, a GPU), it
-  "gets past the error". Another error at the same command doesn't count. A copy whose script does the same as
-  before isn't run. `cd` to a folder that exists always works, so if something goes wrong after a new
+  line, and no step that went well before is worse now. If it stops at what only the reader has (a key, a GPU)
+  or at a time limit, it "gets past the error". Output that differs from what the README shows is said. Another error at the same command doesn't count. A copy whose script does the same as
+  before isn't run. Where the file itself can be named, that is tried before a `cd`. `cd` to a folder that exists always works, so if something goes wrong after a new
   `cd`, the next proposal is tried too, and the best one shown.
 - **Limits.** One correction per run, 5 tries, 30 minutes from the first failure on. The first proposal that helps
   ends the search, but of guesses all are tried, as several may run. What was left out is said, and so is a try
   that broke off, by Docker for example: it says nothing about the line.
 - **It runs isn't it is right**, and the output says so each time. Hence a person decides.
 - **Exit code** and `--json` are those of `unrot run`. The JSON also has `fix`: null if there was nothing to
-  correct, else `line`, `command`, `error`, `not_tried` (a number) and `tries`, each with `line`, `remove`, `add`,
+  correct, else `line`, `command`, `error`, `not_tried` (a number), `broke_off` (why a try did) and `tries`, each with `line`, `remove`, `add`,
   `why`, `guess`, `result` (`works`, `past the error`, `still fails`) and `then`, what goes wrong next.
 
 ## 4. Verdicts
