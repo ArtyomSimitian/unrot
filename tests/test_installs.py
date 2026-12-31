@@ -1893,3 +1893,11 @@ def test_mise_gives_way_to_a_tool_that_is_not_there_either() -> None:
     both = "mise use -g pipx:pycowsay", "pipx install pycowsay"
     assert _runs(_INSTALL + _sh(*both)) == [False, True]
     assert _runs(_INSTALL + _sh(*reversed(both))) == [True, False]
+
+
+def test_a_virtual_environment_that_is_made_after_all_is_activated() -> None:
+    steps = _steps(_sh("# uv\nuv venv\nsource .venv/bin/activate\nuv pip install foo\n"
+                       "# pip\npython -m venv .venv\nsource .venv/bin/activate\npip install foo",
+                       ".venv/bin/foo run"))
+    assert steps[0].script == ("# uv\n# pip\npython -m venv .venv\nsource .venv/bin/activate\n"
+                               "pip install foo\n")

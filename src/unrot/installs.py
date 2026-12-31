@@ -2517,6 +2517,7 @@ def _left_out(cmds: list[_Command], dropped: list[tuple[_Option, _Option]], keep
             left.append(LeftOut(command.first, command.last, chosen.line))
         else:
             rest.append(command)
+            unmade -= _made([command], {"uv"})  # `python -m venv .venv`, after an `uv venv`
     if left and not folder_used and all(
             c.parts and all(_is_setup(w) and not _writes(w) for w in c.parts) for c in rest):
         left += [LeftOut(c.first, c.last, chosen.line) for c in rest]  # nothing left to set up for
