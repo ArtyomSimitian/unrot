@@ -2339,6 +2339,8 @@ class ShellSession:
         look = ('d=$(mktemp -d) && mkdir "$d/partial" && LC_ALL=C '
                 f'timeout -k 1 {_ASK_TIME} apt-get -o Dir::State::lists="$d" -o APT::Sandbox::User=root '
                 '-o Acquire::Retries=0 -o Acquire::http::Timeout=5 -o Acquire::https::Timeout=5 '
+                # Not for records that Ubuntu doesn't have: a slow name server would take all the time.
+                '-o Acquire::EnableSrvRecords=false '
                 '-o Acquire::IndexTargets::deb::Packages::DefaultEnabled=false '
                 '-o Acquire::IndexTargets::deb::Translations::DefaultEnabled=false update 2>&1; '
                 'rm -rf "$d"')

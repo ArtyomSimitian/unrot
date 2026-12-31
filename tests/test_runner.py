@@ -2471,6 +2471,16 @@ def test_whether_ubuntus_servers_answer(shell: ShellSession) -> None:
     assert shell.run("ls -A /var/lib/apt/lists\n").output == before
 
 
+def test_ubuntus_servers_are_down_whatever_a_slow_name_server_does(shell: ShellSession) -> None:
+    names = "archive.ubuntu.com security.ubuntu.com ports.ubuntu.com"
+    deaf = ("import socket, time; s = socket.socket(type=socket.SOCK_DGRAM); s.bind(('127.0.0.9', 53)); "
+            "time.sleep(99)")
+    assert shell.run(f"echo '127.0.0.1 {names}' | sudo tee -a /etc/hosts\n"
+                     "printf 'nameserver 127.0.0.9\\n%.0s' 1 2 3 | sudo tee /etc/resolv.conf\n"
+                     f'sudo python3 -c "{deaf}" >/dev/null 2>&1 &\nsleep 1\n').ok
+    assert shell.apt_is_down()
+
+
 def test_a_later_install_is_used_from_the_next_block_on(shell: ShellSession) -> None:
     """Though bash remembers the first one. ~/.cargo/bin comes before /usr/local/bin on the PATH."""
     first = "printf '#!/bin/sh\\nexit 133\\n' >demo && chmod +x demo && sudo mv demo /usr/local/bin/\n"
