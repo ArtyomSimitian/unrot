@@ -1162,6 +1162,7 @@ def alternatives(scripts: list[Candidate | None], all_headings: list[tuple[str, 
         needed = any(used.get(f, -1) > n for f in _made(parsed[n], tools.known))
         if left := _left_out(parsed[n], pairs, keep.get(n, set()), needed):
             out[n] = _keep_cd(parsed, n, pairs[0][1], left, names, exists, *firsts)
+    _leave_clones(scripts, parsed, dropped, out)
     _leave_environments(scripts, parsed, out)
     _run_in_place(scripts, parsed, here, dropped, out)
     installed_by = _installed_by(groups, kept)
@@ -2337,6 +2338,23 @@ def _leave_environments(scripts: list[Candidate | None], parsed: list[list[_Comm
             line = out[n][0].instead
             out[m] = [LeftOut(c.first, c.last, line) for c in parsed[m]]
             m += 1
+
+
+def _leave_clones(scripts: list[Candidate | None], parsed: list[list[_Command]],
+                  dropped: dict[int, list[tuple[_Option, _Option]]], out: dict[int, list[LeftOut]]) -> None:
+    """`git clone x`, `cd x`, `uv sync`, and the same with `pip install .` in the next block or the one
+    before: of a block whose install is left out, the clone goes too, else there is one within the other."""
+    for n, pairs in dropped.items():
+        chosen = pairs[0][1]
+        first, last = sorted((n, chosen.step))
+        gone = {part.first for part in out.get(n, [])}
+        rest = [words for c in parsed[n] if c.first not in gone for words in c.parts or [("?",)]]
+        if not gone or len(rest) != 2 or rest[0][:2] != ("git", "clone") or rest[1][0] != "cd" or any(
+                scripts[first + 1:last]):
+            continue
+        same = [words for c in parsed[chosen.step] for words in c.parts]
+        if same[:2] == rest and not any(words[0] in _CD for words in same[2:]):
+            out[n] = [LeftOut(c.first, c.last, chosen.line) for c in parsed[n]]
 
 
 def _leave_deactivations(scripts: list[Candidate | None], parsed: list[list[_Command]],

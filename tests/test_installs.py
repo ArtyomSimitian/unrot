@@ -1084,7 +1084,7 @@ def test_the_clone_stays_for_a_requirements_file() -> None:
         assert _scripts(_LIST + _sh("pip install foo", _CLONE, tool) + "or\n\n" + _sh(pip))[1] == clone
     again = "git clone https://github.com/x/foo.git\ncd foo && " + pip
     md = _LIST + _sh(f"{_CLONE}\nuv sync") + "or\n\n" + _sh(again)
-    assert _scripts(md)[0] == clone
+    assert _scripts(md) == [None, f"{again}\n"]
     apart = _sh("pip install foo", "git clone https://github.com/x/foo.git", "cd foo\nuv sync")
     assert _scripts(_LIST + apart + "or\n\n" + _sh(pip))[2] == "cd foo\n"
 
@@ -1951,3 +1951,16 @@ def test_a_deactivate_goes_with_the_environment() -> None:
     assert _steps(_sh("uv venv\n. .venv/bin/activate\nuv pip install foo", "pip install foo", "deactivate")
                   )[2].skip_reason == "alternative to line 8"
     assert _steps(_sh(venv, "deactivate"))[1].script == "deactivate\n"
+
+
+@pytest.mark.parametrize(("first", "second", "runs"), [
+    ("uv sync", "pip install -e .", [False, True]), ("pip install -e .", "uv sync", [True, False]),
+    ("conda env create -f x.yml\nconda activate foo", "pip install -r requirements.txt", [False, True]),
+    # What else it does stays, and so does its clone.
+    ("cp .env.example .env\nuv pip install -e .", "pip install -e .", [True, True]),
+    ("pip install -e .\ncd ..", "uv sync", [True, True]),
+])
+def test_a_clone_goes_with_its_install(first: str, second: str, runs: list[bool]) -> None:
+    clone = "git clone https://github.com/x/foo\ncd foo\n"
+    ways = [f"### {'uv' if 'uv ' in w else w.split()[0]}\n\n{_sh(clone + w)}" for w in (first, second)]
+    assert _runs("# foo\n\n## Install\n\n" + "".join(ways)) == runs
