@@ -37,7 +37,7 @@ from unrot.checkout import (COPY, NEW_CLONE, Checkout, CheckoutError, Copy, clon
                             hidden_beside, lacks_parts, left_alone, makes_branches, makes_repo, new_beside,
                             not_its_repo, past_the_copy, shares_history, state_matters, top_folder)
 from unrot.fix import (EXTRA_TIME, MOST_TRIES, Corrected, Failure, Proposal, failure, misplaced,
-                       outcome, proposals, same_script, what_it_says)
+                       other_error, outcome, proposals, same_script)
 from unrot.image import IMAGE_PYTHON, ImageError, ensure_image, find_docker, still
 from unrot.installs import (adds_to_project, block_for_contributors, example_for_users, for_a_project_of,
                             for_contributors, installs_release, said_for_contributors)
@@ -1345,7 +1345,7 @@ def _fix(args: argparse.Namespace) -> int:
                     helped = outcome(reports[0], r, failed, corrected)
                 # It may lack one thing after the other.
                 if shell and not helped and now and now.block.index == failed.block.index and (
-                        now.line == corrected.line and what_it_says(now) != what_it_says(failed)):
+                        now.line == corrected.line and other_error(failed, now)):
                     more.extend(look(now, shell, ended))
 
             _run(changed, plan, then)

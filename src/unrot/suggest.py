@@ -7,7 +7,6 @@ import textwrap
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
-from functools import partial
 from typing import Any, NamedTuple
 
 from unrot import report
@@ -61,16 +60,17 @@ def search(before: RunReport, failed: Failure, markdown: str, found: Sequence[Pr
     there is a try for, as more than one of them may run. `again` gives None if there is nothing to try:
     the plan leaves out what the proposal adds. Else also what may repair the error that the same command has
     then, if it's another one: the next try has both."""
-    result, seen, left = Search(), {markdown}, deque(found)
+    result, seen, left = Search(), set[tuple[str, ...]](), deque(found)
     while left:
         proposal = left.popleft()
         if any(not t.proposal.guess and (t.outcome is None or t.outcome.then is None or not _moves(proposal))
                or t.proposal.guess != proposal.guess for t in result.helped):
             break
         corrected = correct(markdown, failed, proposal)
-        if corrected is None or corrected.markdown in seen:
+        # `a b` is the same as `b a` if both are needed.
+        if corrected is None or (words := tuple(sorted(" ".join(corrected.added).split()))) in seen:
             continue
-        seen.add(corrected.markdown)
+        seen.add(words)
         if result.runs == most or time_left() < _LEAST_TIME:
             result.left += 1
             continue
@@ -90,7 +90,10 @@ def search(before: RunReport, failed: Failure, markdown: str, found: Sequence[Pr
             became = outcome(before, r, failed, corrected)
             result.tries.append(Try(proposal, corrected, became, _with_help(before, r, corrected)))
             if became is None and not proposal.guess:
-                left.extendleft(p for p in map(partial(both, proposal), reversed(more)) if p and not p.guess)
+                more = [p for p in more if not p.guess]
+                left.extendleft(filter(None, (both(proposal, p) for p in reversed(more) if p not in found)))
+                # What was proposed before may help alone, so that has its own try first.
+                left.extend(filter(None, (both(proposal, p) for p in more if p in found)))
     return result
 
 

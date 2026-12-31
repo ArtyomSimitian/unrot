@@ -1,6 +1,7 @@
 """`unrot fix`: which corrections the rules propose, how each goes into the README, and what is said of it."""
 
 import json
+import os
 import subprocess
 import sys
 from collections.abc import Collection
@@ -13,7 +14,7 @@ from tests.test_cli import FakeShell, _write
 from unrot import cli
 from unrot.cli import EXIT_FAIL, EXIT_PASS, main
 from unrot.fix import (_WHAT_IS_NEWER, MOST_TRIES, Corrected, Failure, Outcome, Proposal, both, correct,
-                       failure, misplaced, near, outcome, proposals, what_it_says)
+                       failure, misplaced, near, other_error, outcome, proposals, what_it_says)
 from unrot.parser import parse
 from unrot.planner import Step, prepare_all
 from unrot.report import RunReport, build
@@ -378,6 +379,24 @@ def test_a_package_that_moved_on(tmp_path, command: str, trace: str, line: str) 
     assert _fixes(command, out, probe) == [(line, False)]
 
 
+def test_the_line_for_a_tool_keeps_what_it_was_installed_with(tmp_path) -> None:
+    probe = Probe(tmp_path, {"site-packages": "newer mcp 2.4.1 1.26.0 2\n"})
+    out = (_TRACE.replace("/x/", "/h/.local/share/uv/tools/demo/")
+           + "ModuleNotFoundError: No module named 'mcp.server.fastmcp'\n")
+    readme = "uv tool install --python 3.12 'demo[web]'  # now\ndemo"
+    assert _fixes(readme, out, probe) == [
+        ("uv tool install --with 'mcp<2' --python 3.12 'demo[web]'", False)]
+    # A tool that isn't the one that failed, or one of two that isn't known.
+    assert _fixes("uv run demo", out, probe) == [("uv run --with 'mcp<2' demo", False)]
+    assert _fixes("uv run a.py && uv run demo", out, probe) == []
+    assert _fixes("pipx run demo", out, probe) == []
+
+
+def test_a_limit_that_the_error_names(tmp_path) -> None:
+    out = "ModuleNotFoundError: No module named 'mcp.x'. See the guide, or pin 'mcp<2' to keep v1.\n"
+    assert _fixes("demo", out, Probe(tmp_path)) == [("pip install 'mcp<2'", False)]
+
+
 def test_which_packages_moved_on(tmp_path, monkeypatch) -> None:
     folder = tmp_path / "site-packages"
     for name, version, module in (("Demo", "1.0", "demo"), ("mcp", "2.4.1", "mcp"), ("click", "8.4", "click"),
@@ -385,26 +404,48 @@ def test_which_packages_moved_on(tmp_path, monkeypatch) -> None:
         _files(folder, f"{name}-{version}.dist-info/METADATA", f"{module}/__init__.py")
         (folder / f"{name}-{version}.dist-info/METADATA").write_text(f"Name: {name}\nVersion: {version}\n")
         (folder / f"{name}-{version}.dist-info/RECORD").write_text(f"{module}/__init__.py,,\n")
-    out = {"demo": {"1.0": 5}, "mcp": {"1.9": 1, "1.26.0": 4, "2.0.0b1": 4, "2.0.0": 6, "2.4.1": 9},
+    for name, module in (("google-auth", "google/auth"), ("google-genai", "google/genai")):
+        _files(folder, f"{name}-9.0.dist-info/METADATA", f"{module}/a.py")
+        (folder / f"{name}-9.0.dist-info/METADATA").write_text(f"Name: {name}\nVersion: 9.0\n")
+        (folder / f"{name}-9.0.dist-info/RECORD").write_text(f"{module}/a.py,,\n")
+    _files(folder, "odd-1.dist-info/METADATA", "odd/a.py")
+    out = {"google-auth": {"1.0": 1, "9.0": 9}, "google-genai": {"1.0": 1, "9.0": 9},
+           "demo": {"1.0": 5}, "mcp": {"1.9": 1, "1.26.0": 4, "2.0.0b1": 4, "2.0.0": 6, "2.4.1": 9},
            "click": {"8.1.8": 3, "8.2": 6, "8.4": 9}, "typer": {"0.9.0": 1, "0.10": 3},
            "old": {"3.0": 2, "3.1": 9}}
     pages = {name: {"releases": {v: [{"upload_time": f"2026-0{month}-01T00:00:00", "yanked": False}]
                                  for v, month in found.items()}} for name, found in out.items()}
-    said = subprocess.run(
-        [sys.executable, "-c", f"""
+
+    def ask(modules: str) -> list[str]:
+        return subprocess.run(
+            [sys.executable, "-c", f"""
 import io, json, urllib.request
 pages = {pages!r}
 urllib.request.urlopen = lambda url, timeout: io.StringIO(json.dumps(pages[url.split("/")[4]]))
-exec({_WHAT_IS_NEWER!r})""", str(folder), "demo", "mcp,click,typer,old,demo,gone"],
-        capture_output=True, text=True, check=True).stdout
-    assert said.split("\n") == [
-        "newer mcp 2.4.1 1.26.0 2", "newer click 8.4 8.1.8 8.2", "newer old 3.1 3.0 3.1", ""]
+exec({_WHAT_IS_NEWER!r})""", str(folder), "demo", modules],
+            capture_output=True, text=True, check=True, cwd=tmp_path).stdout.splitlines()
+
+    mcp = "newer mcp 2.4.1 1.26.0 2"
+    assert ask("gone,odd/a,mcp/server/x,mcp,click,typer,old,demo") == [
+        mcp, "newer click 8.4 8.1.8 8.2", "newer old 3.1 3.0 3.1"]
+    # A part of `google` is one package's, `google` itself anybody's.
+    assert ask("google/auth/x") == ["newer google-auth 9.0 1.0 2"]
+    assert ask("google/other/x,google") == []
+    # PyPI may have another project of that name: the last commit says when this one is from.
+    (folder / "Demo-1.0.dist-info/direct_url.json").write_text("{}")
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    assert ask("mcp") == []
+    env = {**os.environ, "GIT_COMMITTER_DATE": "2026-04-01T08:00:00+09:00"}
+    subprocess.run(["git", "-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-q",
+                    "--allow-empty", "-m", "x"], check=True, cwd=tmp_path, env=env)
+    assert ask("mcp") == ["newer mcp 2.4.1 1.9 2"]
 
 
 def test_pkg_resources(tmp_path) -> None:
     out = "ModuleNotFoundError: No module named 'pkg_resources'\n"
+    assert _fixes("pip install . && demo", out, Probe(tmp_path)) == []  # it isn't the build that lacks it
     assert _fixes("demo", out, Probe(tmp_path)) == [("pip install 'setuptools<82'", False)]
-    assert _fixes("pip install demo", out, Probe(tmp_path)) == [
+    assert _fixes("pip install demo", f"{out}ERROR: Failed to build 'demo'\n", Probe(tmp_path)) == [
         ("pip install 'setuptools<82' wheel\npip install --no-build-isolation demo", False)]
 
 
@@ -697,12 +738,36 @@ def test_a_command_that_lacks_one_thing_after_the_other() -> None:
     assert [t.proposal.why for t in result.helped] == ["needs b, and needs c"]
 
 
+def test_what_may_help_alone_is_tried_alone_first() -> None:
+    markdown = "```sh\ndemo\n```\n"
+    failed, before = _failed(markdown, "error: bad\n")
+    a, b = (Proposal("why", above=(f"pip install {x}",)) for x in "ab")
+
+    def again(failed: Failure, corrected: Corrected) -> tuple[RunReport, list[Proposal]] | None:
+        steps = prepare_all(parse(corrected.markdown), corrected.markdown)
+        result = BlockResult(2, "error: x\n", 2, 0.1)
+        return build(Path("README.md"), steps, {0: result}, markdown=corrected.markdown), [a, b]
+
+    result = search(before, failed, markdown, [a, b], again, lambda: 900, lambda what: None)
+    assert [t.corrected.added for t in result.tries] == [
+        ("pip install a",), ("pip install b",), ("pip install a b",)]
+
+
+def test_the_same_error_with_another_address() -> None:
+    a, b, c = (_failed("```sh\ndemo\n```\n", f"TypeError: <App at {x}> is bad in /tmp/{x}/a.py\n")[0]
+               for x in ("0x7f00", "0x8abc", "0x1 not"))
+    assert not other_error(a, b) and other_error(a, c)
+
+
 def test_both_corrections_in_one() -> None:
     def add(*lines: str) -> Proposal:
         return Proposal("x", above=lines)
 
     assert both(add("sudo apt-get install -y a"), add("sudo apt-get install -y b a")) == add(
         "sudo apt-get install -y a b")
+    tool = add("uv tool install --with 'a<2' 'demo[x]'")
+    assert both(tool, add("uv tool install --with b 'demo[x]'")) == add(
+        "uv tool install --with 'a<2' --with b 'demo[x]'")
     assert both(add("cd a"), add("pip install b")) == add("cd a", "pip install b")
     assert both(add("pip install b"), add("pip install b")) is None
     assert both(add("pip install a"), add("pip install -r b.txt")) == add(
