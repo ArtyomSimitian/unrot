@@ -169,6 +169,16 @@ class _UsageError(Exception):
     """The command line can't be read; the message says what to type."""
 
 
+class _Once(argparse.Action):
+    """An option for one file: argparse forgets the first of two without a word."""
+
+    def __call__(self, parser: argparse.ArgumentParser, namespace: argparse.Namespace, values: object,
+                 option_string: str | None = None) -> None:
+        if getattr(namespace, self.dest) is not None:
+            raise _UsageError(f"one file at a time: {option_string} is there twice")
+        setattr(namespace, self.dest, values)
+
+
 class _Parser(argparse.ArgumentParser):
     """argparse prints its whole usage and one terse line. This one says
     what is wrong through _say_error, like every other error."""
@@ -267,7 +277,7 @@ def _parser() -> _Parser:
                           "(--json always has them)")
     for command_parser in (run, plan, fix):
         command_parser.add_argument("target", help="a folder (. is this one), owner/repo, or a GitHub URL")
-        command_parser.add_argument("--file",
+        command_parser.add_argument("--file", action=_Once if command_parser is fix else "store",
                                     help="another Markdown file than README.md, relative to the folder")
         command_parser.add_argument("--ref", help="branch, tag or commit, for a repo on GitHub")
     for command_parser, title, what in (
@@ -1439,6 +1449,9 @@ def _fix(args: argparse.Namespace) -> int:
         else:
             for line in (*text(r, shown, result, markdown), *(fix_ai.lines(asked, result) if asked else ())):
                 print(line)
+        if asked is not None and asked.interrupted:
+            sys.stdout.flush()
+            raise KeyboardInterrupt
         return code
 
 

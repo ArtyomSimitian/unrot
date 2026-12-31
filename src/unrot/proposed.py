@@ -39,6 +39,10 @@ class Refused(Exception):
 class Named:
     """What the README and the project's files name. They are read once, and only when that is asked for."""
 
+    # Prose names other people's packages, too: "faster than x".
+    _SAYS_IT_NEEDS = re.compile(r"install|\badd\b|requir|\bneed|depend|uvx|npx|--with|\bfrom\b.*\bimport\b",
+                                re.IGNORECASE)
+
     # Where a project says what it needs. An `import` elsewhere has the module's name, not the package's.
     _DECLARES = re.compile(
         r"(?:.*\.(?:toml|txt|cfg|json|ya?ml|lock|md|rst|in|mod|gemspec|sh)|.*Dockerfile.*|Gemfile|Makefile"
@@ -47,12 +51,12 @@ class Named:
     def __init__(self, markdown: str, files: ProjectFiles) -> None:
         self._readme, self._files = markdown, files
         self._all: str | None = None
-        self._declared = ""
+        self._declared = self._said = ""
 
     def _read(self) -> str:
         if self._all is None:
             until, size = time.monotonic() + _READ_SECONDS, 0
-            texts, declared = [self._readme], [self._readme]
+            texts, declared, needs = [self._readme], [self._readme], self._needs(self._readme)
             for name in sorted(self._files.names, key=lambda n: self._DECLARES.fullmatch(n) is None):
                 if time.monotonic() > until or size > _MOST_TEXT:
                     break
@@ -61,13 +65,30 @@ class Named:
                 texts.append(text)
                 if self._DECLARES.fullmatch(name):
                     declared.append(text)
+                    needs += self._needs(text) if re.search(r"(?i)\.(?:md|rst|txt)$", name) and (
+                        "requirements" not in name) else [self._ITS_NAME.sub("", text)]
             self._all = re.sub(r"\.git(?!\w)", "", "\n".join(texts).casefold())
-            self._declared = re.sub(r"[-_.]+", "-", "\n".join(declared).casefold())
+            self._said = re.sub(r"\.git(?!\w)", "", "\n".join(declared).casefold())
+            self._declared = re.sub(r"[-_.]+", "-", "\n".join(needs).casefold())
         return self._all
 
-    def address(self, host: str, path: str) -> bool:
-        address = f"{host}/{path}".rstrip("/").casefold()
-        return re.search(rf"(?<![\w.-]){re.escape(address)}(?![\w-]|\.\w)", self._read()) is not None
+    def _needs(self, text: str) -> list[str]:
+        return [line for line in text.split("\n") if self._SAYS_IT_NEEDS.search(line)]
+
+    # A name of its own says nothing: PyPI may have someone else's package of that name.
+    _ITS_NAME = re.compile(r"""^\s*["']?name["']?\s*[=:].*$""", re.MULTILINE)
+
+    def address(self, host: str, path: str, anywhere: bool = True) -> bool:
+        """Whether a file has it, or only what a project says to its readers: a test's address is no one's."""
+        address, text = f"{host}/{path}".rstrip("/").casefold(), self._read()
+        return re.search(rf"(?<![\w.-]){re.escape(address)}(?![\w-]|\.\w)",
+                         text if anywhere else self._said) is not None
+
+    def value(self, name: str, value: str) -> bool:
+        """Whether a file has this value for a variable: `NAME: value`, `getenv("NAME", "value")`."""
+        return bool(value) and re.search(
+            rf"(?<!\w){re.escape(name.casefold())}(?!\w)[^\w\n]{{1,6}}{re.escape(value.casefold())}(?!\w)",
+            self._read()) is not None
 
     def package(self, name: str) -> bool:
         self._read()
@@ -135,6 +156,11 @@ def checked(corrected: Corrected, failed: Failure, old: Sequence[Step], new: Seq
         if n not in runs and line.strip() and line not in corrected.removed and (
                 not line.lstrip(" \t>").startswith("#")):
             raise Refused(f"unrot doesn't run this line of it: {short(line.strip(), 200)}")
+    ran = {n for s in old if s.script for n in s.line_map}
+    for n, line in enumerate(corrected.removed, corrected.start):
+        if n not in ran and line.strip(" \t>") and line not in corrected.added and (
+                not line.lstrip(" \t>").startswith("#")):
+            raise Refused(f"it takes out what the README shows or says: {short(redact(line.strip()), 200)}")
     if len(differ) != 1 or differ[0] > at:
         raise Refused("it changes no command" if not differ else
                       "it also changes which other commands of the README unrot runs")
@@ -148,6 +174,7 @@ def checked(corrected: Corrected, failed: Failure, old: Sequence[Step], new: Seq
         _plain(text, [c[0] for c in gone], named)
     # Each stands for one old command, in their order, and the last one that can: `demo sync`, `demo now` for
     # `demo now` has something more above it. Two installs may become one.
+    notes = list[str]()
     left = [(words, line, end) for text, line, end in added for words in _split(text)[0]]
     installs = [c for c in left if _installs(c[0])]
     for text, _, end in reversed(gone):
@@ -157,13 +184,16 @@ def checked(corrected: Corrected, failed: Failure, old: Sequence[Step], new: Seq
             else:
                 n = max((n for n, c in enumerate(left) if _kin(words, c[0])), default=-1)
                 now, left = (left[n], left[:n]) if n >= 0 else (None, left)
+                notes += _differs(words, now[0]) if now else ()
             if now is None:
                 raise Refused(f"the command `{short(redact(text), 200)}` is gone. If your lines go above it, "
                               "last_line is first_line minus 1")
             if differ[0] == at and end == failed.end and i == 0:
                 corrected = corrected._replace(line=now[1], end=now[2])
     commands = tuple(c[0] for c in added)
-    return corrected, commands, (*_lost([c[0] for c in gone], commands), *strangers(commands, named))
+    return corrected, commands, tuple(dict.fromkeys((
+        *notes, *_lost([c[0] for c in gone], commands), *_reaches([c[0] for c in gone], commands, named),
+        *strangers(commands, named, failed.own))))
 
 
 def _alike(a: Sequence[str], b: Sequence[str]) -> int:
@@ -207,7 +237,20 @@ def _without_comment(line: str) -> str:
 _CONTROL = frozenset("if then else elif fi while until for do done case esac select function ! { } [[ "
                      "return exit exec trap set eval alias unalias unset builtin command shopt enable disown "
                      "nohup : true false".split())
-_DELETES = frozenset("rm rmdir shred dd truncate unlink mv wipefs killall pkill kill".split())
+_DELETES = frozenset("rm rmdir shred dd truncate unlink mv wipefs killall pkill kill dropdb".split())
+# What they do besides what a new user wants: `git stash` takes the reader's own changes away.
+_HARMS = re.compile(
+    r"git (?:-\S+ )*(?:restore|stash|reset|clean|push|rebase|commit|config"
+    r"|checkout (?:\S+ )*(?:\.|--|-f)(?: |$))"
+    r"|(?:npm|pip3?|yarn|pnpm|poetry|conda) config (?:set|--)|find .*-(?:delete|exec)|chmod .*777")
+_STARTS_SHELL = re.compile(r"(?:.*/)?\.(?:bashrc|bash_profile|profile|zshrc|zprofile|ssh(?:/.*)?|gitconfig"
+                           r"|npmrc|netrc|pypirc)")
+# With these a program only looks, or does nothing.
+_LOOKS = frozenset(
+    "--if-present --no-run --collect-only --co --just-print --recon --question --touch".split())
+_ONLY_LOOKS = frozenset(
+    "ls list status check info view log show outdated root prefix bin env help version".split())
+_HAVE_COMMANDS = frozenset("npm yarn pnpm bun git cargo go docker pip pip3 uv poetry make conda gem".split())
 _SHELLS = frozenset("sh bash zsh dash ksh fish".split())
 _OPTION = re.compile(
     r"--(?:help|version|dry-run|insecure|trusted-host|force|exit-zero|keep-going|break-system-packages"
@@ -216,10 +259,12 @@ _OPTION = re.compile(
     r"|signatures?|failures?)|(?:ignore|skip|suppress)(?:-errors?)?|allow-(?:unauthenticated|insecure\S*|untrusted\S*))"
     r"|strict-ssl|\S*sslverify\S*", re.IGNORECASE)
 _SECRET = re.compile(r"(?!(?:pad|eos|bos|unk|mask|sep|cls|stop)[-_])(?:.*[-_])?"
-                     r"(?:(?:api|access|secret|private)[-_]?key|token|secret|passw(?:or)?d"
-                     r"|passphrase|credentials?|pat)", re.IGNORECASE)
+                     r"(?:(?:api|access|secret|private)[-_]?key|token|secret|(?:pg|db)?pass(?:w(?:or)?d)?"
+                     r"|passphrase|credentials?|pat|auth)|[A-Z][A-Z_]*_KEY", re.IGNORECASE)
 _SWITCH = frozenset(
     "SSL TLS VERIFY INSECURE UNSAFE BREAK UNAUTHORIZED SKIP IGNORE DISABLE TRUSTED".split())
+_OTHERS_OPTIONS = frozenset("MAKEFLAGS GNUMAKEFLAGS PYTEST_ADDOPTS BASH_ENV ENV LD_PRELOAD PYTHONSTARTUP "
+                            "GIT_CONFIG_GLOBAL GIT_CONFIG_PARAMETERS".split())
 _SET = re.compile(r"([A-Za-z_]\w*)\+?=(.*)", re.DOTALL)
 
 
@@ -244,12 +289,20 @@ def _plain(command: str, gone: Sequence[str], named: Named) -> None:
         if any(w.startswith("/dev/") and w not in known for w in words):
             raise Refused("it throws output away: leave it for the reader to see")
         for word in words:
-            _value(word, known)
+            _value(word, known, named)
+            if re.search(r"://[^/@\s:]+:[^/@\s$<{]+@", word) and word not in known:
+                raise Refused("it makes up a key or a password")
+            if _STARTS_SHELL.fullmatch(word) and word not in known:
+                raise Refused(f"it changes {word}, which is the reader's own")
         for option, value in pairwise(words):
             if option.startswith("-") and _SECRET.fullmatch(option.lstrip("-")) and (
                     not value.startswith(("-", "$", "<"))) and value not in known:
                 raise Refused("it makes up a key or a password")
         program, *args = without_prefix(words) or ("",)
+        line = " ".join([program.rpartition("/")[2], *args])
+        if _HARMS.match(line) and not any(" ".join(without_prefix(w)).startswith(
+                " ".join(line.split()[:2])) for w in was):
+            raise Refused("it changes the reader's own work or settings")
         names = {program.rpartition("/")[2] for program in (words[0], program)}
         before = {c[0].rpartition("/")[2] for c in was}
         if words[0] == "sudo" and any(re.fullmatch(r"-\w*b\w*|--background", w) for w in words[1:2]):
@@ -259,7 +312,10 @@ def _plain(command: str, gone: Sequence[str], named: Named) -> None:
                 raise Refused("it deletes or moves something, or ends a program")
             if new & _CONTROL or any(re.fullmatch(r"-\w*c", a) for a in args):
                 raise Refused(f"`{min(new)}` can keep a command from running, or hide its error")
-        if any(_OPTION.fullmatch(w.partition("=")[0]) and w not in known for w in args) or (
+        if any((_OPTION.fullmatch(w.partition("=")[0]) or w in _LOOKS) and w not in known for w in args) or (
+                program == "make" and any(re.fullmatch(r"-\w*[nitqk]\w*", a) and a not in known
+                                          for a in args)) or (
+                program in _HAVE_COMMANDS and before and args[:1] and args[0] in _ONLY_LOOKS - known) or (
                 args[-1:] in (["-h"], ["-V"]) and args[-1] not in known) or (
                 args in (["-v"], ["version"], ["help"]) and args[-1] not in known) or (
                 _CODE.match(program) and {"-c", "-e", "-p"} & {*args[:1]} - known) or (
@@ -279,14 +335,15 @@ def _plain(command: str, gone: Sequence[str], named: Named) -> None:
 _CODE = re.compile(r"(?:python|node|ruby|perl|php|deno|bun)[\d.]*$")
 
 
-def _value(word: str, known: Collection[str]) -> None:
+def _value(word: str, known: Collection[str], named: Named) -> None:
     """Of `NAME=value`, also as an option."""
     m = _SET.fullmatch(word.lstrip("-"))
     if m is None or word in known or m[2].startswith(("$", "<", "=")):
         return
-    if _SECRET.fullmatch(m[1]):
+    if _SECRET.fullmatch(m[1]) and not named.value(m[1], m[2]):
         raise Refused("it makes up a key or a password")
-    if not word.startswith("-") and not _SWITCH.isdisjoint(m[1].upper().split("_")):
+    if not word.startswith("-") and (m[1] in _OTHERS_OPTIONS
+                                     or not _SWITCH.isdisjoint(m[1].upper().split("_"))):
         raise Refused("it sets a variable that switches a check off")
 
 
@@ -333,6 +390,65 @@ def _kin(old: Words, new: Words) -> bool:
     if now[0] == "docker" and now[1:2] == ("compose",):
         words = ["docker-compose"]
     return any(_alike_names(was[0], w) for w in words)
+
+
+def _runs(words: Words) -> tuple[str, str]:
+    """What it starts, `npm run build` or `python tools/x.py`, and the part of it that says which."""
+    program, *args = without_prefix(words) or ("",)
+    name, some = program.rpartition("/")[2], [program]
+    for word in args:
+        if word.startswith("-") and word != "-m":
+            continue
+        some.append(word)
+        if word not in ("run", "-m", "exec", "compose", "tool"):
+            break
+    known = name in _HAVE_COMMANDS | _SHELLS | {"streamlit", "uvicorn", "npx", "uvx"} or _CODE.match(name)
+    return (" ".join(some), some[-1]) if known and len(some) > 1 else ("", "")
+
+
+def _differs(old: Words, new: Words) -> Iterator[str]:
+    """Notes on a command that isn't quite the README's. It may well be right."""
+    (was, what), (now, other) = _runs(old), _runs(new)
+    a, b = (_program(re.sub(r"\.\w+$", "", w)) for w in (what, other))
+    if what and other and a not in b and not _alike_names(what, other):
+        yield f"it runs `{short(now, 100)}` where the README has `{short(was, 100)}`."
+    had, has = _options(old), _options(new)
+    if len(has) < len(had):  # else it may have another name now
+        for option in had:
+            if option not in has and not difflib.get_close_matches(option, has, 1):
+                yield f"it no longer has the option {short(option, 100)}."
+
+
+def _options(words: Words) -> list[str]:
+    """Each by itself: `-sf` is `-s` and `-f`."""
+    return [o for w in words if w.startswith("-") and w != "-m" for o in (
+        [f"-{c}" for c in w[1:]] if re.fullmatch(r"-[A-Za-z]{2,4}", w) else [w.partition("=")[0]])]
+
+
+_WRITES = frozenset("cp tee ln install touch mkdir".split())
+
+
+def _reaches(gone: Iterable[str], added: Iterable[str], named: Named) -> Iterator[str]:
+    """Notes on what goes further than the project's folder, and on values that nothing in it gives."""
+    had = {w for text in gone for words in _split(text)[0] for w in words}
+    for text in added:
+        for words in _split(text)[0]:
+            bare = without_prefix(words)
+            if "sudo" in words[:1] and "sudo" not in had and bare and bare[0] not in ("apt", "apt-get"):
+                yield f"it runs `{short(bare[0], 100)}` as root."
+            places = [w for w in words if re.match(r"~|/(?!tmp/)|\$HOME|\$\{HOME", w) and w not in had]
+            if places and (bare[:1] and bare[0] in _WRITES or re.search(r">\s*['\"]?(?:[~/]|\$)", text)):
+                yield f"it writes to {short(places[-1], 200)}, outside the project."
+            for word in words:
+                m = _SET.fullmatch(word)
+                if m and word not in had and not m[2].startswith(("$", "<", "/", "~", ".", "=")) and (
+                        m[1] != "PYTHONPATH") and not named.value(m[1], m[2]):
+                    yield f"nothing in the project says that {m[1]} is {short(m[2], 100)}: is it, for you?"
+            for host, path in _addresses(words):
+                if host not in _LOCAL | {*_KNOWN} and named.address(host, path) and not _may_load(
+                        host, path, named, anywhere=False):
+                    yield (f"only a file of the project's code or tests names the address "
+                           f"{short(f'{host}/{path}', 200)}.")
 
 
 def _program(word: str) -> str:
@@ -403,14 +519,14 @@ def _addresses(words: Words) -> Iterator[tuple[str, str]]:
             yield host.casefold(), re.sub(r"(?:\.git)?(?:@.*)?$", "", path.strip("/"))
 
 
-def _may_load(host: str, path: str, named: Named) -> bool:
+def _may_load(host: str, path: str, named: Named, anywhere: bool = True) -> bool:
     if host in _LOCAL or host in _KNOWN and re.match(rf"{_KNOWN[host]}(?:/|$)" if _KNOWN[host] else "", path):
         return True
     host = _RAW.get(host, host)
     if host in _FORGES:
         path = "/".join(path.split("/")[:2])
         path = path.removesuffix(".git")
-    return named.address(host, path)
+    return named.address(host, path, anywhere)
 
 
 _OTHER_TOOLS = {("cargo", "install"), ("gem", "install"), ("conda", "install"), ("mamba", "install"),
@@ -445,7 +561,7 @@ def _packages(words: Words) -> list[str]:
     return [*names, *(_others(words) or [])]
 
 
-def strangers(commands: Iterable[str], named: Named) -> Iterator[str]:
+def strangers(commands: Iterable[str], named: Named, own: Collection[str] = ()) -> Iterator[str]:
     """Notes on packages that nothing in the project says it needs. Claude can be wrong about a name, and
     someone may have taken just that one."""
     seen = set[str]()
@@ -458,6 +574,10 @@ def strangers(commands: Iterable[str], named: Named) -> Iterator[str]:
                         re.search(r"\.(?:whl|zip|gz|txt|toml)$", plain)):
                     continue
                 seen.add(name)
+                if _program(plain) in {_program(n) for n in own} and not named.package(plain):
+                    yield (f"make sure that {short(plain, 100)} is this project's own package, and not "
+                           "someone else's of that name.")
+                    continue
                 if "$" in name or not named.package(plain):
                     yield (f"nothing in the project says that it needs {short(plain, 100)}: make sure that "
                            "it's the right package before you install it.")

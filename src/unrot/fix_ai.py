@@ -8,7 +8,7 @@ doesn't even try is in proposed.py."""
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -89,6 +89,7 @@ class Asked:
     """Why there was no answer, or why it wasn't asked."""
     unseen: str = ""
     """What it couldn't see."""
+    interrupted: bool = False
 
 
 # -- the conversation ------------------------------------------------------------------------------
@@ -106,7 +107,8 @@ def _task(failed: Failure, installed: str, tried: Search, seen: Material, output
         parts.append(f"<installed_packages>\n{there}\n</installed_packages>")
     if tried.tries:
         parts.append("unrot's own rules tried these lines in its place, and it still failed:\n" + "\n".join(
-            seen.printed(line)[:500] for t in tried.tries for line in t.corrected.added))
+            "\n".join(seen.printed(line)[:500] for line in t.corrected.added)
+            + (f"\n(then: {seen.printed(t.error)[:300]})" if t.error else "") for t in tried.tries))
     return "\n\n".join([*parts, "Which correction of the README repairs it?"])
 
 
@@ -201,7 +203,8 @@ def ask(client: Anthropic, limit: float, before: RunReport, failed: Failure, mar
         say(f"that try broke off: {result.broke}")
         return ended(note="the run of its line broke off")
     except (Exception, KeyboardInterrupt) as e:
-        return ended(note=why_not(e))
+        found, asked = ended(note=why_not(e))
+        return found, replace(asked, interrupted=isinstance(e, KeyboardInterrupt))
 
 
 def lines(asked: Asked, found: Search) -> Iterator[str]:
@@ -228,7 +231,8 @@ def _lines_of(asked: Asked, found: Search) -> Iterator[str]:
 
 
 def as_json(asked: Asked, found: Search) -> dict[str, Any]:
-    status = ("not asked" if not asked.asked else "suggested" if found.helped else
+    status = ("interrupted" if asked.interrupted else
+              "not asked" if not asked.asked else "suggested" if found.helped else
               "no answer" if asked.note else "nothing")
     return {"model": MODEL, "status": status, "reason": clean(asked.reason), "note": clean(asked.note),
             "cost_usd": round(asked.cost, 4)}

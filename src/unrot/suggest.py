@@ -30,6 +30,8 @@ class Try(NamedTuple):
     outcome: Outcome | None
     notes: tuple[str, ...] = ()
     """What unrot had to do to make the line work, such as `sudo` in front."""
+    error: str = ""
+    """What went wrong with it, if it didn't help."""
 
 
 @dataclass
@@ -67,7 +69,8 @@ def search(before: RunReport, failed: Failure, markdown: str, found: Sequence[Pr
     result, seen, left = Search(most=done + most), set[tuple[str, ...]](), deque(found)
     while left:
         proposal = left.popleft()
-        if any(not t.proposal.guess and (t.outcome is None or t.outcome.then is None or not _moves(proposal))
+        if any(not t.proposal.guess and (t.outcome is None or t.outcome.then is None or not (
+                   _moves(proposal) or _moves(t.proposal)))
                or t.proposal.guess != proposal.guess for t in result.helped):
             break
         corrected = correct(markdown, failed, proposal)
@@ -91,14 +94,25 @@ def search(before: RunReport, failed: Failure, markdown: str, found: Sequence[Pr
             result.runs -= 1
         else:
             r, more = after
+            if (cut := next((b for b in r.blocks if b.limit == report.TOTAL_LIMIT), None)) and (
+                    cut.line or cut.start_line) <= corrected.end and time_left() < 5:
+                result.broke = f"the {EXTRA_TIME // 60} minutes for all tries were over"
+                say(f"that try broke off: {result.broke}")
+                continue
             became = outcome(before, r, failed, corrected)
-            result.tries.append(Try(proposal, corrected, became, with_help(before, r, corrected)))
+            result.tries.append(Try(proposal, corrected, became, with_help(before, r, corrected),
+                                    _error_of(r, failed) if became is None else ""))
             if became is None and not proposal.guess:
                 more = [p for p in more if not p.guess]
                 left.extendleft(filter(None, (both(proposal, p) for p in reversed(more) if p not in found)))
                 # What was proposed before may help alone, so that has its own try first.
                 left.extend(filter(None, (both(proposal, p) for p in more if p in found)))
     return result
+
+
+def _error_of(r: RunReport, failed: Failure) -> str:
+    here = next((b for b in r.blocks if b.index == failed.block.index), None)
+    return "" if here is None else report.says_most(here)
 
 
 def _moves(p: Proposal) -> bool:
@@ -111,8 +125,9 @@ def _moves(p: Proposal) -> bool:
 def with_help(before: RunReport, after: RunReport, corrected: Corrected) -> tuple[str, ...]:
     lines = "|".join(str(n) for n in (*range(corrected.start, corrected.start + corrected.now),
                                       *range(corrected.line, corrected.end + 1)))
-    return tuple(n for n in after.notes if n not in before.notes and re.match(
-        rf"(?:lines? (?:\d+, )*(?:{lines})\b)", n))
+    # Also "the README doesn't say how to get uv, which line 4 needs".
+    return tuple(n for n in after.notes if n not in before.notes and re.search(
+        rf"(?:^|\bwhich )lines? (?:\d+, )*(?:{lines})\b", n))
 
 
 def in_readme(text: str, t: Try) -> str:
@@ -146,16 +161,27 @@ def _then(t: Try, failed: Failure) -> str:
     """What became of the line, and of what comes after it."""
     assert t.outcome is not None
     then = t.outcome.then
+    if then is not None and then.timed_out and not t.outcome.works:
+        return (f"Line {failed.line} gets past the error, but unrot stopped it: "
+                f"{in_readme(clean(then.detail), t)}. So whether it works isn't checked. "
+                "--block-timeout gives it more time.")
     if not t.outcome.works:
         needs = f": {in_readme(in_words(clean(then.detail)), t)}" if then else ""
         return (f"Line {failed.line} gets past the error, and then needs what unrot doesn't have{needs}. So "
                 "whether it works isn't checked.")
     text = f"Line {failed.line} {'then runs without an error' if t.proposal.guess else 'now works'}."
-    if then is not None and then.line is not None:
-        text += (f" After it, line {t.corrected.before(then.line)} goes wrong: "
-                 f"{short(report.says_most(then), 200)}. "
+    if then is not None and then.diff:
+        text += (f" But it prints something else than the README shows ({short(then.diff[0], 200)}): check "
+                 "that too.")
+    elif then is not None and then.line is not None:
+        text += (f" After it, line {t.corrected.before(then.line)} goes wrong: {short(_said(then), 200)}. "
                  "Correct this one first, then run `unrot fix` again.")
     return text
+
+
+def _said(b: BlockReport) -> str:
+    said = report.says_most(b)
+    return said if report.has_error(b) else f"{in_words(b.detail)}, after it printed: {said}"
 
 
 _MOST_LISTED = 5
@@ -199,8 +225,9 @@ def _lines(r: RunReport, failed: Failure | None, found: Search, markdown: str) -
             yield f"A try broke off: {clean(found.broke)}"
         yield from _unchecked(r)
         return
-    yield f"In {rel}, line {failed.line} {'fails' if r.failed else 'goes wrong'}: {_error(failed)}"
-    yield f"The command: {short(failed.block.command or failed.command, 300)}"
+    yield f"In {rel}, line {failed.line} {'fails' if r.failed else 'may be wrong'}: {_error(failed)}"
+    command = failed.block.command if failed.line == failed.block.line else ""
+    yield f"The command: {short(command or failed.command, 300)}"
     yield ""
     helped = found.helped
     if not helped and found.broke and not found.tries:
@@ -232,6 +259,9 @@ def _lines(r: RunReport, failed: Failure | None, found: Search, markdown: str) -
             READ_IT.replace("it before you use it", "them before you use one"))
     if found.broke:
         yield f"A try broke off: {clean(found.broke)}"
+    if report.can_skip(r, failed.block) and all(t.proposal.guess for t in helped):
+        yield (f"If line {failed.line} is right as it is, say so in a line above its block: "
+               f"{report.SKIP_COMMENT}")
     if found.left:
         own = " of its own" if any(t.proposal.by_ai for t in found.tries) else ""
         yield (f"{found.left} more {'was' if found.left == 1 else 'were'} not tried: unrot stops after "
@@ -244,7 +274,7 @@ def as_json(r: RunReport, failed: Failure | None, found: Search) -> dict[str, An
         o = t.outcome
         return {"line": t.corrected.start, "remove": [clean(x) for x in t.corrected.removed],
                 "add": [clean(x) for x in t.corrected.added], "why": clean(t.proposal.why),
-                "guess": t.proposal.guess, "by_ai": t.proposal.by_ai,
+                "guess": t.proposal.guess, "by_ai": t.proposal.by_ai, "notes": [clean(n) for n in t.notes],
                 "result": "still fails" if o is None else "works" if o.works else "past the error",
                 "then": None if o is None or o.then is None else {
                     "line": o.then.line and t.corrected.before(o.then.line),
@@ -252,4 +282,5 @@ def as_json(r: RunReport, failed: Failure | None, found: Search) -> dict[str, An
 
     return {**report.to_json(r), "fix": None if failed is None else {
         "line": failed.line, "command": clean(failed.command), "error": _error(failed),
-        "tries": [one(t) for t in found.tries], "not_tried": found.left}}
+        "tries": [one(t) for t in found.tries], "not_tried": found.left,
+        "broke_off": clean(found.broke) or None}}

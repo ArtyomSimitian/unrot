@@ -2543,6 +2543,11 @@ def error_above(b: BlockReport) -> str | None:
     return None if _error_line(lines[-TAIL_LINES:]) else "unrot sees no error message in these lines."
 
 
+def has_error(b: BlockReport) -> bool:
+    """Whether its output has a line that looks like one."""
+    return b.diff is not None or any(_AN_ERROR.search(line[:1000]) for line in shown_output(b.output or ""))
+
+
 def says_most(b: BlockReport) -> str:
     if b.diff:
         return f"output differs: {b.diff[0].strip()}"

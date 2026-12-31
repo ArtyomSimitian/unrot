@@ -368,6 +368,15 @@ def test_a_comment_in_the_settings_blanks_no_ordinary_output(tmp_path: Path, env
     assert _blank(printed * 5, private_values(tmp_path) or []) == printed * 5
 
 
+def test_a_value_that_is_cut_off_or_encoded(tmp_path) -> None:
+    (tmp_path / ".env").write_text("DB_PASSWORD=grün/horse+battery-staple\n")
+    values = private_values(tmp_path) or []
+    for text in ("gr\\u00fcn/horse+battery-staple", "gr%C3%BCn%2Fhorse%2Bbattery-staple",
+                 "gr%C3%BCn/horse%2Bbattery-staple", "grün/horse+battery-st"):
+        assert _blank(f"a {text}... b", values) == f"a {files.REMOVED}... b"
+    assert _blank("grün/horse", values) == "grün/horse"  # it could be anything
+
+
 def test_a_key_in_the_settings_hides_no_other(tmp_path: Path) -> None:
     first, last = "-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----"
     (tmp_path / ".env").write_text(f'KEY="{first}\n{BODY}\n{last}"\n')

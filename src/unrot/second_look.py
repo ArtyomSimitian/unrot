@@ -288,7 +288,25 @@ def _blank(text: str, private: list[str]) -> str:
     """The text without keys, and without the values of the user's own `.env`."""
     for value in private:
         text = text.replace(value, REMOVED)
+    for value in private:
+        if len(value) > _CAN_BE_CUT:
+            text = _without_start(text, value)
     return redact(text)
+
+
+_CAN_BE_CUT = 16
+
+
+def _without_start(text: str, value: str) -> str:
+    """Without the first half of it or more, as a table or a program cuts it off."""
+    start, done, at = value[:max(12, len(value) // 2)], list[str](), 0
+    while (found := text.find(start, at)) >= 0:
+        end = found + len(start)
+        while end < len(text) and end - found < len(value) and text[end] == value[end - found]:
+            end += 1
+        done += [text[at:found], REMOVED]
+        at = end
+    return "".join([*done, text[at:]])
 
 
 class NoAnswer(Exception):
