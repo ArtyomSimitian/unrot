@@ -1,5 +1,6 @@
 """What the AI check may see: every test here is a way private data could get out."""
 
+import json
 import os
 import re
 import subprocess
@@ -304,6 +305,19 @@ def test_a_value_in_all_its_forms(tmp_path: Path, line: str, printed: list[str])
         for value in values:
             text = text.replace(value, "")
         assert not re.search(r"\w", text)
+
+
+def test_a_value_that_is_printed_between_quotes(tmp_path: Path) -> None:
+    value = r"""it's-"a\1`$x"""
+    (tmp_path / ".env").write_text(f"K={value}\n")
+    ask = subprocess.run(["bash", "-c", "export -p | grep ' K='; set | grep ^K=; set -x; : \"$K\""],
+                         capture_output=True, text=True, check=True, env={**os.environ, "K": value})
+    yaml = value.replace("'", "''")
+    printed = [json.dumps(value), f"'{yaml}'", *(ask.stdout + ask.stderr).splitlines()]
+    assert len(printed) == 5
+    for text in printed:
+        assert not re.search("it|a|x", _blank(text, private_values(tmp_path) or []).replace(files.REMOVED, "")
+                             .replace("declare -x", ""))
 
 
 def test_a_key_in_the_settings_hides_no_other(tmp_path: Path) -> None:

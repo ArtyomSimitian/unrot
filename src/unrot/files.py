@@ -137,6 +137,15 @@ _ESCAPED = {"n": "\n", "r": "\r", "t": "\t"}
 _KEY_EDGE = re.compile(r"[\"']?-----[A-Z ]+-----")
 
 
+def _as_quoted(value: str) -> Iterator[str]:
+    """It, and as it is printed between quotes: by JSON, `export -p`, YAML, `set`."""
+    yield value
+    yield re.sub(r'(["\\])', r"\\\1", value)
+    yield re.sub(r'(["\\$`])', r"\\\1", value)
+    yield value.replace("'", "''")
+    yield value.replace("'", r"'\''")
+
+
 def _forms(text: str, m: re.Match[str]) -> Iterator[str]:
     """A setting's value, in the ways that a command may print it: as it is in the file, or as a
     shell or a program reads it."""
@@ -186,7 +195,7 @@ def private_values(root: Path, beside: Iterable[Path] = ()) -> list[str] | None:
                         plain = value.isalpha() or value.isdigit()
                         if len(value) >= 8 and not _KEY_EDGE.fullmatch(value) and (
                                 not plain or _SECRET_NAME.search(m[1]) and value.lower() not in _COMMON):
-                            found.add(value)
+                            found.update(_as_quoted(value))
                             if len(found) > MAX_VALUES:
                                 return None
     if next(walk, None):
