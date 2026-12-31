@@ -154,6 +154,8 @@ def _forms(text: str, m: re.Match[str]) -> Iterator[str]:
     quoted = re.match(r"""(["'])(.*?)\1""", value)
     yield quoted[2] if quoted else re.split(r"\s#", value, maxsplit=1)[0].strip()
     if not value.startswith(('"', "'")):
+        # `K=x; export K`; and Node takes `x`, in such quotes, as x.
+        yield re.split(r"\s#|;(?:\s|$)", value, maxsplit=1)[0].strip().strip("`")
         return
     if not quoted:
         yield value[1:]
