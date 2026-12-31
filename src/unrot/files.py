@@ -46,15 +46,18 @@ _SECRET = re.compile(
 _EXAMPLE = re.compile(
     r"(?:example|sample|template)\.env|.*[._-](?:example|sample|template|dist)", re.IGNORECASE)
 
+# Between the lines of a private key.
+_BETWEEN = r"(?>(?:\\[nrt]|[\s\"',+\\])*)"
 # Well-known kinds of keys, told by their form.
 _KEYS = re.compile(
     # A private key: only what looks like one, so that a file that just names
     # the first line of a key isn't blanked from there on.
     r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"
-    r"(?:(?:\\[nrt]|[\s\"',+\\])*+(?:[A-Za-z0-9+/=]{20,}+|(?:Proc-Type|DEK-Info|Version|Comment):[^\n]*+))*+"
-    r"(?:(?:\\[nrt]|[\s\"',+\\])*+[A-Za-z0-9+/=]{1,19}(?=(?:\\[nrt]|[\s\"',+\\])*+(?:-----END|=)))?"
+    # `(?>(?:a|b)*)`, not `(?:a|b)*+`: Python 3.11.0 to 3.11.4, as Debian 12 has it, gets that wrong.
+    rf"(?>(?:{_BETWEEN}(?:[A-Za-z0-9+/=]{{20,}}+|(?:Proc-Type|DEK-Info|Version|Comment):[^\n]*+))*)"
+    rf"(?:{_BETWEEN}[A-Za-z0-9+/=]{{1,19}}(?={_BETWEEN}(?:-----END|=)))?"
     # With something before each line, as `docker compose logs` and `cat -n` have it.
-    r"(?:(?<=-----)[ \t]*+(?:\n[^\n]{0,60}?[ |>:\t][A-Za-z0-9+/=]{40,}+[ \t]*+)++(?:\n[^\n]{0,60}?=)?)?"
+    r"(?:(?<=-----)[ \t]*+(?>(?:\n[^\n]{0,60}?[ |>:\t][A-Za-z0-9+/=]{40,}+[ \t]*+)+)(?:\n[^\n]{0,60}?=)?)?"
     r"|gh[pousr]_[A-Za-z0-9_]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,}"
     r"|xox[abeprs]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{35}"
     r"|pypi-[A-Za-z0-9_-]{50,}|npm_[A-Za-z0-9]{36}|hf_[A-Za-z0-9]{30,}|[sr]k_(?:live|test)_[A-Za-z0-9]{20,}"
@@ -132,7 +135,7 @@ MAX_SETTINGS = 5 * MAX_FILE  # characters of all `.env` files
 
 
 # Over more than one line, too, as a private key is.
-_QUOTED = re.compile(r"""(["'])((?:\\.|(?!\1)[^\\])*+)\1""", re.DOTALL)
+_QUOTED = re.compile(r"""(["'])((?>(?:\\.|(?!\1)[^\\])*))\1""", re.DOTALL)
 _ESCAPED = {"n": "\n", "r": "\r", "t": "\t"}
 # Not a value to blank by itself: it tells redact() that what follows is a key, also another one.
 _KEY_EDGE = re.compile(r"[\"']?-----[A-Z ]+-----")

@@ -246,6 +246,13 @@ def test_a_hostile_text_takes_no_time(piece: str) -> None:
     assert time.process_time() - start < 5
 
 
+def test_no_pattern_that_python_3_11_2_gets_wrong() -> None:
+    # Up to 3.11.4, `(?:a|b)*+` may end too early, and so blank too little. CI has only a later one.
+    for module in Path(files.__file__).parent.glob("*.py"):
+        code = re.sub(r"(?m)^\s*#.*", "", module.read_text(encoding="utf-8"))
+        assert not re.search(r"(?<!\\)\)(?:[*+]|\{+[\d,]+\}+)\+", code), module.name
+
+
 def test_values_of_settings(tmp_path: Path) -> None:
     (tmp_path / ".env").write_text(
         "DB_PASSWORD=correcthorsebatterystaple\nPIN_TOKEN=4929123412341234\nC=tab-secret-9\t# note\n"
