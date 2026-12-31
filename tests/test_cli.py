@@ -3657,3 +3657,13 @@ def test_ctrl_c_while_unrot_loads_ends_it_quietly() -> None:
         r = subprocess.run([sys.executable, "-c", press + start, "--version"], capture_output=True, text=True,
                            check=False)
         assert (r.returncode, r.stdout, r.stderr) == (130, "", "")
+
+
+@pytest.mark.parametrize("args", [["run", "--", "x", "--json"], ["run", "x", "--", "--json"],
+                                  ["plan", "--", "x", "--json"]])
+def test_an_option_after_two_dashes(args: list[str], capsys) -> None:
+    assert main(args) == EXIT_ERROR
+    err = capsys.readouterr().err
+    assert "nothing after `--` is read as an option: put --json in front of the `--`" in err
+    assert main(["run", "--nope", "--", "x"]) == EXIT_ERROR
+    assert "there is no option --nope" in capsys.readouterr().err

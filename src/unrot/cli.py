@@ -213,6 +213,9 @@ def _arguments(argv: list[str]) -> argparse.Namespace:
         option = next((a for a in unknown if a.startswith("-")), None)
         if option is None:
             raise _UsageError(f"one folder or repo at a time: what is '{unknown[0]}' for?")
+        if "--" in argv and option not in argv[:argv.index("--")]:
+            raise _UsageError(f"nothing after `--` is read as an option: put {option} in front of the `--`"
+                              f"\nAll options: unrot {args.command} --help")
         name = option.partition("=")[0]
         other = next(c for c in _COMMANDS if c != args.command)
         near = difflib.get_close_matches(name, parser.options(args.command), n=1)
