@@ -126,7 +126,7 @@ _NO_WORD = re.compile(r"[^\w$~\"'`/<\\]+$")
 
 
 # "├── src/", "|-- src/"; a table's "├─────┼" and "└─────┘" have no name after it, nor has "|---|".
-_BRANCH = re.compile(r"[\s│|]*(?:[├└][─-]{1,3}|[|`]-{1,3}) ?[^\s─|+:-]")
+_BRANCH = re.compile(r"[\s│|]*(?:[├└][─-]{1,3}|[|`]-{1,9}) ?[^\s─|+:-]")
 
 
 # "~/.config/demo/", alone on its line

@@ -421,6 +421,7 @@ def test_a_command_that_cannot_run_is_not_output() -> None:
     ("user\n├── db\n│   ├── a.jpg\n│   └── b.jpg\n", True), ("./data/\n├── a (86MB)\n└── b\n", True),
     ("# Layout\n├── a\n└── b\n", True), ("$ tree\n├── a\n└── b\n", False), ("tree .\n├── a\n└── b\n", False),
     ("root\n |- a\n |- b\n    |- c.yaml\n", True), ("./\n|-- a/  # x\n|   `-- b/\n`-- c\n", True),
+    ("root\n|----a.py\n|----b\n     |----c.py\n", True), ("|-----|-----|\n", False),
     ("| a | b |\n|---|---|\n|:--|--:|\n", False), ("demo a \\\n  | sort\n", False),
     ("~/.config/demo/\n  sets/      # built in\n  history/   # x-YYYYMMDD.json\n", True),
     ("# Layout\n./.demo/\n    base.yaml\n    ~prod.yaml\n\n/etc/demo/  # for all\n    x\n", True),
