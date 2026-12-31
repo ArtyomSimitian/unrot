@@ -108,7 +108,8 @@ def _added(text: str) -> Iterator[tuple[int, list[str], dict[str, str], bool]]:
                 end = words.index("--")
                 env = dict(w.split("=", 1) for before, w in zip(words, words[1:end], strict=False)
                            if before in ("-e", "--env") and "=" in w)
-                yield at, words[end + 1:], env, False
+                if words[end + 1:]:  # else that is for the reader to add
+                    yield at, words[end + 1:], env, False
 
 
 def _read(words: list[str], own: Collection[str],
