@@ -11,9 +11,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from unrot.runner import (_BUFFER_LIMIT, _KEPT_ERRORS, _KEPT_MESSAGE, ShellSession, _bash_errors,
-                          _error_pattern, _holders, _installs_now, _last_command, _matches, _NOTE, _note_each,
-                          _on_own_lines, _pipes_download, _real_errors)
+from tests.timing import cpu_limit
+from unrot.runner import (_BUFFER_LIMIT, _CHANGES_SHELL, _KEPT_ERRORS, _KEPT_MESSAGE, ShellSession,
+                          _bash_errors, _error_pattern, _holders, _installs_now, _last_command, _matches,
+                          _NOTE, _note_each, _on_own_lines, _pipes_download, _real_errors)
 
 PATH = "/tmp/unrot/block_1_ab.sh"
 
@@ -320,3 +321,10 @@ def test_an_error_in_a_substitution_over_several_lines(script: str, at: int, rea
 ])
 def test_an_error_in_a_function_whose_callers_handle_it(script: str, at: int, real: list[int]) -> None:
     assert _real_errors(script, [(at, b"nope: command not found")]) == real
+
+
+def test_what_changes_the_shell() -> None:
+    for text in ("cd x", "make\n \n  cd x", "a &&  builtin\n cd x", " x=$(ask)", "(. x)"):
+        assert _CHANGES_SHELL.search(text), text
+    with cpu_limit(2):
+        assert not _CHANGES_SHELL.search(" \n" * 100_000 + "make")

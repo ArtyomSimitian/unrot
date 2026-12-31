@@ -12,7 +12,7 @@ from unrot.parser import parse
 from unrot.planner import prepare_all
 from unrot.published import Published
 from unrot.refused import Call, Refusal
-from unrot.retry import Budget, Ran, run_step
+from unrot.retry import Budget, Ran, _failed_later, run_step
 from unrot.runner import BlockResult
 from unrot.usage import Extras
 
@@ -933,3 +933,11 @@ def test_commands_with_slashes_between_them(has: set[str], status: str, monkeypa
     md = "# T\n\n```sh\ndemo init/update\n```\n"
     b = report.build("README.md", prepare_all(parse(md), md), {0: ran.result}, markdown=md).blocks[0]
     assert (b.status, b.reason) == (status, "unclear error" if status != "fail" else "exit code")
+
+
+def test_an_install_that_may_fail_is_found_fast() -> None:
+    said = "ERROR: No matching distribution found for x"
+    for script, later in (("pip install x | cat\nmake", True), ("cat | pip install x\nmake", False),
+                          ("pip " * 200_000 + "\nmake", False)):
+        with cpu_limit(2):
+            assert _failed_later(said, script, 2) is later

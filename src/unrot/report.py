@@ -2096,7 +2096,7 @@ def _undone(step: Step, b: BlockReport) -> str:
     if b.diff is not None:
         return ""
     lines, at = _lines_at(step, b.line or b.start_line)
-    lines = [_PROMPT.sub("", line) for line in lines]
+    lines = [_PROMPT.sub(r"\1", line) for line in lines]
     return "\n".join(lines[command_at(lines, at + 1)[0]:])
 
 
@@ -2126,7 +2126,7 @@ def _may_want_a_key(step: Step, b: BlockReport, result: BlockResult | None) -> b
 def _only_sets(script: str) -> bool:
     """Whether these commands only set variables, for this shell or, with
     `echo ... >> ~/.bashrc`, for the next ones."""
-    commands = [c for _, line in commands_by_line(split_lines(_PROMPT.sub("", script))) for c in line]
+    commands = [c for _, line in commands_by_line(split_lines(_PROMPT.sub(r"\1", script))) for c in line]
     return bool(commands) and all(
         not c.words or c.name == "export"
         or c.name in ("source", ".") and len(c.words) == 2 and _STARTUP.search(c.words[1].text)
@@ -2134,7 +2134,7 @@ def _only_sets(script: str) -> bool:
         for c in commands)
 
 
-_PROMPT = re.compile(r"^(?<!\n\n)\s*[$%>] ", re.MULTILINE)  # not from each empty line on
+_PROMPT = re.compile(r"^(?:\s*[$%>] |(\s*))", re.MULTILINE)  # \1 is what stays: not from each blank line on
 _STARTUP = re.compile(r"/\.(?:(?:bash|zsh)rc|zshenv|(?:bash_|z)?profile)$")
 
 

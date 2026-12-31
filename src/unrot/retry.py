@@ -440,8 +440,6 @@ _NOT_FROM_PYPI = re.compile(r"^[ \t]*Looking in indexes: (?!.*//pypi\.org/)|^[ \
 _LOOKS_FOR_LESS = re.compile(r"\s--(?:no-index|only-binary|no-binary|platform|python-version|abi)\b")
 _APT_FINDS_NONE = re.compile(
     r"^E: (?:Unable to locate package |Package '[^'\n]+' has no installation candidate)", re.MULTILINE)
-# `pip install x || true`, `apt install x | tee log`: the block goes on if it fails.
-_LET_PASS = re.compile(r"\b(?:pip[\d.]*|apt(?:-get)?) [^\n|]*\|")
 _INSTALLER = re.compile(r"\b(?:pip[\d.]*|apt(?:-get)?) ")
 
 
@@ -452,7 +450,9 @@ def _failed_later(output: str, script: str, failed_line: int | None) -> bool:
         return bool(ends)
     lines = script.split("\n")
     first, command = command_at(lines, failed_line)
-    let_pass = len(_LET_PASS.findall("\n".join(lines[:first])))
+    # `pip install x || true`, `apt install x | tee log`: the block goes on if it fails.
+    let_pass = sum(_INSTALLER.search(part) is not None
+                   for line in lines[:first] for part in line.split("|")[:-1])
     return failed_line is not None and _INSTALLER.search(command) is None and 0 < len(ends) <= let_pass
 
 

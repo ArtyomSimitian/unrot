@@ -509,12 +509,12 @@ def _calls_what_uvx_runs(steps: list[Step]) -> bool:
     which only works once demo is installed."""
     # `uvx --from x demo` runs demo, `uvx demo@latest` too.
     scripts = "\n".join(s.script or s.block.text for s in steps if s.skip_reason is None)
-    ran = {m[1].partition("@")[0] for m in _UVX.finditer(scripts)}
+    ran = {m[1].partition("@")[0] for m in _UVX.finditer(scripts) if m[1]}
     return any(c.name in ran for _, line in commands_by_line(split_lines(scripts)) for c in line)
 
 
 _UVX = re.compile(r"\buvx (?:(?:--from|--with|--python|-p) \S+ |(?!--from |--with |--python |-p )-\S+ )*"
-                  r"([A-Za-z][\w.-]*(?:@\S+)?)")
+                  r"([A-Za-z][\w.-]*(?:@\S+)?|)")  # or nothing, so that no option is read twice
 
 
 _A_FOLDER = r"(?:folder|directory|dir|root|repo(?:sitory)?|clone|checkout|project)\b"

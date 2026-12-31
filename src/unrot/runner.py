@@ -131,7 +131,7 @@ done
 :
 """
 _CHANGES_SHELL = re.compile(
-    r"(?m)(?:^|[;&|(])\s*(?:builtin\s+)?(?:cd|pushd|popd|source|\.|export|alias|unset|eval)\s"
+    r"(?m)(?:^|[;&|(])[^\S\n]*(?:builtin\s+)?(?:cd|pushd|popd|source|\.|export|alias|unset|eval)\s"
     r"|\A\s*\w+=[\"']?(?:\$\(|`)")  # x=$(ask)
 # Variables that every bash has.
 _OF_BASH = re.compile(r"BASH\w*|E?UID|HOSTNAME|HOSTTYPE|MACHTYPE|OSTYPE|PPID|RANDOM|SECONDS|SHELL|TERM")

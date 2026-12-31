@@ -2553,7 +2553,7 @@ def test_a_script_that_asks_the_same_for_ever() -> None:
 
 
 def test_what_a_question_that_got_a_no_left_out() -> None:
-    dead = BlockResult(1, "ModuleNotFoundError: No module named 'cowsay'\n", 1, 0.1)
+    dead = BlockResult(1, "ModuleNotFoundError: No module named 'moo'\n", 1, 0.1)
     md = "# T\n\n```sh\n./setup.sh\n```\n\n```sh\npython3 app.py\n```\n"
     for no, status in (True, "couldn't-verify"), (False, "fail"):
         first, second = _judged(md, replace(GOOD, said_no=no), dead).blocks
@@ -2919,12 +2919,18 @@ def test_a_server_that_unrot_left_out_excuses_no_other() -> None:
 
 
 @pytest.mark.parametrize(("npm", "own", "status"), [
-    ("npm install -g cowsay", "x", "couldn't-verify"), ("npm i cowsay --global", "x", "couldn't-verify"),
-    ("npm install cowsay", "x", "fail"), ("npm install -g cowsay-x", "x", "fail"),
-    ("npm install -g cowsay", "cowsay", "fail")])  # the same program, wherever it comes from
+    ("npm install -g moo", "x", "couldn't-verify"), ("npm i moo --global", "x", "couldn't-verify"),
+    ("npm install moo", "x", "fail"), ("npm install -g moo-x", "x", "fail"),
+    ("npm install -g moo", "moo", "fail")])  # the same program, wherever it comes from
 def test_two_programs_of_one_name(npm: str, own: str, status: str) -> None:
-    md = f"```sh\npip install cowsay\n```\n\n## At a terminal\n\n```sh\n{npm}\ncowsay hi\n```\n"
-    said = "usage: cowsay [-h] -t TEXT\ncowsay: error: the following arguments are required: -t/--text\n"
+    md = f"```sh\npip install moo\n```\n\n## At a terminal\n\n```sh\n{npm}\nmoo hi\n```\n"
+    said = "usage: moo [-h] -t TEXT\nmoo: error: the following arguments are required: -t/--text\n"
     results = {0: GOOD, 1: BlockResult(2, said, 2, 0.1)}
     b = report.build("README.md", prepare_all(parse(md), md), results, markdown=md, own={own}).blocks[1]
     assert b.status == status
+
+
+def test_many_blank_lines_are_fast() -> None:
+    with cpu_limit(2):
+        assert report._only_sets(" \n" * 100_000 + "$ export A=1\n\n % export B=2")
+        assert not report._only_sets(" \n" * 100_000 + "make")
