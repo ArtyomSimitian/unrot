@@ -780,6 +780,7 @@ def test_set_u_death_blames_the_last_error(shell: ShellSession) -> None:
     "type no_such_tool || echo 'no tool'\n",
     "source .env 2>&1 || true\n",
     "kill 999999 || true\n",
+    "x=$(\n  nope || true\n  echo b\n)\necho $x\n",
 ])
 def test_handled_errors_pass(shell: ShellSession, text: str) -> None:
     r = shell.run(text)
@@ -789,6 +790,8 @@ def test_handled_errors_pass(shell: ShellSession, text: str) -> None:
 def test_unhandled_error_in_a_chain_still_fails(shell: ShellSession) -> None:
     r = shell.run("cd missing && make\necho next\n")
     assert not r.ok and r.failed_line == 1
+    r = shell.run("x=$(\n  cd missing && make\n  echo a\n  echo b\n)\necho 1 || true\necho 2 || true\n")
+    assert not r.ok and r.failed_line == 2
 
 
 def test_set_e_stays_on_after_a_failure_in_a_sourced_function(shell: ShellSession) -> None:

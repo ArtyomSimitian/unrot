@@ -3290,7 +3290,31 @@ def _dead_download(script: str, out: bytes) -> int | None:
 def _real_errors(script: str, errors: list[tuple[int, bytes]]) -> list[int]:
     """The lines of bash's errors that the script doesn't handle itself."""
     lines = script.split("\n")
-    return [n for n, msg in errors if not _is_notice(script, n, msg) and not _handled(lines, n)]
+    found = [_lines_of(lines, n, msg) for n, msg in errors if not _is_notice(script, n, msg)]
+    return [at[0] for at in found if not any(_handled(lines, n) for n in at)]
+
+
+_CALLED = re.compile(rb"(?:cd: )?([^:\s]+): ")
+_OPENS = re.compile(r"(?:\$\(|`)[^()`]*$")
+
+
+def _lines_of(lines: list[str], n: int, message: bytes) -> list[int]:
+    """The line of the command that bash's message is about. In a `$( ... )` over several lines bash counts
+    from its end on: then it is the one above that runs what the message names, if there is just one, and
+    after it come the line with the `$(` and the command's last one, which may handle its failure."""
+    if (m := _CALLED.match(message)) is None:
+        return [n]
+    name = _decode(m[1])
+    said = lines[n - 1] if n <= len(lines) else ""
+    if name in said or re.search(r"(?:^|[;&|({])\s*\"?\$|\beval\b", said):  # `$tool x` may run it, too
+        return [n]
+    runs = re.compile(rf"(?:^|[;&|({{`]|\b(?:then|do|else)\s)\s*(?:cd\s+)?{re.escape(name)}(?![\w./:-])")
+    found = [i for i, line in enumerate(lines[:n]) if runs.search(line)]
+    opens = [i for i in range(found[0]) if _OPENS.search(lines[i])] if len(found) == 1 else []
+    for first, end in statements("\n".join(lines)) if opens else ():
+        if first <= opens[-1] < found[0] < end:
+            return [found[0] + 1, opens[-1] + 1, end]
+    return [n]
 
 
 # As the last command of a line. One that ended with SIGHUP, SIGINT or SIGTERM was told to: a crash

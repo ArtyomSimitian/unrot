@@ -293,3 +293,19 @@ def test_a_variable_of_bash_itself_in_front_of_a_command(script: str, line: int,
     assert said.stderr.count("UID: readonly variable") >= 1
     assert counts or "ran" in said.stdout
     assert _real_errors(script, [(line, b"UID: readonly variable")]) == [line] * counts
+
+
+@pytest.mark.parametrize(("script", "at", "real"), [
+    ("x=$(\n  echo a\n  nope\n  echo b\n)\necho 1 || :", 6, [3]),
+    ("x=$(\n  nope || echo none\n  echo b\n)\nls", 4, []),
+    ("x=$(\n  nope\n  echo b\n) || echo none\nls", 4, []),
+    ("if x=$(\n  nope\n  echo b\n); then\n  ls\nfi", 4, []),
+    ("if true; then\n  x=`\n  nope\n  echo b\n  `\nfi\nls", 5, [3]),
+    ("x=$(\n  nope || :\n  nope\n)\nls", 4, [4]),  # which of them?
+    ("x=$(\n  nope || :\n)\nT=nope\n$T\nls", 5, [5]),
+    ("x=$(\n  echo nope\n)\nls\ntool", 5, [5]),
+    ("(\n  nope || :\n)\nls", 4, [4]),
+])
+def test_an_error_in_a_substitution_over_several_lines(script: str, at: int, real: list[int]) -> None:
+    """bash counts its lines from its end on."""
+    assert _real_errors(script, [(at, b"nope: command not found")]) == real
