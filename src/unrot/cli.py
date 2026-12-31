@@ -1736,14 +1736,15 @@ def _read_markdown(root: Path, rel: Path) -> str:
     # utf-8-sig drops a leading BOM, which would otherwise hide a line-1
     # heading or fence from the parser.
     try:
-        return data.decode("utf-8-sig")
+        text = data.decode("utf-8-sig")
     except UnicodeDecodeError as e:
         if b"\0" in data:  # UTF-16, or no text at all
             raise UnrotError(f"{_clean(str(rel))} is not valid UTF-8 "
                              f"({e.reason} at byte {e.start})") from None
         print(f"unrot: note: {_clean(str(rel))} is not valid UTF-8 ({e.reason} at byte {e.start}); "
               "the bad bytes are replaced", file=sys.stderr)
-        return data.decode("utf-8-sig", errors="replace")
+        text = data.decode("utf-8-sig", errors="replace")
+    return re.sub(r"\r\n?", "\n", text)  # the parser's line ends, also for what looks for `x$` in the text
 
 
 def _from_browser(args: argparse.Namespace) -> bool:

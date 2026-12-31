@@ -2881,6 +2881,22 @@ def test_a_line_that_the_programs_own_parser_refuses(tmp_path, monkeypatch, caps
     assert "refusals" not in [c[0] for c in FakeShell.calls]
 
 
+@pytest.mark.parametrize("ends", ["\n", "\r\n", "\r"])
+def test_the_line_ends_of_the_readme_make_no_difference(tmp_path, monkeypatch, capsys, ends) -> None:
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    monkeypatch.setattr(FakeShell, "commands", ("demo",))
+    repo = _make_repo(tmp_path)
+    # What the reader's own settings call a task is no mistake.
+    readme = ("```sh\npip install demo\n```\n\n```yaml\ntasks:\n  - name: gone\n```\n\n"
+              "```sh\ndemo gone --key your-key\n```\n")
+    (repo / "README.md").write_bytes(readme.replace("\n", ends).encode())
+    FakeShell.results = [OK]
+    assert main(["run", str(repo), "--json"]) == EXIT_PASS
+    data = json.loads(capsys.readouterr().out)
+    assert (data["verdict"], [b["start_line"] for b in data["blocks"]]) == ("works-so-far", [2, 6, 11])
+
+
 def test_a_program_that_the_readme_never_runs_is_only_a_note(tmp_path, monkeypatch, capsys) -> None:
     monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
     monkeypatch.setattr(cli, "ShellSession", FakeShell)
