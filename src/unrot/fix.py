@@ -19,7 +19,7 @@ from unrot.check import is_installer, package_name
 from unrot.needs import NETWORK, ONLY_THE_READER, commands_in
 from unrot.planner import COULDNT_VERIFY, Step
 from unrot.rules import YOUR_FILE
-from unrot.report import BlockReport, RunReport, says_most, screen_lines
+from unrot.report import TOTAL_LIMIT, BlockReport, RunReport, says_most, screen_lines
 from unrot.runner import SessionError
 from unrot.script import statements
 from unrot.usage import Extras
@@ -101,7 +101,8 @@ def what_it_says(failed: Failure) -> str:
     if not failed.ran:
         return failed.output
     b = failed.block
-    if warned := _NO_EXTRA.search(failed.output):
+    if (warned := _lacks_extra(failed.output)) and failed.line != b.line or warned and not _LACKS_IT.search(
+            failed.output) and is_installer(failed.command):
         return warned[0]
     lines = [line for line in failed.output.split("\n") if not _NOISE.search(line)]
     says = [_NO_OPTION, _NO_COMMAND, _NO_FOLDER, *_NO_FILE, _NO_MODULE, *(p for p, _ in _LACKS)]
@@ -111,7 +112,15 @@ def what_it_says(failed: Failure) -> str:
         if b.timed_out or not any(line.strip() for line in lines):
             text = b.detail
     # bash names the script that unrot made of the step.
-    return re.sub(r"^/tmp/unrot/\S+: line \d+: ", "bash: ", text or says_most(b))
+    return _SCRIPT.sub("bash: ", text or says_most(b))
+
+
+_SCRIPT = re.compile(r"^/tmp/unrot/\S+: line \d+: ", re.MULTILINE)
+
+
+def _lacks_extra(output: str) -> re.Match[str] | None:
+    return next((m for line in output.split("\n") if "does not provide the extra" in line
+                 and (m := _NO_EXTRA.search(line))), None)
 
 
 # npm's and pip's last lines, whatever went wrong.
@@ -133,7 +142,7 @@ def failure(report: RunReport, steps: Sequence[Step], own: Collection[str],
     lines, at = step.script.split("\n"), step.line_map.index(b.line)
     commands = statements(step.script)
     # pip only warns, and what the extra has is then missing further down.
-    if extra := _NO_EXTRA.search(b.output or ""):
+    if (extra := _lacks_extra(b.output or "")) and _LACKS_IT.search(b.output or ""):
         at = next((a for a, z in commands if a < at and re.search(
             rf"install .*\[[^\]\n]*(?<![\w-]){re.escape(extra[2])}(?![\w-])", "\n".join(lines[a:z]))), at)
     start, end = next(((a, z) for a, z in commands if a <= at < z), (at, at + 1))
@@ -251,6 +260,12 @@ def _wrong(b: BlockReport) -> bool:
         b.reason == UNCLEAR_ERROR and bool(b.exit_code) or b.timed_out and b.reason == "timed out")
 
 
+def still_says(failed: Failure, here: BlockReport) -> bool:
+    """Whether its output still has the error. That one may be cut, or have another name for the script."""
+    said, now = what_it_says(failed).strip(), "\n".join(screen_lines(here.output or ""))
+    return len(said) > 7 and said in _SCRIPT.sub("bash: ", now)
+
+
 def outcome(before: RunReport, after: RunReport, failed: Failure, corrected: Corrected) -> Outcome | None:
     """How the step did with the correction in it, None if that didn't help. Something above it that went
     well before and doesn't now is no help either."""
@@ -262,13 +277,14 @@ def outcome(before: RunReport, after: RunReport, failed: Failure, corrected: Cor
         return None
     later = next((b for b in after.blocks if b.index > here.index and _wrong(b)), None)
     added = corrected.line - failed.line
-    if later is not None and (old := was.get(later.start_line - added)) and old.status == "pass":
+    if later is not None and later.limit != TOTAL_LIMIT and (
+            old := was.get(later.start_line - added)) and old.status == "pass":
         return None  # it only works because of the mistake, or the correction is one
     if here.status == "pass":
         return Outcome(True, later)
     if here.status not in ("fail", COULDNT_VERIFY):
         return None
-    gone = what_it_says(failed) not in (here.output or "")
+    gone = not still_says(failed, here)
     if gone and here.exit_code == 0 and (
             here.shell_exited or here.reason == PRINTED_ERROR and (here.line or 0) < corrected.line):
         return Outcome(True, later)  # an `exit` at its end, or an error that a command above it printed
@@ -311,7 +327,8 @@ def misplaced(report: RunReport, steps: Sequence[Step], markdown: str, files: Co
                 continue
             folder, name = posixpath.split(path)
             places = sorted((f for f in files
-                             if (f.endswith("/" + name) or f == name) and not _TESTS.search(f)),
+                             if (f.endswith("/" + name) or f == name) and (
+                                 name.startswith("test_") or not _TESTS.search(f))),
                             key=lambda f: (f.count("/"), f))
             alike = [f for f in files if posixpath.dirname(f) == folder
                      and posixpath.splitext(f)[1] == posixpath.splitext(path)[1]]
@@ -390,14 +407,12 @@ def _words_of(text: str) -> set[str]:
     return set(re.split(r"[^a-z]+", re.sub(r"([a-z])([A-Z])", r"\1 \2", text).lower())) - {""}
 
 
-def _grave(text: str) -> bool:
-    return not _GRAVE.isdisjoint(_words_of(text))
-
-
 def _against(old: str, new: str) -> bool:
     """Whether one takes something away, or means the opposite of the other."""
     a, b = _words_of(old), _words_of(new)
-    return _grave(old) or _grave(new) or _OPPOSITE.sub(r"\1", new) == old or (
+    if posixpath.basename(old) == posixpath.basename(new):  # `clean_data.py` in another folder
+        return False
+    return not _GRAVE.isdisjoint(a | b) or _OPPOSITE.sub(r"\1", new) == old or (
         _OPPOSITE.sub(r"\1", old) == new) or any(
             frozenset((x, y)) in _OPPOSITES for x in a - b for y in b - a)
 
@@ -510,7 +525,10 @@ def _options(failed: Failure, probe: Probe) -> Iterator[Proposal]:
     options = _OPTION.findall(f"{failed.output}\n{told}")
     options = [o for o in options if len(o) > 2 or len(m[1]) == 2]
     like = _instead(failed, m[1], options, "an option that the program has")
-    longer = [o for o in dict.fromkeys(options) if o.startswith(m[1]) and o != m[1]] if len(m[1]) > 4 else []
+    longer = [o for o in dict.fromkeys(options) if o.startswith(m[1]) and o != m[1]
+              # Which has a value if the README gives one: `--out x`.
+              and (re.search(rf"{re.escape(m[1])}[= ][^-]", failed.command) is None) == (
+                  re.search(rf"{re.escape(o)}[= ][\[<A-Z]", told) is None)] if len(m[1]) > 4 else []
     if not like and len(longer) == 1:  # `--out`, now `--output-dir`
         like = [Proposal("an option that the program has", swaps=((m[1], longer[0]),), guess=True)]
     yield from like
@@ -1031,7 +1049,9 @@ def _builds(failed: Failure, probe: Probe) -> Iterator[Proposal]:
                        swaps=((call[1], f"{call[1]} --no-build-isolation"),))
 
 
-_NO_EXTRA = re.compile(r"([\w.-]+) [\w.!+]+ does not provide the extra '([\w.-]+)'")
+_NO_EXTRA = re.compile(
+    r"(?<![\w.-])([\w.-]{1,100}) [\w.!+]{1,60} does not provide the extra '([\w.-]{1,100})'")
+_LACKS_IT = re.compile(r"No module named|command not found")
 _FOR_TESTS = ("dev", "develop", "development", "test", "tests", "testing")
 _NO_PACKAGE = re.compile(r"No matching distribution found for ([\w.-]+)")
 _VERSIONS = re.compile(r"\(from versions: ([^)\n]*)\)")
@@ -1039,7 +1059,7 @@ _VERSIONS = re.compile(r"\(from versions: ([^)\n]*)\)")
 
 def _packages(failed: Failure, probe: Probe) -> Iterator[Proposal]:
     """PyPI has no such package, or no finished release of it."""
-    if m := _NO_EXTRA.search(failed.output):
+    if m := _lacks_extra(failed.output):
         extras = probe.extras_of(m[1])
         if extras:
             yield from _instead(failed, m[2], extras.named, why := "an extra that the package has")

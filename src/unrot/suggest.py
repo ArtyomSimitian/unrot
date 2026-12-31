@@ -125,7 +125,7 @@ def _in_readme(text: str, t: Try, failed: Failure) -> str:
         n = int(m[0])
         return str(n - added if n >= t.corrected.line else min(n, failed.line))
 
-    return re.sub(r"(?:^|\bat )lines? \d+(?:(?:, | and )\d+)*",
+    return re.sub(r"(?:^|\b(?:at|which) )lines? \d+(?:(?:, | and )\d+)*",
                   lambda m: re.sub(r"\d+", number, m[0]), text)
 
 
@@ -155,18 +155,19 @@ def _then(t: Try, failed: Failure) -> str:
         return (f"Line {failed.line} gets past the error, and then needs what unrot doesn't have{needs}. So "
                 "whether it works isn't checked.")
     text = f"Line {failed.line} {'then runs without an error' if t.proposal.guess else 'now works'}."
-    if then is not None and then.diff:
+    if then is not None and then.diff and then.index == failed.block.index:
         text += (f" But it prints something else than the README shows ({short(then.diff[0], 200)}): check "
                  "that too.")
     elif then is not None and then.line is not None:
-        text += (f" After it, line {then.line - added} goes wrong: {short(_said(then), 200)}. "
+        text += (f" After it, line {then.line - added} goes wrong: {short(_said(then, t, failed), 200)}. "
                  "Correct this one first, then run `unrot fix` again.")
     return text
 
 
-def _said(b: BlockReport) -> str:
+def _said(b: BlockReport, t: Try, failed: Failure) -> str:
     said = report.says_most(b)
-    return said if report.has_error(b) else f"{in_words(b.detail)}, after it printed: {said}"
+    ended = _in_readme(in_words(b.detail), t, failed)
+    return said if report.has_error(b) else f"{ended}, after it printed: {said}"
 
 
 _MOST_LISTED = 5
