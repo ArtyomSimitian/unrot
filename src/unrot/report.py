@@ -793,8 +793,10 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                 b = replace(b, status=COULDNT_VERIFY, reason=PRODUCT,
                             detail=f"{PRODUCT}: {name} ({b.detail})")
             if b.status == "fail" and kind is None and b.missing_tool is None and (left_at := next((
-                    at for at, run in left_servers if waits_for(run, _failed_command(s, b), screen_lines(
-                        result.output), serving is not None)), None)):
+                    at for at, run in left_servers if at < s.block.start_line and not runs_server(
+                        commands_in("\n".join(t.script or "" for t in steps[:len(blocks)]))) and waits_for(
+                        run, _failed_command(s, b), screen_lines(result.output), serving is not None)),
+                    None)):
                 b = replace(b, status=COULDNT_VERIFY, reason=DOCKER, waits_for=left_at,
                             detail=f"{DOCKER}, as line {left_at} does ({b.detail})")
             if b.status == "fail" and kind is None and b.missing_tool is not None and (

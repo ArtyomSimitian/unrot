@@ -2894,3 +2894,21 @@ def test_a_server_that_unrot_left_out_for_an_install(start: str, asks: str, stat
     results = {1: BlockResult(0, "", None, 0.1), 2: BlockResult(7, refused, 1, 0.1)}
     last = _strict("README.md", steps, results, markdown=md).blocks[2]
     assert (last.status, last.waits_for) == (status, 6 if status != "fail" else None), last.detail
+
+
+def test_a_server_that_unrot_left_out_excuses_no_other() -> None:
+    docker, pip = "```sh\ndocker run -p 8000:8000 x/tidy\n```\n", "```sh\npip install tidy\n```\n"
+    refused = "curl: (7) Failed to connect to localhost port 8000 after 0 ms: Couldn't connect to server\n"
+    asks = "```sh\ncurl localhost:8000/health\n```\n"
+    fine, crash, no = (BlockResult(0, "", None, 0.1), BlockResult(1, "Error: went wrong\n", 1, 0.1),
+                       BlockResult(7, refused, 1, 0.1))
+    # The README has another start it, and that one failed.
+    md = f"# Tidy\n\n## Install\n\n{docker}{pip}```sh\ntidy serve &\n```\n{asks}"
+    steps = prepare_all(parse(md), md)
+    last = report.build("README.md", steps, {1: fine, 2: crash, 3: no}, markdown=md).blocks[3]
+    assert last.detail == "may depend on line 12 (exit 7 at line 15)"
+    # Or it only comes later.
+    md = f"# Tidy\n\n## Install\n\n{pip}{asks}{docker}"
+    steps = prepare_all(parse(md), md)
+    assert (steps[2].skip_reason or "").startswith("alternative to line ")
+    assert _strict("README.md", steps, {0: fine, 1: no}, markdown=md).blocks[1].status == "fail"
