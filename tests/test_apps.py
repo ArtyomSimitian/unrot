@@ -57,6 +57,8 @@ def test_where_a_readme_shows_it() -> None:
     add = "$ claude mcp add demo -e KEY=x -- uvx demo-x --all"
     [got] = _found(f"{MCP}```sh\n{add}\n```\n")
     assert (got.line, got.args, got.env) == (4, ("--all",), (("KEY", "x"),))
+    assert [a.line for a in _found(f"{MCP}```sh\n$ ls\n\n{add}\n```\n")] == [6]
+    assert _found(f"{MCP}```sh\nclaude mcp add demo --\n```\n") == []  # the reader's own goes there
     # One command each, however often it is shown; a list of words is one too.
     words = '{"mcp": {"demo": {"command": ["uvx", "demo-x"]}}}'
     assert len(_found(f"{MCP}```json\n{words}\n```\n\n```json\n{words}\n```\n")) == 1

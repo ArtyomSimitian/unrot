@@ -893,6 +893,13 @@ def test_a_setting_that_the_readme_lists(output: str, readme: str, ran: str, nam
     assert named_setting(output.split("\n"), readme, ran) == name
 
 
+def test_many_blank_lines_before_are_read_fast() -> None:
+    with cpu_limit(1):
+        assert not needs_first_shell("demo", " \n" * 75_000 + "demo x")
+        assert needs_first_shell("greet", " \n" * 75_000 + "greet () { echo; }")
+        assert needs_first_shell("demo", " \n" * 75_000 + "  exec bash")
+
+
 def test_a_long_row_is_read_fast() -> None:
     with cpu_limit(2):
         assert named_setting(["Error: DEMO_URL is not set"], TABLE.format("|" * 200_000), "") == "DEMO_URL"

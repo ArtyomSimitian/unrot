@@ -10,8 +10,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from unrot.runner import (_BUFFER_LIMIT, _KEPT_ERRORS, _KEPT_MESSAGE, ShellSession, _error_pattern, _holders,
-                          _installs_now, _last_command, _matches, _NOTE, _note_each, _pipes_download)
+from unrot.runner import (_BUFFER_LIMIT, _KEPT_ERRORS, _KEPT_MESSAGE, ShellSession, _bash_errors,
+                          _error_pattern, _holders, _installs_now, _last_command, _matches, _NOTE, _note_each,
+                          _on_own_lines, _pipes_download, _real_errors)
 
 PATH = "/tmp/unrot/block_1_ab.sh"
 
@@ -26,8 +27,9 @@ class _Pipe:
         return self.chunks.pop(0) if self.chunks else b""
 
 
-def _feed(chunks: list[bytes]) -> ShellSession:
+def _feed(chunks: list[bytes], text: str = "") -> ShellSession:
     s = ShellSession("img")
+    s._text = text
     s._error_pattern = _error_pattern(PATH)
     s._proc = SimpleNamespace(stdout=_Pipe(chunks))  # type: ignore[assignment]
     s._read_loop(s._proc)  # type: ignore[arg-type]
@@ -47,6 +49,20 @@ def test_trim_keeps_whole_lines() -> None:
     assert s._dropped_errors == []
     assert _matches(_error_pattern(PATH), bytes(s._buf)) == []
     assert s._buf.startswith(b"+ ")
+
+
+def test_an_error_after_an_unfinished_line() -> None:
+    error = f"{PATH}: line 2: nope: command not found\n".encode()
+    for before in (b"Building... ", b"50%\r", b"\0" * 9, b"\nBuilding... "):
+        assert _bash_errors(PATH, before + error) == [(2, b"nope: command not found")]
+        assert _on_own_lines(PATH, before + error + error) == before + b"\n" + error + error
+    # What `set -x` shows of `x=$(nope 2>&1)`, with a PS4 of the README's own too.
+    for trace in (b"+ x='", b"+ ", b"> x='"):
+        assert _bash_errors(PATH, trace + error) == []
+        assert _on_own_lines(PATH, trace + error) == trace + error
+    # A line without an end, as long as it gets.
+    assert _feed([b"." * _BUFFER_LIMIT, error, b"1\n" * _BUFFER_LIMIT])._dropped_errors == [
+        (2, b"nope: command not found")]
 
 
 def test_a_flood_after_the_sentinel_does_not_drop_it() -> None:
@@ -70,6 +86,43 @@ def test_dropped_errors_stay_bounded() -> None:
     # The first ones are the ones kept: only the first real error counts.
     assert s._dropped_errors[0][0] == 1
     assert len({n for n, _ in s._dropped_errors}) == len(s._dropped_errors)
+
+
+@pytest.mark.parametrize("notices", [
+    [(1, "71 Killed   sleep 9")], [(1, "warning: x")],
+    [(n, "warning: x") for n in range(2, 2 * _KEPT_ERRORS)],
+    [(n, "71 Killed   sleep 9") for n in range(2, 2 * _KEPT_ERRORS)]])
+def test_a_notice_does_not_hide_a_dropped_error(notices: list[tuple[int, str]]) -> None:
+    text = "sleep 9 & kill -9 $!; wait $!; no-such | cat; seq 200000"
+    said = "".join(f"{PATH}: line {n}: {msg}\n" for n, msg in [*notices, (1, "no-such: command not found")])
+    s = _feed([said.encode(), b"1\n" * _BUFFER_LIMIT], text)
+    assert _real_errors(text, s._dropped_errors) == [1]
+    # Without a `kill` of its own, something else ended the job, and that counts.
+    s = _feed([said.encode(), b"1\n" * _BUFFER_LIMIT], "sleep 9")
+    assert _real_errors("sleep 9", s._dropped_errors)[0] in (1, 2)
+
+
+@pytest.mark.parametrize(("line", "message", "counts"), [
+    (2, "71 Killed                  ./worker.sh --all", False),  # by ./stop.sh
+    (2, "71 Hangup                  sleep 100", False), (1, "71 Killed   ./worker.sh --all", True),
+    (3, "71 Killed   python3 big.py > log 2>&1", True), (4, "71 Killed   cat x | python3 big.py", True),
+    (2, "71 Segmentation fault   ./worker.sh --all", True), (3, "71 Killed", True)])
+def test_a_job_that_another_line_ended(line: int, message: str, counts: bool, monkeypatch) -> None:
+    script = "./worker.sh  --all &\n./stop.sh; sleep 1\npython3 big.py >log 2>&1\ncat x |\n  python3 big.py\n"
+    s, errors, killed = ShellSession("img"), [(line, message.encode())], 3
+    monkeypatch.setattr(s, "_ran_out_of_memory", lambda: killed)
+    s._oom_kills = 3
+    assert s._without_stopped(script, errors) == errors * counts
+    assert _real_errors(script, errors) == [line]
+    killed = 4  # that is what ended it: no line did
+    assert s._without_stopped(script, errors) == errors
+
+
+def test_a_stopped_job_does_not_hide_a_dropped_error() -> None:
+    said = "".join(f"{PATH}: line 1: {msg}\n" for msg in ("71 Killed   sleep 9", "nope: command not found"))
+    s = _feed([said.encode(), b"1\n" * _BUFFER_LIMIT], "./stop.sh; nope; seq 200000")
+    s._ran_out_of_memory = lambda: 0  # type: ignore[method-assign]
+    assert s._without_stopped(s._text, s._dropped_errors) == [(1, b"nope: command not found")]
 
 
 def test_listen_ports_from_proc_net_tcp() -> None:

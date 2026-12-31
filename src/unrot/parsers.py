@@ -186,8 +186,8 @@ def _watch(words: list[str]) -> None:
     for library in _CLICKS:
         with contextlib.suppress(Exception):  # the program may load it only now
             importlib.import_module(library)
-    for name, module in [*sys.modules.items()]:
-        for one in [*vars(module).values()] if name.split(".")[0] in _CLICKS else ():
+    for name, module in [*sys.modules.items()]:  # None for one that a program doesn't want imported
+        for one in [*getattr(module, "__dict__", {}).values()] if name.split(".")[0] in _CLICKS else ():
             for method, ours in (("main", main), ("make_context", lambda *_, **__: _stop())):
                 if isinstance(one, type) and method in vars(one):
                     setattr(one, method, ours)
@@ -204,7 +204,8 @@ def _has_parser(module: str, function: Any) -> bool:
         pass
     top = module.split(".")[0]
     return not _OTHERS & {*sys.modules} and any(
-        name.split(".")[0] == top and _PARSERS & {*vars(it)} for name, it in [*sys.modules.items()])
+        name.split(".")[0] == top and _PARSERS & {*getattr(it, "__dict__", ())}
+        for name, it in [*sys.modules.items()])
 
 
 def _try(program: Callable[[], object], number: int, words: list[str], out: int) -> None:

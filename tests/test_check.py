@@ -401,6 +401,13 @@ def test_a_long_shown_line_is_quick() -> None:
         compare(((1, "eta" + " " * 30_000 + "x"),), "x\n")
 
 
+def test_a_long_line_of_times_or_numbers_is_quick() -> None:
+    with cpu_limit(1):
+        normalize("11hr11.1" * 15_000)
+        for text in ("1" * 100_000, "111%|##|111" * 10_000):
+            compare(((1, text),), "x\n")
+
+
 HELP = """usage: demo [-h] [-m DEPTH] [--sort {name,size}] [path]
 
 options:

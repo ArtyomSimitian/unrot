@@ -1084,7 +1084,7 @@ def test_the_clone_stays_for_a_requirements_file() -> None:
         assert _scripts(_LIST + _sh("pip install foo", _CLONE, tool) + "or\n\n" + _sh(pip))[1] == clone
     again = "git clone https://github.com/x/foo.git\ncd foo && " + pip
     md = _LIST + _sh(f"{_CLONE}\nuv sync") + "or\n\n" + _sh(again)
-    assert _scripts(md)[0] == clone
+    assert _scripts(md) == [None, f"{again}\n"]
     apart = _sh("pip install foo", "git clone https://github.com/x/foo.git", "cd foo\nuv sync")
     assert _scripts(_LIST + apart + "or\n\n" + _sh(pip))[2] == "cd foo\n"
 
@@ -1477,6 +1477,16 @@ def test_a_plugin_for_a_test_tool_runs_tests_for_its_users() -> None:
         assert block_for_contributors(block) is expected
     [block] = parse(f"# Run tests with Demo\n\nLike this:\n\n{code}")
     assert not block_for_contributors(block)
+
+
+def test_many_clones_or_options_are_read_fast() -> None:
+    clones = "git clone https://x.org/demo && cd demo\n" * 30
+    lints = "mypy " + " ".join(f"--an-option-{i}" for i in range(40))
+    for heading, code, found in (
+            ("Tests", clones, True), ("Tests", f"{clones}make", False),
+            ("Usage", f"{lints} src tests --strict", True), ("Usage", f"{lints} src x", False)):
+        with cpu_limit(1, code[-20:]):
+            assert block_for_contributors(parse(f"# Demo\n\n## {heading}\n\n{_sh(code)}")[0]) is found
 
 
 def test_what_releases_a_project_is_read_fast() -> None:
@@ -1883,3 +1893,87 @@ def test_mise_gives_way_to_a_tool_that_is_not_there_either() -> None:
     both = "mise use -g pipx:pycowsay", "pipx install pycowsay"
     assert _runs(_INSTALL + _sh(*both)) == [False, True]
     assert _runs(_INSTALL + _sh(*reversed(both))) == [True, False]
+
+
+def test_a_virtual_environment_that_is_made_after_all_is_activated() -> None:
+    steps = _steps(_sh("# uv\nuv venv\nsource .venv/bin/activate\nuv pip install foo\n"
+                       "# pip\npython -m venv .venv\nsource .venv/bin/activate\npip install foo",
+                       ".venv/bin/foo run"))
+    assert steps[0].script == ("# uv\n# pip\npython -m venv .venv\nsource .venv/bin/activate\n"
+                               "pip install foo\n")
+
+
+@pytest.mark.parametrize(("blocks", "script"), [
+    (["sudo apt-get update\nsudo apt-get install -y libfoo-dev\nexport A=1\npip install foo"],
+     "sudo apt-get install -y libfoo-dev\nexport A=1\npip install foo\n"),
+    (["sudo apt update && sudo apt install libfoo-dev", "pip install foo"],
+     "sudo apt update && sudo apt install libfoo-dev\npip install foo\n"),
+    (["go install github.com/me/foo@latest\nexport PATH=$PATH:$(go env GOPATH)/bin\nexport B=1"],
+     "go install github.com/me/foo@latest\nexport PATH=$PATH:$(go env GOPATH)/bin\nexport B=1\n"),
+    # Not what is for something else.
+    (["sudo apt install libfoo-dev\nmake", "echo hi\npip install -U pip\npip install foo\nfoo x\nexport A=1"],
+     "pip install foo\n"),
+    (["# macOS\nbrew install libfoo\n# Linux\nsudo apt install libfoo-dev\n\npip install foo"],
+     "sudo apt install libfoo-dev\npip install foo\n"),
+    (["sudo add-apt-repository ppa:me/foo\nsudo apt install libfoo-dev\npip install foo"], None),
+    (["wget https://foo.dev/x.deb\nsudo apt install ./x.deb\npip install foo"], "pip install foo\n"),
+    # `foo backup` would wait for the reader's key, too.
+    (["export FOO_DIR=/path/to/foo\nexport A=1\npip install foo\nexport FOO_API_KEY=your-key"],
+     "export A=1\npip install foo\n"),
+])
+def test_a_later_option_brings_what_it_needs(blocks: list[str], script: str | None) -> None:
+    md = _sh("conda install foo\nfoo backup", *blocks)
+    step = _steps(md)[0]
+    assert step.script == f"{script or ''}foo backup\n"
+    line = next(n for n, text in enumerate(md.split("\n"), 1) if text.startswith(("pip install foo", "go i")))
+    assert step.left_out == ((2, f"alternative to line {line}" + ", which runs here" * bool(script)),)
+
+
+def test_what_two_later_options_need_runs_once() -> None:
+    first, _ = _steps(_sh("pipx install foo\npipx install bar\nfoo\nbar",
+                          "export A=1\npip install foo\nexport B=1\npip install bar"))
+    assert first.script == "export A=1\npip install foo\nexport B=1\npip install bar\nfoo\nbar\n"
+    assert first.left_out == ((2, "alternative to line 10, which runs here"),
+                              (3, "alternative to line 12, which runs here"))
+
+
+@pytest.mark.parametrize(("program", "use", "runs"), [
+    ("npm install -g foo-bar", "python -c 'from foo_bar import x'", True),
+    ("cargo install foo-bar", "python3 -m foo_bar", True),
+    ("npm install -g foo-bar", "foo-bar", False),
+    ("go install github.com/x/foo-bar@latest", "python -c 'import json'", False),
+])
+def test_a_program_is_no_way_to_get_a_module(program: str, use: str, runs: bool) -> None:
+    md = f"# X\n\n## Install\n\n### CLI\n\n{_sh(program)}### Python\n\n{_sh('pip install foo-bar', use)}"
+    assert _runs(md) == [True, runs, True]
+
+
+def test_a_deactivate_goes_with_the_environment() -> None:
+    venv = "python -m venv env\nsource env/bin/activate\npip install foo"
+    md = _sh("pip install foo", venv, "foo\ndeactivate", "deactivate")
+    assert [s.script for s in _steps(md)] == ["pip install foo\n", None, "foo\n", None]
+    assert _steps(_sh("uv venv\n. .venv/bin/activate\nuv pip install foo", "pip install foo", "deactivate")
+                  )[2].skip_reason == "alternative to line 8"
+    assert _steps(_sh(venv, "deactivate"))[1].script == "deactivate\n"
+    # There is another one, from before.
+    two = _sh(f"{venv}\nfoo", "uv venv\nsource .venv/bin/activate\nuv pip install foo", "deactivate")
+    assert [bool(s.skip_reason) for s in _steps(two)] == [False, True, False]
+
+
+@pytest.mark.parametrize(("first", "second", "runs"), [
+    ("uv sync", "pip install -e .", [False, True]), ("pip install -e .", "uv sync", [True, False]),
+    ("conda env create -f x.yml\nconda activate foo", "pip install -r requirements.txt", [False, True]),
+    # What else it does stays, and so does its clone.
+    ("cp .env.example .env\nuv pip install -e .", "pip install -e .", [True, True]),
+    ("pip install -e .\ncd ..", "uv sync", [True, True]),
+])
+def test_a_clone_goes_with_its_install(first: str, second: str, runs: list[bool]) -> None:
+    clone = "git clone https://github.com/x/foo\ncd foo\n"
+    ways = [f"### {'uv' if 'uv ' in w else w.split()[0]}\n\n{_sh(clone + w)}" for w in (first, second)]
+    assert _runs("# foo\n\n## Install\n\n" + "".join(ways)) == runs
+
+
+def test_one_of_two_clones_stays() -> None:
+    clone = "git clone https://github.com/x/foo\ncd foo\n"
+    md = _sh(f"{clone}uv sync") + "Or with pip:\n\n" + _sh(f"{clone}pip install -e .", "uv run foo x")
+    assert [s.script for s in _steps(md)] == [clone, None, "uv run foo x\n"]

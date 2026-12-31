@@ -59,9 +59,9 @@ from unrot.shown import ShownFiles
 from unrot.verdict import (NEEDS_VENV, PRINTED_ERROR, SHOWN_FIRST, UNCLEAR_ERROR, WORKS_SO_FAR, installs,
                            installs_repo, uses_repo)
 from unrot.usage import (APART_TIMEOUT, READ_TIMEOUT, START_TIMEOUT, Example, Start, cant_start,
-                         example_imports, examples_notes, for_another_version, invalid_examples, names_called,
-                         old_release_note, picks_version, programs_not_run, python_examples, runs_apart,
-                         undefined_names, what_it_needs)
+                         example_imports, examples_notes, for_another_version, invalid_examples, left_out,
+                         names_called, old_release_note, picks_version, programs_not_run, python_examples,
+                         runs_apart, undefined_names, what_it_needs)
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
 _README_NAMES = ("readme.md", "readme.markdown")  # in order of preference
@@ -767,7 +767,7 @@ def _try_starts(r: report.RunReport, steps: list[Step], shell: ShellSession, mar
     unsaid: list[str] = []
     has = shell.commands_of(names) if r.steps_work else ()
     with contextlib.suppress(UnrotError), _judging():
-        blocks = [s.block for s in steps if not block_for_contributors(s.block)
+        blocks = [s.block for s in steps if not block_for_contributors(s.block) and not left_out(s.block)
                   and not (s.skip_reason or "").endswith("not commands")]  # but a folder tree, say
         inline = [c for c in inline_code(markdown) if not for_contributors(c.headings)]
         programs = dict([*programs_not_run(has, ran, blocks, inline, names).items()][:MOST_PROGRAMS])
@@ -926,7 +926,8 @@ def _run(args: argparse.Namespace) -> int:
                 with contextlib.suppress(UnrotError), _judging():
                     shown = [s.block for s in steps if s.script is None and example_for_users(s.block)]
                     examples = python_examples(shown)
-                    r.notes += invalid_examples(shown) + undefined_names(examples, markdown)
+                    r.notes += invalid_examples(b for b in shown if not left_out(b))
+                    r.notes += undefined_names(examples, markdown)
                 # The examples are for the newest release, not for `demo==1.0`, another way to install it.
                 if old_release or any(
                         len(_picks(name, script)) == 2 and not shell.is_newest(name) for name in names):
@@ -1094,7 +1095,8 @@ def _run(args: argparse.Namespace) -> int:
                 with still_running(step):
                     ran = run_step(shell, step, steps, budget, markdown, own, ours)
                 if first:  # the output above that line is of the first time
-                    ran = replace(ran, since=max(ran.since, step.readme_line(first)))
+                    ran = replace(ran, since=max(ran.since, step.readme_line(first),
+                                                 key=lambda line: report.place_in(step, line)))
                 if ran.result.shell_exited or ran.result.timed_out and not ran.result.went_on:
                     return False
                 late = {**results, step.block.index: ran.result}
@@ -1260,8 +1262,9 @@ _PLAIN = re.compile(r"(?:\./)?\w[\w.-]*(?:/\w[\w.-]*)*/?")  # a folder below thi
 _OF_PROJECT = {"cmake": "CMakeLists.txt", "meson": "meson.build"}
 
 
-# `cd build || mkdir build`: the README knows that the folder may not be there.
-_MAY_BE_GONE = re.compile(r"(?:\s*#.*\n|\s)*\(?\s*cd\s[^\n;&]*\|\|")
+# `cd build || mkdir build`: the README knows that the folder may not be there. Each blank line above it in
+# only one way (`*+`), or 30 comments with blank lines between them take minutes.
+_MAY_BE_GONE = re.compile(r"(?:\s*+#.*\n)*\s*+(?:\(\s*+)?cd\s[^\n;&]*\|\|")
 
 
 # With a folder or a file that needn't be there.
@@ -1328,7 +1331,7 @@ def _back(shell: ShellSession, step: Step, began: list[str], left: tuple[str, st
     inside = _needs(step, needs[0].rstrip("/")) if needs and needs[0].endswith("/") else []
     if needs and (shell.back_to(began, inside) or shell.back_to(began, needs)):
         # A reader sees that the folder is there, and goes on.
-        return replace(step, script=re.sub(r"\A((?:\s*#.*\n|\s)*mkdir) (?!-)", r"\1 -p ", script))
+        return replace(step, script=re.sub(r"\A((?:\s*+#.*\n)*\s*mkdir) (?!-)", r"\1 -p ", script))
     written = {p for c in commands_in(script) for p in written_by(c)}
     if left and left[0] != left[1] == shell.folder() and shell.back_to([left[0]], [
             p for p in _needs(step) if p not in written]):
@@ -1434,12 +1437,13 @@ def _differs(step: Step, ran: Ran) -> Mismatch | None:
     taken for one and finished is a command like any other.
     Nor can output of commands that didn't run be there, or of
     those before the one that had to run again."""
-    result = ran.result
-    expected = tuple(shown for shown in step.expected if shown[0] >= ran.since
-                     and (step.stop_line is None or shown[0] < step.stop_line))
+    result, since = ran.result, report.place_in(step, ran.since)
+    expected = tuple(shown for shown in step.expected if shown[0] >= since
+                     and (step.stop_line is None or shown[0] < report.place_in(step, step.stop_line)))
     is_server = step.background and not (
         (step.server_guessed or step.server_may_end) and result.port is None)
-    if result.kept_terminal and (result.at_line is None or step.readme_line(result.at_line) >= ran.since):
+    if result.kept_terminal and (
+            result.at_line is None or report.place_in(step, step.readme_line(result.at_line)) >= since):
         is_server = True  # and nothing ran next to it
     if not result.ok or not expected or is_server or result.answered:
         return None
@@ -1472,11 +1476,11 @@ def _paths_up(step: Step) -> list[str]:
 
 
 _AT_ROOT = re.compile(
-    r"(?:^|\s)\.{1,2}/|\s\.(?=\s|$)|^\s*(?:(?:cargo|go) (?:build|run|test)|pytest|tox)\b", re.MULTILINE)
+    r"(?:^|\s)\.{1,2}/|\s\.(?=\s|$)|^[^\S\n]*(?:(?:cargo|go) (?:build|run|test)|pytest|tox)\b", re.MULTILINE)
 
 
 # At the start of a command, after what it sets.
-_CALLS = r"(?:^|&&|;)[ \t]*(?:\w+=\S*[ \t]+)*"
+_CALLS = r"(?:^|&&|;)[ \t]*(?:\w+=\S{0,1000}[ \t]+){0,20}"
 # What works with the project in the folder where it is typed: with the repo's, for all we know.
 _BY_FOLDER = re.compile(
     _CALLS + r"(?:(?:npm|yarn|pnpm|bun)(?:[ \t]+(?:run|ci|start|test|build|dev|serve|lint|link)\b"
@@ -1733,14 +1737,15 @@ def _read_markdown(root: Path, rel: Path) -> str:
     # utf-8-sig drops a leading BOM, which would otherwise hide a line-1
     # heading or fence from the parser.
     try:
-        return data.decode("utf-8-sig")
+        text = data.decode("utf-8-sig")
     except UnicodeDecodeError as e:
         if b"\0" in data:  # UTF-16, or no text at all
             raise UnrotError(f"{_clean(str(rel))} is not valid UTF-8 "
                              f"({e.reason} at byte {e.start})") from None
         print(f"unrot: note: {_clean(str(rel))} is not valid UTF-8 ({e.reason} at byte {e.start}); "
               "the bad bytes are replaced", file=sys.stderr)
-        return data.decode("utf-8-sig", errors="replace")
+        text = data.decode("utf-8-sig", errors="replace")
+    return re.sub(r"\r\n?", "\n", text)  # the parser's line ends, also for what looks for `x$` in the text
 
 
 def _from_browser(args: argparse.Namespace) -> bool:

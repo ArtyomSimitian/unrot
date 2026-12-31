@@ -1521,6 +1521,56 @@ def test_patterns_are_fast_on_a_long_line() -> None:
             sets_up_repo(text * 8000)
 
 
+@pytest.mark.parametrize(("pattern", "text"), [
+    (evidence._FILTERS, "pnpm "), (evidence._SPACE_IN_URL, "curl "), (evidence._BRANCH, "git clone "),
+    (evidence._ANOTHER_VERSION, "install "), (evidence._NEEDS_EXTRA, " #requires"),
+    (evidence._NOT_THERE, ": cd: "), (evidence._NO_CD, ": cd: "), (evidence._FROM_SOURCE, "install -"),
+    (evidence._GETS_A_TOOL, "wget -a--"),
+    (evidence._OTHER_INDEX, "@a:registry=http://"), (evidence._ITS_VERSION, "v "), (evidence._GOES, " \n"),
+    (evidence._RUNS_PYTHON, " \n"), (evidence._PROMPT, "\n"), (evidence._WITH_ITS_REPO, "repo."),
+    (evidence._NO_PLUGINS, "\n"),
+], ids=lambda v: v if isinstance(v, str) else "")
+def test_a_pattern_does_not_go_to_the_end_from_each_word(pattern: re.Pattern[str], text: str) -> None:
+    with cpu_limit(1):
+        assert pattern.sub("", text * (150_000 // len(text))) is not None
+
+
+def test_words_in_a_long_line_of_a_readme_or_command_are_found_fast() -> None:
+    with cpu_limit(1):
+        assert evidence._DEV_LIST.fullmatch("dev_" * 40_000) is None
+        assert evidence._FENCED.sub("", "`" * 50_000 + " `a`")
+        error = ["ModuleNotFoundError: No module named 'demo'"]
+        assert evidence.only_apts_python_has(error, "apt install " * 5000 + "\n" + "apt " * 30_000) is None
+        clear_error(["/usr/bin/python: No module named demo"], "python -m demo",
+                    readme="source demo/bin/activate\n" + "env " * 40_000)
+
+
+@pytest.mark.parametrize(("pattern", "text", "found"), [
+    # The first of the words may be the one that counts, or the last.
+    (evidence._FILTERS, "pnpm i; pnpm -r x pnpm --filter web dev", True),
+    (evidence._FILTERS, "pnpm --filter web exec pnpm i", True),
+    (evidence._FILTERS, "pnpm i; x -F web", False),
+    (evidence._SPACE_IN_URL, "curl -s x && curl 'http://localhost/?q=a b'", True),
+    (evidence._SPACE_IN_URL, "curl 'http://localhost/?q=a b' && curl x", True),
+    (evidence._SPACE_IN_URL, "curl x | sh 'http://localhost/?q=a b'", False),
+    (evidence._BRANCH, "git clone a && git clone -b dev b", True),
+    (evidence._BRANCH, "ls\ngit clone a --branch dev && git clone b", True),
+    (evidence._BRANCH, "git clone a\nx -b dev", False),
+    (evidence._ANOTHER_VERSION, "a\npip install b 'c>=2'", True),
+    (evidence._ANOTHER_VERSION, "pip install a\nb==2", False),
+    (evidence._NOT_THERE, "x: line 1: cd: a: cd: b: No such file or directory", True),
+    (evidence._NO_CD, "x: line 1: cd: : No such file or directory", True),
+])
+def test_a_pattern_finds_what_it_is_for(pattern: re.Pattern[str], text: str, found: bool) -> None:
+    assert (pattern.search(text) is not None) is found
+
+
+def test_the_last_extra_that_a_comment_names_counts() -> None:
+    for text in ("x # a # needs the [b] extra", "x # needs the [a] extra # needs the [b] extra",
+                 "x  # a\n# requires `[b]` extra"):
+        assert (m := evidence._NEEDS_EXTRA.search(text)) and m[1] == "b", text
+
+
 @pytest.mark.parametrize(("readme", "works"), [
     ("```sh\npip install my-demo\n```", True),
     ("Not published yet.\n\n## Install\n\nRun:\n\n```sh\npip install my-demo\n```", True),
@@ -1796,6 +1846,9 @@ def test_whether_a_requires_python_allows_a_python() -> None:
     for requires in ("==3.11.*", ">=3.13", "^3.13", "~3.11", "~=3.11.0", ">=3.9,<3.12", "!=3.12.*", "<3",
                      ">=3.12.9", "==3.12", "<=3.12", "^2.7", "some words"):
         assert not allows(requires, 12), requires
+    # As pip reads it, 3.12.3 > 3.12. Only npm takes that for 3.13.
+    assert allows(">3.12", 12) and allows(">3.12.0", 12) and allows(">3.11,<4", 12)
+    assert not allows(">3.12.5", 12) and not allows("<=3.12", 12) and not allows(">3.13", 12)
 
 
 @pytest.mark.parametrize(("readme", "output", "command"), [
@@ -1921,6 +1974,18 @@ def test_whose_code_a_call_is_in(file: str, clear: bool) -> None:
 ])
 def test_other_ways_to_get_a_command(text: str, ran: str, found: bool) -> None:
     assert comes_otherwise("demo", text, ran) is found
+
+
+def test_the_name_of_a_folder_is_no_pattern() -> None:
+    out = "error: No virtual environment found; run `uv venv` to create an environment"
+    for name in "demo(1", "demo[", "*demo", "demo\\", "demo (1)", "g++", "Demo_x.y":
+        assert _what(out, "uv pip install x", own={name}) is not None, name
+        assert _what(out, "uv pip install x", own={name}, readme=f"pip install {name}") is None, name
+        assert not pip_installs(name, "pip install demo g"), name
+    assert pip_installs("demo-x.y", "pip install Demo_x-y")
+    assert not pip_installs("demo.x", "pip install demo1x")
+    out = "Package `demo(1` does not provide any executables."
+    assert _what(out, "uvx x", readme='```toml\nname = "demo(1"\n```') is None
 
 
 def test_long_lines_take_no_time() -> None:

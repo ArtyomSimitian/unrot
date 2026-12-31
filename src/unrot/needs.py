@@ -168,10 +168,10 @@ def starts(c: Simple) -> tuple[str, ...]:
 _SETS_NAMES = {"alias", "read", "declare", "typeset", "readonly", "mapfile", "readarray"}
 _SETS_ANYTHING = {"source", ".", "eval", "shopt"}
 _ONLY_EXPORTS = re.compile(r"\bactivate\b|/\.cargo/env$|/\.local/bin/env$")
-_FUNCTION = re.compile(r"^\s*(?:function\s+([\w.:+-]+)|([\w.:+-]+)[ \t]*\([ \t]*\))", re.MULTILINE)
+_FUNCTION = re.compile(r"^[^\S\n]*(?:function\s+([\w.:+-]+)|([\w.:+-]+)[ \t]*\([ \t]*\))", re.MULTILINE)
 # It reads ~/.bashrc again (runner.py), which may set anything too.
 _NEW_SHELL = re.compile(
-    r"^(?:.*[;&|])?\s*exec\s+(?:-l\s+)?(?:\"?\$\{?SHELL\b|(?:/\S*/)?bash\b)", re.MULTILINE)
+    r"^(?:.*[;&|]\s*|[^\S\n]*)exec\s+(?:-l\s+)?(?:\"?\$\{?SHELL\b|(?:/\S*/)?bash\b)", re.MULTILINE)
 _FIRST_SHELL = re.compile(r"(?:deactivate|popd|fg|bg|jobs|wait|disown)(?: |$)|cd -$|kill (?:-\S+ )*%")
 
 

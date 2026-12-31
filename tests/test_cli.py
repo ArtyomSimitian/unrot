@@ -11,6 +11,7 @@ import time
 from collections.abc import Collection
 from importlib.metadata import version
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -464,6 +465,28 @@ def test_handled_errors(script: str, line: int, ok: bool) -> None:
     from unrot.runner import _result
     r = _result("0 ", script, [(line, b"x: No such file or directory")], "", 0)
     assert r.ok is ok
+
+
+def test_comments_above_the_first_command_are_read_fast() -> None:
+    comments = "# Do this by hand\n\n  # or\n\n" * 30
+    md = "```sh\nmkdir a\ncd a\n../configure\n```\n"
+    step = prepare_all(parse(md), md)[0]
+    shell: Any = SimpleNamespace(back_to=lambda began, needs: True)
+    with cpu_limit(1):
+        assert cli._begins_where(f"{comments}demo x") == []
+        assert cli._begins_where(f"{comments}cd web || mkdir web") == []
+        assert cli._begins_where(f"{comments}(cd web; make)") == ["web/"]
+        for made, script in (("mkdir a", "mkdir -p a"), ("mkdir -p a", "mkdir -p a")):
+            step = dataclasses.replace(step, script=f"{comments}{made}\ncd a\n../configure")
+            back = cli._back(shell, step, ["/x"], None)
+            assert back and back.script == f"{comments}{script}\ncd a\n../configure"
+
+
+def test_a_long_line_of_settings_is_read_fast() -> None:
+    for text in ("; a=xx", ";\ta=x", ";a=" + "x" * 50, " \n"):
+        for pattern in (cli._BY_FOLDER, cli._RUNS_ADDED, cli._BUILDS_ALL, cli._AT_ROOT):
+            with cpu_limit(1, text):
+                assert pattern.search(text * (100_000 // len(text))) is None
 
 
 def test_a_long_line_of_quotes_is_fast() -> None:
@@ -1613,6 +1636,37 @@ def test_a_step_that_needs_a_file_and_a_tool_that_is_not_there(fake_run, monkeyp
     assert blocks[1]["reason"] == "needs your file"
 
 
+def test_output_below_a_line_of_a_later_block_that_ran_again_is_compared(fake_run) -> None:
+    md = ("```console\n$ brew install demo\n$ demo x\nas shown\n```\n\n"
+          "```sh\napt-get install demo\n```\n")
+    denied = BlockResult(100, "E: Could not open lock file /var/lib/dpkg/lock-frontend - open "
+                              "(13: Permission denied)\nE: Unable to acquire the dpkg frontend lock, are you "
+                              "root?\n", 1, 0.1)
+    _, blocks, calls = fake_run(md, denied, BlockResult(0, "other\n", None, 0.1), OK)
+    assert ("run", "sudo apt-get install demo\ndemo x\n") in calls
+    assert blocks[0]["detail"] == "output differs at line 4"
+
+
+def test_a_line_that_unrot_runs_further_up_is_told_of_as_it_is(fake_run, monkeypatch) -> None:
+    # Line 11 also runs in the first block, for `brew install demo`.
+    md = "# X\n\nRun it:\n\n```sh\nbrew install demo\ndemo run\n```\n\n```sh\n{}\n```\n"
+    monkeypatch.setattr(FakeShell, "supply", lambda self, tool: True, raising=False)
+    lacks = BlockResult(127, "bash: line 1: uv: command not found\n", 1, 0.1)
+    _, blocks, calls = fake_run(md.format("pip install demo && uv --version"), lacks, OK, OK, strict=False)
+    assert calls[0] == ("run", "pip install demo && uv --version\ndemo run\n")
+    assert [(b["status"], b["missing_tool"]) for b in blocks] == [("pass", "uv"), ("pass", None)]
+    monkeypatch.setattr(FakeShell, "absent", {"tool"})
+    md = md.format("pip install demo && tool input.pdf") + "\n```sh\nls\n```\n"
+    _, blocks, _ = fake_run(md, OK, strict=False)
+    assert blocks[0]["detail"] == (
+        "assumes a tool the README doesn't install: tool (line 11, which needs your file, too)")
+    # It fails here and there: that isn't because of itself.
+    md = "# X\n\nRun it:\n\n```sh\nbrew install demo\ndemo run\n```\n\n```sh\npip install demo\n```\n"
+    fails = BlockResult(1, "went wrong\n", 1, 0.1)
+    _, blocks, _ = fake_run(md, fails, fails, strict=False)
+    assert [b["detail"] for b in blocks] == ["unclear error (exit 1 at line 11)"] * 2
+
+
 def test_questions_are_answered(fake_run, monkeypatch) -> None:
     md = "```console\n$ demo init\nName? me\nHello me\n$ demo go\n```\n"
     asks = BlockResult(1, "Name? \nEOFError: EOF when reading a line\n", 1, 0.1)
@@ -2616,6 +2670,10 @@ def test_a_note_if_the_text_of_an_example_shows_that_it_cant_work(tmp_path, monk
     assert main(["run", str(repo), "--json"]) == EXIT_PASS
     assert json.loads(capsys.readouterr().out)["notes"] == [
         "line 9 isn't valid Python: unmatched ')'", "line 8 uses `true`, which Python spells `True`"]
+    _write(repo, f"```sh\npip install demo\ndemo run\n```\n\n<!-- unrot: skip -->\n{example}")
+    FakeShell.results = [OK]
+    assert main(["run", str(repo), "--json"]) == EXIT_PASS
+    assert not json.loads(capsys.readouterr().out)["notes"]
 
 
 def test_a_program_that_no_step_ran_is_loaded(tmp_path, monkeypatch, capsys) -> None:
@@ -2692,13 +2750,14 @@ def test_what_an_app_of_the_readers_is_to_start(tmp_path, monkeypatch, capsys) -
     repo = _make_repo(tmp_path)
     (repo / "pyproject.toml").write_text('[project]\nname = "demo"\n')
 
-    def run(command: str, *steps: tuple[str, BlockResult], more: str = "") -> tuple[str, list[int], int]:
-        text = "".join(f"```sh\n{step}\n```\n\n" for step, _ in steps)
+    def run(command: str, *steps: tuple[str, BlockResult], more: str = "", above: str = "",
+            options: tuple[str, ...] = ()) -> tuple[str, list[int], int]:
+        text = "".join(f"```sh\n{step}\n```\n\n" for step, _ in steps) + above
         words = command.split()
         settings = json.dumps({"command": words[0], "args": words[1:]})
         _write(repo, f"An MCP server.\n\n{text}```json\n{settings}\n```\n{more}")
         FakeShell.results, FakeShell.calls = [result for _, result in steps], []
-        main(["run", str(repo), "--json"])
+        main(["run", str(repo), "--json", *options])
         data = json.loads(capsys.readouterr().out)
         return data["verdict"], [b["line"] for b in data["blocks"] if b["status"] == "fail"], len(
             [c for c in FakeShell.calls if c[0] == "try_start"])
@@ -2708,6 +2767,9 @@ def test_what_an_app_of_the_readers_is_to_start(tmp_path, monkeypatch, capsys) -
     assert run("uvx demo --all", install) == ("fail", [8], 1)
     # It has an environment of its own, so another step has no part in it.
     assert run("uvx demo", install, ("make x", odd)) == ("fail", [12], 1)
+    # The README's author knows: it isn't out yet, say.
+    assert run("uvx demo", install, above="<!-- unrot: skip -->\n") == ("pass", [], 0)
+    assert run("uvx demo", install, options=("--skip-line", "8")) == ("pass", [], 0)
     # The README's own lines start it, or another release, or it isn't the project's.
     assert run("uvx demo", ("uvx demo", OK))[:2] == ("pass", [])
     assert run("uvx demo==1.0", install)[:2] == ("pass", [])
@@ -2826,6 +2888,22 @@ def test_a_line_that_the_programs_own_parser_refuses(tmp_path, monkeypatch, caps
     # What passed isn't asked about.
     run("demo gone x", OK)
     assert "refusals" not in [c[0] for c in FakeShell.calls]
+
+
+@pytest.mark.parametrize("ends", ["\n", "\r\n", "\r"])
+def test_the_line_ends_of_the_readme_make_no_difference(tmp_path, monkeypatch, capsys, ends) -> None:
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    monkeypatch.setattr(FakeShell, "commands", ("demo",))
+    repo = _make_repo(tmp_path)
+    # What the reader's own settings call a task is no mistake.
+    readme = ("```sh\npip install demo\n```\n\n```yaml\ntasks:\n  - name: gone\n```\n\n"
+              "```sh\ndemo gone --key your-key\n```\n")
+    (repo / "README.md").write_bytes(readme.replace("\n", ends).encode())
+    FakeShell.results = [OK]
+    assert main(["run", str(repo), "--json"]) == EXIT_PASS
+    data = json.loads(capsys.readouterr().out)
+    assert (data["verdict"], [b["start_line"] for b in data["blocks"]]) == ("works-so-far", [2, 6, 11])
 
 
 def test_a_program_that_the_readme_never_runs_is_only_a_note(tmp_path, monkeypatch, capsys) -> None:

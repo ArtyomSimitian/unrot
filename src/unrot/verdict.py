@@ -258,7 +258,7 @@ def installs(tool: str, text: str) -> bool:
 
 
 # `pip install -e .`, `pipx install ".[cli]"`, `npm install -g .`
-_THIS_FOLDER = re.compile(r"""\s["']?\./?(?:\[[^\]\n]*\])?["']?(?=\s|$)""")
+_THIS_FOLDER = re.compile(r"""\s["']?\./?(?:\[[^\]\n]{0,500}\])?["']?(?=\s|$)""")
 
 
 def installs_repo(text: str) -> bool:

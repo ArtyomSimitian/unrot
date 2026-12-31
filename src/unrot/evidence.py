@@ -266,7 +266,7 @@ _MODULE = re.compile(r"^ModuleNotFoundError: No module named ['\"]([\w.]+)", re.
 # `python -m x`, or "x.y" when there is an x, but no y in it.
 _RUN_MODULE = re.compile(r"^(?:\S*/)?python[\d.]*: No module named (\w[\w-]*)(?:\.\w+)*$", re.MULTILINE)
 _IN_FOLDER = re.compile(r"\b(?:folder|directory|dir|cd)\b|目录|文件夹", re.IGNORECASE)
-_GOES = re.compile(r"^\s*(?:cd|pushd)\s|&&\s*cd\s", re.MULTILINE)
+_GOES = re.compile(r"^[^\S\n]*(?:cd|pushd)\s|&&\s*cd\s", re.MULTILINE)
 # A part that is compiled is missing if it wasn't built, for want of a GPU, say (mmcv._ext).
 _COMPILED = re.compile(r"_(?:C|ext\w*|cpp\w*|\w*cuda\w*)$")
 # They are shared by packages of their own (google-genai, azure-core).
@@ -281,7 +281,7 @@ _TOLD = re.compile(r"\b(?:please|you (?:need|have) to) (?:\w+ )?install\b", re.I
 _PYTORCH = re.compile(r"^(?>[^\n]*?\bpytorch\b)[^\n]*(?:\d|\binstall)|^(?>[^\n]*?\binstall)[^\n]*\bpytorch\b",
                       re.IGNORECASE | re.MULTILINE)
 _NOT_THERE = re.compile(
-    r": cd: [^\n]*: No such file or directory$|^ERROR: Could not open requirements file: "
+    r"^(?>[^\n]*?: cd: )[^\n]*: No such file or directory$|^ERROR: Could not open requirements file: "
     r"|^ERROR: (?:File \"setup\.py\"|Directory '[^'\n]*' is not installable"
     r"|[^\n]* does not appear to be a Python project)",
     re.MULTILINE)
@@ -298,7 +298,7 @@ _RUNS_UVX = re.compile(r"\b(?:uvx|uv tool run)\b")
 _UVX_TAKES = re.compile(r" by package `([^`\n]+)`\.$|^Package `([^`\n]+)`", re.MULTILINE)
 _UVX_FROM_FOLDER = re.compile(r"\s--from[= ][\"']?[.~/$]")
 # A mirror of the public one has no more than that, and PyTorch's has only what goes with it.
-_PRIVATE = r"https?://(?!\S*(?:\bpypi\.org|\bnpmjs\.org|\bdownload\.pytorch\.org|mirror|tuna))"
+_PRIVATE = r"https?://(?!\S{0,500}?(?:\bpypi\.org|\bnpmjs\.org|\bdownload\.pytorch\.org|mirror|tuna))"
 _UV_INDEX = re.compile(r"\[\[(?:tool\.uv\.)?index\]\]"
                        r"|(?:\bUV_\w{0,20}INDEX\w*|--(?:\w+-)?index(?:-url)?)[= ][\"']?(?:\w+=)?"
                        + _PRIVATE)
@@ -327,15 +327,16 @@ _SAYS_WINDOWS = re.compile(r"(?<![a-z])win(?:dows|1[01])(?![a-z])", re.IGNORECAS
 # "plugins: demo", in the settings that the README shows for the program. Not `plugins: [react()]`.
 _LOADS_PLUGINS = re.compile(
     r"^[ \t]*(?:\{ ?)?\"?plugins\"? ?[:=](?![^\n]*\()|^[ \t]*\[(?:[\w.-]+\.)?plugins[\].]", re.MULTILINE)
-_NO_PLUGINS = re.compile(r"(?:^|&&|;)\s*(?:sudo )?(?:python\S* -m )?(?:pip\w?|uvx?|pipx|npm|npx|yarn|pnpm"
-                         r"|bun\w?|conda|apt(?:-get)?|brew|git|docker|cargo|go|make)\s", re.MULTILINE)
+_NO_PLUGINS = re.compile(
+    r"(?:^[^\S\n]*|(?:&&|;)\s*)(?:sudo )?(?:python\S* -m )?(?:pip\w?|uvx?|pipx|npm|npx|yarn|pnpm"
+    r"|bun\w?|conda|apt(?:-get)?|brew|git|docker|cargo|go|make)\s", re.MULTILINE)
 # Ubuntu has them ready-made for its own Python; the image's Python has to build them.
 _FROM_APT = re.compile(r"\bpython3-(?:gi|gobject|cairo|dbus|pyqt\w{1,20})\b", re.IGNORECASE)
 _BUILDS_APTS = re.compile(r"\b(?:pygobject|pycairo|dbus-python|pyqt\w*)\b", re.IGNORECASE)
 _IN_AN_ENVIRONMENT = re.compile(
     r"(?<!python3-)\b(?:venv|virtualenv|activate|conda|mamba|pipenv|poetry|pdm|hatch|uv|pipx|tox|nox)\b")
 # A module's package has another name often enough to matter here.
-_PACKAGE_OF = {"cv2": "opencv-python", "PIL": "pillow", "yaml": "pyyaml", "sklearn": "scikit-learn"}
+PACKAGE_OF = {"cv2": "opencv-python", "PIL": "pillow", "yaml": "pyyaml", "sklearn": "scikit-learn"}
 _TESTS = re.compile(r"(?:^|[\s/])(?:pytest|unittest|tox|nox|mypy|ruff|pre-commit|tests?/\S+"
                     r"|(?:make|npm|npm run) (?:test|lint|check)\w*)(?=\s|$)")
 
@@ -474,7 +475,8 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
     if kind is None and (m := _RUN_MODULE.search(text)):
         name = re.escape(m[1])
         if not elsewhere and re.search(rf"(?<![\w./-])(?:\./)?{name}/bin/activate\b", readme) and not (
-                _plain(m[1]) in map(_plain, own) or re.search(rf"env\b[^\n]*[ /]{name}(?![\w-])", readme)):
+                _plain(m[1]) in map(_plain, own) or re.search(
+                    rf"^(?>[^\n]*?env\b)[^\n]*[ /]{name}(?![\w-])", readme, re.MULTILINE)):
             return NO_MODULE  # `python -m x-venv`, without the `venv`: no folder of the repo
         # A folder or a file of the repo: unrot may be the one that stands in the wrong place.
         local = re.search(rf"(?<![\w-]){m[1]}(?:/|\.py\b)", readme)
@@ -617,7 +619,8 @@ def only_apts_python_has(output: list[str], commands: str, printed: str = "") ->
         m[1], m[1].lower().replace("_", "-"))
     # `python3-gi-cairo` needs `python3-gi`.
     installed = re.compile(
-        rf"\bapt(?:-get)? (?:[^;&|#\n]* )?install (?:[^;&|#\n]* )?python3-{re.escape(name)}(?!\w)")
+        r"(?:^|[;&|#])(?>[^;&|#\n]*?\bapt(?:-get)? )(?>(?:[^;&|#\n]*? )??install )"
+        rf"(?:[^;&|#\n]* )?python3-{re.escape(name)}(?!\w)")
     lines = re.sub(r"\\\n\s*", " ", commands).split("\n")
     with_it = re.compile(rf"^Setting up python3-{re.escape(name)}(?::\w+)? \(", re.MULTILINE)
     return m[1] if with_it.search(printed) or any(
@@ -685,7 +688,7 @@ def _shown_as_yours(package: str, readme: str, own: Collection[str]) -> bool:
     as the module of a plugin. One in `[project.scripts]` is the repo's own."""
     if not package or _plain(package) in map(_plain, own):
         return False
-    name = re.sub(r"[-_.]+", "[-_.]", package)
+    name = "[-_.]".join(map(re.escape, re.split(r"[-_.]+", package)))
     made = re.compile(rf"^[ \t]*name *= *[\"']{name}[\"']"
                       rf"|^[ \t]*\[project\.entry-points\.[^\n]*\]\n(?:(?![ \t]*\[)[^\n]*\n)*?"
                       rf"[ \t]*{name} *= *[\"']{name}[\"']",
@@ -695,7 +698,8 @@ def _shown_as_yours(package: str, readme: str, own: Collection[str]) -> bool:
 
 # `demo fit  # needs the [plot] extra`, or the same as a comment on the line above it.
 _NEEDS_EXTRA = re.compile(
-    r"(?:^|\s)#[^\n]*\b(?:needs?|requires?) (?:the )?[`*]*\[([\w-]+)\][`*]* extra\b", re.IGNORECASE)
+    r"^(?>[^\n]*?(?:^|\s)#)[^\n]*\b(?:needs?|requires?) (?:the )?[`*]*\[([\w-]+)\][`*]* extra\b",
+    re.IGNORECASE | re.MULTILINE)
 
 
 def _says_extra(command: str, before: str) -> bool:
@@ -744,7 +748,7 @@ _CLONES_INTO = re.compile(
 # The same as the last thing that ran.
 _ENDS_IN_CLONE = re.compile(
     r"\bgit clone (?:--?\S+ (?:\d+ )?){0,5}https://\S{1,200}/([\w.-]+?)(?:\.git)?/?\s*\Z")
-_NO_CD = re.compile(r": cd: [^\n]*: No such file or directory$")
+_NO_CD = re.compile(r"^(?>[^\n]*?: cd: )[^\n]*: No such file or directory$")
 _NO_TARGET = re.compile(r"^make: \*\*\* No rule to make target '[\w-]+'\.  Stop\.$", re.MULTILINE)
 # Folders for a shell's completions that neither the shell nor its package makes.
 _COMPLETIONS = re.compile(
@@ -822,7 +826,8 @@ def _in_a_list(command: str, readme: str) -> bool:
 _WHICH_MODULE = re.compile(
     r"(?:^(?:\S*/)?python[\d.]*: |^ModuleNotFoundError: |\(ModuleNotFoundError: )"
     r"No module named ['\"]?([A-Za-z][\w-]*)(?:\.([\w.]+))?['\"]?\)?$", re.MULTILINE)
-_RUNS_PYTHON = re.compile(r"(?:^|[;&|])\s*(?:\w+=[^\s;&|]*\s+)*python[\d.]*\s+-[cm]\s", re.MULTILINE)
+_RUNS_PYTHON = re.compile(
+    r"(?:^[^\S\n]*|[;&|]\s*)(?:\w+=[^\s;&|]*\s+)*python[\d.]*\s+-[cm]\s", re.MULTILINE)
 
 
 def _own_module(text: str, command: str, readme: str, own: Collection[str], ran: str) -> Kind | None:
@@ -872,7 +877,8 @@ _RAISED_IMPORT = re.compile(
     r"|['`\"][\w.]+['`\"][^\n]* no longer (?:available|supported|exists?|part of)\b)",
     re.MULTILINE | re.IGNORECASE)
 # curl "http://localhost:8000/?q=a b", and nothing before the space that the shell fills in.
-_SPACE_IN_URL = re.compile(r"""(?:^|[\s;&|(])curl\s[^\n|;]*"""
+# Up to the next `curl`, which is looked at in its turn: a line can have thousands.
+_SPACE_IN_URL = re.compile(r"""(?:^|[\s;&|(])curl\s(?:(?![\s;&|(]curl\s)[^\n|;])*"""
                            r"""(?:"https?://[^"\s$`]*[ ][^"\n]*"|'https?://[^'\s]*[ ][^'\n]*')""")
 _NEEDED_OPTION = re.compile(r"(?:arguments are required: |Missing option )([^\n]*)")
 _MAIN_OF = re.compile(r": No module named ([\w.]+)\.__main__;")
@@ -1113,7 +1119,7 @@ def _asks_for_unnamed(text: str, readme: str) -> bool:
 
 
 _FROM_SOURCE = re.compile(
-    r"\binstall (?:-\S+ )*(?:-e|--editable|[\"']?\.)|\b(?:uv sync|(?:poetry|pdm) install)\b")
+    r"\binstall (?:-\S+ ){0,20}(?:-e|--editable|[\"']?\.)|\b(?:uv sync|(?:poetry|pdm) install)\b")
 
 
 def _names_option(option: str, readme: str) -> bool:
@@ -1145,7 +1151,7 @@ def _provided(module: str, readme: str, own: Collection[str], command: str = "")
         return True  # what another step makes from a .proto file
     if re.search(rf"(?<![\w/-])(?<!─ ){re.escape(top)}\.py\b", readme) or f"/{top}.py" in command:
         return True  # a file, which may be the reader's or only in the repo
-    names = {top, top.replace("_", "-"), _PACKAGE_OF.get(top, top)}
+    names = {top, top.replace("_", "-"), PACKAGE_OF.get(top, top)}
     if below and top not in _NAMESPACES and not _COMPILED.match(below.split(".")[0]):
         # The package has no such module (any more), however it's installed,
         # unless that is a package of its own (ruamel.yaml).
@@ -1179,7 +1185,7 @@ _LINKED_AS = {
 
 
 # A line with a language only opens one: "```python" inside "```markdown" ends nothing.
-_FENCED = re.compile(r"^[ \t]*(`{3,}(?![^\n]*`)|~{3,}).*?(?:^[ \t]*\1[`~]*[ \t\r]*$|\Z)",
+_FENCED = re.compile(r"^[ \t]*(`{3,}+(?![^\n]*`)|~{3,}).*?(?:^[ \t]*\1[`~]*[ \t\r]*$|\Z)",
                      re.MULTILINE | re.DOTALL)
 _YOU_NEED = (r"\b(?:you(?:'ll| will)?(?: also)? need(?: to have|(?! to\b))|you must have"
              r"|(?:make sure|assuming)(?: that)? you have"
@@ -1205,7 +1211,8 @@ def pip_does_it_too(line: str, lead_in: str) -> bool:
 
 
 def _pip_install_of(name: str) -> re.Pattern[str]:
-    package = re.sub(r"[-_.]+", "[-_.]", name)
+    # It may be the name of a folder, which can have any character: `demo(1`.
+    package = "[-_.]".join(map(re.escape, re.split(r"[-_.]+", name)))
     return re.compile(
         rf"(?<!uv )\bpip3? install(?:[ ]+[^\s`]+){{0,20}}?[ ]+[\"']?{package}(?![\w-]|\.\w)", re.IGNORECASE)
 
@@ -1408,8 +1415,8 @@ _NEEDS_LINE = re.compile(
 _INLINE_LINK = re.compile(r"\[([^\[\]\n]{1,200})\]\([^()\s]{1,500}\)")
 # "tmux 3.3a or later", "ffmpeg (>= 6)", "jq (see [Setup](...))"
 _ITS_VERSION = re.compile(
-    r"(?<=[\w`*])(?: \((?:[v>=\u2265~ ]*\d|see\b)[^()\n]{0,200}\)"
-    r"| [v>=\u2265~ ]*\d[\w.+]*(?: or (?:later|newer|higher|above))?(?=[,.]?(?:\s|$)))", re.IGNORECASE)
+    r"(?<=[\w`*])(?: \((?:[v>=\u2265~ ]{0,40}\d|see\b)[^()\n]{0,200}\)"
+    r"| [v>=\u2265~ ]{0,40}\d[\w.+]*(?: or (?:later|newer|higher|above))?(?=[,.]?(?:\s|$)))", re.IGNORECASE)
 
 
 def _plain_needs(m: re.Match[str]) -> str:
@@ -1622,13 +1629,14 @@ _SETS_SOURCES = re.compile(
     r"sources\.list|/apt/|index-url|registry|codeartifact|\.npmrc|\.pypirc|\bpip\.conf\b"
     r"|\.netrc|^(?:pip|npm)-config$")
 _WITH_ITS_REPO = re.compile(
-    r"\b(?:release|repo|config|prod|keyring|sources?)(?![a-z])[^/]*\.deb$|(?:^|/)get[-_][^/]*$")
-_PROMPT = re.compile(r"^\s*(?:\([\w.-]+\) ?)?[$%] ", re.MULTILINE)
+    r"\b(?:release|repo|config|prod|keyring|sources?)(?![a-z])[^/]{0,255}\.deb$|(?:^|/)get[-_][^/]*$")
+# With the empty lines above it, so not from each of them on: only from the first.
+_PROMPT = re.compile(r"^(?<!\n\n)\s*(?:\([\w.-]+\) ?)?[$%] ", re.MULTILINE)
 # uv's and Poetry's own installers bring uv or Poetry, and nothing that Python would import.
 _APART_FROM_ALL = re.compile(r"\s*(?:uvx|uv tool run|pipx run) (?!.*(?:[\s'\"=]\.|[/$;&|]))")
 _FOR_UV = re.compile(r"\bUV_\w+=|\b(?:tool|pipx) install\b")  # which Python, or the installed tool itself
 _GETS_A_TOOL = re.compile(
-    r"\b(?:curl|wget)(?: -[\w-]+)* ['\"]?https://"
+    r"\b(?:curl|wget)(?: -[\w-]+){0,20} ['\"]?https://"
     r"(?:astral\.sh/uv/(?:[\d.]+/)?install\.sh|install\.python-poetry\.org)/?"
     r"['\"]?(?: -[\w-]+)* *\| *(?:[A-Z_]+=\S* )*(?:sh|bash|python3?)\b(?: -(?=\s|$))?")
 
@@ -1908,12 +1916,13 @@ _FROM_FOLDER = re.compile(r"\bpip[\d.]* [^;&|]{0,500}\s(?:--find-links|--no-inde
 _BUILDS_PACKAGE = re.compile(r"(?:\b(?:uv|poetry|hatch|pdm|flit)|\s-m) build\b"
                              r"|\bpip[\d.]* (?:wheel|download)\b")
 _NAMES_PYTHON = re.compile(r"\bpython ?(?:[<>=]=?)? ?3\.\d|\bpython(?:=|2)|--python\b|\bpyenv\b|" + _P_PYTHON)
-_BRANCH = re.compile(r"\bgit (?:clone\b[^\n]*\s(?:-b|--branch)|checkout|switch)\b")
+_BRANCH = re.compile(r"\bgit (?:checkout|switch)\b|^(?>[^\n]*?\bgit clone\b)[^\n]*\s(?:-b|--branch)\b",
+                     re.MULTILINE)
 _FOR_THE_DEVELOPER = {"dev": "dev", "devel": "dev", "develop": "dev", "development": "dev", "test": "test",
                       "tests": "test", "testing": "test", "doc": "doc", "docs": "doc", "lint": "lint",
                       "linting": "lint"}
-_DEV_LIST = re.compile(r"(?:.*[/_.-])?(dev|develop|development|tests?|docs?)(?:[_.-].*)?\.(?:txt|in)",
-                       re.IGNORECASE)
+_DEV_LIST = re.compile(r"(?=.*\.(?:txt|in)\Z)(?:.*[/_.-])?(dev|develop|development|tests?|docs?)"
+                       r"(?:[_.-].*)?\.(?:txt|in)", re.IGNORECASE)
 _CHANGE_NOTHING = {"-e", "--editable", "-U", "--upgrade", "-q", "--quiet", "-y", "--user", "--force",
                    "--force-reinstall", "--no-cache-dir"}
 _BUILT = re.compile(r"(?:\./)?dist/([\w.]+)-\d[^/\s]*\.whl")  # by the line above it
@@ -2056,7 +2065,7 @@ def _names_plugin(script: str) -> bool:
 
 
 _ANOTHER_VERSION = re.compile(r"\s(?:-U|--upgrade|--pre|(?:self[- ]?)?upgrade|self[- ]?update)(?=\s|$)"
-                              r"|\binstall\b[^\n]*(?:[=<>]=|git\+)",
+                              r"|^(?>[^\n]*?\binstall\b)[^\n]*(?:[=<>]=|git\+)",
                               re.MULTILINE)
 
 
@@ -2135,7 +2144,8 @@ _WGET_FAILS = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d ERROR \d{3}: ")
 _TRIES_AGAIN = re.compile(r"\s--retry\b|\bbreak\b")
 # What pnpm says when it did nothing. With `--filter "[main]"` that may only mean that nothing changed.
 _NO_PROJECTS = re.compile(r"No projects matched the filters in \"")
-_FILTERS = re.compile(r"\bpnpm\s(?:[^\n;&|]*\s)?(?:--filter|-F)[\s=]+['\"]?(?![^\s;&|]*\[)")
+_FILTERS = re.compile(
+    r"\bpnpm\s(?:(?:(?!\bpnpm\s)[^\n;&|])*\s)?(?:--filter|-F)[\s=]+['\"]?(?![^\s;&|]*\[)")
 
 
 @dataclass(frozen=True)
@@ -2331,7 +2341,9 @@ def bad_line(output: list[str], script: str, whole: bool = True) -> str | None:
             return line.strip()
     if dead := _dead_link(output, script):
         return dead
-    return output[-1].strip() if whole and _ends_in_traceback(output) else None
+    if not whole or not _ends_in_traceback(output):
+        return None
+    return next(line.strip() for line in reversed(output) if line.strip())  # blank ones may be below it
 
 
 # "Error: no API key", "[ERROR] File x not found.", "2026-01-01 10:00:00 - ERROR - ...", but not
@@ -2455,7 +2467,7 @@ def _clause_allows(clause: str, minor: int) -> bool:
         return (3, minor) < asked
     if op == "!=":
         return (3, minor) != asked
-    if op in (">", ">="):
+    if op in (">", ">="):  # 3.12.3 is above 3.12 (PEP 440), only 3.12.0 isn't
         return (3, minor) >= asked
     if op == "^" or op == "~=" and not rest:
         return asked[0] == 3 and minor >= asked[1]

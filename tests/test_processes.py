@@ -1,5 +1,6 @@
 """What unrot makes of the container's lists of processes and ports, without Docker."""
 
+import os
 import subprocess
 
 from tests.timing import cpu_limit
@@ -59,6 +60,17 @@ def test_a_faked_list_of_processes_does_not_take_hours(monkeypatch) -> None:
         parents, found = session._in_terminals()
         assert len(found) == 65535 and found[8000] == (10, 1000 + n)
         assert len(runner._below(1000 + n, parents, {1000})) == n
+
+
+def test_a_second_ctrl_c_does_not_stop_the_cleanup(tmp_path) -> None:
+    docker = tmp_path / "docker"
+    docker.write_text(f"#!/bin/sh\necho $1 $(ps -o sid= -p $$) >{tmp_path}/ran\n")
+    docker.chmod(0o755)
+    session = ShellSession("none", docker=str(docker))
+    session.container_id = "none"
+    session.close()
+    command, sid = (tmp_path / "ran").read_text().split()
+    assert command == "rm" and int(sid) != os.getsid(0)
 
 
 def test_a_process_and_what_it_started() -> None:

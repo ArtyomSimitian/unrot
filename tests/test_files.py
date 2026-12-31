@@ -1,14 +1,18 @@
 """What the AI check may see: every test here is a way private data could get out."""
 
+import json
 import os
+import re
 import subprocess
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from unrot import files
+from unrot import checkout, files
 from unrot.files import ProjectFiles, holds_secrets, private_values, redact
+from unrot.second_look import _blank
 
 
 def git(root: Path, *args: str) -> None:
@@ -50,6 +54,24 @@ def test_a_file_git_does_not_track_stays_private(repo: Path) -> None:
     assert "notes" not in project.list() and ".env" not in project.list()
     assert "hunter2" not in project.read("notes.txt") + project.read(".env")
     assert "none of the files" in project.search("hunter2")
+
+
+def test_what_git_has_encrypted_stays_private(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (repo / ".gitattributes").write_text(
+        "[attr]hidden filter=git-crypt-team\nsrc/*.yml hidden\nsrc/ü* filter=crypt\n*.bin filter=lfs\n")
+    for name in ("src/a.yml", "src/ü b.txt", "src/c.bin"):
+        track(repo, name, "hunter2\n")
+    for _ in range(2):
+        assert ProjectFiles(repo).names == ["README.md", "src/c.bin", "src/cli.py"]
+        assert ProjectFiles(repo / "src").names == ["c.bin", "cli.py"]
+        assert ProjectFiles(repo / "src").text("a.yml") is None
+        git(repo, "config", "filter.git-crypt-team.smudge", '"git-crypt" smudge --key-name=team')
+    ask = checkout._run_git
+
+    def fails(path: Path, *args: str, **more: Any) -> subprocess.CompletedProcess[bytes]:
+        return ask(path, *(("check-attr", "--no-such") if args[0] == "check-attr" else args), **more)
+    monkeypatch.setattr(checkout, "_run_git", fails)
+    assert ProjectFiles(repo).names == []
 
 
 @pytest.mark.parametrize("name", [
@@ -224,6 +246,13 @@ def test_a_hostile_text_takes_no_time(piece: str) -> None:
     assert time.process_time() - start < 5
 
 
+def test_no_pattern_that_python_3_11_2_gets_wrong() -> None:
+    # Up to 3.11.4, `(?:a|b)*+` may end too early, and so blank too little. CI has only a later one.
+    for module in Path(files.__file__).parent.glob("*.py"):
+        code = re.sub(r"(?m)^\s*#.*", "", module.read_text(encoding="utf-8"))
+        assert not re.search(r"(?<!\\)\)(?:[*+]|\{+[\d,]+\}+)\+", code), module.name
+
+
 def test_values_of_settings(tmp_path: Path) -> None:
     (tmp_path / ".env").write_text(
         "DB_PASSWORD=correcthorsebatterystaple\nPIN_TOKEN=4929123412341234\nC=tab-secret-9\t# note\n"
@@ -265,6 +294,77 @@ def test_more_layouts(layout: str) -> None:
 def test_a_private_field_in_code_stays() -> None:
     code = "private _authToken: string | null = null;\nthis._authToken = response.token\n"
     assert redact(code) == code
+
+
+@pytest.mark.parametrize(("line", "printed"), [
+    (r'K="abc\"defghijkl"', ['abc"defghijkl', r'abc\"defghijkl']),
+    (r"K='abc\'defghijkl' # x", ["abc'defghijkl"]),
+    (r'K="C:\new\\\"dir"', [r'C:\new\"dir', 'C:\new\\"dir']), ('K="not-closed-1', ["not-closed-1"]),
+    ('export K="first-line-1\nsecond-line-2"\nL=third-line-3',
+     ["first-line-1\nsecond-line-2", "| first-line-1\n| second-line-2", "third-line-3"]),
+    ('K="open-1\nL="third-line-3"', ["third-line-3"]), (r'K="line-one\nline-two"', ["line-one\n  line-two"]),
+    ("# K=an-old-one", ["an-old-one"]), ("  ## export K='an-old-one' # x", ["an-old-one"]),
+    ("K=before-1; export K", ["before-1"]), ("K=`in-ticks-1`", ["in-ticks-1"]),
+    ("\ufeffK=after-a-mark", ["after-a-mark"]), ("K= \nL=third-line-3", ["third-line-3"])])
+def test_a_value_in_all_its_forms(tmp_path: Path, line: str, printed: list[str]) -> None:
+    (tmp_path / ".env").write_text(line, encoding="utf-8")
+    values = private_values(tmp_path)
+    assert values
+    for text in printed:
+        for value in values:
+            text = text.replace(value, "")
+        assert not re.search(r"\w", text)
+
+
+def test_a_value_that_is_printed_between_quotes(tmp_path: Path) -> None:
+    value = r"""it's-"a\1`$x"""
+    (tmp_path / ".env").write_text(f"K={value}\n")
+    ask = subprocess.run(["bash", "-c", "export -p | grep ' K='; set | grep ^K=; set -x; : \"$K\""],
+                         capture_output=True, text=True, check=True, env={**os.environ, "K": value})
+    yaml = value.replace("'", "''")
+    printed = [json.dumps(value), f"'{yaml}'", repr({"K": value}), *(ask.stdout + ask.stderr).splitlines()]
+    assert len(printed) == 6
+    for text in printed:
+        assert not re.search("it|a|x", _blank(text, private_values(tmp_path) or []).replace(files.REMOVED, "")
+                             .replace("declare -x", ""))
+
+
+@pytest.mark.parametrize(("env", "printed"), [
+    ("# Database ================", "================== 5 passed =================="),
+    ("# API_KEY = required", "error: the following arguments are required: name"),
+    ("# TOKEN=optional", "[optional]"), ("# see docs: a = some words here", "some words here")])
+def test_a_comment_in_the_settings_blanks_no_ordinary_output(tmp_path: Path, env: str, printed: str) -> None:
+    (tmp_path / ".env").write_text(f"{env}\n")
+    assert _blank(printed * 5, private_values(tmp_path) or []) == printed * 5
+
+
+def test_a_key_in_the_settings_hides_no_other(tmp_path: Path) -> None:
+    first, last = "-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----"
+    (tmp_path / ".env").write_text(f'KEY="{first}\n{BODY}\n{last}"\n')
+    values = private_values(tmp_path)
+    assert values == [f"{first}\n{BODY}\n{last}", BODY]
+    # Of the others, only their first line says that they are keys.
+    assert "MIIE" not in _blank(f'KEY="{first}\n{BODY}\n{last}"\n{first}\n{BODY[:-1]}c\n{last}', values)
+
+
+def test_quotes_that_never_close_take_no_time(tmp_path: Path) -> None:
+    (tmp_path / ".env").write_text("""A="\\\nA='\\"x\n""" * 100_000)
+    start = time.process_time()
+    private_values(tmp_path)
+    assert time.process_time() - start < 5
+
+
+def test_too_many_folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for n in range(2100):
+        (tmp_path / f"{n}").mkdir()
+        (tmp_path / f"{n}" / ".env").write_text(f"A=value-{n:04}\n")
+    monkeypatch.setattr(files, "MAX_VALUES", 2100)
+    assert len(private_values(tmp_path) or []) == 2100
+    (tmp_path / "node_modules" / "x").mkdir(parents=True)  # doesn't count
+    monkeypatch.setattr(files, "MAX_FOLDERS", 2101)  # with the top one
+    assert private_values(tmp_path) is not None
+    monkeypatch.setattr(files, "MAX_FOLDERS", 2100)
+    assert private_values(tmp_path) is None
 
 
 def test_too_many_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

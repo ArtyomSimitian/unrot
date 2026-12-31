@@ -40,8 +40,8 @@ _MASKS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(rf"\b{_WEEKDAY}\b,?\s+<date>|<date>,?\s+(?:{_WEEKDAY}\b|\({_WEEKDAY}\))"), "<date>"),
     (re.compile(r"\b\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d+)?(?:\s?[AP]M)?\b"), "<time>"),
     # 0.12s, 3 ms, 1m2s, 1h 2m, 5 seconds
-    (re.compile(r"\b(?:\d+(?:\.\d+)?\s?(?:ns|us|µs|ms|s|sec|secs|seconds?|m|mins?|minutes?|h|hrs?|hours?)\s?)+\b"),
-     "<duration> "),
+    (re.compile(r"\b(?:\d+(?:\.\d+)?\s?(?:ns|us|µs|ms|s|sec|secs|seconds?|m|mins?|minutes?|h|hrs?|hours?)\s?)"
+                r"{1,100}\b"), "<duration> "),
     (re.compile(r"\b\d+(?:\.\d+)?\s?(?:[kKmMgGtT]i?[bB]|B|bytes)\b"), "<size>"),
     # 1.2.3, v1.2, 1.2.3rc1, 2.0.0-beta.1, 1.2.3+local
     (re.compile(r"\bv?\d+(?:\.\d+)+(?:[-.]?(?:a|b|c|rc|alpha|beta|pre|preview|dev|post)\.?\d*)*"
@@ -66,7 +66,7 @@ _WILDCARD = re.compile(r"^(?:\.\.\.|…|\[\.\.\.\]|\[…\])$")
 # or a learning rate ("eta: 0.1") is real output.
 _PROGRESS = re.compile(
     r"[━█▏▎▍▌▋▊▉░▒▓]"
-    r"|\d+%\|[# \d]*\|\s*\d+\S*/"  # tqdm --ascii: 40%|####      | 4/10
+    r"|\d%\|[# \d]*\|\s*\d+\S{0,100}/"  # tqdm --ascii: 40%|####      | 4/10
     r"|\[(?=[ -]*[=#>])[=#>\- ]{5,}\]"  # [====>    ]
     r"|\b(?i:eta)\s*(?:[:=]\s*)?(?:[\d-]+:[\d-]|\d+\s?[smh]\b)"  # eta 0:00:12, eta -:--:--, ETA: 3s
     r"|^\s*\d+%\s*$"

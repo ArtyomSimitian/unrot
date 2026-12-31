@@ -88,6 +88,10 @@ class Step:
     line, why): `alternative to line N`, `other OS` or `typed in an AI
     assistant`."""
 
+    brought: tuple[tuple[int, int, str], ...] = ()
+    """Lines of a later block that run here, where `left_out` says so: the README
+    line of the command they stand in for, their own, and their text."""
+
     files: tuple[ShownFile, ...] = ()
     """Files the README shows and tells the reader to make, which the block
     needs: written where it starts."""
@@ -464,7 +468,8 @@ def _leave_out(step: Step, left: list[LeftOut]) -> Step:
     rest = _only(step, [i for i in range(len(step.line_map)) if i not in gone])
     out = replace(rest, script=script, line_map=line_map, left_out=step.left_out + tuple(
         (step.line_map[p.first], f"{OTHER_WAY}{p.instead}" + (", which runs here" if p.run else ""))
-        for p in left))
+        for p in left), brought=tuple(
+        (step.line_map[p.first], line, text) for p in left for text, line in p.run or ()))
     return _with_server(out)
 
 
@@ -741,7 +746,7 @@ def _until_unverified(rules: Rules, step: Step, stop_lines: Collection[int] = ()
     if all(not ln.strip() or ln.lstrip().startswith("#") for ln in split_lines(cut.script or "")):
         cut = Step(step.block, None, ())
     # Not a server: the block's real last command isn't in the script.
-    return replace(cut, unverified=reason, stop_line=step.line_map[stop])
+    return replace(cut, unverified=reason, stop_line=step.line_map[stop], brought=step.brought)
 
 
 def _only(step: Step, keep: list[int]) -> Step:

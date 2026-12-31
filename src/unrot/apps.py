@@ -101,14 +101,15 @@ def _commands_in(settings: object, depth: int = 0) -> Iterator[tuple[list[str], 
 
 def _added(text: str) -> Iterator[tuple[int, list[str], dict[str, str], bool]]:
     """The same for `claude mcp add demo -e KEY=x -- uvx demo`, with the line in the block."""
-    for at, line in commands_by_line(split_lines(re.sub(r"(?m)^\s*[$%] ", "", text))):
+    for at, line in commands_by_line(split_lines(re.sub(r"(?m)^[^\S\n]*[$%] ", "", text))):
         for c in line:
             words = [w.text for w in c.words]
             if words[:1] and words[0] in _ADDS_SERVER and words[1:3] == ["mcp", "add"] and "--" in words:
                 end = words.index("--")
                 env = dict(w.split("=", 1) for before, w in zip(words, words[1:end], strict=False)
                            if before in ("-e", "--env") and "=" in w)
-                yield at, words[end + 1:], env, False
+                if words[end + 1:]:  # else that is for the reader to add
+                    yield at, words[end + 1:], env, False
 
 
 def _read(words: list[str], own: Collection[str],

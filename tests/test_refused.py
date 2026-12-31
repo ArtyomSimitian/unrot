@@ -46,6 +46,7 @@ class Group(Command):
 _DEMO = '''
 import argparse, socket, sys
 from click.core import Command, Group
+sys.modules["demo_x.gone"] = sys.modules["click.gone"] = None
 def main():
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(required=True)
@@ -222,7 +223,8 @@ def test_whether_the_readme_says_why_it_is_not_there(readme: str, knows: bool) -
     assert may_know_better(refusal, readme, blocks, {"demo"}, ["pip install demo"]) is knows
 
 
-@pytest.mark.parametrize("text", ["\n" * 200_000, "- " * 100_000, "[" * 200_000, "|\n" * 100_000])
+@pytest.mark.parametrize("text", ["\n" * 200_000, "- " * 100_000, "[" * 200_000, "|\n" * 100_000,
+                                  "`-`--" * 40_000])
 def test_a_long_readme_is_searched_fast(text: str) -> None:
     readme = f"```sh\ndemo gone\n```\n\n{text}"
     refusal = Refusal(Call(2, "demo", ("gone",)), "command", "gone", "go")

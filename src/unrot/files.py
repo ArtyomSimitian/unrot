@@ -12,7 +12,7 @@ import os
 import re
 import stat
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from itertools import chain, islice
 from pathlib import Path, PurePosixPath
 
@@ -46,15 +46,18 @@ _SECRET = re.compile(
 _EXAMPLE = re.compile(
     r"(?:example|sample|template)\.env|.*[._-](?:example|sample|template|dist)", re.IGNORECASE)
 
+# Between the lines of a private key.
+_BETWEEN = r"(?>(?:\\[nrt]|[\s\"',+\\])*)"
 # Well-known kinds of keys, told by their form.
 _KEYS = re.compile(
     # A private key: only what looks like one, so that a file that just names
     # the first line of a key isn't blanked from there on.
     r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"
-    r"(?:(?:\\[nrt]|[\s\"',+\\])*+(?:[A-Za-z0-9+/=]{20,}+|(?:Proc-Type|DEK-Info|Version|Comment):[^\n]*+))*+"
-    r"(?:(?:\\[nrt]|[\s\"',+\\])*+[A-Za-z0-9+/=]{1,19}(?=(?:\\[nrt]|[\s\"',+\\])*+(?:-----END|=)))?"
+    # `(?>(?:a|b)*)`, not `(?:a|b)*+`: Python 3.11.0 to 3.11.4, as Debian 12 has it, gets that wrong.
+    rf"(?>(?:{_BETWEEN}(?:[A-Za-z0-9+/=]{{20,}}+|(?:Proc-Type|DEK-Info|Version|Comment):[^\n]*+))*)"
+    rf"(?:{_BETWEEN}[A-Za-z0-9+/=]{{1,19}}(?={_BETWEEN}(?:-----END|=)))?"
     # With something before each line, as `docker compose logs` and `cat -n` have it.
-    r"(?:(?<=-----)[ \t]*+(?:\n[^\n]{0,60}?[ |>:\t][A-Za-z0-9+/=]{40,}+[ \t]*+)++(?:\n[^\n]{0,60}?=)?)?"
+    r"(?:(?<=-----)[ \t]*+(?>(?:\n[^\n]{0,60}?[ |>:\t][A-Za-z0-9+/=]{40,}+[ \t]*+)+)(?:\n[^\n]{0,60}?=)?)?"
     r"|gh[pousr]_[A-Za-z0-9_]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,}"
     r"|xox[abeprs]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{35}"
     r"|pypi-[A-Za-z0-9_-]{50,}|npm_[A-Za-z0-9]{36}|hf_[A-Za-z0-9]{30,}|[sr]k_(?:live|test)_[A-Za-z0-9]{20,}"
@@ -115,18 +118,58 @@ def holds_secrets(name: str) -> bool:
     return bool(_SECRET.fullmatch(name)) and not _EXAMPLE.fullmatch(PurePosixPath(name).name)
 
 
-_SETTING = re.compile(r"\s*(?:export\s+)?([A-Za-z_][\w.]*)\s*=\s*(.+)")
+# Also one in a comment: `cat .env` prints an old key there.
+_SETTING = re.compile(r"\s*(?:#[#\s]*)?(?:export\s+)?([A-Za-z_][\w.]*)\s*=\s*(.+)")
 _SECRET_NAME = re.compile(r"(?:^|[_.]|DB|PG)"
                           r"(?:PASS(?:WORD|WD|PHRASE)?|SECRET|TOKEN|(?:API|SECRET|ACCESS)?KEY)(?:[_.]|$)",
                           re.IGNORECASE)
 # Set as a password in many examples, but words of ordinary output.
 _COMMON = {"password", "postgres", "changeme", "changeit", "wordpress", "minioadmin", "keycloak",
-           "production", "development", "localhost"}
+           "production", "development", "localhost", "required", "optional"}
 _SETTINGS_FILE = re.compile(r"\.env(?:[-_.].*)?|.*\.env(?:\.(?:bak|backup|old))?|\.envrc|\.dev\.vars",
                             re.IGNORECASE)
 _BIG_FOLDERS = {".git", "node_modules", ".venv", "venv"}
+MAX_FOLDERS = 200_000  # about 2 seconds, or 25 if the disk has to be asked
 MAX_VALUES = 2000  # each is looked for in all output, which takes time
 MAX_SETTINGS = 5 * MAX_FILE  # characters of all `.env` files
+
+
+# Over more than one line, too, as a private key is.
+_QUOTED = re.compile(r"""(["'])((?>(?:\\.|(?!\1)[^\\])*))\1""", re.DOTALL)
+_ESCAPED = {"n": "\n", "r": "\r", "t": "\t"}
+# Not a value to blank by itself: it tells redact() that what follows is a key, also another one.
+_KEY_EDGE = re.compile(r"[\"']?-----[A-Z ]+-----")
+
+
+def _as_quoted(value: str) -> Iterator[str]:
+    """It, and as it is printed between quotes: by JSON, `export -p`, YAML, `set`, Python."""
+    yield value
+    yield re.sub(r'(["\\])', r"\\\1", value)
+    yield re.sub(r'(["\\$`])', r"\\\1", value)
+    yield value.replace("'", "''")
+    yield value.replace("'", r"'\''")
+    yield re.sub(r"(['\\])", r"\\\1", value)
+
+
+def _forms(text: str, m: re.Match[str]) -> Iterator[str]:
+    """A setting's value, in the ways that a command may print it: as it is in the file, or as a
+    shell or a program reads it."""
+    value = m[2].strip()
+    quoted = re.match(r"""(["'])(.*?)\1""", value)
+    yield quoted[2] if quoted else re.split(r"\s#", value, maxsplit=1)[0].strip()
+    if not value.startswith(('"', "'")):
+        # `K=x; export K`; and Node takes `x`, in such quotes, as x.
+        yield re.split(r"\s#|;(?:\s|$)", value, maxsplit=1)[0].strip().strip("`")
+        return
+    if not quoted:
+        yield value[1:]
+    if whole := _QUOTED.match(text, m.start(2)):
+        raw = whole[2]
+        for form in (raw, re.sub(r"\\([\"'\\$`])", r"\1", raw),
+                     re.sub(r"\\([\"'\\$`nrt])", lambda e: _ESCAPED.get(e[1], e[1]), raw)):
+            yield form
+            if "\n" in form:  # with something before each line, say
+                yield from map(str.strip, form.split("\n"))
 
 
 def private_values(root: Path, beside: Iterable[Path] = ()) -> list[str] | None:
@@ -136,31 +179,36 @@ def private_values(root: Path, beside: Iterable[Path] = ()) -> list[str] | None:
     found: set[str] = set()
     left = MAX_SETTINGS
     outside = ((str(f.parent), list[str](), [f.name]) for f in beside)
-    for folder, folders, names in chain(outside, islice(os.walk(root), 2001)):
+    walk = os.walk(root)
+    for folder, folders, names in chain(outside, islice(walk, MAX_FOLDERS)):
         folders[:] = [f for f in folders if f not in _BIG_FOLDERS]
         for name in names:
             path = os.path.join(folder, name)
             if not _SETTINGS_FILE.fullmatch(name) or _EXAMPLE.fullmatch(name) or not os.path.isfile(path):
                 continue
-            with contextlib.suppress(OSError), open(path, encoding="utf-8", errors="replace") as f:
+            with contextlib.suppress(OSError), open(path, encoding="utf-8-sig", errors="replace") as f:
                 text = f.read(left + 1)
                 left -= len(text)
                 if left < 0:
                     return None
+                end = -1
                 for line in text.split("\n"):
-                    if m := _SETTING.match(line):
-                        value = m[2].strip()
-                        quoted = re.match(r"""(["'])(.*?)\1""", value)
-                        value = quoted[2] if quoted else re.split(r"\s#", value, maxsplit=1)[0].strip()
+                    start, end = end + 1, end + 1 + len(line)
+                    if (m := _SETTING.match(text, start, end)) is None:
+                        continue
+                    for value in _forms(text, m):
                         # A short one stands everywhere. So does a number or a plain word such as
-                        # "production", unless its name says that it is a secret.
+                        # "production", unless its name says that it is a secret. `# Database =====` is a
+                        # title.
                         plain = value.isalpha() or value.isdigit()
-                        if len(value) >= 8 and (not plain or _SECRET_NAME.search(m[1])
-                                                and value.lower() not in _COMMON):
+                        if len(value) >= 8 and len({*value}) > 1 and not _KEY_EDGE.fullmatch(value) and (
+                                not plain or _SECRET_NAME.search(m[1]) and value.lower() not in _COMMON):
                             found.add(value)
                             if len(found) > MAX_VALUES:
                                 return None
-    return sorted(found, key=len, reverse=True)
+    if next(walk, None):
+        return None
+    return sorted({text for value in found for text in _as_quoted(value)}, key=len, reverse=True)
 
 
 class ProjectFiles:

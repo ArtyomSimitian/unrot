@@ -202,6 +202,14 @@ def test_a_failure_that_the_readme_does_not_show(md: str, result: dict[str, Any]
     assert len(shell.ran) == 1 and not ran.result.ok and ran.result.shown_exit is None
 
 
+def test_a_failure_shown_above_a_line_of_a_later_block() -> None:
+    # `pip install demo` runs in place of `brew install demo`, but what is shown below that is of `demo x`.
+    md = _console("$ lint docs", BAD[:-1], "$ brew install demo", "$ demo x", "fine") + (
+        "\n```sh\npip install demo\n```\n")
+    shell, ran = _run_shown(md, BlockResult(2, BAD, 1, 0.1), OK)
+    assert shell.ran[1:] == ["\npip install demo\ndemo x\n"] and ran.result.ok
+
+
 @pytest.mark.parametrize("error", [
     "ModuleNotFoundError: No module named 'demo'", 'npm error Missing script: "biuld"',
     "python3: can't open file '/home/x/run.py': [Errno 2] No such file or directory",
@@ -517,6 +525,13 @@ def test_a_server_that_is_needed_or_in_trouble_stays() -> None:
         assert len(shell.ran) == runs, later
 
 
+def test_a_server_that_lacked_a_tool_does_not_run_beside_the_next_one() -> None:
+    shell, ran = _run('BIN="$(yarn global bin)" foo', replace(_missing("yarn", 1, 1), port=8000), OK)
+    assert ran.result.ok and shell.supplied == ["yarn"] and shell.stopped == ["port 8000"]
+    shell, _ = _run("yarn x", _missing("yarn", 1, 1), OK)
+    assert shell.supplied == ["yarn"] and not shell.stopped
+
+
 def test_only_a_later_step_needs_the_server() -> None:
     md = "```sh\ncurl localhost:80\n```\n\n```sh\ndemo\ndemo -d\n```\n"
     steps = prepare_all(parse(md), md)
@@ -819,6 +834,11 @@ def test_pypi_can_not_explain_these(command: str, says: str) -> None:
 def test_many_empty_lines_are_read_fast() -> None:
     with cpu_limit(3):
         _run("./a", BlockResult(1, "\n" * 65000 + "x", 1, 0.1))
+
+
+def test_a_step_with_one_very_long_line_is_read_fast() -> None:
+    with cpu_limit(3):  # a file in base64, say
+        _run(f"echo '{'aGk ' * 25_000}' > x\n./install.sh -y", OK)
 
 
 def test_pypi_among_other_indexes_is_asked() -> None:

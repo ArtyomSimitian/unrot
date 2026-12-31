@@ -47,8 +47,8 @@ READ_AHEAD = 12_000  # tokens of files that one more round of reading may well a
 MIN_QUOTE = 8  # characters; anything shorter is found everywhere
 
 PROBLEM, NO_PROBLEM, NO_ANSWER, NOT_ASKED = "problem", "no problem", "no answer", "not asked"
-NO_OUTPUT = ("Claude didn't see what the commands printed: the .env files here hold more values "
-             "than unrot can blank")
+NO_OUTPUT = ("Claude didn't see what the commands printed: the .env files here hold more values than unrot "
+             "can blank, or there are too many folders to look for such files")
 README, OUTPUT = "README", "output"
 
 _SYSTEM = """\

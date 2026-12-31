@@ -368,6 +368,7 @@ def _as_shown(step: Step, result: BlockResult, since: int, markdown: str) -> tup
     if echo:  # by then the shell has another one
         lines[spans[n][0]] = lines[spans[n][0]].replace("$?", str(code))
     until = step.readme_line(spans[n + 1][0] + 1) if n + 1 < len(spans) else step.stop_line
+    since, until = report.place_in(step, since), until and report.place_in(step, until)
     expected = [x for x in step.expected if x[0] >= since and (until is None or x[0] < until)]
     above = [x for x in expected if x[0] < above_line]
     shown = expected[len(above):]
@@ -408,9 +409,11 @@ def _answered(shell: ShellSession, step: Step, result: BlockResult, line: int,
     return None if answered is None or answered.failed_line == result.failed_line else answered
 
 
-# `./install.sh -y`: what it would ask has its yes.
+# `./install.sh -y`: what it would ask has its yes. Only from where a command starts: from each letter of it
+# takes minutes on a line with a file in base64.
 _SAYS_YES = re.compile(
-    r"[^;&|\n]*\s(?:-y|--(?:yes|assume-yes|no-input|non-interactive|unattended))(?=[\s;&|)]|$)[^;&|\n]*")
+    r"(?:(?<![^;&|\n])[^;&|\n]*\s|\n)(?:-y|--(?:yes|assume-yes|no-input|non-interactive|unattended))"
+    r"(?=[\s;&|)]|$)[^;&|\n]*")
 
 
 def _said_no(shell: ShellSession, step: Step, result: BlockResult) -> bool:
@@ -646,6 +649,9 @@ def _from_line(script: str, at: int) -> str:
 
 def _again(shell: ShellSession, step: Step, rest: tuple[str, int], budget: Budget,
            before: BlockResult) -> BlockResult:
+    if before.port is not None and not before.kept_terminal:
+        # Its server is up, though the command had an error: a second one beside it may not start.
+        shell.stop_server_on(f"port {before.port}")
     again = _run(shell, step, rest[0], budget)
     return replace(again, duration=before.duration + again.duration)
 

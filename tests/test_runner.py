@@ -625,6 +625,8 @@ def test_handled_or_harmless_failures_pass(shell: ShellSession, text: str, outpu
         ("echo ${1a}\necho after\n", 1),
         ("shopt -s failglob\necho /nope*\necho after\n", 2),
         ("set -o pipefail\nfalse | cat\necho never\n", 2),
+        # bash's message doesn't start its line
+        ("printf 'Building... '\ncd nodir && make\necho built\n", 2),
     ],
 )
 def test_real_failures_fail(shell: ShellSession, text: str, line: int | None) -> None:
@@ -1217,6 +1219,21 @@ def test_a_crash_whose_log_is_no_file(shell: ShellSession, log: str) -> None:
     assert shell.run("echo still here\n", timeout=30).output == "still here\n"
 
 
+def test_an_error_of_bash_in_a_servers_log_counts(shell: ShellSession, monkeypatch) -> None:
+    # As in any other block, though the server starts all the same.
+    r = shell.run_server("KEY=\"$(nope)\" python3 -m http.server 8047\n", 0, timeout=30)
+    assert (r.ok, r.port, r.failed_line, r.server_error) == (False, 8047, 1, None), r
+    assert r.output.endswith("line 1: nope: command not found\n"), r
+    monkeypatch.setattr("unrot.runner.DETACHED_WAIT", 1.0)
+    r = shell.run_server("KEY=\"$(nope)\" sleep 100 &\n", 0, timeout=30, detached=True)
+    assert (r.ok, r.failed_line) == (False, 1), r
+    r = shell.run_server("KEY=\"$(nope || echo 1)\" python3 -m http.server 8048\n", 0, timeout=30)
+    assert r.ok and r.port == 8048, r
+    # One that only looked like a server, and says more than is kept.
+    r = shell.run_server("nope | cat; seq 50000\n", 0, timeout=30, guessed=True)
+    assert (r.ok, r.failed_line, r.truncated) == (False, 1, True), r
+
+
 def test_what_never_listens_in_the_background_is_left_alone(shell: ShellSession, monkeypatch) -> None:
     monkeypatch.setattr("unrot.runner.DETACHED_WAIT", 2.0)
     r = shell.run_server("sleep 4331 &\n", 0, timeout=60, detached=True)
@@ -1246,6 +1263,16 @@ def test_stopping_a_background_job_is_no_error(shell: ShellSession) -> None:
     # bash says "line 1:  67 Killed   sleep 100", as it does for its errors.
     r = shell.run("sleep 100 &\nkill -9 $!\nsleep 0.5\necho done\n")
     assert "Killed" in r.output and r.ok, r
+
+
+def test_a_job_that_a_script_stops_is_no_error(shell: ShellSession) -> None:
+    script = "echo 'kill -9 $(cat /tmp/pid); echo stopped' > /tmp/stop.sh\n"
+    assert shell.run(f"{script}sleep 100 &\necho $! >/tmp/pid\n").ok
+    r = shell.run("bash /tmp/stop.sh\nsleep 0.5\necho done\n")
+    assert "Killed" in r.output and r.ok, r
+    # But the command itself is one, wherever bash's message comes.
+    r = shell.run("bash -c 'k=ill; k$k -9 $$' >/tmp/log && echo ok\necho end\n")
+    assert "Killed" in r.output and (r.ok, r.failed_line) == (False, 1), r
 
 
 def test_a_crash_is_an_error(shell: ShellSession) -> None:
@@ -1326,6 +1353,9 @@ def test_the_container_has_its_limits(base_image: str) -> None:
         # Not if the block passed all the same, nor for the next one.
         r = shell.run("python3 -c 'x = bytearray(900 << 20)' || echo skipped\n", timeout=60)
         assert (r.exit_code, r.out_of_memory) == (0, False), r
+        # bash names a line without the command: it only waits for it.
+        r = shell.run("python3 -c 'x = bytearray(900 << 20)' &\nwait\necho end\n", timeout=60)
+        assert (r.ok, r.out_of_memory, r.failed_line) == (False, True, 2), r
         r = shell.run("sh -c 'kill -9 $$'\n")
         assert (r.exit_code, r.out_of_memory) == (137, False), r
 
@@ -1498,7 +1528,10 @@ def test_the_environment_that_uv_made(base_image: str) -> None:
     with ShellSession(base_image) as shell:
         assert shell.run(_UVS.format("app") + "mkdir -p app/src other/.venv/bin\n"
                          "cp app/.venv/bin/demo other/.venv/bin/; touch other/.venv/pyvenv.cfg\n").ok
-        assert not shell.enter_venv_with("demo")
+        # What an earlier step's job prints in between is no answer.
+        assert shell.run("while sleep 0.001; do echo tick; done & sleep 0.1\n").ok
+        assert not any(shell.enter_venv_with("demo") for _ in range(20))
+        assert shell.run("kill $!\n").ok
         assert shell.run("cd other\n").ok and not shell.enter_venv_with("demo")  # not uv's
         assert shell.run("cd ../app/src; WAS=$PATH\n").ok
         assert not shell.enter_venv_with("other") and not shell.enter_venv_with(module="numpy")
@@ -1962,6 +1995,15 @@ def test_an_answered_command_fails_as_in_a_block(shell: ShellSession) -> None:
     assert done is not None and done.ok, done
 
 
+def test_all_that_an_answered_command_prints_counts(shell: ShellSession) -> None:
+    # Of 280 KB, the end is what is kept.
+    assert shell.answer("nope | cat; seq 50000\n", 1) is None
+    ask = "read -p 'Go on? ' x; seq 50000\n"
+    done = shell.answer(ask, 1, asked=["Go on? "])
+    assert done is not None and done.ok and "Go on?" not in done.output, done
+    assert shell.answer(ask, 1, asked=["Your name? "]) is None
+
+
 def test_a_command_that_needs_more_than_the_environment_is_not_answered(shell: ShellSession) -> None:
     assert shell.run("DIR=x\nexport OUT=y\nask() { python3 -c 'input()'; }\nalias q=ls\n").ok
     ask = "python3 -c 'input()'"
@@ -2024,6 +2066,15 @@ def test_conda_is_answered_with_its_hook_loaded(shell: ShellSession) -> None:
     done = shell.answer("conda create -n x --shell $SHELL\n", 1)
     assert done is not None, done
     assert "made" in done.output, done
+
+
+def test_a_new_terminal_with_a_locale_that_is_not_there(shell: ShellSession, quick: None) -> None:
+    assert shell.run("export LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8\n").ok
+    assert shell.run(f"python3 -c '{_SERVE.format(8166)}'\n", timeout=60).kept_terminal
+    r = shell.run("sleep 60\n", timeout=2)
+    assert r.timed_out and r.went_on, r
+    r = shell.run("echo $LANG\n")
+    assert r.ok and r.output == "en_US.UTF-8\n", r
 
 
 def test_exported_functions_are_in_the_new_terminal(shell: ShellSession, quick: None) -> None:

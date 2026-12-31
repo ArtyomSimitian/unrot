@@ -687,6 +687,9 @@ g update-ref "refs/heads/$name" "$commit" && g symbolic-ref HEAD "refs/heads/$na
 } || :
 """
 
+# What each new bash says after `export LC_ALL=en_US.UTF-8`, which the image doesn't have.
+_NO_LOCALE = re.compile(r"^.*\bwarning: setlocale: .*\n", re.MULTILINE)
+
 # What of the copy a new clone doesn't have: files with changes that aren't
 # committed, new files, and branches but for the one that it is on.
 _COPY_STATE = r"""
@@ -1071,6 +1074,7 @@ class ShellSession:
         self._hooks: list[str] = []  # what each new shell runs, for the tools that unrot installed
         self._awaited: bytes | None = None  # how the sentinel line starts that _control waits for
         self._dropped_errors: list[tuple[int, bytes]] = []
+        self._text = ""  # the running block
         self._count = 0
         self._servers: dict[int, str] = {}  # process group of each server that a block started, by port
         self._entered = ""  # the virtual environment that unrot activated for this step
@@ -1258,7 +1262,7 @@ class ShellSession:
         # Wait for the setup to finish and check it printed nothing else, so a
         # broken wrapper can't leak errors into the first block's output.
         rc, out, _, ended = self._control("\n".join(setup), timeout=60)
-        pid = _decode(out).strip()
+        pid = _NO_LOCALE.sub("", _decode(out)).strip()
         if ended or rc != "0" or not pid.isdecimal():
             raise SessionError(f"shell setup failed (exit {rc}): {_decode(out)[-500:]}")
         self._shell_pid = pid
@@ -1406,10 +1410,13 @@ class ShellSession:
                 rf'for d in "${{dirs[@]}}" {project}; do v=$d/.venv; '
                 # What `python -m venv` made isn't uv's: the README has its reader see to that one.
                 rf"""if \builtin command grep -q '^uv = ' "$v/pyvenv.cfg" && {has}; then """
-                r"""\builtin printf %s "$v" >&3; \builtin exit; fi; done ) 3>&1 >/dev/null 2>&1 </dev/null""")
+                r"""\builtin printf '\nunrot-venv\t%s\n' "$v" >&3; \builtin exit; fi; """
+                "done ) 3>&1 >/dev/null 2>&1 </dev/null")
         except _ShellGone:
             return False
-        self._entered = _decode(out).strip("\n")
+        # A job of an earlier step may print in between.
+        said = re.findall(r"^unrot-venv\t(/.*/\.venv)$", _decode(out), re.MULTILINE)
+        self._entered = said[-1] if said else ""
         if self._entered:
             self._go(_activates(self._entered))
         return bool(self._entered)
@@ -1589,9 +1596,11 @@ class ShellSession:
                         pass
         if self.container_id:
             try:
+                # In a session of its own: a second Ctrl-C reaches all that runs in the terminal, and
+                # would end docker before it has asked for that.
                 subprocess.run([self.docker, "rm", "-f", "-v", self.container_id,
                                 *([self._helper] if self._helper else [])],
-                               capture_output=True, check=False, timeout=30)
+                               capture_output=True, check=False, timeout=30, start_new_session=True)
             except subprocess.TimeoutExpired:
                 pass  # the container still removes itself when `sleep` ends
             self.container_id = None
@@ -2011,7 +2020,7 @@ class ShellSession:
         with self._cond:
             # Output past the buffer limit is dropped, but bash's error
             # messages in it are still needed for the verdict.
-            self._error_pattern, self._dropped_errors = _error_pattern(path), []
+            self._error_pattern, self._dropped_errors, self._text = _error_pattern(path), [], text
 
         try:
             rc, out, truncated, ended = self._control(
@@ -2035,11 +2044,13 @@ class ShellSession:
         out = _NOTE.sub(b"", out)
         for command, instead in replaced:
             out = out.replace(instead.encode(), command.encode())
+        out = _on_own_lines(path, out)
         output = _tail(out, truncated)
         truncated = truncated or len(out) > MAX_OUTPUT
         with self._cond:
             errors = self._dropped_errors + _bash_errors(path, out)
             self._error_pattern = None
+        errors = self._without_stopped(text, errors)
         if ended:  # the block ran `exit` (or bash died)
             assert self._proc is not None
             code = self._proc.wait()
@@ -2076,6 +2087,12 @@ class ShellSession:
         if rc == "0 " and (dead := _dead_download(text, out)) is not None:
             rc = f"1 {dead}"
         return replace(_result(rc, text, errors, output, duration), truncated=truncated)
+
+    def _without_stopped(self, text: str, errors: list[tuple[int, bytes]]) -> list[tuple[int, bytes]]:
+        """bash's errors without those about a job that another line's command stopped, such as `./stop.sh`.
+        But if memory ran out, that is what ended it."""
+        left = [(n, msg) for n, msg in errors if not _ended_by_another(text, n, msg)]
+        return errors if left == errors or self._ran_out_of_memory() > self._oom_kills else left
 
     def _line_now(self, at_now: str) -> int | None:
         """The script line of the command that the block is at (_note_each)."""
@@ -2412,17 +2429,16 @@ class ShellSession:
             self._ask(rf'{{ \builtin export -p; \builtin printf "cd -- %q\n" "$PWD"; }} >|{where}')
             self._docker("exec", "-i", self.container_id, "sh", "-c", 'cat > "$1"', "sh", f"{where}.cmd",
                          input=command.encode() + b"\n")
+            said = _Said(f"{where}.cmd", command, asked)
             code, output = press_enter(
                 [self.docker, "exec", "-i", self.container_id, "bash", "-c", _IN_A_TERMINAL, "bash", where],
-                min(timeout, ANSWER_TIME))
+                min(timeout, ANSWER_TIME), each=said.look)
             if code is None:  # only the `docker exec` is gone
                 self._docker("exec", "-u", "root", self.container_id, "sh", "-c", _STOP_SESSION, "sh",
                              f"{where}.pid", timeout=30)
         except (SessionError, _ShellGone):
             return None
-        errors = _bash_errors(f"{where}.cmd", output.replace("\r\n", "\n").encode())
-        if code != 0 or called_off(output) or _real_errors(command, errors) or (
-                asked and not came_to(asked, output)):
+        if code != 0 or called_off(output) or _real_errors(command, said.errors) or not said.came_to:
             # A process killed for its memory here isn't the next block's.
             self._oom_kills = self._ran_out_of_memory()
             return None
@@ -2523,9 +2539,10 @@ class ShellSession:
                 forget = "" if detached else r'; \builtin disown "$__unrot_bg" 2>/dev/null'
                 pid = self._ask(rf'\builtin echo "$__unrot_bg"{forget}')[1].decode().strip()
                 self._servers[port] = pid
-                return replace(result, port=port, duration=time.monotonic() - start)
+                return self._with_log_errors(
+                    replace(result, port=port, duration=time.monotonic() - start), text, log)
             if detached and (error is None or code is None):
-                return replace(result, duration=time.monotonic() - start)
+                return self._with_log_errors(replace(result, duration=time.monotonic() - start), text, log)
             if error is None or code is None:
                 return self._not_a_server(text, result, log, start, server_line + 1 if code is None else None)
             # A guessed one that never listened may be no server at all.
@@ -2557,8 +2574,23 @@ class ShellSession:
             return BlockResult(None, output, None, duration, timed_out=True, truncated=truncated,
                                went_on=True, at_line=still_at, no_screen=self._draws)
         # Exit 0, but bash may have printed an error about the command.
-        errors = _bash_errors(self._path, raw)
+        errors = _bash_errors(self._path, self._log_errors(log))
         return replace(_result("0", text, errors, output, duration), truncated=truncated)
+
+    def _with_log_errors(self, result: BlockResult, text: str, log: str) -> BlockResult:
+        """The result of a block whose server is up, unless bash printed an error about its command, as in
+        `KEY="$(nope)" npm start`: then it fails, as any block does."""
+        said = self._log_errors(log)
+        errors = _bash_errors(self._path, said)
+        if not _real_errors(text, errors):
+            return result
+        return replace(_result("0", text, errors, _tail(result.output.encode() + said), result.duration),
+                       truncated=result.truncated, port=result.port)
+
+    def _log_errors(self, log: str) -> bytes:
+        """The lines with bash's errors in a server's log, however long that is."""
+        return _on_own_lines(self._path, self._ask(
+            rf"\builtin command timeout 10 grep -aF -m {_KEPT_ERRORS} -- {self._path}: {log} 2>/dev/null")[1])
 
     def _await_server(self, allowed: float, guessed: bool, last: float | None, log: str,
                       may_end: bool, settles: bool) -> tuple[int | None, int | None, str | None]:
@@ -2925,7 +2957,8 @@ class ShellSession:
                         cut = seen
                     if self._error_pattern is not None:
                         self._dropped_errors = _merge_errors(
-                            self._dropped_errors, _matches(self._error_pattern, bytes(self._buf[:cut])))
+                            self._text, self._dropped_errors,
+                            _matches(self._error_pattern, bytes(self._buf[:cut])))
                     del self._buf[:cut]
                     self._base += cut
                     self._dropped = self._dropped or cut > 0
@@ -3025,6 +3058,21 @@ def came_to(asked: Collection[str], output: str) -> bool:
     """Whether one of these questions is in what a script printed, by its longest part without a variable."""
     parts = [max((p.strip() for p in re.split(r"\n", _FILLED_IN.sub("\n", q))), key=len) for q in asked]
     return any(len(part) > 2 and part in plain(output) for part in parts)
+
+
+class _Said:
+    """What counts of all that an answered command prints, of which only the end is kept: bash's errors
+    in the file at `path`, and whether one of the questions `asked` came, if there are any."""
+
+    def __init__(self, path: str, command: str, asked: Collection[str]) -> None:
+        self.errors: list[tuple[int, bytes]] = []
+        self.came_to = not asked
+        self._path, self._command, self._asked = path, command, asked
+
+    def look(self, lines: bytes) -> None:
+        self.errors = _merge_errors(self._command, self.errors,
+                                    _bash_errors(self._path, lines.replace(b"\r\n", b"\n")))
+        self.came_to = self.came_to or came_to(self._asked, _decode(lines))
 
 
 def ends_itself(source: str, output: str) -> bool:
@@ -3286,15 +3334,25 @@ def _result(rc: str, script: str, errors: list[tuple[int, bytes]], output: str,
                        earlier_error=next((n for n in real if n <= start), None))
 
 
-_ENDED = re.compile(rb"\s*\d+ (?:Killed|Terminated|Hangup|Quit)\b")
+_ENDED = re.compile(rb"\s*\d+ (?:Killed|Terminated|Hangup|Quit)\b *([^\n]*)")
 _KILLS = re.compile(r"\b(?:p?kill|killall|fuser)\b")
 
 
 def _is_notice(script: str, message: bytes) -> bool:
     """Whether bash's message is a warning, or tells that a job ended by the
     script's own `kill`: "67 Killed   python3 -m x". Without one, a command
-    crashed or ran out of memory."""
+    crashed or ran out of memory, or see _ended_by_another."""
     return message.startswith(b"warning:") or bool(_ENDED.match(message) and _KILLS.search(script))
+
+
+def _ended_by_another(script: str, n: int, message: bytes) -> bool:
+    """Whether bash tells at 1-based line n that a job ended which isn't of that line."""
+    if (ended := _ENDED.match(message)) is None:
+        return False
+    lines = script.split("\n")
+    command = "\n".join(lines[slice(*_command_lines(lines, n))])
+    # Only its first words: bash writes the rest its own way, `>log` as `> log`.
+    return any(word not in command for word in _decode(ended[1]).split()[:2])
 
 
 _QUOTED = re.compile(r"'[^']*(?:'|$)|\"(?:[^\"\\]|\\.)*(?:\"|$|\\$)")
@@ -3341,9 +3399,19 @@ def _command_lines(lines: list[str], n: int) -> tuple[int, int]:
 
 
 def _error_pattern(path: str) -> re.Pattern[bytes]:
-    # At the start of a line, as bash prints it; a `set -x` trace starts
-    # with PS4 ("+ ") instead.
-    return re.compile(rb"(?:^|\n)" + re.escape(path.encode()) + rb": line (\d+): ([^\n]*)")
+    return re.compile(re.escape(path.encode()) + rb": line (\d+): ([^\n]*)")
+
+
+def _before_it(raw: bytes, m: re.Match[bytes]) -> bytes | None:
+    """What is on the line in front of a message of bash's, such as `printf 'Building... '`; None if it is
+    no message, but in what `set -x` shows, which starts with PS4 ("+ ") and has it in quotes."""
+    before = raw[raw.rfind(b"\n", 0, m.start()) + 1:m.start()]
+    return None if before.startswith(b"+") or before.endswith((b"'", b'"')) else before
+
+
+def _on_own_lines(path: str, raw: bytes) -> bytes:
+    """The output with each message of bash's on a line of its own, where all that reads them looks."""
+    return _error_pattern(path).sub(lambda m: (b"\n" if _before_it(raw, m) else b"") + m[0], raw)
 
 
 _READ_PORTS = "{ cat /proc/net/tcp /proc/net/tcp6 2>/dev/null || :; }"
@@ -3498,27 +3566,28 @@ def _below(top: int, parents: dict[int, int], keep: Collection[int]) -> list[int
 
 
 def _matches(pattern: re.Pattern[bytes], raw: bytes) -> list[tuple[int, bytes]]:
-    return [(int(n), msg) for n, msg in pattern.findall(raw)]
+    return [(int(m[1]), m[2]) for m in pattern.finditer(raw) if _before_it(raw, m) is not None]
 
 
 _KEPT_MESSAGE = 200
 _KEPT_ERRORS = 1000
 
 
-def _merge_errors(kept: list[tuple[int, bytes]], new: list[tuple[int, bytes]]) -> list[tuple[int, bytes]]:
+def _merge_errors(script: str, kept: list[tuple[int, bytes]],
+                  new: list[tuple[int, bytes]]) -> list[tuple[int, bytes]]:
     """Error messages from dropped output, bounded: a loop printing the same
-    error for ten minutes must not fill memory. _result only needs, per
-    line, whether bash said something that isn't a warning, so keep the
-    first message of each kind per line, cut short, and at most
-    _KEPT_ERRORS of them: only the first real one decides the result, and a
-    block can print made-up line numbers."""
-    seen = {(n, msg.startswith(b"warning:")) for n, msg in kept}
+    error for ten minutes must not fill memory. _real_errors only
+    needs, per line, whether bash said something that isn't a notice, so keep
+    the first such message per line, cut short, and at most _KEPT_ERRORS of
+    them: only the first real one decides the result, and a block can print
+    made-up line numbers. One that tells of a job's end may not count
+    (_without_stopped), so it doesn't stand for the line's others."""
+    seen = {(n, _ENDED.match(msg) is None) for n, msg in kept}
     out = list(kept)
     for n, msg in new:
         if len(out) >= _KEPT_ERRORS:
             break
-        key = (n, msg.startswith(b"warning:"))
-        if key not in seen:
+        if (key := (n, _ENDED.match(msg) is None)) not in seen and not _is_notice(script, msg):
             seen.add(key)
             out.append((n, msg[:_KEPT_MESSAGE]))
     return out

@@ -1983,6 +1983,71 @@ def test_an_error_that_the_readme_shows_differently() -> None:
         assert "another error" not in b.detail
 
 
+def test_another_error_shown_below_a_command_over_several_lines() -> None:
+    md = "```console\n$ demo a \\\n    --b\nError: cannot do a\n$ demo b\nError: b\n```\n"
+    for line in (1, 2):
+        [b] = _judged(md, BlockResult(1, "Error: a is a list\n", line, 0.1)).blocks
+        assert b.detail.endswith("and the README shows another error in line 4")
+    # One that never ends.
+    [b] = _judged("```sh\ndemo a \\\n```\n", BlockResult(1, "Error: a is a list\n", 1, 0.1)).blocks
+    assert "another error" not in b.detail
+
+
+# Line 11 runs in the first block, too, in place of `brew install demo`.
+BROUGHT = "# Demo\n\nRun it:\n\n```sh\nbrew install demo\n{}\n```\n\n```sh\n{}\n```\n\n```sh\n{}\n```\n"
+
+
+def test_a_line_of_a_later_block_that_failed_further_up() -> None:
+    needs = BlockResult(2, "demo: error: the following arguments are required: x\n", 1, 0.1)
+    md = BROUGHT.format("demo --version", "demo serve", "pip install demo")
+    b, later, _ = _judged(md, BAD, needs, GOOD).blocks
+    assert (b.line, b.command) == (15, "pip install demo")
+    # The install didn't happen, so what comes next is no mistake of the README.
+    assert (later.status, later.detail) == ("couldn't-verify", "may depend on line 15 (exit 2 at line 11)")
+
+
+def test_what_a_block_left_undone_below_a_line_of_a_later_one() -> None:
+    md = BROUGHT.format("demo run", "ls", "pip install demo")
+    steps = prepare_all(parse(md), md)
+    r = _judged(md, BAD, GOOD, GOOD)
+    assert [c.line for c in report.lines_not_tried(r, steps, ["demo"], {"demo"})] == [7]
+    # `demo run` is the second command there, though its line comes first.
+    assert report.did_nothing(steps[0], r.blocks[0])
+    r = _judged(md, replace(BAD, failed_line=2), GOOD, GOOD)
+    assert r.blocks[0].line == 7 and not report.did_nothing(steps[0], r.blocks[0])
+
+
+def test_a_line_of_a_later_block_above_the_readers_folder() -> None:
+    md = "```sh\nbrew install demo\ncd your-project\ndemo init\n```\n\n```sh\npip install demo\n```\n"
+    b = _judged(md, BAD, BAD).blocks[0]
+    assert b.detail == "unclear error (exit 1 at line 8)"
+
+
+def test_a_line_of_a_later_block_comes_before_what_is_below_it() -> None:
+    needs = BlockResult(2, "demo: error: the following arguments are required: x\n", 2, 0.1)
+    # Line 11 enters the reader's folder, and `demo init` in line 7 runs there.
+    md = "# X\n\nRun it:\n\n```sh\nbrew install demo\ndemo init\n```\n\n```sh\n{} demo\n```\n"
+    b = _judged(md.format("cd your-project && pip install"), needs, GOOD).blocks[0]
+    assert (b.line, b.status) == (7, "couldn't-verify") and "new folder that unrot made" in b.detail
+    # Or it starts something that still runs.
+    still = replace(needs, kept_terminal=True, at_line=1)
+    b = _judged(md.format("pip install demo && start"), still, GOOD).blocks[0]
+    assert b.detail == "may depend on line 11 (exit 2 at line 7)"
+    # What is shown below it isn't for the command above it.
+    md = ("```console\n$ demo x\n$ brew install demo\n$ demo y\nError: no y\n```\n\n"
+          "```sh\npip install demo\n```\n")
+    b = _judged(md, BlockResult(1, "Error: no x\n", 1, 0.1), GOOD).blocks[0]
+    assert b.line == 2 and b.detail == "unclear error (exit 1 at line 2)"
+
+
+def test_an_empty_line_between_prompts_hides_nothing_that_was_left_undone() -> None:
+    needs = BlockResult(2, "demo: error: the following arguments are required: x\n", 1, 0.1)
+    for gap in ("", "\n"):
+        md = f"```console\n$ ls\n{gap}$ pip install demo\n$ export A=1\n```\n\n```sh\ndemo serve\n```\n"
+        later = _judged(md, replace(BAD, failed_line=2), needs).blocks[1]
+        assert later.detail.startswith("may depend on line "), gap
+
+
 @pytest.mark.parametrize(("prose", "says"), [("Start it:", True), ("With it on your PATH:", False)])
 def test_a_program_that_was_built_but_is_not_on_the_path(prose: str, says: bool, capsys) -> None:
     md = f"# demo\n\n```sh\ngo build\n```\n\n{prose}\n\n```sh\ndemo\n```\n"
@@ -2214,6 +2279,15 @@ def test_a_long_readme_takes_no_time_to_search_for_keys() -> None:
             report._unnamed_key(["DEMO_API_KEY is not set"], f"your token {text}", {"demo"})
 
 
+def test_a_long_line_of_the_same_command_takes_no_time() -> None:
+    for pattern, text in ((report._OTHER_BRANCH, "git clone "), (report._GIT_CLONE, "git clone "),
+                          (report._PROMPT, "\n"), (report._STOPS_ONE, " \n"),
+                          (report._YOURS, "EnvironmentxNotFound")):
+        with cpu_limit(1, text):
+            assert pattern.sub("", text * (150_000 // len(text))) is not None
+    assert report._GIT_CLONE.findall("git clone a/x.git && git clone b git clone c/y") == ["x", "y"]
+
+
 def test_a_route_that_the_readme_shows_is_not_there() -> None:
     gone = BlockResult(0, '{"detail":"Not Found"}\n', None, 0.1)
     md = "# Demo\n\n```sh\ncurl -s localhost:8000/users/1\n```\n"
@@ -2234,6 +2308,18 @@ def test_a_route_that_the_readme_shows_is_not_there() -> None:
 def test_a_script_that_ends_at_its_own_question(output: str, reason: str) -> None:
     r = _judged("# Demo\n\n```sh\n./go.sh\n```\n", BlockResult(1, output, 1, 0.1))
     assert r.blocks[0].reason == reason
+
+
+def test_a_title_that_never_ends_is_no_question() -> None:
+    r = _judged("```sh\n./go.sh\n```\n", BlockResult(1, "\x1b]0;Name?", 1, 0.1))
+    assert r.blocks[0].reason == "unclear error"
+
+
+def test_an_error_above_output_that_the_readme_shows() -> None:
+    trace = 'Traceback (most recent call last):\n  File "a.py", line 1, in <module>\nValueError: no\n'
+    [b] = _judged("```console\n$ demo a; false\nshown\n```\n",
+                  BlockResult(0, f"{trace}\nshown\n", None, 0.1, shown_exit=1)).blocks
+    assert (b.status, b.detail) == ("couldn't-verify", "printed an error: ValueError: no")
 
 
 def test_only_a_step_that_can_leave_something_is_an_excuse() -> None:
@@ -2756,3 +2842,73 @@ def test_a_function_that_only_fish_can_load() -> None:
         lacks = BlockResult(127, "bash: demo: command not found\n", 1, 0.1)
         steps = _build(f"For fish:\n\n```sh\n{loads}\n```\n\nThen:\n\n```sh\ndemo run\n```\n", lacks, lacks)
         assert [b.status for b in steps] == ["skipped", status], loads
+
+
+@pytest.mark.parametrize(("others", "pip", "status"), [
+    ("pipx install tidy", "pip install tidy", "fail"),
+    ("pipx install tidy\npipx inject tidy tidy-db", "pip install tidy", "couldn't-verify"),
+    ("uv tool install tidy --with tidy-db", "pip install tidy", "couldn't-verify"),
+    ("uv tool install tidy --with=tidy-db,tidy-x", "pip install tidy tidy-db", "couldn't-verify"),
+    ("pipx install tidy\npipx inject tidy tidy-db", "pip install tidy tidy_db", "fail"),
+    ("uv tool install --with 'tidy-db>=2' tidy", "pip install tidy tidy_db", "fail"),
+])
+def test_a_plugin_that_unrot_left_out_with_its_installer(others: str, pip: str, status: str) -> None:
+    md = f"```sh\n{others}\n```\nor\n```sh\n{pip}\n```\n```sh\ntidy db\n```\n"
+    steps = prepare_all(parse(md), md)
+    assert steps[0].skip_reason
+    results = {1: BlockResult(0, "", None, 0.1),
+               2: BlockResult(2, "Usage: tidy\nError: No such command 'db'.\n", 1, 0.1)}
+    last = report.build("README.md", steps, results, markdown=md, own={"tidy"}).blocks[2]
+    assert (last.status, last.waits_for is not None) == (status, status != "fail"), last.detail
+
+
+@pytest.mark.parametrize(("command", "error", "excused"), [
+    ("tidy x", "Error: went wrong", True),
+    ("python -c 'import tidy_db'", "ModuleNotFoundError: No module named 'tidy_db'", True),
+    ("other x", "Error: tidy-db isn't there", True),
+    ("tidy x", "ModuleNotFoundError: No module named 'requests'", False),  # tidy's own
+    ("other x", "Error: went wrong", False),
+    ("git clone https://github.com/x/y", "fatal: repository 'https://github.com/x/y/' not found", False),
+])
+def test_a_plugin_that_was_left_out_excuses_only_what_may_lack_it(command: str, error: str,
+                                                                          excused: bool) -> None:
+    md = ("```sh\npipx install tidy\npipx inject tidy tidy-db\n```\nor\n```sh\npip install tidy\n```\n"
+          f"```sh\n{command}\n```\n")
+    steps = prepare_all(parse(md), md)
+    results = {1: BlockResult(0, "", None, 0.1), 2: BlockResult(1, f"{error}\n", 1, 0.1)}
+    last = _strict("README.md", steps, results, markdown=md, own={"tidy"}).blocks[2]
+    assert (last.status, last.waits_for) == (("couldn't-verify", 3) if excused else ("fail", None))
+
+
+@pytest.mark.parametrize(("start", "asks", "status"), [
+    ("docker run -p 8000:8000 x/tidy", "curl localhost:8000/health", "couldn't-verify"),
+    ("docker run -d -p 9000:8000 x/tidy", "curl localhost:8000/health", "fail"),  # on another port
+    ("docker run x/tidy", "curl localhost:8000/health", "fail"),
+    ("docker pull x/tidy", "curl localhost:8000/health", "fail"),
+])
+def test_a_server_that_unrot_left_out_for_an_install(start: str, asks: str, status: str) -> None:
+    md = f"# Tidy\n\n## Install\n\n```sh\n{start}\n```\n```sh\npip install tidy\n```\n```sh\n{asks}\n```\n"
+    steps = prepare_all(parse(md), md)
+    assert (steps[0].skip_reason or "").startswith("alternative to line ")
+    refused = "curl: (7) Failed to connect to localhost port 8000 after 0 ms: Couldn't connect to server\n"
+    results = {1: BlockResult(0, "", None, 0.1), 2: BlockResult(7, refused, 1, 0.1)}
+    last = _strict("README.md", steps, results, markdown=md).blocks[2]
+    assert (last.status, last.waits_for) == (status, 6 if status != "fail" else None), last.detail
+
+
+def test_a_server_that_unrot_left_out_excuses_no_other() -> None:
+    docker, pip = "```sh\ndocker run -p 8000:8000 x/tidy\n```\n", "```sh\npip install tidy\n```\n"
+    refused = "curl: (7) Failed to connect to localhost port 8000 after 0 ms: Couldn't connect to server\n"
+    asks = "```sh\ncurl localhost:8000/health\n```\n"
+    fine, crash, no = (BlockResult(0, "", None, 0.1), BlockResult(1, "Error: went wrong\n", 1, 0.1),
+                       BlockResult(7, refused, 1, 0.1))
+    # The README has another start it, and that one failed.
+    md = f"# Tidy\n\n## Install\n\n{docker}{pip}```sh\ntidy serve &\n```\n{asks}"
+    steps = prepare_all(parse(md), md)
+    last = report.build("README.md", steps, {1: fine, 2: crash, 3: no}, markdown=md).blocks[3]
+    assert last.detail == "may depend on line 12 (exit 7 at line 15)"
+    # Or it only comes later.
+    md = f"# Tidy\n\n## Install\n\n{pip}{asks}{docker}"
+    steps = prepare_all(parse(md), md)
+    assert (steps[2].skip_reason or "").startswith("alternative to line ")
+    assert _strict("README.md", steps, {0: fine, 1: no}, markdown=md).blocks[1].status == "fail"

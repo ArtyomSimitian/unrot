@@ -234,10 +234,17 @@ def _is_other_file(name: str, text: str) -> bool:
     return not re.search(r"(?:conf|config|settings)\.py$", name) and _only_sets_values(text)
 
 
+def parse_python(code: str) -> ast.Module:
+    """The README's Python code, without Python's own warnings about it (`"\\d"`) in unrot's output."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return ast.parse(code)
+
+
 def _only_sets_values(text: str) -> bool:
     """Whether Python code does nothing when it runs: lines for a settings file."""
     try:
-        body = ast.parse(text).body
+        body = parse_python(text).body
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         return False
     return all(isinstance(s, (ast.Assign, ast.AnnAssign)) and not any(
