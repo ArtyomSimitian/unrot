@@ -3406,14 +3406,16 @@ def _is_notice(script: str, n: int, message: bytes) -> bool:
 
 
 _READONLY = re.compile(rb"(\w+): readonly variable\s*")
+_ENDS_AT_ERROR = re.compile(r"\s*set\s+-(?:\w*e|o\s+errexit)")
 
 
 def _runs_anyway(script: str, n: int, name: str) -> bool:
     """Whether 1-based line n sets a variable of bash's own, such as UID, only in front of commands:
     `UID=$(id -u) make up`. bash then runs those with the value it has. But of `UID=1; make up` it runs
-    nothing, and `export UID=1` fails."""
+    nothing, `export UID=1` fails, and after `set -e` it ends."""
     lines = script.split("\n")
-    return _sets_in_front("\n".join(lines[slice(*_command_lines(lines, n))]), name)
+    return not any(_ENDS_AT_ERROR.match(line) for line in lines[:n]) and _sets_in_front(
+        "\n".join(lines[slice(*_command_lines(lines, n))]), name)
 
 
 @lru_cache(maxsize=32)  # a loop may say it thousands of times
