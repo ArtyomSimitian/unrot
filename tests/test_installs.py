@@ -1931,3 +1931,14 @@ def test_what_two_later_options_need_runs_once() -> None:
     assert first.script == "export A=1\npip install foo\nexport B=1\npip install bar\nfoo\nbar\n"
     assert first.left_out == ((2, "alternative to line 10, which runs here"),
                               (3, "alternative to line 12, which runs here"))
+
+
+@pytest.mark.parametrize(("program", "use", "runs"), [
+    ("npm install -g foo-bar", "python -c 'from foo_bar import x'", True),
+    ("cargo install foo-bar", "python3 -m foo_bar", True),
+    ("npm install -g foo-bar", "foo-bar", False),
+    ("go install github.com/x/foo-bar@latest", "python -c 'import json'", False),
+])
+def test_a_program_is_no_way_to_get_a_module(program: str, use: str, runs: bool) -> None:
+    md = f"# X\n\n## Install\n\n### CLI\n\n{_sh(program)}### Python\n\n{_sh('pip install foo-bar', use)}"
+    assert _runs(md) == [True, runs, True]

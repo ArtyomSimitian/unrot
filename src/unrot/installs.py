@@ -985,6 +985,11 @@ def _two_languages(a: _Option, b: _Option) -> bool:
     return {a.install.tool, b.install.tool} == {"npm", "pip"} and not (a.install.program or b.install.program)
 
 
+# What brings a program of a name, and never the Python module of that name that pip has.
+_NOT_PYTHONS = {"npm", "yarn", "pnpm", "bun", "cargo", "cargo-binstall", "go", "script"}
+_IMPORTS = re.compile(r"\b(?:import|from|python[\d.]* -m)\s{1,9}([A-Za-z_]\w*)")
+
+
 def _join_conda(groups: dict[tuple[object, str], list[_Option]]) -> None:
     """conda has no extras: its `x` is another way to do pip's `x[cli]`. Only
     if conda isn't there; with it, pip adds the extra to conda's x."""
@@ -1116,6 +1121,8 @@ def alternatives(scripts: list[Candidate | None], all_headings: list[tuple[str, 
 
     kept: set[_Option] = set()
     instead: dict[_Option, set[_Option]] = {}
+    imported = {_name(m): n for n, script in enumerate(scripts) if script  # and the last step that does
+                for m in _IMPORTS.findall(script.text)}
     for group in groups.values():
         ours = [o for o in group if o.ours]
         if len({o.install.way for o in group}) == 1 or not ours:
@@ -1126,7 +1133,9 @@ def alternatives(scripts: list[Candidate | None], all_headings: list[tuple[str, 
         chosen = next((o for o in [*others, *ours] if o.available), (others or ours)[0])
         for o in group:
             forced = scripts[o.step].forced  # type: ignore[union-attr]
-            if o.install.way == chosen.install.way or _two_languages(o, chosen) or forced:
+            if o.install.way == chosen.install.way or _two_languages(o, chosen) or forced or (
+                    o.available and o.install.tool == "pip" and chosen.install.tool in _NOT_PYTHONS
+                    and any(imported.get(p.split("[")[0], -1) >= o.step for p in o.install.packages)):
                 kept.add(o)
             else:
                 instead.setdefault(o, set()).add(chosen)
