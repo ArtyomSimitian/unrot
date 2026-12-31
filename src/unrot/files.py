@@ -8,6 +8,7 @@ untrusted: it is looked up in git's own list, never resolved from the disk.
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import re
 import stat
@@ -119,7 +120,13 @@ def holds_secrets(name: str) -> bool:
 
 
 # Also one in a comment: `cat .env` prints an old key there.
-_SETTING = re.compile(r"\s*(?:#[#\s]*)?(?:export\s+)?([A-Za-z_][\w.]*)\s*=\s*(.+)")
+_SETTING = re.compile(r"\s*(?:#[#\s]*)?(?:(?:export|declare\s+-x|set\s+-a\s*;)\s+)*"
+                      r"([A-Za-z_][\w.]*)\s*=\s*(.+)")
+# As Node and Ruby read it too. In a comment it is prose: `# Note: ...`.
+_COLON = re.compile(r"\s*(?:export\s+)?([A-Za-z_][\w.]*):\s+(.+)")
+# After a name, its value as a shell reads it, if one more setting follows: `A=x B=y`, `A=x; export B=y`.
+_NEXT = re.compile(r"""=((?>(?:[^\s;&"'\\]|\\.|"(?>(?:[^"\\]|\\.)*)"|'[^']*')*))"""
+                   r"(?:[ \t]*(?:;|&&)[ \t]*|[ \t]+)(?=(?:export[ \t]+)?([A-Za-z_]\w*)=)")
 _SECRET_NAME = re.compile(r"(?:^|[_.]|DB|PG)"
                           r"(?:PASS(?:WORD|WD|PHRASE)?|SECRET|TOKEN|(?:API|SECRET|ACCESS)?KEY)(?:[_.]|$)",
                           re.IGNORECASE)
@@ -149,6 +156,34 @@ def _as_quoted(value: str) -> Iterator[str]:
     yield value.replace("'", "''")
     yield value.replace("'", r"'\''")
     yield re.sub(r"(['\\])", r"\\\1", value)
+
+
+def _settings(text: str, start: int, end: int) -> Iterator[re.Match[str]]:
+    """The setting on a line, and each by itself if there are more."""
+    if (m := _SETTING.match(text, start, end) or _COLON.match(text, start, end)) is None:
+        return
+    yield m
+    at, name_end = start, m.end(1)
+    while more := _NEXT.match(text, name_end, end):
+        if one := _SETTING.match(text, at, more.end(1)):
+            yield one
+        at, name_end = more.end(), more.end(2)
+    if at > start and (last := _SETTING.match(text, at, end)):
+        yield last
+
+
+def _inside(name: str, value: str) -> Iterator[tuple[str, str]]:
+    """A value with its name, and if it is JSON the strings in it: a program may print one by itself."""
+    yield name, value
+    if value.startswith(("{", "[")) and value.endswith(("}", "]")):
+        with contextlib.suppress(ValueError, RecursionError):
+            left = [(name, json.loads(value))]
+            while left:
+                name, part = left.pop()
+                if isinstance(part, str):
+                    yield name, part
+                elif isinstance(part, (dict, list)):
+                    left += part.items() if isinstance(part, dict) else [(name, x) for x in part]
 
 
 def _forms(text: str, m: re.Match[str]) -> Iterator[str]:
@@ -194,15 +229,14 @@ def private_values(root: Path, beside: Iterable[Path] = ()) -> list[str] | None:
                 end = -1
                 for line in text.split("\n"):
                     start, end = end + 1, end + 1 + len(line)
-                    if (m := _SETTING.match(text, start, end)) is None:
-                        continue
-                    for value in _forms(text, m):
+                    for key, value in (pair for m in _settings(text, start, end)
+                                       for form in _forms(text, m) for pair in _inside(m[1], form)):
                         # A short one stands everywhere. So does a number or a plain word such as
                         # "production", unless its name says that it is a secret. `# Database =====` is a
                         # title.
                         plain = value.isalpha() or value.isdigit()
                         if len(value) >= 8 and len({*value}) > 1 and not _KEY_EDGE.fullmatch(value) and (
-                                not plain or _SECRET_NAME.search(m[1]) and value.lower() not in _COMMON):
+                                not plain or _SECRET_NAME.search(key) and value.lower() not in _COMMON):
                             found.add(value)
                             if len(found) > MAX_VALUES:
                                 return None
