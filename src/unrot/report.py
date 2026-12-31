@@ -1116,6 +1116,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                    else did if partly and not b.for_contributors else "")
     if builds is not None:
         blocks = [_with_its_install(i, blocks, steps, markdown, own, builds) for i in range(len(blocks))]
+    blocks = [_with_later_install(b, steps) for b in blocks]
     # Last: the steps after it had the project, so it excuses nothing.
     blocks = [replace(b, status=COULDNT_VERIFY, reason=PLACEHOLDER, line=s.blank_clone[0], partly=True,
                       detail=f"{PLACEHOLDER} at line {s.blank_clone[0]}, the rest ran with unrot's copy")
@@ -1251,6 +1252,22 @@ def _with_its_install(i: int, blocks: list[BlockReport], steps: list[Step], mark
                    waits_for=at.waits_for or failed,
                    detail=b.detail.replace(f"{said}: {tool}",
                                            f"{SHOWN_FIRST}: {tool}, by line {line}, which {why}", 1))
+
+
+def _with_later_install(b: BlockReport, steps: list[Step]) -> BlockReport:
+    """The row of a tool that isn't there, with the line of the README that installs it, if that is below."""
+    assumes = f"{ASSUMES_TOOL}: {b.missing_tool}"
+    if b.missing_tool is None or assumes not in b.detail:
+        return b
+    for s in steps:
+        lines = (s.script or "").split("\n")
+        for first, end in statements(s.script or ""):
+            at = s.readme_line(first + 1)
+            if at > (b.line or b.start_line) and installs(b.missing_tool, "\n".join(lines[first:end])):
+                late = f"{b.missing_tool}, at line {at}"
+                return replace(b, detail=b.detail.replace(
+                    assumes, f"uses a tool that the README installs only further down: {late}", 1))
+    return b
 
 
 def commands_of(block: Block) -> Iterator[tuple[int, str, tuple[str, ...]]]:

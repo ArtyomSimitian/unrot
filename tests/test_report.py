@@ -221,10 +221,14 @@ def test_an_install_anywhere_above_the_block_counts(between: str) -> None:
 
 
 def test_an_install_after_the_failing_command_does_not_count() -> None:
-    assumes = "assumes a tool the README doesn't install: uv"
-    for md in (f"```sh\nuv sync\n```\n\n{INSTALL}\n", "```sh\nuv sync\npip install uv\n```\n",
-               "```sh\nuv sync || pip install uv\n```\n"):
-        assert _failed(md, _not_found("uv", 1), 1).detail == f"{assumes} (exit 127 at line 2)"
+    late = "uses a tool that the README installs only further down: uv, at line"
+    for md, said in (
+            ("```sh\nuv sync\n```\n\n```sh\ncd x\npip install -q \\\n  uv\n```\n", f"{late} 7"),
+            ("```sh\nuv sync\npip install uv\n```\n", f"{late} 3"),
+            ("```sh\nuv sync || pip install uv\n```\n", "assumes a tool the README doesn't install: uv")):
+        b = _failed(md, _not_found("uv", 1), 1)
+        assert (b.status, b.reason) == ("fail", "assumes a tool")
+        assert b.detail == f"{said} (exit 127 at line 2)"
 
 
 @pytest.mark.parametrize(("tool", "reason"), [
@@ -656,7 +660,7 @@ def test_a_command_of_the_projects_own_names_the_step_that_should_install_it(ins
     for later in ([BlockResult(0, "", None, 0.1)], []):
         b = _with_builds(md, NOT_THERE, *later)[0]
         assert (b.reason, b.waits_for) == ("unclear error", None)
-        assert b.detail.startswith("assumes a tool")
+        assert b.detail.startswith(("assumes a tool", "uses a tool that the README installs only further"))
 
 
 def test_a_command_of_the_python_package_names_the_step_that_should_install_it() -> None:

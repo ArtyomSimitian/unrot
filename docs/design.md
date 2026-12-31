@@ -1328,6 +1328,7 @@ container.
 `assumes a tool the README doesn't install` (for example `poetry` with no install
 step) has its own reason, so the study can count it separately. It is a `fail` with `--strict` only: otherwise
 `couldn't-verify`, or what the step came to with the tool if unrot could install it, and a note names the tool.
+If a step further down installs it, the detail names that line.
 It applies when a shell said `<tool>: command not found` about the failing
 line, not another one (a `sh -c`, script or `env` message, which names no
 line of the block, counts if the block ended in 127, or make said `Error 127`
