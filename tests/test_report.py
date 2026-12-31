@@ -2916,3 +2916,15 @@ def test_a_server_that_unrot_left_out_excuses_no_other() -> None:
     steps = prepare_all(parse(md), md)
     assert (steps[2].skip_reason or "").startswith("alternative to line ")
     assert _strict("README.md", steps, {0: fine, 1: no}, markdown=md).blocks[1].status == "fail"
+
+
+@pytest.mark.parametrize(("npm", "own", "status"), [
+    ("npm install -g cowsay", "x", "couldn't-verify"), ("npm i cowsay --global", "x", "couldn't-verify"),
+    ("npm install cowsay", "x", "fail"), ("npm install -g cowsay-x", "x", "fail"),
+    ("npm install -g cowsay", "cowsay", "fail")])  # the same program, wherever it comes from
+def test_two_programs_of_one_name(npm: str, own: str, status: str) -> None:
+    md = f"```sh\npip install cowsay\n```\n\n## At a terminal\n\n```sh\n{npm}\ncowsay hi\n```\n"
+    said = "usage: cowsay [-h] -t TEXT\ncowsay: error: the following arguments are required: -t/--text\n"
+    results = {0: GOOD, 1: BlockResult(2, said, 2, 0.1)}
+    b = report.build("README.md", prepare_all(parse(md), md), results, markdown=md, own={own}).blocks[1]
+    assert b.status == status

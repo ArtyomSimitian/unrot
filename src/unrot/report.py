@@ -23,15 +23,15 @@ from unrot.checkout import COPY, NEW_CLONE, Copy, blames_copy, clone_folder, git
 from unrot.evidence import (AT_IMPORT, BUILD, CLEAR, COMMAND, CONFLICT, CRASH, CUT, EXTRA, FLAG, IMPORT,
                             INSTALLED_CLASH, INSTALLED_IMPORT, LINK, MISSPELT, NEEDS_ARGUMENT, NEEDS_OPTION,
                             NEVER_STARTS, NOT_ACTIVATED, NOT_IN_PACKAGE, NOT_ON_PYPI, NO_COMMAND, NO_FOLDER,
-                            NO_OPTION, NO_REPO, NO_TARGET, OLD_PYTHON, PACKAGE, SCRIPT, TOOL, UNCLEAR,
-                            WRONG_FOLDER, WRONG_PYTHON, Kind, MissingExtra, Place, after_cd,
+                            NO_OPTION, NO_REPO, NO_TARGET, OLD_PYTHON, OPTION, PACKAGE, SCRIPT, TOOL, UNCLEAR,
+                            VALUE, WRONG_FOLDER, WRONG_PYTHON, Kind, MissingExtra, Place, after_cd,
                             asks_extra, bad_line, beside_extras, clear_error, comes_otherwise,
                             expects_no_extra,
                             in_other_folder, installs_build, last_cd, last_error, left_to_reader,
                             may_be_elsewhere, may_come_from, misnames, missing_extras, misspells,
                             names_program, needs_python, no_such_extra, not_activated, not_pythons,
                             only_apts_python_has, only_tells, pip_does_it_too, pip_installs, pip_works,
-                            raised_in, runs_only, told_to_have, unknown_option, wants_login,
+                            raised_in, runs_only, told_to_have, two_of_a_name, unknown_option, wants_login,
                             wants_other_python, NO_ROUTE, PACKAGE_OF, is_in_named_folder, repo_of_link)
 from unrot.installs import block_for_contributors, gets_only_others, parse_install, puts_beside
 from unrot.needs import (DISPLAY, GIT_REPO, NETWORK, NO_BUILD, ONLY_THE_READER, PRODUCT, PROMPT,
@@ -1951,6 +1951,9 @@ def _clear_kind(step: Step, b: BlockReport, result: BlockResult, markdown: str,
             screen_lines(result.output), step.block.prose_before or "", "".join(b.headings[-1:]), above,
             folders or {}):
         return None  # "In `web`:"
+    if kind in (OPTION, VALUE, NEEDS_OPTION, NEEDS_ARGUMENT) and any(
+            two_of_a_name(c.name, markdown) for c in commands_in(command) if package_name(c.name) not in own):
+        return None  # which of them runs depends on the reader's PATH
     if result.shorthand:
         return None  # `demo start/stop`: the reader takes one of the two
     if result.on_index and kind in (NOT_ON_PYPI, PACKAGE, BUILD):
