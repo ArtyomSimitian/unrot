@@ -1951,6 +1951,9 @@ def test_a_deactivate_goes_with_the_environment() -> None:
     assert _steps(_sh("uv venv\n. .venv/bin/activate\nuv pip install foo", "pip install foo", "deactivate")
                   )[2].skip_reason == "alternative to line 8"
     assert _steps(_sh(venv, "deactivate"))[1].script == "deactivate\n"
+    # There is another one, from before.
+    two = _sh(f"{venv}\nfoo", "uv venv\nsource .venv/bin/activate\nuv pip install foo", "deactivate")
+    assert [bool(s.skip_reason) for s in _steps(two)] == [False, True, False]
 
 
 @pytest.mark.parametrize(("first", "second", "runs"), [

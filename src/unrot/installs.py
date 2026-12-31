@@ -2365,14 +2365,18 @@ def _leave_deactivations(scripts: list[Candidate | None], parsed: list[list[_Com
                          out: dict[int, list[LeftOut]]) -> None:
     """Leave out a `deactivate` if what activated the environment is left out."""
     line = 0  # README line of what runs instead, while the environment isn't there
+    active = False  # whether an earlier one still is
     for n, script in enumerate(scripts):
         gone = {part.first: part.instead for part in out.get(n, [])}
         for command in parsed[n] if script else ():
             for words in command.parts:
                 if _activates(words) or _enters_conda(words):
-                    line = gone.get(command.first, 0)
-            if line and command.parts == (("deactivate",),) and command.first not in gone and not (
-                    script and script.forced):
+                    active = active or command.first not in gone
+                    line = 0 if active else gone[command.first]
+            if command.parts != (("deactivate",),) or command.first in gone:
+                continue
+            active = False
+            if line and not (script and script.forced):
                 out[n] = sorted([*out.get(n, []), LeftOut(command.first, command.last, line)],
                                 key=lambda part: part.first)
 
