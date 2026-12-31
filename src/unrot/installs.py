@@ -1162,15 +1162,15 @@ def alternatives(scripts: list[Candidate | None], all_headings: list[tuple[str, 
         needed = any(used.get(f, -1) > n for f in _made(parsed[n], tools.known))
         if left := _left_out(parsed[n], pairs, keep.get(n, set()), needed):
             out[n] = _keep_cd(parsed, n, pairs[0][1], left, names, exists, *firsts)
-    _leave_clones(scripts, parsed, dropped, out)
+    cloned_twice = _cloned_twice(scripts, parsed, available, programs)
+    _leave_clones(scripts, parsed, dropped, out, cloned_twice)
     _leave_environments(scripts, parsed, out)
     _run_in_place(scripts, parsed, here, dropped, out)
     installed_by = _installed_by(groups, kept)
     repeats = _again(scripts, parsed, parts, installed_by)
     repeats |= _managed(parsed, parts, [pair for pairs in dropped.values() for pair in pairs], keep)
     repeats |= _from_checkout(scripts, parsed, in_list, options, kept)
-    repeats |= _conda_left_over(parsed, options, dropped, keep) | _cloned_twice(
-        scripts, parsed, available, programs)
+    repeats |= _conda_left_over(parsed, options, dropped, keep) | cloned_twice
     repeats |= {n: line for n, line in _in_docker(parsed, parts, installed_by, own, services).items()
                 if not available("docker", n)}
     same = _same_scripts(scripts, parsed, here, in_list, available)
@@ -2341,11 +2341,15 @@ def _leave_environments(scripts: list[Candidate | None], parsed: list[list[_Comm
 
 
 def _leave_clones(scripts: list[Candidate | None], parsed: list[list[_Command]],
-                  dropped: dict[int, list[tuple[_Option, _Option]]], out: dict[int, list[LeftOut]]) -> None:
+                  dropped: dict[int, list[tuple[_Option, _Option]]], out: dict[int, list[LeftOut]],
+                  twice: Collection[int]) -> None:
     """`git clone x`, `cd x`, `uv sync`, and the same with `pip install .` in the next block or the one
-    before: of a block whose install is left out, the clone goes too, else there is one within the other."""
+    before: of a block whose install is left out, the clone goes too, else there is one within the other.
+    Not if the other block goes, as one that clones `twice`."""
     for n, pairs in dropped.items():
         chosen = pairs[0][1]
+        if chosen.step in twice:
+            continue
         first, last = sorted((n, chosen.step))
         gone = {part.first for part in out.get(n, [])}
         rest = [words for c in parsed[n] if c.first not in gone for words in c.parts or [("?",)]]

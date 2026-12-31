@@ -1964,3 +1964,9 @@ def test_a_clone_goes_with_its_install(first: str, second: str, runs: list[bool]
     clone = "git clone https://github.com/x/foo\ncd foo\n"
     ways = [f"### {'uv' if 'uv ' in w else w.split()[0]}\n\n{_sh(clone + w)}" for w in (first, second)]
     assert _runs("# foo\n\n## Install\n\n" + "".join(ways)) == runs
+
+
+def test_one_of_two_clones_stays() -> None:
+    clone = "git clone https://github.com/x/foo\ncd foo\n"
+    md = _sh(f"{clone}uv sync") + "Or with pip:\n\n" + _sh(f"{clone}pip install -e .", "uv run foo x")
+    assert [s.script for s in _steps(md)] == [clone, None, "uv run foo x\n"]
