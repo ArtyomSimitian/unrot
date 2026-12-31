@@ -164,8 +164,9 @@ def ask(client: Anthropic, limit: float, before: RunReport, failed: Failure, mar
         if seen.private is None:
             unseen = f"{NO_OUTPUT}."
         elif not seen.files.names:
-            unseen = ("Claude saw only the README and the output, not your files: this folder isn't a git "
-                      "repository.")
+            unseen = "Claude saw only the README and the output, not your files: " + (
+                "git names none here that it may open." if seen.files.in_git else
+                "this folder isn't a git repository.")
         output = next(o for b, o in zip(before.blocks, seen.outputs, strict=True)
                       if b.index == failed.block.index)
         question = (f"{seen.shown(markdown, before.blocks)}\n\n"

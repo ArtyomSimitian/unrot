@@ -184,6 +184,19 @@ def may_know_better(refusal: Refusal, readme: str, blocks: Collection[Block], ow
         re.search(rf"\[[^\[\]]*\b{re.escape(e)}\b", installed) for e in extras)
 
 
+def shorthand(command: str, output: str, line: int) -> list[Call]:
+    """If a program refused `a/b/c`, which may be short for three of its commands, as in `demo skill a/b/c`:
+    what tells. It takes the line with each of them, but not the last one of these, with `a-b-c`."""
+    for c in (c for _, found in commands_by_line([command]) for c in found):
+        words = [w.text for w in (c.words[2:] if [w.text for w in c.words[:2]] == ["uv", "run"] else c.words)]
+        for n, word in enumerate(words[1:], 1):
+            parts = word.split("/")
+            if len(parts) > 1 and f"'{word}'" in output and all(
+                    _A_COMMAND.fullmatch(p) and not _STANDS_FOR_ONE.fullmatch(p) for p in parts):
+                return [Call(line, words[0], (*words[1:n], p)) for p in (*parts, "-".join(parts))]
+    return []
+
+
 def ask_command(asked: Iterable[Call]) -> str:
     """For the README's shell: what these programs' parsers don't have. Each runs with the Python that its
     script in `bin` names, pipx's say. That one starts in an empty folder, so that no file here is taken for a

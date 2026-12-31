@@ -60,6 +60,22 @@ _PS2 = re.compile(
 )
 
 
+# "sub$ make" and "~/sub$ make", below `$ cd sub`.
+_IN_FOLDER = re.compile(r"(?:\([\w.-]+\)[ \t]*)*(?P<where>[A-Za-z~/.][\w.~/-]*) ?\$ (?P<cmd>[A-Za-z~/.].*)")
+_ENTERS = re.compile(r"(?:^|&&|;)\s*cd\s+(?:[\w.~-]*/)*([\w.~-]+)/?\s*$")
+# What a program that waits for input asks with: "demo> list", "db[x]> ", ">>> 1+1" but not
+# ">>> Building it", "127.0.0.1:6379> get x", "postgres=# ", "(gdb) ", "In [1]: ". Not a log's "info> ".
+_ASKS = re.compile(
+    r"\s*(?:>>>(?! [A-Z][a-z]+(?:ing|ed)\b)|(?!(?:info|warn|error|debug|std)\w*>)[a-z][\w./:@-]{0,40}"
+    r"(?:[(\[][^\s()\[\]]{0,60}[)\]])?\*?>|\d[\d.]{0,20}:\d+>|MariaDB \[[^\s\]]{0,60}\]>"
+    r"|[a-z]\w{0,60}[=-][#>]|\((?:gdb|lldb|i?pdb|Pdb)\)|In \[\d+\]:|irb\([^\s()]{0,40}\)[\d:]*>)(?:\s|$)")
+
+
+def asks_for_input(line: str) -> bool:
+    """Whether a line of shown output is a program's own prompt."""
+    return _ASKS.match(line) is not None
+
+
 class Script(NamedTuple):
     text: str
     """What the runner sources."""
@@ -123,11 +139,14 @@ def from_prompts(lines: list[str], start_line: int) -> Script | None:
     Prompts must match the block's prompt: the least indented prompt with a
     command, and its symbol, so indented output such as curl's "  % Total"
     or "  $ 100.00" isn't run, even when it comes first. PS2 prompts are
-    removed at that same indentation.
+    removed at that same indentation. A prompt that names the folder that the last `cd` went
+    into (`sub$ make`) counts, too.
 
     Shown output lines after a command become `expected`,
     except after an installer (its output is illustrative) and lines that
-    look like comments ("# ..."), which READMEs use to annotate."""
+    look like comments ("# ..."), which READMEs use to annotate. None of a
+    program that is shown with input, which it doesn't get here, and none
+    below a prompt of another shell."""
     script: list[str] = []
     numbers: list[int] = []
     expected: list[tuple[int, str]] = []
@@ -138,6 +157,8 @@ def from_prompts(lines: list[str], start_line: int) -> Script | None:
     top = min(prompts, key=lambda m: len(m.group("indent")))
     indent, symbol = top.group("indent"), top.group("sym")
     scan: Scanner | None = None
+    since = 0  # how many lines of `expected` are older than the last command
+    folder = ""  # that the last `cd` went into
     for i, line in enumerate(lines):
         readme_line = start_line + i
         if scan is not None and scan.needs_more():
@@ -149,8 +170,15 @@ def from_prompts(lines: list[str], start_line: int) -> Script | None:
             numbers.append(readme_line)
             continue
         m = prompt(line)
-        if not m or m.group("indent") != indent or m.group("sym") != symbol:
+        other = _IN_FOLDER.match(line, len(indent)) if not m and line.startswith(indent) else None
+        if other and symbol == "$" and folder and other["where"].rpartition("/")[2] == folder:
+            m = other
+        elif not m or m.group("indent") != indent or m.group("sym") != symbol:
             scan = None
+            if compare and asks_for_input(line):
+                del expected[since:]
+                compare = False
+            compare = compare and not other and not (m and m["who"] and m["cmd"])
             if compare and not _COMMENT.match(line):
                 expected.append((readme_line, line))
             continue  # shown output
@@ -159,7 +187,9 @@ def from_prompts(lines: list[str], start_line: int) -> Script | None:
             scan = None
             compare = False
             continue  # a bare prompt
-        compare = not is_installer(command)
+        compare, since = not is_installer(command), len(expected)
+        if re.search(r"\b(?:cd|pushd|popd)\b", command):
+            folder = enters[1] if (enters := _ENTERS.search(command)) else ""
         scan = Scanner()
         scan.feed(command)
         script.append(command)
@@ -167,6 +197,16 @@ def from_prompts(lines: list[str], start_line: int) -> Script | None:
     if not script:
         return None
     return Script("\n".join(script) + "\n", tuple(numbers), tuple(expected))
+
+
+def shows_a_session(lines: list[str]) -> bool:
+    """Whether a prompt-style block shows output that isn't compared, as it takes input or another shell."""
+    if not any(asks_for_input(ln) or "$ " in ln or "# " in ln for ln in lines) or (
+            found := from_prompts(with_dollars(lines), 0)) is None:
+        return False
+    shown = [ln for i, ln in enumerate(lines) if i not in found.line_map]
+    return any(asks_for_input(ln) or _IN_FOLDER.match(ln.lstrip())
+               or (m := prompt(ln)) and m["who"] and m["cmd"] for ln in shown)
 
 
 _COMMENT = re.compile(r"^\s*#(?:\s|$)")

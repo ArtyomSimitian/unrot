@@ -72,6 +72,7 @@ def test_what_git_has_encrypted_stays_private(repo: Path, monkeypatch: pytest.Mo
         return ask(path, *(("check-attr", "--no-such") if args[0] == "check-attr" else args), **more)
     monkeypatch.setattr(checkout, "_run_git", fails)
     assert ProjectFiles(repo).names == []
+    assert "git names none here" in ProjectFiles(repo).list()
 
 
 @pytest.mark.parametrize("name", [
@@ -316,6 +317,35 @@ def test_a_value_in_all_its_forms(tmp_path: Path, line: str, printed: list[str])
         assert not re.search(r"\w", text)
 
 
+@pytest.mark.parametrize(("line", "values"), [
+    ("export A=x B=secret-value-1", ["x B=secret-value-1", "secret-value-1"]),
+    ("A= B=secret-value-1 # c", ["B=secret-value-1", "secret-value-1"]),
+    ("A=long-first-1; export B='two words'", ["long-first-1", "two words"]),
+    ("set -a; A=secret-value-1", ["secret-value-1"]), ('declare -x A="secret-value-1"', ["secret-value-1"]),
+    ("A: secret-value-1", ["secret-value-1"])])
+def test_more_settings_and_other_ways_to_write_one(tmp_path: Path, line: str, values: list[str]) -> None:
+    (tmp_path / ".env").write_text(line)
+    assert {*values} <= set(private_values(tmp_path) or [])
+
+
+@pytest.mark.parametrize(("line", "value"), [
+    ('A={"a": 1, "token": "secret-value-1"}', "secret-value-1"),
+    ("""A='[{"b":\n{"token": "correcthorse", "mode": "production"}}]'""", "correcthorse"),
+    (r'A="{\"a\": \"secret-value-1\"}"', "secret-value-1")])
+def test_a_value_inside_json(tmp_path: Path, line: str, value: str) -> None:
+    (tmp_path / ".env").write_text(line)
+    found = private_values(tmp_path) or []
+    assert value in found and "production" not in found
+
+
+@pytest.mark.parametrize("line", [
+    "# Note: something here", "# Usage: A=x B=other-words", "A=1 # B=other-words", "A=[not-json-at-all]",
+    "A=1 or B=other-words"])
+def test_what_only_looks_like_one_more_value(tmp_path: Path, line: str) -> None:
+    (tmp_path / ".env").write_text(line)
+    assert not {"something here", "other-words", "not-json-at-all"} & set(private_values(tmp_path) or [])
+
+
 def test_a_value_that_is_printed_between_quotes(tmp_path: Path) -> None:
     value = r"""it's-"a\1`$x"""
     (tmp_path / ".env").write_text(f"K={value}\n")
@@ -349,6 +379,16 @@ def test_a_key_in_the_settings_hides_no_other(tmp_path: Path) -> None:
 
 def test_quotes_that_never_close_take_no_time(tmp_path: Path) -> None:
     (tmp_path / ".env").write_text("""A="\\\nA='\\"x\n""" * 100_000)
+    start = time.process_time()
+    private_values(tmp_path)
+    # About 2 on a fast machine and 5 on GitHub's; minutes if each line looks through the rest.
+    assert time.process_time() - start < 15
+
+
+@pytest.mark.parametrize("text", [
+    "A=1 " * 250_000, 'A="1";' * 150_000, "A= " * 300_000, "A=" + "[" * 500_000 + "]" * 500_000])
+def test_a_long_line_of_settings_takes_no_time(tmp_path: Path, text: str) -> None:
+    (tmp_path / ".env").write_text(text)
     start = time.process_time()
     private_values(tmp_path)
     assert time.process_time() - start < 5

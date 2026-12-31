@@ -158,11 +158,15 @@ Rules run in order; the first match wins, and the match is the reason:
    is a sentence (`Running init!`, `Then set it up`, but not `Rscript run.R`). What could be a command
    runs, also right below such a line: `config done`, `Task default`, `Pip install x`, and whatever starts
    with a program of the repo. If it isn't one, the block doesn't pass. The output isn't compared with
-   what the command really prints.
+   what the command really prints. So is a line for a crontab (`0 3 * * * demo run`, `@daily demo run`).
+   A shell-tagged block that is all lines of a Dockerfile, from its `FROM` on, of a crontab, or SQL with a `;`
+   after each statement is skipped as `not commands`; with any other line in it, it runs.
 3. Prompt style: in `console` blocks or blocks where lines start with `$ ` or
    `% `, only prompt lines are commands; the other lines are the expected
    output shown in the README. In shell blocks, `> `, `➜ `, `❯ `, `λ ` and
-   `~ $ ` count too if the first line that isn't a comment has one.
+   `~ $ ` count too if the first line that isn't a comment has one. So does `sub$ make` or
+   `~/sub$ make` below `$ cd sub`. Below a prompt of another shell (`root@host:/# make`, `x$ make`) nothing is
+   compared, up to the next command.
 4. Other OS: `brew`, `choco`, `winget`, `dnf`, `pacman`, PowerShell and the
    like, or a comment such as `# Windows`, drop the command. A label right
    before the block ("On macOS:", "For Python 3.13 on Windows, ..."), the `<summary>` of the `<details>` it
@@ -645,7 +649,7 @@ worktrees inside the folder. If git can't read the repo, unrot stops with exit 2
 
 For a folder that git tracks in a bigger repo (`packages/app`) that repo is copied, as a step may need `../core` or the workspace further up.
 Outside the folder only `.git` and what git tracks go along, in submodules too, but not a file whose changes git is told to ignore
-(`skip-worktree`, `assume-unchanged`), or that git-crypt or transcrypt encrypts, nor git-crypt's key: people keep secrets in those. Notes name what is new or hidden there. A line before the copy always
+(`skip-worktree`, `assume-unchanged`), or that git-crypt or transcrypt encrypts, nor git-crypt's key (a submodule's or a worktree's neither): people keep secrets in those. Notes name what is new or hidden there. A line before the copy always
 says which repo goes along, and how much that is from 200 MB or 20,000 files on.
 The folder is copied alone if git at the top tracks nothing in it; if the top is a home folder (of any account, or with a
 `.ssh` in it) or above one, as some keep their settings in git; or if git in the folder doesn't use the same `.git` as at the top. A stranger's zip,
@@ -987,7 +991,8 @@ what counts as shown output):
 - **Prompt blocks:** the non-prompt lines after each command, in order.
   The step runs as one script, so all shown lines of the block are checked,
   in order, against the block's whole output. Lines that look like comments
-  (`# ...`) aren't compared.
+  (`# ...`) aren't compared. Nor is what a command prints that is shown with input
+  (`demo> list`, `>>> 1+1`), also not what it says before that: it gets no input here, and no terminal.
 - **Output fence:** a fence with no language, or `text`, `txt`, `output`,
   `plaintext`, `stdout`, or `console`/`shell-session` without prompts, right after a
   runnable block with no shown output of its own. Only blank lines, or one
@@ -1201,7 +1206,8 @@ rules alone, and the AI's answer stands next to them, marked as AI.
   the user name with an empty password. Of a local `.env`, these values
   are not blanked in the output: shorter than 8 characters; only letters or only digits, unless the name
   has PASSWORD, SECRET, TOKEN, KEY or the like as a word of its own; common words such as `postgres`; in a value
-  of several lines, a line shorter than 8 characters, if something stands before each line; written as `KEY: value`.
+  of several lines, a line shorter than 8 characters, if something stands before each line; written as `KEY: value` in a comment (that is mostly prose: `# Note: ...`);
+  a default (`${KEY:-value}`), a value below its name (`KEY: |`), or one set in another way than `KEY=value`, `export KEY=value` or `KEY: value`.
 - **The key.** Only from the environment variable `ANTHROPIC_API_KEY`, and only
   with `--ai`. unrot takes it out of its environment first, so it isn't passed on to git, Docker or
   the container, and it isn't saved or printed. (On Linux another program of the same user can
@@ -1408,6 +1414,7 @@ container.
 `assumes a tool the README doesn't install` (for example `poetry` with no install
 step) has its own reason, so the study can count it separately. It is a `fail` with `--strict` only: otherwise
 `couldn't-verify`, or what the step came to with the tool if unrot could install it, and a note names the tool.
+If a step further down installs it, the detail names that line.
 It applies when a shell said `<tool>: command not found` about the failing
 line, not another one (a `sh -c`, script or `env` message, which names no
 line of the block, counts if the block ended in 127, or make said `Error 127`

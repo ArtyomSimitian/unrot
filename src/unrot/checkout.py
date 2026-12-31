@@ -308,9 +308,12 @@ def _tracked(top: Path) -> dict[str, bool]:
     ignore changes in it (`git update-index --skip-worktree`: S, or `--assume-unchanged`: lower
     case), or has it encrypted, by git-crypt or transcrypt."""
     listed = [raw for raw in (_git_bytes(top, "ls-files", "-v", "-z") or b"").split(b"\0") if raw]
-    filters = _git(top, "config", "--name-only", "--get-regexp", r"^filter\..*crypt.*\.smudge$") or ""
+    asked = ["config", "--name-only", "--get-regexp", r"^filter\..*[Cc]rypt.*\.smudge$"]
+    # Or the user has set it up for all their repos.
+    own = _run(["git", "-c", "safe.directory=*", "-C", str(top), *asked], _own_env(), f"git config in {top}")
+    filters = (_git(top, *asked) or "") + "\n" + os.fsdecode(own.stdout)
     # Without one the files are on the disk as they are in git: encrypted.
-    here = {os.fsencode(f.split(".", 1)[1].removesuffix(".smudge")) for f in filters.split()}
+    here = {os.fsencode(f.split(".", 1)[1].removesuffix(".smudge")) for f in filters.split("\n") if f}
     crypt = _encrypted(top, [raw[2:] for raw in listed]) if here else {}
     return {os.fsdecode(raw[2:]): raw[:1] == b"S" or raw[:1].islower()
             or crypt is None or crypt.get(raw[2:]) in here for raw in listed}
@@ -381,9 +384,17 @@ def in_copy(co: Checkout) -> Callable[[str], bool]:
             return False
         ours = not here or name in co.beside or name == ".git" or name.startswith((".git/", f"{here}/"))
         # The key to all that git-crypt encrypts, which stays out (_tracked).
-        return ours and name not in ignored and not (here and name == ".git/git-crypt")
+        return ours and name not in ignored and not (
+            here and name.startswith(".git/") and _is_key(name.removeprefix(".git/")))
 
     return wanted
+
+
+def _is_key(name: str) -> bool:
+    """Whether that is git-crypt's key in a .git, or in one of a submodule or a worktree there. Not
+    a submodule that is called git-crypt."""
+    return name == "git-crypt" or (
+        name.startswith(("modules/", "worktrees/")) and name.endswith("/git-crypt/keys"))
 
 
 def _git_folders(top: Path) -> tuple[Path, Path] | None:
@@ -447,7 +458,8 @@ def git_parts(top: Path) -> list[tuple[Path, Callable[[str], bool]]]:
                 and not name.endswith(".lock"))
 
     # A lock is of a git that runs right now, and would stop each one in the container.
-    mine = (own, lambda name: name not in _POINTERS and not name.endswith(".lock"))
+    # Nor git-crypt's key.
+    mine = (own, lambda name: name not in _POINTERS and not name.endswith(".lock") and not _is_key(name))
     return [mine] if own == shared else [(shared, is_shared), mine]
 
 

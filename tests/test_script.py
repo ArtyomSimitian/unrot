@@ -80,3 +80,54 @@ def test_statements() -> None:
     assert statements(script) == [(1, 3), (4, 7), (7, 10), (10, 11)]
     assert statements("ls\necho 'open\n") == [(0, 1), (1, 3)]
     assert statements("# only this\n\n") == []
+
+
+@pytest.mark.parametrize(("asked", "typed"), [
+    ("demo> list", True), (">>> 1+1", True), ("sqlite> .tables", True), ("mysql> show tables;", True),
+    ("db=# select 1;", True), ("In [1]: x", True), ("127.0.0.1:6379> get x", True), ("demo[x]> ", True),
+    ("(gdb) run", True), (">>> Building it", False), ("info> ready", False), ("a -> b", False),
+    ("x: 1 > 0", False),
+])
+def test_what_is_typed_into_a_program_is_not_its_output(asked: str, typed: bool) -> None:
+    """Nor is what the program says first: without a terminal it may say something else."""
+    md = f"```console\n$ demo init\nready\n$ demo shell\nHi!\n{asked}\na, b\n$ demo x\ndone\n```\n"
+    [step] = prepare_all(parse(md), md)
+    assert step.script == "demo init\ndemo shell\ndemo x\n"
+    rest = [] if typed else ["Hi!", asked, "a, b"]
+    assert [text for _, text in step.expected] == ["ready", *rest, "done"]
+
+
+def test_a_fence_with_what_is_typed_into_a_program() -> None:
+    md = "```bash\ndemo shell\n```\n\n```\nHi!\ndemo> list\na\n```\n"
+    first, second = prepare_all(parse(md), md)
+    assert first.expected == ()
+    assert second.reason == "output shown for line 2 (with input, not compared)"
+
+
+@pytest.mark.parametrize("session", ["demo> make a", "sqlite> .quit", "root@host:/# make a"])
+def test_a_command_below_a_session_is_not_its_output(session: str) -> None:
+    md = f"```\n$ python3 demo.py\n{session}\n```\n\nYou can see its files:\n\n```\n$ ls sub/\na b\n```\n"
+    first, second = prepare_all(parse(md), md)
+    assert second.script == "ls sub/\n" and [text for _, text in second.expected] == ["a b"]
+
+
+@pytest.mark.parametrize(("entered", "asked"), [
+    ("cd sub", "sub$ "), ("cd sub/", "~/x/sub$ "), ("mkdir -p a/sub && cd a/sub", "(venv) sub $ "),
+    ("cd ./sub", "~/sub$ "),
+])
+def test_a_prompt_with_the_new_folder_is_one(entered: str, asked: str) -> None:
+    md = f"```console\n$ {entered}\n{asked}make x\nok\n{asked}make y\n$ make z\n```\n"
+    [step] = prepare_all(parse(md), md)
+    assert step.script == f"{entered}\nmake x\nmake y\nmake z\n" and step.line_map == (2, 3, 5, 6)
+    assert step.expected == ((4, "ok"),)
+
+
+@pytest.mark.parametrize(("first", "asked"), [
+    ("cd sub", "other$ make"), ("cd sub && pushd a", "sub$ make"), ("(cd sub)", "sub$ make"),
+    ("cd ..", "x$ make"), ("demo in", "root@host:~# make"), ("make", "sub$ make"),
+])
+def test_a_prompt_of_another_shell_is_no_output(first: str, asked: str) -> None:
+    md = f"```console\n$ demo\nhi\n$ {first}\nshown\n{asked}\nfine\n$ demo x\nPrice $ 100\n100 $ x\n```\n"
+    [step] = prepare_all(parse(md), md)
+    assert step.script == f"demo\n{first}\ndemo x\n"
+    assert [text for _, text in step.expected] == ["hi", "shown", "Price $ 100", "100 $ x"]

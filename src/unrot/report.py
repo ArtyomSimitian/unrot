@@ -1116,6 +1116,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                    else did if partly and not b.for_contributors else "")
     if builds is not None:
         blocks = [_with_its_install(i, blocks, steps, markdown, own, builds) for i in range(len(blocks))]
+    blocks = [_with_later_install(b, steps) for b in blocks]
     # Last: the steps after it had the project, so it excuses nothing.
     blocks = [replace(b, status=COULDNT_VERIFY, reason=PLACEHOLDER, line=s.blank_clone[0], partly=True,
                       detail=f"{PLACEHOLDER} at line {s.blank_clone[0]}, the rest ran with unrot's copy")
@@ -1251,6 +1252,22 @@ def _with_its_install(i: int, blocks: list[BlockReport], steps: list[Step], mark
                    waits_for=at.waits_for or failed,
                    detail=b.detail.replace(f"{said}: {tool}",
                                            f"{SHOWN_FIRST}: {tool}, by line {line}, which {why}", 1))
+
+
+def _with_later_install(b: BlockReport, steps: list[Step]) -> BlockReport:
+    """The row of a tool that isn't there, with the line of the README that installs it, if that is below."""
+    assumes = f"{ASSUMES_TOOL}: {b.missing_tool}"
+    if b.missing_tool is None or assumes not in b.detail:
+        return b
+    for s in steps:
+        lines = (s.script or "").split("\n")
+        for first, end in statements(s.script or ""):
+            at = s.readme_line(first + 1)
+            if at > (b.line or b.start_line) and installs(b.missing_tool, "\n".join(lines[first:end])):
+                late = f"{b.missing_tool}, at line {at}"
+                return replace(b, detail=b.detail.replace(
+                    assumes, f"uses a tool that the README installs only further down: {late}", 1))
+    return b
 
 
 def commands_of(block: Block) -> Iterator[tuple[int, str, tuple[str, ...]]]:
@@ -1934,6 +1951,8 @@ def _clear_kind(step: Step, b: BlockReport, result: BlockResult, markdown: str,
             screen_lines(result.output), step.block.prose_before or "", "".join(b.headings[-1:]), above,
             folders or {}):
         return None  # "In `web`:"
+    if result.shorthand:
+        return None  # `demo start/stop`: the reader takes one of the two
     if result.on_index and kind in (NOT_ON_PYPI, PACKAGE, BUILD):
         return None  # PyPI was down for a moment, or the command looks somewhere else
     if kind is BUILD and _BUILD_NEEDS.search("\n".join(split_lines(markdown)[step.block.end_line:])):
@@ -2074,7 +2093,7 @@ def _undone(step: Step, b: BlockReport) -> str:
     if b.diff is not None:
         return ""
     lines, at = _lines_at(step, b.line or b.start_line)
-    lines = [_PROMPT.sub("", line) for line in lines]
+    lines = [_PROMPT.sub(r"\1", line) for line in lines]
     return "\n".join(lines[command_at(lines, at + 1)[0]:])
 
 
@@ -2104,7 +2123,7 @@ def _may_want_a_key(step: Step, b: BlockReport, result: BlockResult | None) -> b
 def _only_sets(script: str) -> bool:
     """Whether these commands only set variables, for this shell or, with
     `echo ... >> ~/.bashrc`, for the next ones."""
-    commands = [c for _, line in commands_by_line(split_lines(_PROMPT.sub("", script))) for c in line]
+    commands = [c for _, line in commands_by_line(split_lines(_PROMPT.sub(r"\1", script))) for c in line]
     return bool(commands) and all(
         not c.words or c.name == "export"
         or c.name in ("source", ".") and len(c.words) == 2 and _STARTUP.search(c.words[1].text)
@@ -2112,7 +2131,7 @@ def _only_sets(script: str) -> bool:
         for c in commands)
 
 
-_PROMPT = re.compile(r"^(?<!\n\n)\s*[$%>] ", re.MULTILINE)  # not from each empty line on
+_PROMPT = re.compile(r"^(?:\s*[$%>] |(\s*))", re.MULTILINE)  # \1 is what stays: not from each blank line on
 _STARTUP = re.compile(r"/\.(?:(?:bash|zsh)rc|zshenv|(?:bash_|z)?profile)$")
 
 
@@ -2720,7 +2739,7 @@ def ai_lines(ai: Look, rel: str) -> list[str]:
         return [f"{by}no answer: {short(ai.note, 500)}"]
     unseen = [] if ai.saw_files else [
         f"{about(rel, 'Claude saw only the README')}{' and the output' * ai.saw_output}, not your files: "
-        "this folder isn't a git repository."]
+        + ("git names none here that it may open." if ai.in_git else "this folder isn't a git repository.")]
     if not ai.saw_output:
         unseen.append(f"{NO_OUTPUT}.")
     if ai.status != PROBLEM:

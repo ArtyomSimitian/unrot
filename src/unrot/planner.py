@@ -22,8 +22,8 @@ from unrot.parser import Block, first_heading, inline_code
 from unrot.rules import (OTHER_OS, OTHER_SHELL, OTHER_SHELL_LANGS, WINDOWS_LANGS, Exists, Rules, Simple,
                          as_on_unix, commands_by_line, for_other_os, for_other_shell, for_this_os,
                          in_other_shell, project_for_other_os, split_by_os, unix_venvs)
-from unrot.script import (PROMPT_LANGS, SHELL_LANGS, Scanner, fence_language, from_prompts, language, prompt,
-                          split_lines, statements, with_dollars)
+from unrot.script import (PROMPT_LANGS, SHELL_LANGS, Scanner, asks_for_input, fence_language, from_prompts,
+                          language, prompt, shows_a_session, split_lines, statements, with_dollars)
 from unrot.shown import ShownFile
 from unrot.verdict import sets_up_repo, uses_repo
 
@@ -307,8 +307,9 @@ def _with_shown_output(steps: list[Step], lines_md: list[str]) -> list[Step]:
     steps = list(steps)
     for i in range(len(steps) - 1):
         step, nxt = steps[i], steps[i + 1]
-        if (step.script is None and step.unverified is None) or step.expected or _prints_nothing(step):
-            continue
+        if (step.script is None and step.unverified is None) or step.expected or _prints_nothing(step) or (
+                step.unverified is None and shows_a_session(split_lines(step.block.text))):
+            continue  # what the block prints is in it already, compared or not
         lead_in = _output_fence_lead_in(step.block, nxt.block, lines_md)
         if lead_in is None or _is_other_option(step, nxt, lead_in) or (
                 nxt.action != SKIP and _is_next_command(step, nxt, lead_in)):
@@ -335,6 +336,9 @@ def _with_shown_output(steps: list[Step], lines_md: list[str]) -> list[Step]:
             steps[i + 1] = replace(nxt, skip_reason=f"{shown_from} (installer output, not compared)")
             continue
         lines = split_lines(nxt.block.text.replace("\r\n", "\n"))
+        if any(map(asks_for_input, lines)):
+            steps[i + 1] = replace(nxt, skip_reason=f"{shown_from} (with input, not compared)")
+            continue
         steps[i] = replace(step, expected=tuple((nxt.block.start_line + j, ln) for j, ln in enumerate(lines)))
         steps[i + 1] = replace(nxt, skip_reason=shown_from)
     return steps
@@ -506,12 +510,12 @@ def _calls_what_uvx_runs(steps: list[Step]) -> bool:
     which only works once demo is installed."""
     # `uvx --from x demo` runs demo, `uvx demo@latest` too.
     scripts = "\n".join(s.script or s.block.text for s in steps if s.skip_reason is None)
-    ran = {m[1].partition("@")[0] for m in _UVX.finditer(scripts)}
+    ran = {m[1].partition("@")[0] for m in _UVX.finditer(scripts) if m[1]}
     return any(c.name in ran for _, line in commands_by_line(split_lines(scripts)) for c in line)
 
 
 _UVX = re.compile(r"\buvx (?:(?:--from|--with|--python|-p) \S+ |(?!--from |--with |--python |-p )-\S+ )*"
-                  r"([A-Za-z][\w.-]*(?:@\S+)?)")
+                  r"([A-Za-z][\w.-]*(?:@\S+)?|)")  # or nothing, so that no option is read twice
 
 
 _A_FOLDER = r"(?:folder|directory|dir|root|repo(?:sitory)?|clone|checkout|project)\b"
