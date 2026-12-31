@@ -1919,11 +1919,11 @@ def test_one_reason_is_said_once() -> None:
     ("   Compiling thiserror-impl v2.0.21\n   Compiling demo v1.0.0\n", "Compiling demo v1.0.0"),
     ("Error: no such key\nThe demo can't go on\n", "Error: no such key"),
 ])
-def test_the_line_that_says_most(output: str, line: str) -> None:
+def test_the_line_thatsays_most(output: str, line: str) -> None:
     md = "```sh\nls\n```\n"
     [step] = prepare_all(parse(md), md)
     r = report.build("README.md", [step], {0: BlockResult(1, output, 1, 0.1)}, markdown=md)
-    assert report._says_most(r.blocks[0]) == line
+    assert report.says_most(r.blocks[0]) == line
 
 
 LONG = "".join(f"  line {n}\n" for n in range(30))

@@ -95,6 +95,41 @@ lists the limits: 10 minutes for a block (longer while it still installs
 something), 30 minutes in total and 8 GB of memory. A step that is cut off by the total time is
 `couldn't-verify` (a failure with `--strict`), as nobody can tell whether it works.
 
+## Finding a line that works
+
+When a step fails, `unrot fix` looks for a line that repairs it:
+
+<!-- unrot: skip "needs Docker" -->
+```sh
+unrot fix --strict .
+```
+
+It runs the README like `unrot run`. Then it works out possible corrections from the error, the program's
+`--help`, your project's files and PyPI, puts each into a copy of the README, and runs that copy from the
+start in a new container. It prints one that works:
+
+```text
+In README.md, line 12 fails: bash: cd: server: No such file or directory
+The command: cd server
+
+Suggestion, tested in a fresh container:
+- cd server
++ cd app/server
+Why: where the project has that folder.
+Line 12 now works.
+
+Read it before you use it: running isn't proof that it's what you meant.
+```
+
+- **It never changes your README**, and no AI is involved. Only you know what the line should say.
+- **"Did you mean"** stands above a line that is only a guess, from a similar name for example. unrot
+  then lists every guess that ran. In a trial, more of these were wrong than right.
+- **"Gets past the error"** means that the command now stops at something else that unrot doesn't have, such as a
+  GPU or an API key. Nobody has seen it work.
+- It corrects one step per run, with 5 tries and 30 more minutes at most. Often it finds nothing: in a trial on
+  28 broken READMEs, fixed rules like these repaired 11, and 4 of those needed older versions of packages or of
+  Python, which `unrot fix` doesn't try yet.
+
 ## What it can't check
 
 - **Steps that need Docker, a GPU, a screen or an account.** They come out as

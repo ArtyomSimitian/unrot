@@ -2397,7 +2397,7 @@ def _blank_notes(report: RunReport) -> list[str]:
                    and w.index > b.index and w.status == COULDNT_VERIFY and not w.for_contributors
                    and w.waits_for in (b.line, b.start_line) and (
                        w.reason == PLACEHOLDER or w.missing_tool is None
-                       and _NO_FILE.search(says := _says_most(w)) and not _NO_TOOL.search(says))]
+                       and _NO_FILE.search(says := says_most(w)) and not _NO_TOOL.search(says))]
         if waiting:
             notes.append(f"{_lines(waiting)} may have failed only because line {b.line} has a blank. If "
                          "an example that works for everyone fits there (never a key or a password), unrot "
@@ -2484,7 +2484,7 @@ def also_wrong(report: RunReport) -> list[str]:
     others = [b for b in _went_wrong(report) if b is not shown]
     says: dict[str, list[BlockReport]] = {}
     for b in others:
-        says.setdefault(short(_says_most(b), 150), []).append(b)
+        says.setdefault(short(says_most(b), 150), []).append(b)
     lines = [f"{_lines(alike)}: {said}" for said, alike in says.items()]
     more = sum(map(len, [*says.values()][MOST_OTHERS:]))
     return [*lines[:MOST_OTHERS], *([f"and {more} more"] if more else [])]
@@ -2524,7 +2524,7 @@ def error_above(b: BlockReport) -> str | None:
     return None if _error_line(lines[-TAIL_LINES:]) else "unrot sees no error message in these lines."
 
 
-def _says_most(b: BlockReport) -> str:
+def says_most(b: BlockReport) -> str:
     if b.diff:
         return f"output differs: {b.diff[0].strip()}"
     lines = [line.strip() for line in shown_output(b.output or "") if line.strip()]

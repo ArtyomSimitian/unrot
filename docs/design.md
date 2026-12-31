@@ -1234,6 +1234,36 @@ rules alone, and the AI's answer stands next to them, marked as AI.
 
 Anthropic's Python package is an optional dependency (the `ai` extra).
 
+### 3.7 A corrected line: `unrot fix`
+
+`unrot fix` runs the README as `unrot run` does, and if a step fails, looks for a corrected line. It only
+proposes one that it has seen run, and never changes the README. No AI: fixed rules (`fix.py`).
+
+- **Which step.** The first that failed. Without `--strict`, else the first with an unclear error: a line that
+  repairs it shows whose mistake it was. A step that timed out, that ended without a command to blame or whose
+  output differs from the README's has no rule.
+- **Where proposals come from.** The end of the output, and questions to the container that the step failed in,
+  while it is still there: a program's `--help`, where the project has a file, which package has a missing
+  Ubuntu file (`apt-file`), an extra of the installed package that has a missing module, PyPI, the branches of a
+  repository. The rules are for mistakes in the README itself: a wrong folder, name or option, an install or an
+  environment that is missing, what the error says to do. An older Python or a pinned version, for packages that
+  moved on, come later.
+- **Guesses.** A similar name, one of several places, or a package that is only called like the missing module is
+  a guess. Guesses come after all other proposals and are printed as "did you mean". In a count on 118 broken
+  READMEs, they were right 3 times and wrong 4 times, and no other proposal was wrong.
+- **Never proposed:** options that make an install less safe or hide an error (`--force`,
+  `--break-system-packages`, `--insecure`), and a value that the reader has to fill in.
+- **The test.** Each proposal goes into a copy of the README's text, which is planned and run from the start in
+  a new container, with the same options. It helps if the command now passes, or fails at nothing before a later
+  line, and no step above it is worse than before. If it stops at what only the reader has (a key, a GPU), it
+  "gets past the error". Another error at the same command doesn't count.
+- **Limits.** One correction per run, 5 tries, 30 minutes from the first failure on. The first proposal that helps
+  ends the search, but of guesses all are tried, as several may run. What was left out is said.
+- **It runs isn't it is right**, and the output says so each time. Hence a person decides.
+- **Exit code** and `--json` are those of `unrot run`. The JSON also has `fix`: null if there was nothing to
+  correct, else `line`, `command`, `error`, `not_tried` (a number) and `tries`, each with `line`, `remove`, `add`,
+  `why`, `guess`, `result` (`works`, `past the error`, `still fails`) and `then`, what goes wrong next.
+
 ## 4. Verdicts
 
 Decided: three verdicts, always with a reason.
@@ -2069,8 +2099,10 @@ src/unrot/
   checkout.py    # repo on the host + "does this block clone it?"
   second_look.py # the optional AI check: Claude's answer, and what counts as proof
   files.py       # what the AI check may read of a project
+  fix.py         # corrections for a step that failed, by fixed rules
+  suggest.py     # which of them work, and what `unrot fix` prints
   image.py       # download or build unrot-base on first use
-  cli.py         # `unrot plan`, `unrot run`
+  cli.py         # `unrot plan`, `unrot run`, `unrot fix`
   docker/Dockerfile  # the unrot-base image, shipped inside the package
 tests/fixtures/    # small READMEs with their expected parse() output
 study/             # labeled blocks and their score; the batch run (not shipped)

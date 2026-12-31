@@ -36,6 +36,7 @@ from unrot.checkout import (COPY, NEW_CLONE, Checkout, CheckoutError, Copy, clon
                             enters_from_above, from_local, git_parts, github_page, github_path, has_remote,
                             hidden_beside, lacks_parts, left_alone, makes_branches, makes_repo, new_beside,
                             not_its_repo, past_the_copy, shares_history, state_matters, top_folder)
+from unrot.fix import EXTRA_TIME, MOST_TRIES, Corrected, Failure, Proposal, failure, proposals
 from unrot.image import IMAGE_PYTHON, ImageError, ensure_image, find_docker, still
 from unrot.installs import (adds_to_project, block_for_contributors, example_for_users, for_a_project_of,
                             for_contributors, installs_release, said_for_contributors)
@@ -56,6 +57,7 @@ from unrot.script import split_lines
 from unrot.second_look import (DEFAULT_LIMIT, KEY, MODEL_NAME, NO_ANSWER, NOT_ASKED, PROBLEM, AiError, Look,
                                connect, look, take_key)
 from unrot.shown import ShownFiles
+from unrot.suggest import Search, as_json, search, text
 from unrot.verdict import (NEEDS_VENV, PRINTED_ERROR, SHOWN_FIRST, UNCLEAR_ERROR, WORKS_SO_FAR, installs,
                            installs_repo, uses_repo)
 from unrot.usage import (APART_TIMEOUT, READ_TIMEOUT, START_TIMEOUT, Example, Start, cant_start,
@@ -102,7 +104,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "plan":
         take_key(False)
     try:
-        code = _plan(args) if args.command == "plan" else _run(args)
+        code = {"plan": _plan, "run": _run, "fix": _fix}[args.command](args)
         sys.stdout.flush()
         return code
     except BrokenPipeError:  # `unrot plan . | head`: nobody reads the rest
@@ -178,12 +180,13 @@ class _Parser(argparse.ArgumentParser):
         raise _UsageError(f"{message}\nAll options: {self.prog} --help")
 
 
-_COMMANDS = ("run", "plan")
+_COMMANDS = ("run", "plan", "fix")
 _EXAMPLES = """\
 examples:
   unrot plan .                 what would run from this folder's README, and why
   unrot run --strict .         run it: for your own README
   unrot run expressjs/express  run the README of a project on GitHub
+  unrot fix .                  find a line that repairs the step that fails
 
 What a step can come to, and the exit codes: https://github.com/ArtyomSimitian/unrot#reading-the-report
 """
@@ -213,10 +216,10 @@ def _arguments(argv: list[str]) -> argparse.Namespace:
         if option is None:
             raise _UsageError(f"one folder or repo at a time: what is '{unknown[0]}' for?")
         name = option.partition("=")[0]
-        other = next(c for c in _COMMANDS if c != args.command)
+        other = next((c for c in _COMMANDS if name in parser.options(c)), "")
         near = difflib.get_close_matches(name, parser.options(args.command), n=1)
         raise _UsageError((f"{name} is for `unrot {other}`, not `unrot {args.command}`"
-                           if name in parser.options(other) else f"there is no option {name}"
+                           if other else f"there is no option {name}"
                            + (f"; did you mean {near[0]}?" if near else ""))
                           + f"\nAll options: unrot {args.command} --help")
     return args
@@ -227,7 +230,7 @@ def _parser() -> _Parser:
                 description="Run a README the way a brand-new user would, in a fresh Docker container, "
                             "and find the steps that are broken.")
     p.add_argument("--version", action="version", version=f"unrot {report.unrot_version()}")
-    sub = p.add_subparsers(dest="command", required=True, metavar="{run,plan}")
+    sub = p.add_subparsers(dest="command", required=True, metavar="{run,plan,fix}")
     # No abbreviations: a new option could change what an old script's `--no` means.
     run = sub.add_parser("run", help="run a README's commands and say which ones fail", allow_abbrev=False,
                          description="Run a README's commands in a fresh Docker container. "
@@ -236,14 +239,24 @@ def _parser() -> _Parser:
     plan = sub.add_parser("plan", help="show what would run, what wouldn't, and why; needs no Docker",
                           allow_abbrev=False,
                           description="Show what `unrot run` would do with each code block. Runs nothing.")
+    fix = sub.add_parser("fix", help="find a line that repairs the step that fails, and test it",
+                         allow_abbrev=False,
+                         description="Run a README as `unrot run` does. If a step fails, look for a line "
+                                     f"that repairs it, by fixed rules, and test up to {MOST_TRIES}, "
+                                     f"each in a new container, in {EXTRA_TIME // 60} minutes more. It only "
+                                     "prints what works: the README stays as it is. Exit code: that of "
+                                     "`unrot run`.")
     plan.set_defaults(annotations=False)
-    run.add_argument("--strict", action="store_true",
-                     help="for your own README: any step that goes wrong counts as a failure, also when its "
-                          "error doesn't show whether the README or unrot is at fault")
+    fix.set_defaults(annotations=False, ai=False, ai_limit=None, show_output=False)
+    for command_parser in (run, fix):
+        command_parser.add_argument(
+            "--strict", action="store_true",
+            help="for your own README: any step that goes wrong counts as a failure, also when its "
+                 "error doesn't show whether the README or unrot is at fault")
     run.add_argument(report.SHOW_OUTPUT, action="store_true",
                      help=f"also print the last {report.TAIL_LINES} lines that each passing step printed "
                           "(--json always has them)")
-    for command_parser in (run, plan):
+    for command_parser in (run, plan, fix):
         command_parser.add_argument("target", help="a folder (. is this one), owner/repo, or a GitHub URL")
         command_parser.add_argument("--file",
                                     help="another Markdown file than README.md, relative to the folder")
@@ -255,36 +268,41 @@ def _parser() -> _Parser:
                          f"{KEY} (billed on its own: a Claude Pro or Max plan doesn't include it)")
     ai.add_argument("--ai-limit", type=_dollars, default=None, metavar="DOLLARS",
                     help=f"the most --ai may spend on the README (default: {DEFAULT_LIMIT:.2f})")
-    limits = run.add_argument_group("limits")
-    limits.add_argument("--block-timeout", type=_seconds, default=None, metavar="SECONDS",
-                        help=f"time for one code block (default: {BLOCK_TIMEOUT}, longer while it still "
-                             "installs something)")
-    limits.add_argument("--total-timeout", type=_seconds, default=1800, metavar="SECONDS",
-                        help="time for the whole README (default: %(default)s)")
-    limits.add_argument("--memory", type=_memory, default=DEFAULT_MEMORY, metavar="SIZE",
-                        help="memory the container may use, or 'none' (default: %(default)s)")
-    limits.add_argument("--cpus", type=_cpus, default=None, metavar="N",
-                        help="CPUs it may use (default: all)")
-    limits.add_argument("--pids-limit", type=_count, default=DEFAULT_PIDS, metavar="N",
-                        help="processes and threads it may have, or 'none' (default: %(default)s)")
-    for command_parser in (run, plan):
+    for command_parser in (run, fix):
+        limits = command_parser.add_argument_group("limits")
+        limits.add_argument("--block-timeout", type=_seconds, default=None, metavar="SECONDS",
+                            help=f"time for one code block (default: {BLOCK_TIMEOUT}, longer while it still "
+                                 "installs something)")
+        limits.add_argument("--total-timeout", type=_seconds, default=1800, metavar="SECONDS",
+                            help="time for the whole README (default: %(default)s)")
+        limits.add_argument("--memory", type=_memory, default=DEFAULT_MEMORY, metavar="SIZE",
+                            help="memory the container may use, or 'none' (default: %(default)s)")
+        limits.add_argument("--cpus", type=_cpus, default=None, metavar="N",
+                            help="CPUs it may use (default: all)")
+        limits.add_argument("--pids-limit", type=_count, default=DEFAULT_PIDS, metavar="N",
+                            help="processes and threads it may have, or 'none' (default: %(default)s)")
+    for command_parser in (run, plan, fix):
         less = command_parser.add_argument_group("leaving steps out, for a README you can't add comments to")
         less.add_argument("--skip-line", type=int, action="append", default=[], metavar="N",
                           help="skip the code block that has README line N; can be given more than once")
         less.add_argument("--stop-line", type=int, action="append", default=[], metavar="N",
                           help="stop the code block that has README line N before the command there, "
                                "which then counts as couldn't-verify; can be given more than once")
-    container = run.add_argument_group("the container")
-    container.add_argument("--image", default=None,
-                           help="Docker image to run in; pulled if missing (default: unrot's own)")
-    container.add_argument("--runtime", type=_runtime, default=None, metavar="NAME",
-                           help="Docker runtime, e.g. runsc for gVisor (default: Docker's own)")
+    for command_parser in (run, fix):
+        container = command_parser.add_argument_group("the container")
+        container.add_argument("--image", default=None,
+                               help="Docker image to run in; pulled if missing (default: unrot's own)")
+        container.add_argument("--runtime", type=_runtime, default=None, metavar="NAME",
+                               help="Docker runtime, e.g. runsc for gVisor (default: Docker's own)")
     scripts = run.add_argument_group("for scripts and CI")
     scripts.add_argument("--json", action="store_true",
                          help="print the plan and results as one JSON object on stdout, instead of the table")
     scripts.add_argument("--annotations", action="store_true",
                          help="also print GitHub Actions annotations: ::error on the README lines that fail, "
                               "::warning on those that may")
+    fix.add_argument_group("for scripts and CI").add_argument(
+        "--json", action="store_true",
+        help="print the results of `unrot run --json`, and the tries, as one JSON object on stdout")
     plan.add_argument_group("for scripts and CI").add_argument(
         "--json", action="store_true",
         help="print the plan as one JSON object on stdout, instead of the table")
@@ -516,10 +534,20 @@ def _judging() -> AbstractContextManager[None]:
 
 
 def _load(args: argparse.Namespace, tmp: str) -> _Loaded:
+    return _planned(args, tmp, *_read(args, tmp))
+
+
+def _read(args: argparse.Namespace, tmp: str) -> tuple[Checkout, Path, str]:
+    """The project, where its README is, and the text of that."""
     checkout = _resolve(args, Path(tmp))
     where = str(checkout.path) if checkout.top else checkout.slug or str(checkout.path)
     rel = _find_readme(checkout.path, args.file, where)
-    markdown = _read_markdown(checkout.path, rel)
+    return checkout, rel, _read_markdown(checkout.path, rel)
+
+
+def _planned(args: argparse.Namespace, tmp: str, checkout: Checkout, rel: Path, markdown: str) -> _Loaded:
+    """What to run of that text of the README, which `unrot fix` changes."""
+    where = str(checkout.path) if checkout.top else checkout.slug or str(checkout.path)
     with _time_limit(PLAN_TIMEOUT, f"planning {_clean(str(rel))} took longer than {PLAN_TIMEOUT}s"):
         try:
             ours = published(checkout.path)
@@ -848,14 +876,17 @@ def _plan(args: argparse.Namespace) -> int:
     return EXIT_PASS
 
 
-def _run(args: argparse.Namespace) -> int:
+def _run(args: argparse.Namespace, loaded: _Loaded | None = None,
+         take: Callable[[report.RunReport, ShellSession | None], None] | None = None) -> int:
+    """`unrot fix` runs what it has `loaded`, and has the report go to `take`, while the container is still
+    there, instead of printing it."""
     started = time.monotonic()
     key = take_key(args.ai)
     claude = connect(key) if key is not None else None
     if args.ai_limit is not None and claude is None:
         raise UnrotError("--ai-limit needs --ai")
     with tempfile.TemporaryDirectory(prefix="unrot-") as tmp:
-        checkout, target, rel, markdown, steps, start_in_repo, clone_note = _load(args, tmp)
+        checkout, target, rel, markdown, steps, start_in_repo, clone_note = loaded or _load(args, tmp)
         runnable = [s for s in steps if s.script is not None]
         inside = _clones_the_original(checkout, steps)
         annotated = _annotation_path(checkout, rel)
@@ -989,6 +1020,10 @@ def _run(args: argparse.Namespace) -> int:
             if clone_note and any("fatal: " not in results[s.block.index].output for s in runnable
                                   if s.block.index in results and cloned_slugs(s.script or "")):
                 r.notes.append(clone_note)
+            if take is not None:
+                r.target, r.duration = target, time.monotonic() - started
+                take(r, shell)
+                return EXIT_FAIL if r.failed else EXIT_PASS
             if claude is not None and r.verdict == COULDNT_VERIFY and not r.steps_work:
                 if shell is not None:
                     shell.close()  # the README's time is over, also for what it left running
@@ -1244,6 +1279,59 @@ def _run(args: argparse.Namespace) -> int:
                         break
 
             return finish(results, out_of_time, mismatches, shell, budget.left)
+
+
+def _fix(args: argparse.Namespace) -> int:
+    """Run the README, then copies of it with one correction each. The README itself stays as it is."""
+    with tempfile.TemporaryDirectory(prefix="unrot-") as tmp:
+        checkout, rel, markdown = _read(args, tmp)
+        loaded = _planned(args, tmp, checkout, rel, markdown)
+        own = _package_names(checkout)
+        reports: list[report.RunReport] = []
+        failed: Failure | None = None
+        found: list[Proposal] = []
+        until = 0.0
+
+        def take(r: report.RunReport, shell: ShellSession | None) -> None:
+            nonlocal failed, found, until
+            reports.append(r)
+            until = time.monotonic() + EXTRA_TIME
+            with _judging():
+                failed = failure(r, loaded.steps, own, checkout.slug)
+            if failed is not None and shell is not None:
+                print(f"unrot: line {failed.line} goes wrong; looking for a correction ...", file=sys.stderr)
+                found = proposals(failed, shell)
+
+        def again(proposal: Proposal, corrected: Corrected) -> report.RunReport | None:
+            assert failed is not None
+            added = corrected.line - failed.line
+
+            def moved(lines: list[int], at: int = failed.line) -> list[int]:
+                return [n + added if n >= at else n for n in lines]
+
+            changed = argparse.Namespace(**{
+                **vars(args), "total_timeout": min(args.total_timeout, until - time.monotonic()),
+                "skip_line": moved(args.skip_line), "stop_line": moved(args.stop_line)})
+            with contextlib.redirect_stderr(io.StringIO()):
+                plan = _planned(changed, tmp, checkout, rel, corrected.markdown)
+            to_run = "\n".join(s.script or "" for s in plan.steps)
+            if not all(it in to_run for it in (
+                    *proposal.above, proposal.more, *(new for _, new in proposal.swaps))):
+                return None
+            _run(changed, plan, lambda r, _: reports.append(r))
+            return reports.pop()
+
+        code = _run(args, loaded, take)
+        r = reports[0]
+        result = Search() if failed is None else search(
+            r, failed, markdown, found, again, lambda: until - time.monotonic(),
+            lambda what: print(f"unrot: {what}", file=sys.stderr))
+        if args.json:
+            report.print_json(as_json(r, failed, result))
+        else:
+            for line in text(r, failed, result):
+                print(line)
+        return code
 
 
 _UNPACKS = re.compile(r"\b(?:tar\s+-?-?\w*x|unzip\s|git submodule\b)")  # the source of something else, maybe
@@ -1863,11 +1951,11 @@ def _resolve(args: argparse.Namespace, tmp: Path) -> Checkout:
                 raise UnrotError("--ref only works with owner/repo or a GitHub URL. In a local folder, "
                                  "check out the branch first.")
             everything = (Path(os.path.expanduser("~")).resolve(), Path("/"))
-            if args.command == "run" and local.resolve() in everything:
+            if args.command != "plan" and local.resolve() in everything:
                 raise UnrotError("that is your home folder or the whole disk. unrot would copy all of it, "
                                  "keys too, for the README's commands to use. Give the project's folder.")
             checkout = from_local(local)
-            if args.command == "run":
+            if args.command != "plan":
                 git_parts(checkout.top or checkout.path)  # says it now if that can't be done
             return checkout
     except OSError as e:
