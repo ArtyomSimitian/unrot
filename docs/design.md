@@ -1265,9 +1265,12 @@ proposes one that it has seen run, and never changes the README. No AI: fixed ru
   the second container, and the next try has both corrections. A try is a try: 5 in all.
 - **Guesses.** A similar name or one of several places is a guess. Guesses come after all other proposals and
   are printed as "did you mean".
-- **How often it helps.** Measured Dec 31 on 32 broken READMEs, with the rules frozen before: 3 right lines, 1 wrong
-  guess, nothing for 28. With the rules for packages that moved on and for one thing after the other, written after
-  that, 10 of the same 32: not a forecast. Claude judged this, no person.
+- **How often it helps.** Rarely. Measured twice on Dec 31, 2026, each time with the rules frozen before, on broken
+  READMEs of random PyPI projects that they had never seen. First 32 READMEs: 3 right lines, 1 wrong guess, nothing for 28.
+  Then, with the rules for packages that moved on and for one thing after the other, 17 more: 1 right line, 1 wrong,
+  nothing for 15. So 4 of 49. (On the first 32 the newer rules find 10, but they were written after seeing them.)
+  Of the 15, 4 can't be repaired by any README line, 2 need a newer Python, and the wrong one put Ubuntu's `apt-get` into a
+  block for Macs too: such a line has a note since then. Claude agents judged this, no person.
 - **Never proposed:** what makes an install less safe or hides an error (`--force`, `--break-system-packages`,
   `--insecure`, `--passWithNoTests`), what may delete something (`reset`, `--overwrite`, any
   option for what "already exists"), a file of the tests, the opposite of what the
@@ -1279,8 +1282,8 @@ proposes one that it has seen run, and never changes the README. No AI: fixed ru
   isn't added to a command with `|` or `&&`, as it may be the other command's.
 - **The test.** Each proposal goes into a copy of the README's text, which is planned and run from the start in
   a new container, with the same options. It helps if the command now passes, or fails at nothing before a later
-  line, and no step that went well before is worse now. If it stops at what only the reader has (a key, a GPU)
-  or at a time limit, it "gets past the error". Output that differs from what the README shows is said. Another error at the same command doesn't count. A copy whose script does the same as
+  line, and no step that went well before is worse now. If it stops at what only the reader has (a key, a GPU, an answer
+  to its question) or at a time limit, it "gets past the error". Output that differs from what the README shows is said. Another error at the same command doesn't count. A copy whose script does the same as
   before isn't run. Where the file itself can be named, that is tried before a `cd`. `cd` to a folder that exists always works, so if something goes wrong after a new
   `cd`, the next proposal is tried too, and the best one shown.
 - **Limits.** One correction per run, 5 tries, 30 minutes from the first failure on. The first proposal that helps

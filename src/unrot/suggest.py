@@ -10,8 +10,8 @@ from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
 from unrot import report
-from unrot.fix import (EXTRA_TIME, MOST_TRIES, Corrected, Failure, Outcome, Proposal, both, correct, outcome,
-                       what_it_says)
+from unrot.fix import (EXTRA_TIME, MOST_TRIES, Corrected, Failure, Outcome, Proposal, asks, both, correct,
+                       outcome, what_it_says)
 from unrot.report import BlockReport, RunReport, clean, in_words, quoted, short
 from unrot.verdict import COULDNT_VERIFY
 
@@ -150,6 +150,9 @@ def _then(t: Try, failed: Failure) -> str:
         return (f"Line {failed.line} gets past the error, but unrot stopped it: "
                 f"{_in_readme(clean(then.detail), t, failed)}. So whether it works isn't checked. "
                 "--block-timeout gives it more time.")
+    if then is not None and asks(then) and not t.outcome.works:
+        return (f"Line {failed.line} gets past the error, and then asks for something that only the reader "
+                "can answer. So whether it works isn't checked.")
     if not t.outcome.works:
         needs = f": {_in_readme(in_words(clean(then.detail)), t, failed)}" if then else ""
         return (f"Line {failed.line} gets past the error, and then needs what unrot doesn't have{needs}. So "
@@ -171,6 +174,7 @@ def _said(b: BlockReport, t: Try, failed: Failure) -> str:
 
 
 _MOST_LISTED = 5
+_APT = r"(?:sudo )?apt(?:-get)? "
 
 
 def _unchecked(r: RunReport) -> Iterator[str]:
@@ -237,6 +241,9 @@ def _lines(r: RunReport, failed: Failure | None, found: Search, markdown: str) -
         yield f"Why: {clean(t.proposal.why)}."
         yield _then(t, failed)
         yield from (f"Note: {_in_readme(clean(note), t, failed)}" for note in t.notes)
+        if any(re.match(_APT, line.lstrip(" \t$>")) for line in t.corrected.added):
+            yield ("Note: `apt-get` is only for Ubuntu and Debian. If these lines are also for a Mac or "
+                   "another Linux, say so beside it.")
     if helped:
         yield ""
         yield READ_IT if len(helped) == 1 else (

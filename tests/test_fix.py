@@ -691,6 +691,12 @@ def test_it_was_cut_off() -> None:
     assert _outcome(BlockResult(None, "error: bad\n", None, 3.0, timed_out=True, at_line=2)) is None
 
 
+def test_a_program_that_asks() -> None:
+    says = "Which one? [1/2]: Error starting: EOF when reading a line\nTraceback\nx.Exit: 1\n"
+    past = _outcome(BlockResult(1, says, 2, 0.1))
+    assert past is not None and not past.works
+
+
 def test_the_error_of_bash_has_another_name_for_the_script() -> None:
     markdown = "```sh\nfoo\n```\n"
     says = "/tmp/unrot/step-1.sh: line 1: foo: command not found\n"
@@ -937,6 +943,8 @@ Read it before you use it: running isn't proof that it's what you meant."""
     assert "Read them before you use one: running isn't proof" in said
     assert "Did you mean this? It ran in a fresh container:" in _text(_search(_to("b1", guess=True), ["b"]))
     assert "No correction that unrot tried works:\n  - demo a\n  + demo b1" in _text(_search(_to("b1"), []))
+    found = [Proposal("why", above=("sudo apt-get install -y x",))]
+    assert "Note: `apt-get` is only for Ubuntu and Debian." in _text(_search(found, ["-y x"]))
     skip = 'If line 2 is right as it is, say so in a line above its block: <!-- unrot: skip "why" -->'
     said = _text(Search())
     assert "unrot found no line to suggest for it." in said and skip in said

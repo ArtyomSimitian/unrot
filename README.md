@@ -129,9 +129,8 @@ Read it before you use it: running isn't proof that it's what you meant.
 - It corrects one step per run, with several lines if it lacks one thing after the other, 5 tries and 30 more minutes at most.
 - **If a package broke your project with a new release**, it suggests a limit such as `pip install 'mcp<2'`, from
   the version that was the newest when yours came out. Better put that limit into your project's dependencies.
-- **Mostly it finds nothing.** On 32 broken READMEs that its rules had never seen, it found the right line for 3, and
-  a wrong "did you mean" for 1. Since then it has learned to limit packages: now it's 10 of the same 32,
-  but on new ones expect fewer.
+- **Mostly it finds nothing.** On 49 broken READMEs that its rules had never seen, it found the right line for 4 and
+  a wrong one for 2. Some of the others can't be repaired by any line of the README.
 
 ## What it can't check
 
