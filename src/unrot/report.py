@@ -884,7 +884,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                 kind in (WRONG_FOLDER, NO_TARGET) or needs_first_shell(s.script or "", old_shell)
                 or may_be_elsewhere(kind, old_shell, own))
             if result is not None and result.kept_terminal and result.at_line and (
-                    (b.line or 0) > (beside := s.readme_line(result.at_line))):
+                    place_in(s, b.line or 0) > place_in(s, beside := s.readme_line(result.at_line))):
                 # It failed next to a command that still runs, which may be no server.
                 near.append(command_at((s.script or "").split("\n"), result.at_line)[1])
                 unverified_line, cause = unverified_line or beside, cause or beside
@@ -1629,7 +1629,7 @@ def _other_error_shown(step: Step, b: BlockReport, result: BlockResult) -> int |
     # An unclosed one ends below the script's last line.
     end = min(next((z for a, z in statements(step.script or "") if a <= at_line < z), at_line + 1),
               len(step.line_map))
-    after = step.line_map[end] if end < len(step.line_map) else step.block.end_line + 1
+    after = place_in(step, step.line_map[end]) if end < len(step.line_map) else step.block.end_line + 1
     shown = next(((at, text) for at, text in step.expected
                   if step.line_map[end - 1] < at < after and _AN_ERROR.search(text[:1000])), None)
     said = {" ".join(line.split()) for line in output}
@@ -1770,7 +1770,7 @@ def in_readers_folder(step: Step, b: BlockReport, kind: Kind | None, result: Blo
     """Whether a command failed after `cd your-project`, which went to an empty folder, in a
     way that the reader's own code could make a difference to."""
     if step.readers_folder is None or (
-            b.line is not None and place_in(step, b.line) < step.readers_folder[0]):
+            b.line is not None and place_in(step, b.line) < place_in(step, step.readers_folder[0])):
         return False
     if kind is CRASH and not re.search(r"^NameError: ", result.output, re.MULTILINE):
         return True  # a loop over no files, or settings that aren't there
@@ -1905,7 +1905,7 @@ _BUILD_NEEDS = re.compile(
 
 def place_in(step: Step, line: int) -> int:
     """The line of the step's own block for a README line that ran in it: of a later block's
-    (Step.brought), that of the command it stood in for."""
+    (Step.brought), that of the command it stood in for. To tell what is above and below it."""
     return next((here for here, number, _ in step.brought if number == line), line)
 
 

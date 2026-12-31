@@ -2023,6 +2023,23 @@ def test_a_line_of_a_later_block_above_the_readers_folder() -> None:
     assert b.detail == "unclear error (exit 1 at line 8)"
 
 
+def test_a_line_of_a_later_block_comes_before_what_is_below_it() -> None:
+    needs = BlockResult(2, "demo: error: the following arguments are required: x\n", 2, 0.1)
+    # Line 11 enters the reader's folder, and `demo init` in line 7 runs there.
+    md = "# X\n\nRun it:\n\n```sh\nbrew install demo\ndemo init\n```\n\n```sh\n{} demo\n```\n"
+    b = _judged(md.format("cd your-project && pip install"), needs, GOOD).blocks[0]
+    assert (b.line, b.status) == (7, "couldn't-verify") and "new folder that unrot made" in b.detail
+    # Or it starts something that still runs.
+    still = replace(needs, kept_terminal=True, at_line=1)
+    b = _judged(md.format("pip install demo && start"), still, GOOD).blocks[0]
+    assert b.detail == "may depend on line 11 (exit 2 at line 7)"
+    # What is shown below it isn't for the command above it.
+    md = ("```console\n$ demo x\n$ brew install demo\n$ demo y\nError: no y\n```\n\n"
+          "```sh\npip install demo\n```\n")
+    b = _judged(md, BlockResult(1, "Error: no x\n", 1, 0.1), GOOD).blocks[0]
+    assert b.line == 2 and b.detail == "unclear error (exit 1 at line 2)"
+
+
 def test_an_empty_line_between_prompts_hides_nothing_that_was_left_undone() -> None:
     needs = BlockResult(2, "demo: error: the following arguments are required: x\n", 1, 0.1)
     for gap in ("", "\n"):
