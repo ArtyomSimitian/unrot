@@ -313,7 +313,7 @@ def _tracked(top: Path) -> dict[str, bool]:
     own = _run(["git", "-c", "safe.directory=*", "-C", str(top), *asked], _own_env(), f"git config in {top}")
     filters = (_git(top, *asked) or "") + "\n" + os.fsdecode(own.stdout)
     # Without one the files are on the disk as they are in git: encrypted.
-    here = {os.fsencode(f.split(".", 1)[1].removesuffix(".smudge")) for f in filters.split()}
+    here = {os.fsencode(f.split(".", 1)[1].removesuffix(".smudge")) for f in filters.split("\n") if f}
     crypt = _encrypted(top, [raw[2:] for raw in listed]) if here else {}
     return {os.fsdecode(raw[2:]): raw[:1] == b"S" or raw[:1].islower()
             or crypt is None or crypt.get(raw[2:]) in here for raw in listed}

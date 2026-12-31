@@ -661,7 +661,8 @@ def test_a_filter_for_all_repos_of_the_user(tmp_path: Path, home: Path) -> None:
         (repo / name).write_text("real\n")
     _git(repo, "add", ".")
     assert hidden_beside(from_local(repo / "app")) == []
-    (home / ".gitconfig").write_text('[filter "myCrypt"]\n\tsmudge = decrypt\n')
+    (home / ".gitconfig").write_text(
+        '[filter "myCrypt"]\n\tsmudge = decrypt\n[filter "to crypt x"]\n\tsmudge = cat\n')
     co = from_local(repo / "app")
     assert "a.key" not in co.beside and hidden_beside(co) == ["a.key"]
 
