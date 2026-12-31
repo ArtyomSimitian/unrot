@@ -309,3 +309,14 @@ def test_a_variable_of_bash_itself_in_front_of_a_command(script: str, line: int,
 def test_an_error_in_a_substitution_over_several_lines(script: str, at: int, real: list[int]) -> None:
     """bash counts its lines from its end on."""
     assert _real_errors(script, [(at, b"nope: command not found")]) == real
+
+
+@pytest.mark.parametrize(("script", "at", "real"), [
+    ("have() {\n  nope -q\n}\nhave || echo no  # have it?\nif ! have; then\n  ls\nfi", 2, []),
+    ("function have() { nope; }\nhave || echo no", 1, []),
+    ("have() {\n  nope\n  echo x\n}\nhave || echo no", 2, [2]),  # its failure isn't have's
+    ("have() { nope; echo x; }\nhave || echo no", 1, [1]), ("have() {\n  nope\n}\nhave || :\nhave", 2, [2]),
+    ("have() {\n  nope\n}\necho have", 2, [2]), ("have() {\n  nope &&\n    ls\n}\nhave || :", 2, [2]),
+])
+def test_an_error_in_a_function_whose_callers_handle_it(script: str, at: int, real: list[int]) -> None:
+    assert _real_errors(script, [(at, b"nope: command not found")]) == real

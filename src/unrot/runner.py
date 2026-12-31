@@ -3290,8 +3290,30 @@ def _dead_download(script: str, out: bytes) -> int | None:
 def _real_errors(script: str, errors: list[tuple[int, bytes]]) -> list[int]:
     """The lines of bash's errors that the script doesn't handle itself."""
     lines = script.split("\n")
-    found = [_lines_of(lines, n, msg) for n, msg in errors if not _is_notice(script, n, msg)]
-    return [at[0] for at in found if not any(_handled(lines, n) for n in at)]
+    real = {}
+    for n, msg in {*errors}:  # a loop may print one thousands of times
+        at = _lines_of(lines, n, msg)
+        if not _is_notice(script, n, msg) and not any(_handled(lines, i) for i in at) and not (
+                _handled_by_callers(lines, at[0], msg)):
+            real[n, msg] = at[0]
+    return [real[error] for error in errors if error in real]
+
+
+_DEFINES = re.compile(r"\s*(?:function\s+)?([\w.:-]+)\s*\(\s*\)")
+
+
+def _handled_by_callers(lines: list[str], n: int, message: bytes) -> bool:
+    """Whether the error is of a function's last command, and each call of the function handles its failure:
+    `have() {`, `docker info`, `}`, `have || echo no`."""
+    first, end = next(((a, b) for a, b in statements("\n".join(lines)) if a < n <= b), (0, 0))
+    if not (defines := _DEFINES.match(lines[first])) or not (m := _CALLED.match(message)):
+        return False
+    rest = "\n".join(lines[n - 1:end]).partition(_decode(m[1]))[2]
+    name = re.compile(rf"(?<![\w./:-]){re.escape(defines[1])}(?![\w./:-])")
+    calls = [i + 1 for i, line in enumerate(lines)
+             if not first <= i < end and name.search(_without_text(line))]
+    return (re.fullmatch(r"[^\n;&|]*[;\s]*\}", rest) is not None and calls != []
+            and all(_handled(lines, i) for i in calls))
 
 
 _CALLED = re.compile(rb"(?:cd: )?([^:\s]+): ")
