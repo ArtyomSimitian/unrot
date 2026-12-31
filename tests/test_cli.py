@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import time
+import tomllib
 from collections.abc import Collection
 from importlib.metadata import version
 from pathlib import Path
@@ -3643,3 +3644,16 @@ def test_a_note_on_a_step_that_ran_late(install: str, supplied: bool, why: str) 
     md = f"```sh\nuv sync\n```\n\n```sh\n{install}\n```\n"
     steps = prepare_all(parse(md), md)
     assert _why_late("uv", steps[0], steps, supplied) == f"{why}, so it ran again at the end"
+
+
+def test_ctrl_c_while_unrot_loads_ends_it_quietly() -> None:
+    settings = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text(encoding="utf-8"))
+    module, _, name = settings["project"]["scripts"]["unrot"].partition(":")
+    press = ("import os, signal, sys\nclass Loads:\n    def find_spec(self, name, *_):\n"
+             "        if name == 'unrot.planner':\n            os.kill(os.getpid(), signal.SIGINT)\n"
+             "sys.meta_path.insert(0, Loads())\n")
+    for start in ("import runpy; runpy.run_module('unrot', run_name='__main__')",
+                  f"from {module} import {name}; sys.exit({name}())"):
+        r = subprocess.run([sys.executable, "-c", press + start, "--version"], capture_output=True, text=True,
+                           check=False)
+        assert (r.returncode, r.stdout, r.stderr) == (130, "", "")
