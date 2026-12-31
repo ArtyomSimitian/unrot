@@ -1528,7 +1528,10 @@ def test_the_environment_that_uv_made(base_image: str) -> None:
     with ShellSession(base_image) as shell:
         assert shell.run(_UVS.format("app") + "mkdir -p app/src other/.venv/bin\n"
                          "cp app/.venv/bin/demo other/.venv/bin/; touch other/.venv/pyvenv.cfg\n").ok
-        assert not shell.enter_venv_with("demo")
+        # What an earlier step's job prints in between is no answer.
+        assert shell.run("while sleep 0.001; do echo tick; done & sleep 0.1\n").ok
+        assert not any(shell.enter_venv_with("demo") for _ in range(20))
+        assert shell.run("kill $!\n").ok
         assert shell.run("cd other\n").ok and not shell.enter_venv_with("demo")  # not uv's
         assert shell.run("cd ../app/src; WAS=$PATH\n").ok
         assert not shell.enter_venv_with("other") and not shell.enter_venv_with(module="numpy")

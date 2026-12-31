@@ -1410,10 +1410,13 @@ class ShellSession:
                 rf'for d in "${{dirs[@]}}" {project}; do v=$d/.venv; '
                 # What `python -m venv` made isn't uv's: the README has its reader see to that one.
                 rf"""if \builtin command grep -q '^uv = ' "$v/pyvenv.cfg" && {has}; then """
-                r"""\builtin printf %s "$v" >&3; \builtin exit; fi; done ) 3>&1 >/dev/null 2>&1 </dev/null""")
+                r"""\builtin printf '\nunrot-venv\t%s\n' "$v" >&3; \builtin exit; fi; """
+                "done ) 3>&1 >/dev/null 2>&1 </dev/null")
         except _ShellGone:
             return False
-        self._entered = _decode(out).strip("\n")
+        # A job of an earlier step may print in between.
+        said = re.findall(r"^unrot-venv\t(/.*/\.venv)$", _decode(out), re.MULTILINE)
+        self._entered = said[-1] if said else ""
         if self._entered:
             self._go(_activates(self._entered))
         return bool(self._entered)
