@@ -41,6 +41,8 @@ class Search:
     """Why a try broke off, if one did."""
     runs: int = 0
     """Tries, with those that broke off."""
+    most: int = MOST_TRIES
+    """How many there could be."""
 
     @property
     def helped(self) -> list[Try]:
@@ -56,12 +58,13 @@ Again = Callable[[Failure, Corrected], tuple[RunReport, Sequence[Proposal]] | No
 
 
 def search(before: RunReport, failed: Failure, markdown: str, found: Sequence[Proposal], again: Again,
-           time_left: Callable[[], float], say: Callable[[str], None], most: int = MOST_TRIES) -> Search:
+           time_left: Callable[[], float], say: Callable[[str], None], most: int = MOST_TRIES,
+           done: int = 0) -> Search:
     """Run the README `again` with one proposal after another in it, until one helps. Of guesses all that
     there is a try for, as more than one of them may run. `again` gives None if there is nothing to try:
     the plan leaves out what the proposal adds. Else also what may repair the error that the same command has
-    then, if it's another one: the next try has both."""
-    result, seen, left = Search(), set[tuple[str, ...]](), deque(found)
+    then, if it's another one: the next try has both. `done`: tries before this search."""
+    result, seen, left = Search(most=done + most), set[tuple[str, ...]](), deque(found)
     while left:
         proposal = left.popleft()
         if any(not t.proposal.guess and (t.outcome is None or t.outcome.then is None or not _moves(proposal))
@@ -76,7 +79,7 @@ def search(before: RunReport, failed: Failure, markdown: str, found: Sequence[Pr
             result.left += 1
             continue
         result.runs += 1
-        say(f"try {MOST_TRIES - most + result.runs} of at most {MOST_TRIES}: "
+        say(f"try {done + result.runs} of at most {done + most}: "
             + " / ".join(short(line.strip(), 100) for line in corrected.added))
         try:
             after = again(failed, corrected)
@@ -112,7 +115,7 @@ def with_help(before: RunReport, after: RunReport, corrected: Corrected) -> tupl
         rf"(?:lines? (?:\d+, )*(?:{lines})\b)", n))
 
 
-def _in_readme(text: str, t: Try) -> str:
+def in_readme(text: str, t: Try) -> str:
     """What is said of the copy's lines, with the README's numbers."""
     def number(m: re.Match[str]) -> str:
         return str(t.corrected.before(int(m[0])))
@@ -134,12 +137,17 @@ def _edit(t: Try, below: str = "") -> list[str]:
     return [f"{sign} {short(line, 500)}" for sign, line in zip(signs, plain, strict=True)]
 
 
+def _place(t: Try, failed: Failure) -> list[str]:
+    """Where the lines go, if that isn't at the command."""
+    return [] if t.corrected.start == failed.line else [f"At line {t.corrected.start}:"]
+
+
 def _then(t: Try, failed: Failure) -> str:
     """What became of the line, and of what comes after it."""
     assert t.outcome is not None
     then = t.outcome.then
     if not t.outcome.works:
-        needs = f": {_in_readme(in_words(clean(then.detail)), t)}" if then else ""
+        needs = f": {in_readme(in_words(clean(then.detail)), t)}" if then else ""
         return (f"Line {failed.line} gets past the error, and then needs what unrot doesn't have{needs}. So "
                 "whether it works isn't checked.")
     text = f"Line {failed.line} {'then runs without an error' if t.proposal.guess else 'now works'}."
@@ -194,7 +202,6 @@ def _lines(r: RunReport, failed: Failure | None, found: Search, markdown: str) -
     yield f"In {rel}, line {failed.line} {'fails' if r.failed else 'goes wrong'}: {_error(failed)}"
     yield f"The command: {short(failed.block.command or failed.command, 300)}"
     yield ""
-    below = (markdown.split("\n") + [""] * failed.line)[failed.line - 1]
     helped = found.helped
     if not helped and found.broke and not found.tries:
         yield "unrot has a line to try, but couldn't."
@@ -203,7 +210,7 @@ def _lines(r: RunReport, failed: Failure | None, found: Search, markdown: str) -
                "unrot found no line to suggest for it. There may be one all the same: `unrot run` shows the "
                "whole error.")
         for t in found.tries:
-            yield from (f"  {line}" for line in _edit(t))
+            yield from (f"  {line}" for line in (*_place(t, failed), *_edit(t)))
     elif helped[0].proposal.by_ai:
         yield f"{MODEL_NAME} suggests this. It ran in a fresh container:"
     elif helped[0].proposal.guess:
@@ -214,14 +221,11 @@ def _lines(r: RunReport, failed: Failure | None, found: Search, markdown: str) -
     for t in helped:
         if t is not helped[0]:
             yield ""
-        at = t.corrected.start
-        if not failed.line <= at <= failed.end:
-            yield f"At line {at}:"
-            below = (markdown.split("\n") + [""] * at)[at - 1]
-        yield from _edit(t, below)
+        yield from _place(t, failed)
+        yield from _edit(t, (markdown.split("\n") + [""] * t.corrected.start)[t.corrected.start - 1])
         yield f"Why: {clean(t.proposal.why)}."
         yield _then(t, failed)
-        yield from (f"Note: {_in_readme(clean(note), t)}" for note in t.notes)
+        yield from (f"Note: {in_readme(clean(note), t)}" for note in t.notes)
     if helped:
         yield ""
         yield READ_IT if len(helped) == 1 else (
@@ -230,7 +234,7 @@ def _lines(r: RunReport, failed: Failure | None, found: Search, markdown: str) -
         yield f"A try broke off: {clean(found.broke)}"
     if found.left:
         yield (f"{found.left} more {'was' if found.left == 1 else 'were'} not tried: unrot stops after "
-               f"{MOST_TRIES} tries or {EXTRA_TIME // 60} minutes.")
+               f"{found.most} tries or {EXTRA_TIME // 60} minutes.")
 
 
 def as_json(r: RunReport, failed: Failure | None, found: Search) -> dict[str, Any]:
@@ -243,7 +247,7 @@ def as_json(r: RunReport, failed: Failure | None, found: Search) -> dict[str, An
                 "result": "still fails" if o is None else "works" if o.works else "past the error",
                 "then": None if o is None or o.then is None else {
                     "line": o.then.line and t.corrected.before(o.then.line),
-                    "detail": _in_readme(clean(o.then.detail), t)}}
+                    "detail": in_readme(clean(o.then.detail), t)}}
 
     return {**report.to_json(r), "fix": None if failed is None else {
         "line": failed.line, "command": clean(failed.command), "error": _error(failed),

@@ -228,9 +228,16 @@ class Material:
     def _blank(text: str, private: list[str] | None) -> str:
         return "" if private is None else _blank(text, private)
 
-    def blank(self, text: str) -> str:
-        """Something else that the commands printed. Empty if that can't be shown."""
-        return self._blank(text, self.private)
+    def printed(self, text: str | None) -> str:
+        """Something else that commands printed, whole: a part of a key has no form to tell it by. Empty if
+        that can't be shown."""
+        from unrot.report import screen_lines
+
+        return self._blank("\n".join(screen_lines(text or "")), self.private)
+
+    def became(self, b: BlockReport) -> str:
+        """What unrot says of a block."""
+        return _said_of(b, self.private)
 
     def shown(self, markdown: str, blocks: list[BlockReport]) -> str:
         """The README and what became of its commands, for Claude to read."""
@@ -300,6 +307,7 @@ class Talk:
         self._seconds = TOTAL_TIMEOUT  # what is left of it, without the time between the questions
         self._deadline = 0.0
         self.messages: list[MessageParam] = []
+        self.requests = 0
         self._sent = 4000  # tokens at most in the conversation so far; at first, the system prompt and tools
 
     def run(self, question: str) -> dict[str, Any]:
@@ -312,7 +320,8 @@ class Talk:
     def _run(self, question: str) -> dict[str, Any]:
         self._add(question, question)
         retried = False
-        for _ in range(MAX_REQUESTS):
+        while self.requests < MAX_REQUESTS:
+            self.requests += 1
             reply = self._ask()
             if reply.stop_reason == "end_turn":
                 self._took(reply)
@@ -439,14 +448,18 @@ def _price(usage: Usage) -> float:
             + (usage.cache_read_input_tokens or 0) * _CACHE_READ + usage.output_tokens * _OUTPUT)
 
 
+def _said_of(b: BlockReport, private: list[str] | None) -> str:
+    # The detail quotes the line too, but cut, and half a key has no form to tell it by.
+    return "output not shown" if private is None else _blank(
+        f"{b.reason}: {b.bad_line}" if b.bad_line else b.detail, private)
+
+
 def _question(markdown: str, blocks: list[BlockReport], outputs: list[str],
               private: list[str] | None) -> str:
     readme = "\n".join(f"{n}: {line}" for n, line in enumerate(redact(markdown).split("\n"), 1))
     did = "\n\n".join(
         f"Lines {b.start_line}-{b.end_line}: {b.status}, "
-        # The detail quotes the line too, but cut, and half a key has no form to tell it by.
-        + ("output not shown" if private is None else
-           _blank(f"{b.reason}: {b.bad_line}" if b.bad_line else b.detail, private))
+        + _said_of(b, private)
         + (" (for contributors)" if b.for_contributors else "")
         + (f"\nOutput:\n{output[-OUTPUT_TAIL:]}" if output else "")
         for b, output in zip(blocks, outputs, strict=True))

@@ -285,12 +285,6 @@ class ProjectFiles:
                 break
         return _cut("\n".join(hits)) if hits else f"{_short(wanted)!r} is in none of the files."
 
-    def name(self, wanted: str) -> bool:
-        """Whether one of the files has that text."""
-        needle, deadline = wanted.casefold(), time.monotonic() + SEARCH_SECONDS
-        return any(needle in (self.text(name) or "").casefold() for name in self.names
-                   if time.monotonic() < deadline)
-
     def text(self, name: str) -> str | None:
         """A file's text, without keys. None if it may not or can't be read."""
         name = name.removeprefix("./")

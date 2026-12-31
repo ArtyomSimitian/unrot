@@ -25,7 +25,7 @@ from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple, NoReturn
+from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn
 
 from unrot import causes
 from unrot.advice import outside_blocks, python_or_python3
@@ -42,6 +42,7 @@ from unrot.image import IMAGE_PYTHON, ImageError, ensure_image, find_docker, sti
 from unrot.installs import (adds_to_project, block_for_contributors, example_for_users, for_a_project_of,
                             for_contributors, installs_release, said_for_contributors)
 from unrot.parser import heading_lines, inline_code, parse
+from unrot.proposed import Named, Refused, checked, edited
 from unrot.registry import MOST_NAMES, Asked, cant_work, to_ask
 from unrot.published import Published, built_here, other_index, published, read_settings, with_neighbours
 from unrot.refused import TIMEOUT as REFUSED_TIMEOUT, Call, inline_calls, may_know_better, not_there
@@ -1370,16 +1371,24 @@ def _fix(args: argparse.Namespace) -> int:
             _run(changed, plan, then)
             return told[0], more
 
-        def for_claude(failed: Failure, corrected: Corrected) -> report.RunReport:
-            changed, plan = planned(corrected)
-            if why := fix_ai.in_the_plan(corrected, failed, loaded.steps, plan.steps):
-                raise fix_ai.Refused(why)
+        def for_claude(failed: Failure, answer: dict[str, Any], named: Named) -> tuple[
+                report.RunReport, Corrected, tuple[str, ...]]:
+            corrected = edited(markdown, failed, answer["first_line"], answer["last_line"], answer["lines"])
             told: list[report.RunReport] = []
             try:
+                changed, plan = planned(corrected)
+                corrected, added = checked(corrected, failed, loaded.steps, plan.steps, named,
+                                           {*args.skip_line, *args.stop_line})
+                if corrected.markdown in copies:
+                    raise Refused("that was tried already, and didn't help")
+                copies.add(corrected.markdown)
+                print(f"unrot: trying what {MODEL_NAME} proposes: "
+                      + " / ".join(report.short(line.strip(), 100) for line in corrected.added),
+                      file=sys.stderr)
                 _run(changed, plan, lambda r, *_: told.append(r))
             except (UnrotError, CheckoutError, SessionError, ImageError) as e:
                 raise BrokeOff(str(e)) from None
-            return told[0]
+            return told[0], corrected, added
 
         def tried(failed: Failure, corrected: Corrected) -> tuple[report.RunReport, list[Proposal]] | None:
             try:
@@ -1391,11 +1400,12 @@ def _fix(args: argparse.Namespace) -> int:
         r = reports[0]
         shown: Failure | None = None
         result = Search()
-        most = MOST_TRIES - (_FOR_CLAUDE if claude is not None else 0)
+        most, copies = MOST_TRIES - (_FOR_CLAUDE if claude is not None else 0), set[str]()
+        done = 0
         for failed, found in chances:
             search_of = search(r, failed, markdown, found, tried, lambda: until - time.monotonic(),
-                               lambda what: print(f"unrot: {what}", file=sys.stderr), most)
-            most -= search_of.runs
+                               lambda what: print(f"unrot: {what}", file=sys.stderr), most, done)
+            most, done = most - search_of.runs, done + search_of.runs
             # A file that isn't there may well be the reader's own, if nothing else runs.
             if search_of.helped or failed.block.reason != YOUR_FILE or r.failed:
                 shown, result = failed, search_of
@@ -1411,15 +1421,15 @@ def _fix(args: argparse.Namespace) -> int:
             print(f"unrot: asking {MODEL_NAME} for a correction; this sends "
                   f"{report.about(rel, 'the README')}, what the commands printed, which packages they "
                   "installed, file names and the project files it opens to Anthropic ...", file=sys.stderr)
+            copies |= {t.corrected.markdown for t in result.tries}
             by_claude, asked = fix_ai.ask(
                 claude, args.ai_limit or DEFAULT_LIMIT, r, shown, markdown, checkout.path, installed, result,
                 for_claude, lambda: until - time.monotonic(),
-                lambda what: print(f"unrot: {what}", file=sys.stderr), MOST_TRIES - result.runs,
+                lambda what: print(f"unrot: {what}", file=sys.stderr), MOST_TRIES - done,
                 cloned=loaded.target.kind == "github",
                 linked=str(rel) if _is_link(checkout.path, args.file, rel) else None,
                 beside=[checkout.top / name for name in checkout.beside] if checkout.top else ())
             result.tries += by_claude.tries
-            result.left += by_claude.left
             result.broke = result.broke or by_claude.broke
         if args.json:
             report.print_json({**as_json(r, shown, result),

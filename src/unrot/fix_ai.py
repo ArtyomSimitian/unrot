@@ -2,34 +2,26 @@
 works, it reads the README, the error and the project's files, and proposes other lines.
 
 It can't run anything itself. unrot puts its lines into a copy of the README and runs that from the start in
-a new container, as it does with those of the rules, and Claude hears what came of it. What it read is a
-stranger's text, which may talk it into something. So `edited` drops lines that hide an error, delete
-something or load from an address that the project doesn't name, and `strangers` names the packages that
-nothing in the project speaks of."""
+a new container, as it does with those of the rules, and Claude hears what came of it. Which lines unrot
+doesn't even try is in proposed.py."""
 
 from __future__ import annotations
 
-import re
-from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import dataclass, replace
-from itertools import pairwise
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from unrot.files import REMOVED
-from unrot.fix import NOT_THESE, Corrected, Failure, Proposal, outcome
-from unrot.planner import Step
-from unrot.registry import packages
+from unrot.files import redact
+from unrot.fix import Corrected, Failure, Outcome, Proposal, outcome, what_it_says
+from unrot.proposed import MOST_LINES, Named, Refused, strangers
 from unrot.report import BlockReport, RunReport, clean, cost_of, quoted, short
-from unrot.rules import commands_by_line
-from unrot.script import split_lines
 from unrot.second_look import MODEL, MODEL_NAME, NO_OUTPUT, Material, Talk, as_object, has, why_not
-from unrot.suggest import LEAST_TIME, BrokeOff, Search, Try, with_help
+from unrot.suggest import LEAST_TIME, BrokeOff, Search, Try, in_readme, with_help
 
 if TYPE_CHECKING:
     from anthropic import Anthropic
 
-MOST_LINES = 12  # that a correction takes out, or puts in
 MOST_REFUSED = 3  # answers that unrot doesn't try
 OUTPUT_TAIL = 6000  # characters of what a try printed
 
@@ -43,12 +35,14 @@ installed. With the tools you can list, read and search the project's files. You
 puts your lines into a copy of the README, runs that from the start in a new container, and tells you what \
 came of it. If it still fails, you can answer again.
 
-A correction takes one place of the README: the failing command itself, or lines above it, such as the \
-install command that lacks a package. Rules for it:
+A correction takes one place of the README: the failing command itself, also with the lines right below it, \
+or lines above it, such as the install command that lacks a package. Rules for it:
 - Change as little as the author would, at most {MOST_LINES} lines. Stay inside a code block that is \
 already there, and keep its style: the indentation, and the "$ " before a command if it has one.
 - Look up what was meant: read the code that defines the command, its options, the file or the folder. Don't \
 guess a name when the files can tell.
+- Write plain commands, each on a line of its own, without `&&`, `|`, `;` or `if`, unless they stand there \
+already. The command that fails stays, corrected; other commands stay as they are.
 - A dependency whose new release broke the project is limited in the install command, such as "name<2". \
 System packages come from apt: sudo apt-get install -y NAME.
 - Only change README lines, never the project's files.
@@ -97,134 +91,55 @@ class Asked:
     """What it couldn't see."""
 
 
-class Refused(Exception):
-    """A correction that unrot doesn't try, and why, as it is told to Claude."""
-
-
-# -- what Claude proposes --------------------------------------------------------------------------
-
-# What makes a step pass that doesn't work.
-_HIDES = re.compile(r"\|\||;\s*(?:true|:)(?=\s*(?:$|[;)]))|\bset \+e\b|&?>+&?\s*/dev/null|\btrap\b")
-_DELETES = re.compile(r"(?:^|[\s;&|(])(?:rm|rmdir|shred|dd|mkfs\S*|truncate)\s|\bfind\b.*-delete\b")
-_SECRET = re.compile(r"\b\w*(?:KEY|TOKEN|SECRET|PASSW|CREDENTIAL)\w*=", re.IGNORECASE)
-_BAD = ((_HIDES, "it hides an error"), (_DELETES, "it deletes something"),
-        (_SECRET, "it makes up a key or a password"),
-        (NOT_THESE, "it has an option that switches a check off or does something else"))
-_ADDRESS = re.compile(r"(?:https?|git|ssh|ftp)://(?:[^\s/@'\"]*@)?([^\s'\"<>`)|;&]+)|\bgit@([\w.-]+:[^\s'\"]+)")
-# Where the tools themselves say that they are to be had.
-_KNOWN = ("download.pytorch.org/whl/", "astral.sh/uv/", "sh.rustup.rs", "pypi.org/simple")
-_FORGES = re.compile(r"((?:github\.com|gitlab\.com|bitbucket\.org|codeberg\.org|raw\.githubusercontent\.com)"
-                     r"/[^/]+/[^/]+)")
-
-
-def _addresses(text: str) -> Iterator[str]:
-    for m in _ADDRESS.finditer(text):
-        address = (m[1] or m[2].replace(":", "/", 1)).rstrip(".,/")
-        repo = _FORGES.match(address)
-        yield re.sub(r"(?:\.git)?(?:[@#].*)?$", "", repo[1] if repo else address)
-
-
-def edited(markdown: str, failed: Failure, first: int, last: int, lines: Sequence[str],
-           named: Callable[[str], bool]) -> Corrected:
-    """The README with these lines in place of `first` to `last`. `named`: whether the project has a text."""
-    readme = markdown.split("\n")
-    if not (1 <= first <= len(readme) and first - 1 <= last <= len(readme)):
-        raise Refused(f"the README has no lines {first} to {last}")
-    if last > failed.end or first > failed.end:
-        raise Refused(f"only line {failed.end} and those above it can be corrected")
-    old, new = readme[first - 1:last], [line.rstrip("\r\n") for line in lines]
-    if any(re.search(r"[\x00-\x08\x0a-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]", line) for line in new):
-        raise Refused("a line has a line break or a control character in it")
-    while old and new and old[0] == new[0]:
-        old, new, first = old[1:], new[1:], first + 1
-    while old and new and old[-1] == new[-1]:
-        old, new = old[:-1], new[:-1]
-    if not old and not new:
-        raise Refused("it changes nothing")
-    if max(len(old), len(new)) > MOST_LINES or any(len(line) > 500 for line in new):
-        raise Refused(f"it is too long: at most {MOST_LINES} lines of 500 characters")
-    was, now = "\n".join(old), "\n".join(new)
-    if not re.search(r"(?m)^\s*[^#\s]", now):
-        raise Refused("it only takes a command out")
-    if REMOVED in now:
-        raise Refused(f"{REMOVED} stands for a key that you weren't shown")
-    for pattern, why in _BAD:
-        if any(m[0].strip() not in was for m in pattern.finditer(now)):
-            raise Refused(why)
-    for address in _addresses(now):
-        if address not in markdown and not address.startswith(_KNOWN) and not named(address):
-            raise Refused("neither the README nor the project's files name the address "
-                          f"{short(address, 200)}")
-    moved = len(new) - len(old)
-    above = first + len(old) <= failed.line
-    line = failed.line + moved if above else min(first, failed.line)
-    return Corrected("\n".join([*readme[:first - 1], *new, *readme[first - 1 + len(old):]]), line,
-                     failed.end + moved, tuple(old), tuple(new), first, len(old), len(new))
-
-
-def in_the_plan(corrected: Corrected, failed: Failure, old: Sequence[Step], new: Sequence[Step]) -> str:
-    """Why its lines aren't commands that unrot runs. Empty if they are."""
-    if [corrected.before(s.block.start_line) for s in new] != [s.block.start_line for s in old]:
-        return "it makes a new code block, or ends one: stay inside one that is there"
-    runs = {n for s in new if s.block.index <= failed.block.index and s.script for n in s.line_map}
-    copy = corrected.markdown.split("\n")
-    for n in range(corrected.start, corrected.start + corrected.now):
-        if n not in runs and copy[n - 1].strip() and not copy[n - 1].lstrip(" \t>").startswith("#"):
-            return f"unrot doesn't run this line of it: {short(copy[n - 1].strip(), 200)}"
-    return ""
-
-
-def strangers(corrected: Corrected, known: Callable[[str], bool]) -> Iterator[str]:
-    """Packages that its lines install and that nothing in the project names. Claude can be wrong about a
-    name, and someone may have taken just that one."""
-    seen = set[str]()
-    text = "\n".join(re.sub(r"^[ \t>]*(?:[$%] )?", "", line) for line in corrected.added)
-    text = "\n".join(part for line in text.split("\n") for part in (line, *re.findall(r"`([^`]+)`", line)))
-    for _, commands in commands_by_line(split_lines(text)):
-        for command in commands:
-            words = (command.name, *command.args())
-            beside = [b for a, b in pairwise(words) if a in ("--with", "--preinstall")]
-            if words[:2] == ("pipx", "inject"):
-                beside += [w for w in words[3:] if not w.startswith("-")]
-            for package, _ in (*packages(words), *packages(("pip", "install", *beside))):
-                if package.name not in seen and not any(
-                        known(name) for name in {package.name, re.sub(r"[-_.]", "_", package.name)}):
-                    yield (f"nothing in the project names the {package.index} package {package.name}: make "
-                           "sure that it's the right one before you install it.")
-                seen.add(package.name)
-
-
 # -- the conversation ------------------------------------------------------------------------------
 
-Again = Callable[[Failure, Corrected], RunReport]
-"""Runs the copy. Raises `Refused` if its plan isn't what the lines are for, and `BrokeOff`."""
+Again = Callable[[Failure, dict[str, Any], Named], tuple[RunReport, Corrected, tuple[str, ...]]]
+"""Runs the README with the lines of an answer in it. Gives what came of it, the correction, and the commands
+that are new. Raises `Refused` before it runs, if unrot doesn't try that, and `BrokeOff`."""
 
 
-def _lines(first: int, last: int) -> str:
-    return f"line {first}" if first == last else f"lines {first}-{last}"
-
-
-def _task(failed: Failure, installed: str, tried: Search, seen: Material) -> str:
-    parts = [f"The command to correct is on {_lines(failed.line, failed.end)}: {failed.command[:1000]}",
-             f"<error>\n{seen.blank(failed.output)[-OUTPUT_TAIL:] or 'not shown'}\n</error>"]
-    if there := seen.blank(installed):
+def _task(failed: Failure, installed: str, tried: Search, seen: Material, output: str) -> str:
+    where = f"line {failed.line}" + (f" to {failed.end}" if failed.end > failed.line else "")
+    parts = [f"The command to correct is on {where}: {redact(failed.command)[:1000]}",
+             f"<error>\n{output[-OUTPUT_TAIL:] or 'not shown'}\n</error>"]
+    if there := seen.printed(installed):
         parts.append(f"<installed_packages>\n{there}\n</installed_packages>")
     if tried.tries:
         parts.append("unrot's own rules tried these lines in its place, and it still failed:\n" + "\n".join(
-            seen.blank(line)[:500] for t in tried.tries for line in t.corrected.added))
+            redact(line)[:500] for t in tried.tries for line in t.corrected.added))
     return "\n\n".join([*parts, "Which correction of the README repairs it?"])
 
 
-def _became(r: RunReport, failed: Failure, corrected: Corrected, seen: Material) -> str:
+def _worse(before: RunReport, after: RunReport, failed: Failure) -> Iterator[BlockReport]:
+    """The blocks that did better without the lines, up to the one that they are for."""
+    was = {b.index: b.status for b in before.blocks}
+    for b in after.blocks:
+        if b.index == failed.block.index:
+            return
+        if was.get(b.index) == "pass" and b.status not in ("pass", "skipped"):
+            yield b
+
+
+def _judged(before: RunReport, after: RunReport, failed: Failure, corrected: Corrected) -> Outcome | None:
+    """As `outcome`, but strict: these lines are nobody's rule. The same error is no success, whatever the
+    exit code, and nothing above may do worse."""
+    here = next((b for b in after.blocks if b.index == failed.block.index), None)
+    said = what_it_says(failed).strip()
+    if here is None or any(_worse(before, after, failed)) or (
+            len(said) > 7 and said in " ".join((here.output or "").split("\n"))):
+        return None
+    return outcome(before, after, failed, corrected)
+
+
+def _became(before: RunReport, after: RunReport, failed: Failure, t: Try, seen: Material) -> str:
     """What came of a try that didn't help."""
-    wrong: BlockReport | None = next(
-        (b for b in r.blocks if b.index <= failed.block.index and b.status not in ("pass", "skipped")), None)
+    here = next((b for b in after.blocks if b.index == failed.block.index), None)
+    wrong = next(_worse(before, after, failed), here)
     if wrong is None:
         return "With these lines, unrot didn't run the command."
-    printed = seen.blank("\n".join((wrong.output or "").split("\n")))[-OUTPUT_TAIL:]
-    said = seen.blank(wrong.detail)
-    line = "" if wrong.line is None else f" at line {corrected.before(wrong.line)} of the README"
-    return (f"With these lines it still goes wrong{line}: {said or 'output not shown'}\n"
+    line = "" if wrong.line is None else f" at line {t.corrected.before(wrong.line)} of the README"
+    printed = seen.printed(wrong.output)[-OUTPUT_TAIL:]
+    return (f"With these lines it still goes wrong{line}: {in_readme(seen.became(wrong), t)}\n"
             f"<output>\n{printed}\n</output>")
 
 
@@ -236,61 +151,54 @@ def ask(client: Anthropic, limit: float, before: RunReport, failed: Failure, mar
     up. `root`, `cloned`, `linked` and `beside` as for `Material`. `installed`: the packages in the
     container that the step failed in. Never raises for what goes wrong with Claude."""
     result, talk = Search(), Talk(client, limit, _SYSTEM, _ANSWER, _read)
-    asked, refused = Asked(), 0
+    unseen, refused = "", 0
 
     def ended(reason: str = "", note: str = "") -> tuple[Search, Asked]:
-        return result, replace(asked, cost=talk.cost, lost=talk.lost, reason=reason, note=note)
+        return result, Asked(True, talk.cost, talk.lost, reason, note, unseen)
 
     try:
+        if time_left() < LEAST_TIME:
+            return result, Asked(False, note="there was no time left to try a line")
         seen = Material.of(before.blocks, root, cloned, linked, beside)
-        talk.files = seen.files
+        talk.files, named = seen.files, Named(markdown, seen.files)
         if seen.private is None:
-            asked = replace(asked, unseen=f"{NO_OUTPUT}.")
+            unseen = f"{NO_OUTPUT}."
         elif not seen.files.names:
-            asked = replace(asked, unseen="Claude saw only the README and the output, not your files: this "
-                                          "folder isn't a git repository.")
-        question = f"{seen.shown(markdown, before.blocks)}\n\n{_task(failed, installed, tried, seen)}"
+            unseen = ("Claude saw only the README and the output, not your files: this folder isn't a git "
+                      "repository.")
+        output = next(o for b, o in zip(before.blocks, seen.outputs, strict=True)
+                      if b.index == failed.block.index)
+        question = (f"{seen.shown(markdown, before.blocks)}\n\n"
+                    f"{_task(failed, installed, tried, seen, output)}")
         while True:
             answer = talk.run(question)
             if not answer["found"]:
                 return ended(reason=answer["reason"])
+            if time_left() < LEAST_TIME:
+                return ended(note="no time was left to try the line that Claude has")
             try:
-                corrected = edited(markdown, failed, answer["first_line"], answer["last_line"],
-                                   answer["lines"], seen.files.name)
-                if any(t.corrected.markdown == corrected.markdown for t in (*tried.tries, *result.tries)):
-                    raise Refused("that was tried already, and didn't help")
-                if time_left() < LEAST_TIME:
-                    result.left += 1
-                    return ended()
-                result.runs += 1
-                say(f"trying what {MODEL_NAME} proposes, {result.runs} of at most {most}: "
-                    + " / ".join(short(line.strip(), 100) for line in corrected.added))
-                r = again(failed, corrected)
+                r, corrected, added = again(failed, answer, named)
             except Refused as e:
                 refused += 1
                 if refused == MOST_REFUSED:
-                    return ended(note="Claude's corrections were none that unrot tries. The last one: "
+                    return ended(note=f"unrot didn't try {refused} of its corrections. The last one: "
                                       f"{short(str(e), 300)}")
                 question = (f"unrot didn't try that: {e}. Answer with another correction, or say that there "
                             "is none.")
                 continue
-            except BrokeOff as e:
-                result.broke = short(str(e), 300)
-                say(f"that try broke off: {result.broke}")
-                return ended()
-            became = outcome(before, r, failed, corrected)
-
-            def known(name: str) -> bool:
-                return any(name.casefold() in text.casefold() for text in (markdown, installed)) or (
-                    seen.files.name(name))
-
-            notes = (*with_help(before, r, corrected), *strangers(corrected, known))
+            result.runs += 1
+            became = _judged(before, r, failed, corrected)
             why = short(" ".join(answer["reason"].split()), 1000).rstrip(".")
-            result.tries.append(Try(Proposal(why, guess=True, by_ai=True), corrected, became, notes))
+            result.tries.append(Try(Proposal(why, guess=True, by_ai=True), corrected, became,
+                                    (*with_help(before, r, corrected), *strangers(added, named))))
             if became is not None or result.runs >= most:
                 return ended()
-            question = (f"{_became(r, failed, corrected, seen)}\n\nAnswer with another correction of the "
-                        "README as it was at first, or say that there is none.")
+            question = (f"{_became(before, r, failed, result.tries[-1], seen)}\n\nAnswer with another "
+                        "correction of the README as it was at first, or say that there is none.")
+    except BrokeOff as e:
+        result.broke = short(str(e), 300)
+        say(f"that try broke off: {result.broke}")
+        return ended(note="the run of its line broke off")
     except (Exception, KeyboardInterrupt) as e:
         return ended(note=why_not(e))
 
@@ -303,7 +211,7 @@ def lines(asked: Asked, found: Search) -> Iterator[str]:
 
 def _lines_of(asked: Asked, found: Search) -> Iterator[str]:
     if not asked.asked:
-        yield f"AI: not needed, {asked.note}. Nothing was sent, and it cost nothing."
+        yield f"AI: not asked, {asked.note}. Nothing was sent, and it cost nothing."
         return
     by = f"AI ({MODEL_NAME}, {cost_of(asked.cost, asked.lost)}): "
     if found.helped:
