@@ -22,8 +22,8 @@ from unrot.parser import Block, first_heading, inline_code
 from unrot.rules import (OTHER_OS, OTHER_SHELL, OTHER_SHELL_LANGS, WINDOWS_LANGS, Exists, Rules, Simple,
                          as_on_unix, commands_by_line, for_other_os, for_other_shell, for_this_os,
                          in_other_shell, project_for_other_os, split_by_os, unix_venvs)
-from unrot.script import (PROMPT_LANGS, SHELL_LANGS, Scanner, fence_language, from_prompts, language, prompt,
-                          split_lines, statements, with_dollars)
+from unrot.script import (PROMPT_LANGS, SHELL_LANGS, Scanner, asks_for_input, fence_language, from_prompts,
+                          language, prompt, split_lines, statements, with_dollars)
 from unrot.shown import ShownFile
 from unrot.verdict import sets_up_repo, uses_repo
 
@@ -335,6 +335,9 @@ def _with_shown_output(steps: list[Step], lines_md: list[str]) -> list[Step]:
             steps[i + 1] = replace(nxt, skip_reason=f"{shown_from} (installer output, not compared)")
             continue
         lines = split_lines(nxt.block.text.replace("\r\n", "\n"))
+        if any(map(asks_for_input, lines)):
+            steps[i + 1] = replace(nxt, skip_reason=f"{shown_from} (with input, not compared)")
+            continue
         steps[i] = replace(step, expected=tuple((nxt.block.start_line + j, ln) for j, ln in enumerate(lines)))
         steps[i + 1] = replace(nxt, skip_reason=shown_from)
     return steps
