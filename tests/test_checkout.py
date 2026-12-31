@@ -653,6 +653,19 @@ def test_what_git_has_encrypted_stays_out(tmp_path: Path) -> None:
     assert in_copy(from_local(repo))(".git/git-crypt")  # the whole repo is what the user gave
 
 
+def test_a_filter_for_all_repos_of_the_user(tmp_path: Path, home: Path) -> None:
+    repo = _make_repo(tmp_path)
+    (repo / "app").mkdir()
+    (repo / ".gitattributes").write_text("*.key filter=myCrypt\n")
+    for name in ("app/a.txt", "a.key"):
+        (repo / name).write_text("real\n")
+    _git(repo, "add", ".")
+    assert hidden_beside(from_local(repo / "app")) == []
+    (home / ".gitconfig").write_text('[filter "myCrypt"]\n\tsmudge = decrypt\n')
+    co = from_local(repo / "app")
+    assert "a.key" not in co.beside and hidden_beside(co) == ["a.key"]
+
+
 def test_a_strangers_index_names_no_other_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo, mine = _make_repo(tmp_path), tmp_path / "mine"
     _git(repo, "worktree", "add", "-q", str(mine), "-b", "x")

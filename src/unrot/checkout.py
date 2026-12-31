@@ -308,7 +308,10 @@ def _tracked(top: Path) -> dict[str, bool]:
     ignore changes in it (`git update-index --skip-worktree`: S, or `--assume-unchanged`: lower
     case), or has it encrypted, by git-crypt or transcrypt."""
     listed = [raw for raw in (_git_bytes(top, "ls-files", "-v", "-z") or b"").split(b"\0") if raw]
-    filters = _git(top, "config", "--name-only", "--get-regexp", r"^filter\..*crypt.*\.smudge$") or ""
+    asked = ["config", "--name-only", "--get-regexp", r"^filter\..*[Cc]rypt.*\.smudge$"]
+    # Or the user has set it up for all their repos.
+    own = _run(["git", "-c", "safe.directory=*", "-C", str(top), *asked], _own_env(), f"git config in {top}")
+    filters = (_git(top, *asked) or "") + "\n" + os.fsdecode(own.stdout)
     # Without one the files are on the disk as they are in git: encrypted.
     here = {os.fsencode(f.split(".", 1)[1].removesuffix(".smudge")) for f in filters.split()}
     crypt = _encrypted(top, [raw[2:] for raw in listed]) if here else {}
