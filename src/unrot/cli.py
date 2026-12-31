@@ -59,9 +59,9 @@ from unrot.shown import ShownFiles
 from unrot.verdict import (NEEDS_VENV, PRINTED_ERROR, SHOWN_FIRST, UNCLEAR_ERROR, WORKS_SO_FAR, installs,
                            installs_repo, uses_repo)
 from unrot.usage import (APART_TIMEOUT, READ_TIMEOUT, START_TIMEOUT, Example, Start, cant_start,
-                         example_imports, examples_notes, for_another_version, invalid_examples, names_called,
-                         old_release_note, picks_version, programs_not_run, python_examples, runs_apart,
-                         undefined_names, what_it_needs)
+                         example_imports, examples_notes, for_another_version, invalid_examples, left_out,
+                         names_called, old_release_note, picks_version, programs_not_run, python_examples,
+                         runs_apart, undefined_names, what_it_needs)
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
 _README_NAMES = ("readme.md", "readme.markdown")  # in order of preference
@@ -767,7 +767,7 @@ def _try_starts(r: report.RunReport, steps: list[Step], shell: ShellSession, mar
     unsaid: list[str] = []
     has = shell.commands_of(names) if r.steps_work else ()
     with contextlib.suppress(UnrotError), _judging():
-        blocks = [s.block for s in steps if not block_for_contributors(s.block)
+        blocks = [s.block for s in steps if not block_for_contributors(s.block) and not left_out(s.block)
                   and not (s.skip_reason or "").endswith("not commands")]  # but a folder tree, say
         inline = [c for c in inline_code(markdown) if not for_contributors(c.headings)]
         programs = dict([*programs_not_run(has, ran, blocks, inline, names).items()][:MOST_PROGRAMS])

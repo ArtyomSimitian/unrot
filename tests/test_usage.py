@@ -350,6 +350,8 @@ def test_the_python_examples(readme: str, want: list[tuple[int, str]]) -> None:
     ("Not implemented yet:", "", True),
     ("Usage:", "TypeError", True),
     ("Usage:", "\nwith pytest.raises(E):\n    pass", True),
+    ('<!-- unrot: skip "not out yet" -->', "", True),
+    ("<!-- unrot: Run -->", "", False),
 ])
 def test_an_example_that_isnt_for_the_package_as_it_is(above: str, comment: str, skip: bool) -> None:
     [example] = python_examples(parse(f"{above}\n\n```python\nimport demo\n# {comment}\n```\n"))

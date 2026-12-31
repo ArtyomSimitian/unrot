@@ -596,7 +596,7 @@ class Example:
     line: int
     code: str
     skip: bool
-    """It isn't for the package as it is now, or may be no code."""
+    """It isn't for the package as it is now, may be no code, or a comment says to skip it."""
     about: str
     """The headings and the sentence above it, and its comments."""
 
@@ -610,6 +610,11 @@ def for_another_version(block: Block) -> bool:
     """Whether a block may not be for the package as it is now, or shows a mistake."""
     about = _about(block)
     return NOT_NOW.search(about) is not None or _ON_PURPOSE.search(about) is not None
+
+
+def left_out(block: Block) -> bool:
+    """Whether the comment above a block, or --skip-line, has unrot leave it out."""
+    return (block.directive or "run").strip().lower() not in ("run", "background")
 
 
 def python_examples(blocks: Iterable[Block]) -> list[Example]:
@@ -626,10 +631,10 @@ def python_examples(blocks: Iterable[Block]) -> list[Example]:
         if not code.strip() or size > _MAX_CODE:
             continue
         about = _about(block)
-        skip = NOT_NOW.search(about) or _SHOWS_ERROR.search(block.text)
+        skip = left_out(block) or NOT_NOW.search(about) or _SHOWS_ERROR.search(block.text)
         # An indented block without an import may be output: `Client(name='x')`.
         output = block.indented and "import" not in code
-        found.append(Example(block.start_line, code, output or skip is not None, about))
+        found.append(Example(block.start_line, code, output or bool(skip), about))
     return found if any("import" in x.code for x in found) else []
 
 

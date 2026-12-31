@@ -2741,13 +2741,14 @@ def test_what_an_app_of_the_readers_is_to_start(tmp_path, monkeypatch, capsys) -
     repo = _make_repo(tmp_path)
     (repo / "pyproject.toml").write_text('[project]\nname = "demo"\n')
 
-    def run(command: str, *steps: tuple[str, BlockResult], more: str = "") -> tuple[str, list[int], int]:
-        text = "".join(f"```sh\n{step}\n```\n\n" for step, _ in steps)
+    def run(command: str, *steps: tuple[str, BlockResult], more: str = "", above: str = "",
+            options: tuple[str, ...] = ()) -> tuple[str, list[int], int]:
+        text = "".join(f"```sh\n{step}\n```\n\n" for step, _ in steps) + above
         words = command.split()
         settings = json.dumps({"command": words[0], "args": words[1:]})
         _write(repo, f"An MCP server.\n\n{text}```json\n{settings}\n```\n{more}")
         FakeShell.results, FakeShell.calls = [result for _, result in steps], []
-        main(["run", str(repo), "--json"])
+        main(["run", str(repo), "--json", *options])
         data = json.loads(capsys.readouterr().out)
         return data["verdict"], [b["line"] for b in data["blocks"] if b["status"] == "fail"], len(
             [c for c in FakeShell.calls if c[0] == "try_start"])
@@ -2757,6 +2758,9 @@ def test_what_an_app_of_the_readers_is_to_start(tmp_path, monkeypatch, capsys) -
     assert run("uvx demo --all", install) == ("fail", [8], 1)
     # It has an environment of its own, so another step has no part in it.
     assert run("uvx demo", install, ("make x", odd)) == ("fail", [12], 1)
+    # The README's author knows: it isn't out yet, say.
+    assert run("uvx demo", install, above="<!-- unrot: skip -->\n") == ("pass", [], 0)
+    assert run("uvx demo", install, options=("--skip-line", "8")) == ("pass", [], 0)
     # The README's own lines start it, or another release, or it isn't the project's.
     assert run("uvx demo", ("uvx demo", OK))[:2] == ("pass", [])
     assert run("uvx demo==1.0", install)[:2] == ("pass", [])
