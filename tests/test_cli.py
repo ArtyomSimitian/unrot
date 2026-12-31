@@ -2670,6 +2670,10 @@ def test_a_note_if_the_text_of_an_example_shows_that_it_cant_work(tmp_path, monk
     assert main(["run", str(repo), "--json"]) == EXIT_PASS
     assert json.loads(capsys.readouterr().out)["notes"] == [
         "line 9 isn't valid Python: unmatched ')'", "line 8 uses `true`, which Python spells `True`"]
+    _write(repo, f"```sh\npip install demo\ndemo run\n```\n\n<!-- unrot: skip -->\n{example}")
+    FakeShell.results = [OK]
+    assert main(["run", str(repo), "--json"]) == EXIT_PASS
+    assert not json.loads(capsys.readouterr().out)["notes"]
 
 
 def test_a_program_that_no_step_ran_is_loaded(tmp_path, monkeypatch, capsys) -> None:

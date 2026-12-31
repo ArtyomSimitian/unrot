@@ -926,7 +926,8 @@ def _run(args: argparse.Namespace) -> int:
                 with contextlib.suppress(UnrotError), _judging():
                     shown = [s.block for s in steps if s.script is None and example_for_users(s.block)]
                     examples = python_examples(shown)
-                    r.notes += invalid_examples(shown) + undefined_names(examples, markdown)
+                    r.notes += invalid_examples(b for b in shown if not left_out(b))
+                    r.notes += undefined_names(examples, markdown)
                 # The examples are for the newest release, not for `demo==1.0`, another way to install it.
                 if old_release or any(
                         len(_picks(name, script)) == 2 and not shell.is_newest(name) for name in names):
