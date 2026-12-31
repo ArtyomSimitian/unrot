@@ -35,6 +35,7 @@ import threading
 import time
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from pathlib import Path
 from typing import IO, NamedTuple, Self, TypeVar
 
@@ -3290,37 +3291,46 @@ def _dead_download(script: str, out: bytes) -> int | None:
 def _real_errors(script: str, errors: list[tuple[int, bytes]]) -> list[int]:
     """The lines of bash's errors that the script doesn't handle itself."""
     lines = script.split("\n")
+    commands = statements(script) if errors else []
     real = {}
     for n, msg in {*errors}:  # a loop may print one thousands of times
-        at = _lines_of(lines, n, msg)
+        at = _lines_of(lines, commands, n, msg)
         if not _is_notice(script, n, msg) and not any(_handled(lines, i) for i in at) and not (
-                _handled_by_callers(lines, at[0], msg)):
-            real[n, msg] = at[0]
+                _handled_by_callers(lines, commands, at[0], msg)):
+            # bash's own number, by which the missing tool is found, unless that is another command's.
+            real[n, msg] = at[0] if n > at[-1] and not msg.endswith(b": command not found") else n
     return [real[error] for error in errors if error in real]
 
 
 _DEFINES = re.compile(r"\s*(?:function\s+)?([\w.:-]+)\s*\(\s*\)")
 
 
-def _handled_by_callers(lines: list[str], n: int, message: bytes) -> bool:
+# Then the command failed. After "bad substitution" or "readonly variable" bash doesn't run the `|| echo no`.
+_NOT_RUN = re.compile(rb": (?:command not found|No such file or directory|Permission denied|Is a directory)$")
+
+
+def _handled_by_callers(lines: list[str], commands: list[tuple[int, int]], n: int, message: bytes) -> bool:
     """Whether the error is of a function's last command, and each call of the function handles its failure:
-    `have() {`, `docker info`, `}`, `have || echo no`."""
-    first, end = next(((a, b) for a, b in statements("\n".join(lines)) if a < n <= b), (0, 0))
-    if not (defines := _DEFINES.match(lines[first])) or not (m := _CALLED.match(message)):
+    `have() {`, `docker info`, `}`, `have || echo no`. Not of a `$( ... )` in it: `echo "$(docker info)"`
+    works all the same."""
+    first, end = next(((a, b) for a, b in commands if a < n <= b), (0, 0))
+    if (not (defines := _DEFINES.match(lines[first])) or not (m := _CALLED.match(message))
+            or not _NOT_RUN.search(message)):
         return False
-    rest = "\n".join(lines[n - 1:end]).partition(_decode(m[1]))[2]
+    before, _, rest = "\n".join(lines[n - 1:end]).partition(_decode(m[1]))
+    if re.search(r"[(`][^()`]*$", before) or not re.fullmatch(r"[^\n;&|]*[;\s]*\}", rest):
+        return False
     name = re.compile(rf"(?<![\w./:-]){re.escape(defines[1])}(?![\w./:-])")
     calls = [i + 1 for i, line in enumerate(lines)
-             if not first <= i < end and name.search(_without_text(line))]
-    return (re.fullmatch(r"[^\n;&|]*[;\s]*\}", rest) is not None and calls != []
-            and all(_handled(lines, i) for i in calls))
+             if not first <= i < end and defines[1] in line and name.search(_without_text(line))]
+    return calls != [] and all(_handled(lines, i) for i in calls)
 
 
 _CALLED = re.compile(rb"(?:cd: )?([^:\s]+): ")
 _OPENS = re.compile(r"(?:\$\(|`)[^()`]*$")
 
 
-def _lines_of(lines: list[str], n: int, message: bytes) -> list[int]:
+def _lines_of(lines: list[str], commands: list[tuple[int, int]], n: int, message: bytes) -> list[int]:
     """The line of the command that bash's message is about. In a `$( ... )` over several lines bash counts
     from its end on: then it is the one above that runs what the message names, if there is just one, and
     after it come the line with the `$(` and the command's last one, which may handle its failure."""
@@ -3331,12 +3341,10 @@ def _lines_of(lines: list[str], n: int, message: bytes) -> list[int]:
     if name in said or re.search(r"(?:^|[;&|({])\s*\"?\$|\beval\b", said):  # `$tool x` may run it, too
         return [n]
     runs = re.compile(rf"(?:^|[;&|({{`]|\b(?:then|do|else)\s)\s*(?:cd\s+)?{re.escape(name)}(?![\w./:-])")
-    found = [i for i, line in enumerate(lines[:n]) if runs.search(line)]
-    opens = [i for i in range(found[0]) if _OPENS.search(lines[i])] if len(found) == 1 else []
-    for first, end in statements("\n".join(lines)) if opens else ():
-        if first <= opens[-1] < found[0] < end:
-            return [found[0] + 1, opens[-1] + 1, end]
-    return [n]
+    found = [i for i, line in enumerate(lines[:n]) if name in line and runs.search(line)]
+    first, end = next(((a, b) for a, b in commands if len(found) == 1 and a < found[0] < b), (0, 0))
+    opens = next((i for i in range(end and found[0] - 1, first - 1, -1) if _OPENS.search(lines[i])), None)
+    return [n] if opens is None or not end else [found[0] + 1, opens + 1, end]
 
 
 # As the last command of a line. One that ended with SIGHUP, SIGINT or SIGTERM was told to: a crash
@@ -3405,8 +3413,12 @@ def _runs_anyway(script: str, n: int, name: str) -> bool:
     `UID=$(id -u) make up`. bash then runs those with the value it has. But of `UID=1; make up` it runs
     nothing, and `export UID=1` fails."""
     lines = script.split("\n")
-    commands = commands_in("\n".join(lines[slice(*_command_lines(lines, n))]))
-    sets = [c for c in commands if name in dict(c.assigns)]
+    return _sets_in_front("\n".join(lines[slice(*_command_lines(lines, n))]), name)
+
+
+@lru_cache(maxsize=32)  # a loop may say it thousands of times
+def _sets_in_front(command: str, name: str) -> bool:
+    sets = [c for c in commands_in(command) if name in dict(c.assigns)]
     return bool(sets) and all(c.words and c.name not in ("export", "readonly") for c in sets)
 
 
@@ -3646,13 +3658,20 @@ def _merge_errors(script: str, kept: list[tuple[int, bytes]],
     the first such message per line, cut short, and at most _KEPT_ERRORS of
     them: only the first real one decides the result, and a block can print
     made-up line numbers. One that tells of a job's end may not count
-    (_without_stopped), so it doesn't stand for the line's others."""
-    seen = {(n, _ENDED.match(msg) is None) for n, msg in kept}
+    (_without_stopped), and one that isn't of the line itself may be handled
+    elsewhere (_lines_of), so they don't stand for the line's others."""
+    lines = script.split("\n")
+
+    def kind(n: int, msg: bytes) -> tuple[int, bool, bool]:
+        m = _CALLED.match(msg[:_KEPT_MESSAGE])
+        return n, _ENDED.match(msg) is None, m is None or n <= len(lines) and _decode(m[1]) in lines[n - 1]
+
+    seen = {kind(n, msg) for n, msg in kept}
     out = list(kept)
-    for n, msg in new:
+    for n, msg in dict.fromkeys(new):
         if len(out) >= _KEPT_ERRORS:
             break
-        if (key := (n, _ENDED.match(msg) is None)) not in seen and not _is_notice(script, n, msg):
+        if (key := kind(n, msg)) not in seen and not _is_notice(script, n, msg):
             seen.add(key)
             out.append((n, msg[:_KEPT_MESSAGE]))
     return out
