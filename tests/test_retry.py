@@ -202,6 +202,14 @@ def test_a_failure_that_the_readme_does_not_show(md: str, result: dict[str, Any]
     assert len(shell.ran) == 1 and not ran.result.ok and ran.result.shown_exit is None
 
 
+def test_a_failure_shown_above_a_line_of_a_later_block() -> None:
+    # `pip install demo` runs in place of `brew install demo`, but what is shown below that is of `demo x`.
+    md = _console("$ lint docs", BAD[:-1], "$ brew install demo", "$ demo x", "fine") + (
+        "\n```sh\npip install demo\n```\n")
+    shell, ran = _run_shown(md, BlockResult(2, BAD, 1, 0.1), OK)
+    assert shell.ran[1:] == ["\npip install demo\ndemo x\n"] and ran.result.ok
+
+
 @pytest.mark.parametrize("error", [
     "ModuleNotFoundError: No module named 'demo'", 'npm error Missing script: "biuld"',
     "python3: can't open file '/home/x/run.py': [Errno 2] No such file or directory",

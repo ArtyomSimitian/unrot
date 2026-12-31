@@ -368,6 +368,7 @@ def _as_shown(step: Step, result: BlockResult, since: int, markdown: str) -> tup
     if echo:  # by then the shell has another one
         lines[spans[n][0]] = lines[spans[n][0]].replace("$?", str(code))
     until = step.readme_line(spans[n + 1][0] + 1) if n + 1 < len(spans) else step.stop_line
+    since, until = report.place_in(step, since), until and report.place_in(step, until)
     expected = [x for x in step.expected if x[0] >= since and (until is None or x[0] < until)]
     above = [x for x in expected if x[0] < above_line]
     shown = expected[len(above):]
