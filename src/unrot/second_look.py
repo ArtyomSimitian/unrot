@@ -91,25 +91,29 @@ drops the finding if it isn't there.
 Without a problem, source and quote are empty."""
 
 
-def _object(**properties: dict[str, str]) -> dict[str, object]:
+def as_object(**properties: dict[str, object]) -> dict[str, object]:
     return {"type": "object", "properties": properties, "required": list(properties),
             "additionalProperties": False}
 
 
-_FOLDER = {"type": "string", "description": 'A folder of the project, such as "src"; "" for all of it.'}
+_FOLDER: dict[str, object] = {"type": "string",
+                             "description": 'A folder of the project, such as "src"; "" for all of it.'}
 _TOOLS: list[Any] = [
     {"name": "list_files", "description": "List the project's files.", "strict": True,
-     "input_schema": _object(folder=_FOLDER)},
+     "input_schema": as_object(folder=_FOLDER)},
     {"name": "read_file", "description": "Read a file of the project, with line numbers. "
      "A long one comes in parts.", "strict": True,
-     "input_schema": _object(path={"type": "string", "description": "As list_files gives it."},
+     "input_schema": as_object(path={"type": "string", "description": "As list_files gives it."},
                              first_line={"type": "integer", "description": "1 for the start."})},
     {"name": "search_files", "description": "Find the lines that contain a text, in upper or lower case. "
      "It is plain text, not a pattern.", "strict": True,
-     "input_schema": _object(text={"type": "string"}, folder=_FOLDER)},
+     "input_schema": as_object(text={"type": "string"}, folder=_FOLDER)},
 ]
-_ANSWER = _object(problem={"type": "boolean"}, line={"type": "integer"}, reason={"type": "string"},
+_ANSWER = as_object(problem={"type": "boolean"}, line={"type": "integer"}, reason={"type": "string"},
                   source={"type": "string"}, quote={"type": "string"})
+
+
+_KINDS = {"problem": bool, "line": int, "reason": str, "source": str, "quote": str}
 
 
 class AiError(Exception):
@@ -174,59 +178,91 @@ def connect(key: str) -> Anthropic:
 
 def look(client: Anthropic, limit: float, markdown: str, blocks: list[BlockReport], steps: list[Step],
          root: Path, cloned: bool = False, linked: str | None = None, beside: Iterable[Path] = ()) -> Look:
-    """Ask Claude. `cloned`: the folder is a fresh clone, with nothing of the
-    user's own in it. `linked`: the file, if the README is a link to it.
-    `beside`: what the commands could read of the repo around the folder. Never
-    raises for what goes wrong on the way: the rules' answer stands without
-    this one."""
-    import anthropic
-
-    from unrot.report import screen_lines
-
-    def nothing(note: str) -> Look:
-        return Look(NO_ANSWER, talk.cost, note=note, lost=talk.lost)
-
-    talk = _Talk(client, limit)
+    """Ask Claude; the rest as for `Material`. Never raises for what goes wrong on the way: the rules' answer
+    stands without this one."""
+    talk = Talk(client, limit, _SYSTEM, _ANSWER, lambda answer: has(answer, _KINDS))
     markdown = re.sub(r"\r\n?", "\n", markdown)  # the parser's line ends
-    # As a terminal shows it: a quote of it has no color codes.
-    outputs = ["\n".join(screen_lines(b.output or "")) for b in blocks]
     try:
-        talk.files = files = ProjectFiles(root)
+        seen = Material.of(blocks, root, cloned, linked, beside)
+        talk.files = seen.files
+        question = "Is there a shell command in this README that fails for a new user?"
+        answer = talk.run(f"{seen.shown(markdown, blocks)}\n\n{question}")
+        found = _checked(answer, markdown, blocks, seen.outputs, steps, seen.files)
+        return replace(found, cost=talk.cost, lost=talk.lost, saw_files=bool(seen.files.names),
+                       saw_output=seen.private is not None,
+                       note=found.note or ("" if seen.private is not None else NO_OUTPUT))
+    except (Exception, KeyboardInterrupt) as e:
+        return Look(NO_ANSWER, talk.cost, note=why_not(e), lost=talk.lost)
+
+
+@dataclass(frozen=True)
+class Material:
+    """What Claude may see of a project."""
+    files: ProjectFiles
+    private: list[str] | None
+    """The values of the user's own `.env` files. None if there are too many to look for."""
+    outputs: list[str]
+    """What each block printed, without them."""
+
+    @classmethod
+    def of(cls, blocks: list[BlockReport], root: Path, cloned: bool, linked: str | None,
+           beside: Iterable[Path]) -> Material:
+        """`cloned`: the folder is a fresh clone, with nothing of the user's own in it. `linked`: the file, if
+        the README is a link to it. `beside`: what the commands could read of the repo around the folder."""
+        from unrot.report import screen_lines
+
+        # As a terminal shows it: a quote of it has no color codes.
+        outputs = ["\n".join(screen_lines(b.output or "")) for b in blocks]
+        files = ProjectFiles(root)
         # A pull request can turn the README into a link to a private file.
         # Without git there is no list to go by, and then unrot sends any README.
         if linked is not None and not cloned and (
                 linked not in files.names if top_folder(root) else holds_secrets(linked)):
-            raise _NoAnswer(f"the README is a link to {linked}, which git doesn't track, or which may hold "
-                            "secrets, so nothing was sent")
+            raise NoAnswer(f"the README is a link to {linked}, which git doesn't track, or which may hold "
+                           "secrets, so nothing was sent")
         private = [] if cloned else private_values(root, beside)
         # Too many private values to look for: better no output than one with them in it.
-        outputs = ["" if private is None else _blank(text, private) for text in outputs]
-        answer = talk.run(_question(markdown, blocks, outputs, private))
-        found = _checked(answer, markdown, blocks, outputs, steps, files)
-        return replace(found, cost=talk.cost, lost=talk.lost, saw_files=bool(files.names),
-                       saw_output=private is not None,
-                       note=found.note or ("" if private is not None else NO_OUTPUT))
-    except _NoAnswer as e:
-        return nothing(str(e))
-    except anthropic.AuthenticationError:
-        return nothing(f"Anthropic refused the API key in {KEY}. Check that all of it was copied, or make a "
-                       f"new one at {KEYS_PAGE}")
-    except anthropic.RateLimitError as e:
-        return nothing(f"the API key's rate limit is used up, try again later: {_api_message(e.body)}")
-    except anthropic.APIStatusError as e:
-        said = _api_message(e.body)
-        if e.status_code == 404 and MODEL in said:
-            return nothing(f"Anthropic has no {MODEL_NAME} for this key. If it was retired, update unrot: a "
-                           "newer one asks for a newer model")
-        return nothing(f"Anthropic's API answered with error {e.status_code}: {said}")
-    except anthropic.APIConnectionError as e:
-        return nothing("couldn't reach Anthropic's API" if _never_sent(e) else
-                       "the connection to Anthropic's API broke, or its reply took too long")
-    except KeyboardInterrupt:
-        return nothing("interrupted")
-    except Exception as e:  # a login page instead of the API, say, or a bug here
-        return nothing("something other than Anthropic's API answered (a proxy or a login page?), or unrot "
-                       f"has a bug: {type(e).__name__}")
+        return cls(files, private, [cls._blank(text, private) for text in outputs])
+
+    @staticmethod
+    def _blank(text: str, private: list[str] | None) -> str:
+        return "" if private is None else _blank(text, private)
+
+    def blank(self, text: str) -> str:
+        """Something else that the commands printed. Empty if that can't be shown."""
+        return self._blank(text, self.private)
+
+    def shown(self, markdown: str, blocks: list[BlockReport]) -> str:
+        """The README and what became of its commands, for Claude to read."""
+        return _question(markdown, blocks, self.outputs, self.private)
+
+
+def why_not(e: BaseException) -> str:
+    """Why there is no answer, for the reader."""
+    import anthropic
+
+    match e:
+        case NoAnswer():
+            return str(e)
+        case anthropic.AuthenticationError():
+            return (f"Anthropic refused the API key in {KEY}. Check that all of it was copied, or make a "
+                    f"new one at {KEYS_PAGE}")
+        case anthropic.RateLimitError():
+            return f"the API key's rate limit is used up, try again later: {_api_message(e.body)}"
+        case anthropic.APIStatusError():
+            said = _api_message(e.body)
+            if e.status_code == 404 and MODEL in said:
+                return (f"Anthropic has no {MODEL_NAME} for this key. If it was retired, update unrot: a "
+                        "newer one asks for a newer model")
+            return f"Anthropic's API answered with error {e.status_code}: {said}"
+        case anthropic.APIConnectionError():
+            return ("couldn't reach Anthropic's API" if _never_sent(e) else
+                    "the connection to Anthropic's API broke, or its reply took too long")
+        case KeyboardInterrupt():
+            return "interrupted"
+    # A login page instead of the API, say, or a bug here.
+    return ("something other than Anthropic's API answered (a proxy or a login page?), or unrot "
+            f"has a bug: {type(e).__name__}")
 
 
 def _never_sent(e: BaseException) -> bool:
@@ -247,39 +283,55 @@ def _blank(text: str, private: list[str]) -> str:
     return redact(text)
 
 
-class _NoAnswer(Exception):
+class NoAnswer(Exception):
     pass
 
 
-class _Talk:
+class Talk:
     """One conversation, which only grows: that keeps what was sent cached."""
 
     files: ProjectFiles
 
-    def __init__(self, client: Anthropic, limit: float) -> None:
-        self.client, self.limit = client, limit
+    def __init__(self, client: Anthropic, limit: float, system: str, answer: dict[str, object],
+                 read: Callable[[object], dict[str, Any] | None]) -> None:
+        self.client, self.limit, self.system, self.answer, self.read = client, limit, system, answer, read
         self.cost = 0.0
         self.lost = 0.0  # what requests whose reply never came can have cost at most
-        self._deadline = time.monotonic() + TOTAL_TIMEOUT
+        self._seconds = TOTAL_TIMEOUT  # what is left of it, without the time between the questions
+        self._deadline = 0.0
         self.messages: list[MessageParam] = []
         self._sent = 4000  # tokens at most in the conversation so far; at first, the system prompt and tools
 
     def run(self, question: str) -> dict[str, Any]:
+        self._deadline = time.monotonic() + self._seconds
+        try:
+            return self._run(question)
+        finally:
+            self._seconds = self._deadline - time.monotonic()
+
+    def _run(self, question: str) -> dict[str, Any]:
         self._add(question, question)
         retried = False
         for _ in range(MAX_REQUESTS):
             reply = self._ask()
             if reply.stop_reason == "end_turn":
-                return _parsed(reply)
+                self._took(reply)
+                text = next((b.text for b in reversed(reply.content) if b.type == "text"), "")
+                try:
+                    answer = self.read(json.loads(text))
+                except ValueError:
+                    answer = None
+                if answer is None:
+                    raise NoAnswer("Claude's answer couldn't be read")
+                return answer
             if reply.stop_reason == "schema_enforcement_failed" and not retried:
                 retried = True  # to be thrown away; asking again can work
                 continue
             if reply.stop_reason != "tool_use":
-                raise _NoAnswer({"max_tokens": "Claude's answer got too long and was cut off",
+                raise NoAnswer({"max_tokens": "Claude's answer got too long and was cut off",
                                  "refusal": "Claude declined to answer"}.get(
                                      reply.stop_reason or "", f"Claude stopped early ({reply.stop_reason})"))
-            self.messages.append({"role": "assistant", "content": reply.content})
-            self._sent = _prompt_tokens(reply.usage) + reply.usage.output_tokens
+            self._took(reply)
             results: list[Any] = [
                 {"type": "tool_result", "tool_use_id": call.id, **self._use(call.name, call.input)}
                 for call in reply.content if call.type == "tool_use"]
@@ -288,7 +340,11 @@ class _Talk:
                 results.append({"type": "text", "text": "The spending limit is near. Don't use the tools "
                                                         "again: answer now, from what you know."})
             self._add(results, texts)
-        raise _NoAnswer(f"Claude was still reading after {MAX_REQUESTS} requests")
+        raise NoAnswer(f"Claude was still reading after {MAX_REQUESTS} requests")
+
+    def _took(self, reply: Message) -> None:
+        self.messages.append({"role": "assistant", "content": reply.content})
+        self._sent = _prompt_tokens(reply.usage) + reply.usage.output_tokens
 
     def _left(self) -> float:
         return self.limit - self.cost - self.lost
@@ -312,20 +368,20 @@ class _Talk:
         """One request, small enough that it can't go over the limit."""
         import anthropic
 
-        config: Any = {"effort": "medium", "format": {"type": "json_schema", "schema": _ANSWER}}
+        config: Any = {"effort": "medium", "format": {"type": "json_schema", "schema": self.answer}}
         for wait in (*RETRY_AFTER, None):
             most = 0.0  # what is on its way now can cost
             try:
                 if self._affordable() < MAX_TOKENS:
                     # Close: count, which costs nothing. The count can be a little off.
                     counted = self.client.messages.count_tokens(
-                        model=MODEL, system=_SYSTEM, tools=_TOOLS, messages=self.messages,
+                        model=MODEL, system=self.system, tools=_TOOLS, messages=self.messages,
                         output_config=config, timeout=self._time())
                     self._sent = min(self._sent, counted.input_tokens * 21 // 20 + 200)
                 affordable = self._affordable()
                 if affordable < MIN_TOKENS:
                     limit = f"${self.limit:.2f}"
-                    raise _NoAnswer(
+                    raise NoAnswer(
                         f"replies got lost, and may have cost up to the limit of {limit}" if self.lost else
                         f"Claude wasn't done at the spending limit of {limit}; --ai-limit raises it"
                         if self.cost else
@@ -334,8 +390,9 @@ class _Talk:
                 timeout = self._time()
                 most = self._sent * _CACHE_WRITE + max_tokens * _OUTPUT
                 reply = self.client.messages.create(
-                    model=MODEL, max_tokens=max_tokens, system=_SYSTEM, tools=_TOOLS, messages=self.messages,
-                    cache_control={"type": "ephemeral"}, output_config=config, timeout=timeout)
+                    model=MODEL, max_tokens=max_tokens, system=self.system, tools=_TOOLS,
+                    messages=self.messages, cache_control={"type": "ephemeral"},
+                    output_config=config, timeout=timeout)
             except (anthropic.APIConnectionError, anthropic.RateLimitError,
                     anthropic.InternalServerError) as e:
                 if isinstance(e, anthropic.APIConnectionError) and not _never_sent(e):
@@ -354,7 +411,7 @@ class _Talk:
     def _time(self) -> float:
         left = self._deadline - time.monotonic()
         if left <= 0:
-            raise _NoAnswer(f"stopped after {TOTAL_TIMEOUT / 60:.0f} minutes")
+            raise NoAnswer(f"stopped after {TOTAL_TIMEOUT / 60:.0f} minutes")
         return min(TIMEOUT, left)
 
     def _use(self, name: str, given: object) -> dict[str, Any]:
@@ -393,20 +450,13 @@ def _question(markdown: str, blocks: list[BlockReport], outputs: list[str],
         + (" (for contributors)" if b.for_contributors else "")
         + (f"\nOutput:\n{output[-OUTPUT_TAIL:]}" if output else "")
         for b, output in zip(blocks, outputs, strict=True))
-    return (f"<readme>\n{readme}\n</readme>\n\n<unrot_results>\n{did}\n</unrot_results>\n\n"
-            "Is there a shell command in this README that fails for a new user?")
+    return f"<readme>\n{readme}\n</readme>\n\n<unrot_results>\n{did}\n</unrot_results>"
 
 
-def _parsed(reply: Message) -> dict[str, Any]:
-    text = next((b.text for b in reversed(reply.content) if b.type == "text"), "")
-    try:
-        answer = json.loads(text)
-    except ValueError:
-        answer = None
-    kinds = {"problem": bool, "line": int, "reason": str, "source": str, "quote": str}
-    if not isinstance(answer, dict) or not all(type(answer.get(k)) is t for k, t in kinds.items()):
-        raise _NoAnswer("Claude's answer couldn't be read")
-    return answer
+def has(answer: object, kinds: dict[str, type]) -> dict[str, Any] | None:
+    """The answer, if it has all of these."""
+    return answer if isinstance(answer, dict) and all(
+        type(answer.get(k)) is t for k, t in kinds.items()) else None
 
 
 def _checked(answer: dict[str, Any], markdown: str, blocks: list[BlockReport], outputs: list[str],

@@ -74,6 +74,7 @@ class Proposal:
     """What to add at the command's end."""
     guess: bool = False
     """It comes from a similar name, or from one of several places: "did you mean"."""
+    by_ai: bool = False
 
 
 class Corrected(NamedTuple):
@@ -83,6 +84,21 @@ class Corrected(NamedTuple):
     end: int
     removed: tuple[str, ...]
     added: tuple[str, ...]
+    start: int
+    """The first README line that isn't the same."""
+    was: int
+    """How many lines make place there."""
+    now: int
+    """How many there are instead."""
+
+    def before(self, line: int) -> int:
+        """The README's number for a line of the copy."""
+        return line - self.now + self.was if line >= self.start + self.now else (
+            min(line, self.start + max(self.was, 1) - 1))
+
+    def after(self, line: int) -> int:
+        """The copy's number for a line of the README that is still there."""
+        return line + self.now - self.was if line >= self.start + self.was else line
 
 
 # -- which step, and how a proposal changes the README ---------------------------------------------
@@ -198,7 +214,8 @@ def correct(markdown: str, failed: Failure, proposal: Proposal) -> Corrected | N
     same = [a == b for a, b in zip(old, new[count:], strict=True)]
     return Corrected("\n".join(lines), failed.line + count, failed.end + count,
                      tuple(a for a, keep in zip(old, same, strict=True) if not keep),
-                     (*new[:count], *(b for b, keep in zip(new[count:], same, strict=True) if not keep)))
+                     (*new[:count], *(b for b, keep in zip(new[count:], same, strict=True) if not keep)),
+                     failed.line, 0, count)
 
 
 def _added(line: str, more: str, failed: Failure) -> str:
@@ -242,9 +259,10 @@ def outcome(before: RunReport, after: RunReport, failed: Failure, corrected: Cor
     well before and doesn't now is no help either."""
     was = {b.start_line: b for b in before.blocks}
     here = next((b for b in after.blocks if b.index == failed.block.index), None)
-    if here is None or here.start_line not in was:
+    if here is None or corrected.before(here.start_line) not in was:
         return None
-    if any(_wrong(b) and not _wrong(was.get(b.start_line, b)) for b in after.blocks if b.index < here.index):
+    if any(_wrong(b) and not _wrong(was.get(corrected.before(b.start_line), b))
+           for b in after.blocks if b.index < here.index):
         return None
     later = next((b for b in after.blocks if b.index > here.index and _wrong(b)), None)
     if here.status == "pass":
@@ -334,7 +352,7 @@ def both(first: Proposal, then: Proposal) -> Proposal | None:
 
 
 # What makes an install or a download less safe, or hides an error, is nothing to put into a README.
-_NOT_THESE = re.compile(
+NOT_THESE = re.compile(
     r"--(?:help|version|verbose|debug|dry-run|list|quiet|force|insecure|trusted-host|no-(?:check|verify|strict)\S*"
     r"|break-system-packages|(?:dangerously|allow|disable|skip|ignore|accept)-\S+|yes)\b"
     r"|\bnpm (?:fund|audit|help|doctor|publish)\b"
@@ -374,7 +392,7 @@ def _against(old: str, new: str) -> bool:
 
 def _harmless(p: Proposal, failed: Failure) -> bool:
     swapped = [new.replace(old, "") for old, new in p.swaps]
-    if _NOT_THESE.search("\n".join([*p.above, p.more, *swapped])):
+    if NOT_THESE.search("\n".join([*p.above, p.more, *swapped])):
         return False
     if p.more and not (_GRAVE | _HIDES).isdisjoint(_words_of(p.more)):
         return False
@@ -1135,7 +1153,7 @@ def _said(failed: Failure, probe: Probe) -> Iterator[Proposal]:
             yield Proposal(said, above=(f"export {m[1]}={m[2]}",))
     # A program that names many of its options says what else it can do, not what to do.
     options = dict.fromkeys(m[1] for m in _SAID_OPTION.finditer("\n".join(output.split("\n")[-12:]))
-                            if m[1] not in failed.command and not _NOT_THESE.match(m[1]))
+                            if m[1] not in failed.command and not NOT_THESE.match(m[1]))
     for option in options if len(options) < 3 else ():
         yield Proposal(said, more=option)
     if "is not a main package" in output and "go install" in failed.command:

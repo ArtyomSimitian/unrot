@@ -25,7 +25,7 @@ from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
-from typing import NamedTuple, NoReturn
+from typing import TYPE_CHECKING, NamedTuple, NoReturn
 
 from unrot import causes
 from unrot.advice import outside_blocks, python_or_python3
@@ -47,7 +47,7 @@ from unrot.published import Published, built_here, other_index, published, read_
 from unrot.refused import TIMEOUT as REFUSED_TIMEOUT, Call, inline_calls, may_know_better, not_there
 from unrot.runner import (DEFAULT_LIFETIME, DEFAULT_MEMORY, DEFAULT_PIDS, BlockResult, Limits, SessionError,
                           ShellSession)
-from unrot import report, summary
+from unrot import fix_ai, report, summary
 from unrot.check import Mismatch, compare, compare_help, only_asks_help, package_name
 from unrot.evidence import LINK, NO_REPO, PACKAGE, allows, pip_installs, python_for
 from unrot.needs import ONLY_THE_READER, commands_in, missing_need
@@ -65,6 +65,9 @@ from unrot.usage import (APART_TIMEOUT, READ_TIMEOUT, START_TIMEOUT, Example, Ex
                          example_imports, examples_notes, for_another_version, invalid_examples, left_out,
                          names_called, old_release_note, picks_version, programs_not_run, python_examples,
                          runs_apart, undefined_names, what_it_needs)
+
+if TYPE_CHECKING:
+    from anthropic import Anthropic
 
 EXIT_PASS, EXIT_FAIL, EXIT_ERROR = 0, 1, 2  # docs/design.md, section 3.5
 _README_NAMES = ("readme.md", "readme.markdown")  # in order of preference
@@ -262,13 +265,18 @@ def _parser() -> _Parser:
         command_parser.add_argument("--file",
                                     help="another Markdown file than README.md, relative to the folder")
         command_parser.add_argument("--ref", help="branch, tag or commit, for a repo on GitHub")
-    ai = run.add_argument_group("a second look by AI")
-    ai.add_argument("--ai", action="store_true",
-                    help="when unrot couldn't verify the README, ask Claude for a second look: sends the "
-                         "README, output and the project files it opens to Anthropic, needs an API key in "
-                         f"{KEY} (billed on its own: a Claude Pro or Max plan doesn't include it)")
-    ai.add_argument("--ai-limit", type=_dollars, default=None, metavar="DOLLARS",
-                    help=f"the most --ai may spend on the README (default: {DEFAULT_LIMIT:.2f})")
+    for command_parser, title, what in (
+            (run, "a second look by AI",
+             "when unrot couldn't verify the README, ask Claude for a second look"),
+            (fix, "a correction by AI",
+             "when no correction of unrot's own works, ask Claude for one, and test that too")):
+        ai = command_parser.add_argument_group(title)
+        ai.add_argument("--ai", action="store_true",
+                        help=f"{what}: sends the README, output and the project files it opens to "
+                             f"Anthropic, needs an API key in {KEY} (billed on its own: a Claude Pro or Max "
+                             "plan doesn't include it)")
+        ai.add_argument("--ai-limit", type=_dollars, default=None, metavar="DOLLARS",
+                        help=f"the most --ai may spend on the README (default: {DEFAULT_LIMIT:.2f})")
     for command_parser in (run, fix):
         limits = command_parser.add_argument_group("limits")
         limits.add_argument("--block-timeout", type=_seconds, default=None, metavar="SECONDS",
@@ -882,10 +890,7 @@ def _run(args: argparse.Namespace, loaded: _Loaded | None = None,
     """`unrot fix` runs what it has `loaded`, and has the report go to `take`, while the container is still
     there, instead of printing it. With the folders in which the steps ended that went wrong."""
     started = time.monotonic()
-    key = take_key(args.ai)
-    claude = connect(key) if key is not None else None
-    if args.ai_limit is not None and claude is None:
-        raise UnrotError("--ai-limit needs --ai")
+    claude = _claude(args) if loaded is None else None
     with tempfile.TemporaryDirectory(prefix="unrot-") as tmp:
         checkout, target, rel, markdown, steps, start_in_repo, clone_note = loaded or _load(args, tmp)
         runnable = [s for s in steps if s.script is not None]
@@ -1285,15 +1290,27 @@ def _run(args: argparse.Namespace, loaded: _Loaded | None = None,
             return finish(results, out_of_time, mismatches, shell, budget.left)
 
 
+def _claude(args: argparse.Namespace) -> Anthropic | None:
+    """For --ai. Before anything runs, so that no key gets there and a missing one costs no time."""
+    key = take_key(args.ai)
+    if args.ai_limit is not None and key is None:
+        raise UnrotError("--ai-limit needs --ai")
+    return None if key is None else connect(key)
+
+
+_FOR_CLAUDE = 2  # tries that are kept for it
+
+
 def _fix(args: argparse.Namespace) -> int:
     """Run the README, then copies of it with one correction each. The README itself stays as it is."""
+    claude = _claude(args)
     with tempfile.TemporaryDirectory(prefix="unrot-") as tmp:
         checkout, rel, markdown = _read(args, tmp)
         loaded = _planned(args, tmp, checkout, rel, markdown)
         own = _package_names(checkout)
         reports: list[report.RunReport] = []
         chances: list[tuple[Failure, list[Proposal]]] = []
-        until = 0.0
+        until, installed = 0.0, ""
 
         def look(failed: Failure, shell: ShellSession, ended: dict[int, str]) -> list[Proposal]:
             with contextlib.suppress(UnrotError), _time_limit(EXTRA_TIME // 3, "too slow"):
@@ -1301,7 +1318,7 @@ def _fix(args: argparse.Namespace) -> int:
             return []
 
         def take(r: report.RunReport, shell: ShellSession | None, ended: dict[int, str]) -> None:
-            nonlocal until
+            nonlocal until, installed
             reports.append(r)
             until = time.monotonic() + EXTRA_TIME
             with _judging():
@@ -1314,18 +1331,20 @@ def _fix(args: argparse.Namespace) -> int:
             if failed is not None and shell is not None:
                 print(f"unrot: line {failed.line} goes wrong; looking for a correction ...", file=sys.stderr)
                 chances[:] = [(failed, look(failed, shell, ended))]
+                if claude is not None:
+                    with contextlib.suppress(SessionError):
+                        installed = InFolder(shell, ended.get(failed.block.index, "")).look(_INSTALLED)
 
-        def again(failed: Failure, corrected: Corrected) -> tuple[report.RunReport, list[Proposal]] | None:
-            added = corrected.line - failed.line
-
-            def moved(lines: list[int]) -> list[int]:
-                return [n + added if n >= failed.line else n for n in lines]
-
+        def planned(corrected: Corrected) -> tuple[argparse.Namespace, _Loaded]:
             changed = argparse.Namespace(**{
                 **vars(args), "total_timeout": min(args.total_timeout, until - time.monotonic()),
-                "skip_line": moved(args.skip_line), "stop_line": moved(args.stop_line)})
+                "skip_line": [*map(corrected.after, args.skip_line)],
+                "stop_line": [*map(corrected.after, args.stop_line)]})
             with contextlib.redirect_stderr(io.StringIO()):
-                plan = _planned(changed, tmp, checkout, rel, corrected.markdown)
+                return changed, _planned(changed, tmp, checkout, rel, corrected.markdown)
+
+        def again(failed: Failure, corrected: Corrected) -> tuple[report.RunReport, list[Proposal]] | None:
+            changed, plan = planned(corrected)
             # Not if the plan leaves out the command now, or the line that is new.
             step = next((s for s in plan.steps if s.block.index == failed.block.index), None)
             if step is None or len(plan.steps) != len(loaded.steps) or (
@@ -1351,6 +1370,17 @@ def _fix(args: argparse.Namespace) -> int:
             _run(changed, plan, then)
             return told[0], more
 
+        def for_claude(failed: Failure, corrected: Corrected) -> report.RunReport:
+            changed, plan = planned(corrected)
+            if why := fix_ai.in_the_plan(corrected, failed, loaded.steps, plan.steps):
+                raise fix_ai.Refused(why)
+            told: list[report.RunReport] = []
+            try:
+                _run(changed, plan, lambda r, *_: told.append(r))
+            except (UnrotError, CheckoutError, SessionError, ImageError) as e:
+                raise BrokeOff(str(e)) from None
+            return told[0]
+
         def tried(failed: Failure, corrected: Corrected) -> tuple[report.RunReport, list[Proposal]] | None:
             try:
                 return again(failed, corrected)
@@ -1361,7 +1391,7 @@ def _fix(args: argparse.Namespace) -> int:
         r = reports[0]
         shown: Failure | None = None
         result = Search()
-        most = MOST_TRIES
+        most = MOST_TRIES - (_FOR_CLAUDE if claude is not None else 0)
         for failed, found in chances:
             search_of = search(r, failed, markdown, found, tried, lambda: until - time.monotonic(),
                                lambda what: print(f"unrot: {what}", file=sys.stderr), most)
@@ -1373,12 +1403,40 @@ def _fix(args: argparse.Namespace) -> int:
             result.tries += search_of.tries
             result.left += search_of.left
             result.broke = result.broke or search_of.broke
+        asked: fix_ai.Asked | None = None
+        if claude is not None and (shown is None or result.helped):
+            asked = fix_ai.Asked(False, note="unrot's own rules have a line that works" if shown else
+                                             "there is no command to correct")
+        elif claude is not None and shown is not None:
+            print(f"unrot: asking {MODEL_NAME} for a correction; this sends "
+                  f"{report.about(rel, 'the README')}, what the commands printed, which packages they "
+                  "installed, file names and the project files it opens to Anthropic ...", file=sys.stderr)
+            by_claude, asked = fix_ai.ask(
+                claude, args.ai_limit or DEFAULT_LIMIT, r, shown, markdown, checkout.path, installed, result,
+                for_claude, lambda: until - time.monotonic(),
+                lambda what: print(f"unrot: {what}", file=sys.stderr), MOST_TRIES - result.runs,
+                cloned=loaded.target.kind == "github",
+                linked=str(rel) if _is_link(checkout.path, args.file, rel) else None,
+                beside=[checkout.top / name for name in checkout.beside] if checkout.top else ())
+            result.tries += by_claude.tries
+            result.left += by_claude.left
+            result.broke = result.broke or by_claude.broke
         if args.json:
-            report.print_json(as_json(r, shown, result))
+            report.print_json({**as_json(r, shown, result),
+                               "fix_ai": None if asked is None else fix_ai.as_json(asked, result)})
         else:
-            for line in text(r, shown, result, markdown):
+            for line in (*text(r, shown, result, markdown), *(fix_ai.lines(asked, result) if asked else ())):
                 print(line)
         return code
+
+
+# With the versions in the environments of uv's and pipx's programs, which pip doesn't list.
+_INSTALLED = r"""{ python3 -m pip list --format=freeze || uv pip freeze; } 2>/dev/null |
+  sed 's/ @ .*//' | head -300
+for d in ~/.local/share/uv/tools/*/ ~/.local/share/pipx/venvs/*/; do
+  [ -d "$d" ] && echo "in $(basename "$d"):" && ls -d "$d"lib/python*/site-packages/*.dist-info 2>/dev/null |
+    sed 's/.*[/]//; s/[.]dist-info$//; s/-\([^-]*\)$/==\1/' | head -100
+done; true"""
 
 
 @dataclass(frozen=True)
