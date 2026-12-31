@@ -1219,6 +1219,21 @@ def test_a_crash_whose_log_is_no_file(shell: ShellSession, log: str) -> None:
     assert shell.run("echo still here\n", timeout=30).output == "still here\n"
 
 
+def test_an_error_of_bash_in_a_servers_log_counts(shell: ShellSession, monkeypatch) -> None:
+    # As in any other block, though the server starts all the same.
+    r = shell.run_server("KEY=\"$(nope)\" python3 -m http.server 8047\n", 0, timeout=30)
+    assert (r.ok, r.port, r.failed_line, r.server_error) == (False, 8047, 1, None), r
+    assert r.output.endswith("line 1: nope: command not found\n"), r
+    monkeypatch.setattr("unrot.runner.DETACHED_WAIT", 1.0)
+    r = shell.run_server("KEY=\"$(nope)\" sleep 100 &\n", 0, timeout=30, detached=True)
+    assert (r.ok, r.failed_line) == (False, 1), r
+    r = shell.run_server("KEY=\"$(nope || echo 1)\" python3 -m http.server 8048\n", 0, timeout=30)
+    assert r.ok and r.port == 8048, r
+    # One that only looked like a server, and says more than is kept.
+    r = shell.run_server("nope | cat; seq 50000\n", 0, timeout=30, guessed=True)
+    assert (r.ok, r.failed_line, r.truncated) == (False, 1, True), r
+
+
 def test_what_never_listens_in_the_background_is_left_alone(shell: ShellSession, monkeypatch) -> None:
     monkeypatch.setattr("unrot.runner.DETACHED_WAIT", 2.0)
     r = shell.run_server("sleep 4331 &\n", 0, timeout=60, detached=True)

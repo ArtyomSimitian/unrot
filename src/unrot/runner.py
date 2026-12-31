@@ -2524,9 +2524,10 @@ class ShellSession:
                 forget = "" if detached else r'; \builtin disown "$__unrot_bg" 2>/dev/null'
                 pid = self._ask(rf'\builtin echo "$__unrot_bg"{forget}')[1].decode().strip()
                 self._servers[port] = pid
-                return replace(result, port=port, duration=time.monotonic() - start)
+                return self._with_log_errors(
+                    replace(result, port=port, duration=time.monotonic() - start), text, log)
             if detached and (error is None or code is None):
-                return replace(result, duration=time.monotonic() - start)
+                return self._with_log_errors(replace(result, duration=time.monotonic() - start), text, log)
             if error is None or code is None:
                 return self._not_a_server(text, result, log, start, server_line + 1 if code is None else None)
             # A guessed one that never listened may be no server at all.
@@ -2558,8 +2559,23 @@ class ShellSession:
             return BlockResult(None, output, None, duration, timed_out=True, truncated=truncated,
                                went_on=True, at_line=still_at, no_screen=self._draws)
         # Exit 0, but bash may have printed an error about the command.
-        errors = _bash_errors(self._path, raw)
+        errors = _bash_errors(self._path, self._log_errors(log))
         return replace(_result("0", text, errors, output, duration), truncated=truncated)
+
+    def _with_log_errors(self, result: BlockResult, text: str, log: str) -> BlockResult:
+        """The result of a block whose server is up, unless bash printed an error about its command, as in
+        `KEY="$(nope)" npm start`: then it fails, as any block does."""
+        said = self._log_errors(log)
+        errors = _bash_errors(self._path, said)
+        if not _real_errors(text, errors):
+            return result
+        return replace(_result("0", text, errors, _tail(result.output.encode() + said), result.duration),
+                       truncated=result.truncated, port=result.port)
+
+    def _log_errors(self, log: str) -> bytes:
+        """The lines with bash's errors in a server's log, however long that is."""
+        return _on_own_lines(self._path, self._ask(
+            rf"\builtin command timeout 10 grep -aF -m {_KEPT_ERRORS} -- {self._path}: {log} 2>/dev/null")[1])
 
     def _await_server(self, allowed: float, guessed: bool, last: float | None, log: str,
                       may_end: bool, settles: bool) -> tuple[int | None, int | None, str | None]:
