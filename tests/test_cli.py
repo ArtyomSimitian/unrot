@@ -21,7 +21,7 @@ from tests.timing import cpu_limit
 from unrot import cli, report, runner
 from unrot.apps import AppStart
 from unrot.checkout import Checkout, Copy, from_local, top_folder
-from unrot.cli import EXIT_ERROR, EXIT_FAIL, EXIT_PASS, main
+from unrot.cli import EXIT_ERROR, EXIT_FAIL, EXIT_PASS, _why_late, main
 from unrot.parser import parse
 from unrot.planner import prepare_all
 from unrot.refused import Call, Refusal
@@ -3633,3 +3633,13 @@ def test_an_error_out_of_the_projects_own_code_names_the_place(tmp_path, base_im
     [first, second] = json.loads(capsys.readouterr().out)["blocks"]
     assert first["status"] == "pass" and first["raised_in"] is None
     assert second["raised_in"] == {"file": "run.py", "line": 3, "installed": False}
+
+
+@pytest.mark.parametrize(("install", "supplied", "why"), [
+    ("uv venv", True, ", which unrot could install only later"),  # its first try had no network, say
+    ("pip install uv", True, " before the README installs it"),
+    ("make setup", False, " before the README installs it")])
+def test_a_note_on_a_step_that_ran_late(install: str, supplied: bool, why: str) -> None:
+    md = f"```sh\nuv sync\n```\n\n```sh\n{install}\n```\n"
+    steps = prepare_all(parse(md), md)
+    assert _why_late("uv", steps[0], steps, supplied) == f"{why}, so it ran again at the end"

@@ -56,6 +56,7 @@ from unrot.script import split_lines
 from unrot.second_look import (DEFAULT_LIMIT, KEY, MODEL_NAME, NO_ANSWER, NOT_ASKED, PROBLEM, AiError, Look,
                                connect, look, take_key)
 from unrot.shown import ShownFiles
+from unrot.supply import install_command
 from unrot.verdict import (NEEDS_VENV, PRINTED_ERROR, SHOWN_FIRST, UNCLEAR_ERROR, WORKS_SO_FAR, installs,
                            installs_repo, uses_repo)
 from unrot.usage import (APART_TIMEOUT, READ_TIMEOUT, START_TIMEOUT, Example, Start, cant_start,
@@ -1238,9 +1239,7 @@ def _run(args: argparse.Namespace) -> int:
                 for tool, step, first in too_early:
                     if tool in absent or budget.left() <= 0:
                         continue
-                    why = _OTHER_WAY if _left_its_install(tool, step) else (
-                        " before the README installs it, so it ran again at the end")
-                    if not run_late(tool, step, first, why):
+                    if not run_late(tool, step, first, _why_late(tool, step, runnable, bool(lacking))):
                         break
 
             return finish(results, out_of_time, mismatches, shell, budget.left)
@@ -1429,6 +1428,15 @@ def _left_its_install(tool: str, step: Step) -> bool:
     lines = split_lines(step.block.text)
     return installs(tool, "\n".join(lines[at - step.block.start_line] for at, _ in step.left_out
                                     if 0 <= at - step.block.start_line < len(lines)))
+
+
+def _why_late(tool: str, step: Step, steps: list[Step], supplied: bool) -> str:
+    """Why a step ran again at the end, when the tool was there. `supplied`: unrot has installed a tool."""
+    if _left_its_install(tool, step):
+        return _OTHER_WAY
+    if supplied and install_command(tool) and not any(installs(tool, s.script or "") for s in steps):
+        return ", which unrot could install only later, so it ran again at the end"
+    return " before the README installs it, so it ran again at the end"
 
 
 def _differs(step: Step, ran: Ran) -> Mismatch | None:
