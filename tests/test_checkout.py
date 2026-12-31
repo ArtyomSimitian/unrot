@@ -686,6 +686,8 @@ def test_what_a_submodule_has_encrypted_stays_out(tmp_path: Path) -> None:
     # Nor the key to it, which is in the .git of the repo around it.
     copied, its = in_copy(co), ".git/modules/sub/git-crypt"
     assert copied(its) and copied(f"{its}/config") and not copied(f"{its}/git-crypt/keys")
+    its = ".git/worktrees/git-crypt"  # where git-crypt looks for it in a worktree
+    assert copied(its) and copied(f"{its}/HEAD") and not copied(f"{its}/git-crypt/keys")
     [(_, wanted)] = git_parts(from_local(sub / "docs").top or sub)
     assert wanted("config") and not wanted("git-crypt")
 
