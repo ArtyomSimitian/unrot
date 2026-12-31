@@ -384,9 +384,16 @@ def in_copy(co: Checkout) -> Callable[[str], bool]:
             return False
         ours = not here or name in co.beside or name == ".git" or name.startswith((".git/", f"{here}/"))
         # The key to all that git-crypt encrypts, which stays out (_tracked).
-        return ours and name not in ignored and not (here and name == ".git/git-crypt")
+        return ours and name not in ignored and not (
+            here and name.startswith(".git/") and _is_key(name.removeprefix(".git/")))
 
     return wanted
+
+
+def _is_key(name: str) -> bool:
+    """Whether that is git-crypt's key in a .git, or in one of a submodule there. Not a submodule
+    that is called git-crypt."""
+    return name == "git-crypt" or name.startswith("modules/") and name.endswith("/git-crypt/keys")
 
 
 def _git_folders(top: Path) -> tuple[Path, Path] | None:
@@ -450,7 +457,8 @@ def git_parts(top: Path) -> list[tuple[Path, Callable[[str], bool]]]:
                 and not name.endswith(".lock"))
 
     # A lock is of a git that runs right now, and would stop each one in the container.
-    mine = (own, lambda name: name not in _POINTERS and not name.endswith(".lock"))
+    # Nor git-crypt's key: a worktree has none of its own either.
+    mine = (own, lambda name: name not in _POINTERS and not name.endswith(".lock") and not _is_key(name))
     return [mine] if own == shared else [(shared, is_shared), mine]
 
 

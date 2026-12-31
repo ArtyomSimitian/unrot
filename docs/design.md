@@ -645,7 +645,7 @@ worktrees inside the folder. If git can't read the repo, unrot stops with exit 2
 
 For a folder that git tracks in a bigger repo (`packages/app`) that repo is copied, as a step may need `../core` or the workspace further up.
 Outside the folder only `.git` and what git tracks go along, in submodules too, but not a file whose changes git is told to ignore
-(`skip-worktree`, `assume-unchanged`), or that git-crypt or transcrypt encrypts, nor git-crypt's key: people keep secrets in those. Notes name what is new or hidden there. A line before the copy always
+(`skip-worktree`, `assume-unchanged`), or that git-crypt or transcrypt encrypts, nor git-crypt's key (a submodule's neither): people keep secrets in those. Notes name what is new or hidden there. A line before the copy always
 says which repo goes along, and how much that is from 200 MB or 20,000 files on.
 The folder is copied alone if git at the top tracks nothing in it; if the top is a home folder (of any account, or with a
 `.ssh` in it) or above one, as some keep their settings in git; or if git in the folder doesn't use the same `.git` as at the top. A stranger's zip,
