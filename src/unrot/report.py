@@ -33,7 +33,7 @@ from unrot.evidence import (AT_IMPORT, BUILD, CLEAR, COMMAND, CONFLICT, CRASH, C
                             only_apts_python_has, only_tells, pip_does_it_too, pip_installs, pip_works,
                             raised_in, runs_only, told_to_have, unknown_option, wants_login,
                             wants_other_python, NO_ROUTE, is_in_named_folder, repo_of_link)
-from unrot.installs import block_for_contributors, gets_only_others
+from unrot.installs import block_for_contributors, gets_only_others, parse_install, puts_beside
 from unrot.needs import (DISPLAY, GIT_REPO, NETWORK, NO_BUILD, ONLY_THE_READER, PRODUCT, PROMPT,
                          PYTHON_VERSION, RATE_LIMIT, ROOT, STAYS, SYSTEMD, YOUR_ENV, YOUR_PROJECT,
                          absent_server, assumed_product, by_hand, chooses_python,
@@ -646,6 +646,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
     worked: list[str] = []  # the commands that worked, and those above one that didn't
     env: list[ShownFile] = []  # what unrot put in a `.env`, which later steps read too
     no_builds: dict[str, int] = {}  # programs that are for another machine, and the first line with each
+    left_with_more = _left_with_more(steps)
     pinned: dict[str, int] = {}  # packages of which a step put another version there, and its line
     for s in steps:
         without: BlockReport | None = None
@@ -975,6 +976,11 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                             evidence_reason=None if shown is None else shown.what,
                             sure=kind is not None and kind.sure and not doubt)
                 stopped = b.status
+        for left_at, added in left_with_more.get(s.block.index, ()) if not b.for_contributors else ():
+            # `pipx inject x y`, where unrot installed x with pip: nothing later has y.
+            undone.append((added, False, went))
+            only_keys = False
+            unverified_line, cause = unverified_line or left_at, cause or left_at
         if took_shell:
             old_shell = "\n".join(t.script or "" for t in steps if t.block.index <= s.block.index)
         if s.readers_folder is not None and b.status in ("pass", "fail"):
@@ -1136,6 +1142,23 @@ def _without_new_terminal(b: BlockReport, t: Terminal) -> BlockReport:
                           f"(exit {code} at line {t.line})",
                    exit_code=code, output=t.result.output, evidence=UNCLEAR,
                    evidence_reason=None, diff=None, sure=False, supplied=b, also_supplied=())
+
+
+def _left_with_more(steps: list[Step]) -> dict[int, list[tuple[int, str]]]:
+    """By block, the commands that unrot left out for another way to install the same, though they also
+    bring a plugin or the like that no step installs, with their README lines."""
+    out: dict[int, list[tuple[int, str]]] = {}
+    if not any((s.skip_reason or "").startswith(OTHER_WAY) or s.left_out for s in steps):
+        return out
+    got = {p.split("[", 1)[0] for s in steps for c in commands_in(s.script or "") if c.words
+           and (found := parse_install((c.name, *c.args()))) for p in found.packages}
+    for s in steps:
+        whole = (s.skip_reason or "").startswith(OTHER_WAY)
+        part = {at for at, why in s.left_out if why.startswith(OTHER_WAY)}
+        for at, _, words in commands_of(s.block) if whole or part else ():
+            if (whole or at in part) and not puts_beside(words) <= got:
+                out.setdefault(s.block.index, []).append((at, " ".join(words)))
+    return out
 
 
 def _with_its_install(i: int, blocks: list[BlockReport], steps: list[Step], markdown: str,

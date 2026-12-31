@@ -2842,3 +2842,21 @@ def test_a_function_that_only_fish_can_load() -> None:
         lacks = BlockResult(127, "bash: demo: command not found\n", 1, 0.1)
         steps = _build(f"For fish:\n\n```sh\n{loads}\n```\n\nThen:\n\n```sh\ndemo run\n```\n", lacks, lacks)
         assert [b.status for b in steps] == ["skipped", status], loads
+
+
+@pytest.mark.parametrize(("others", "pip", "status"), [
+    ("pipx install tidy", "pip install tidy", "fail"),
+    ("pipx install tidy\npipx inject tidy tidy-db", "pip install tidy", "couldn't-verify"),
+    ("uv tool install tidy --with tidy-db", "pip install tidy", "couldn't-verify"),
+    ("uv tool install tidy --with=tidy-db,tidy-x", "pip install tidy tidy-db", "couldn't-verify"),
+    ("pipx install tidy\npipx inject tidy tidy-db", "pip install tidy tidy_db", "fail"),
+    ("uv tool install --with 'tidy-db>=2' tidy", "pip install tidy tidy_db", "fail"),
+])
+def test_a_plugin_that_unrot_left_out_with_its_installer(others: str, pip: str, status: str) -> None:
+    md = f"```sh\n{others}\n```\nor\n```sh\n{pip}\n```\n```sh\ntidy db\n```\n"
+    steps = prepare_all(parse(md), md)
+    assert steps[0].skip_reason
+    results = {1: BlockResult(0, "", None, 0.1),
+               2: BlockResult(2, "Usage: tidy\nError: No such command 'db'.\n", 1, 0.1)}
+    last = report.build("README.md", steps, results, markdown=md, own={"tidy"}).blocks[2]
+    assert (last.status, last.waits_for is not None) == (status, status != "fail"), last.detail

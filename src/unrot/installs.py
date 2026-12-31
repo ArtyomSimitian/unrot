@@ -300,6 +300,20 @@ def parse_install(words: tuple[str, ...]) -> Install | None:
     return Install(tool, frozenset(packages), runs=one, program=program, origin=origin)
 
 
+def puts_beside(words: tuple[str, ...]) -> set[str]:
+    """What a command adds to the environment that a program has of its own, a plugin say:
+    `pipx inject x y`, `uv tool install x --with y`."""
+    bare = _unwrap(words)
+    if bare[:2] == ("pipx", "inject"):
+        found = [*_targets(list(bare[2:]), _VALUES["pipx"])][1:]
+    elif bare[:3] == ("uv", "tool", "install"):
+        found = [name for a, b in pairwise((*bare, "")) if a == "--with" or a.startswith("--with=")
+                 for name in (b if a == "--with" else a[7:]).split(",")]
+    else:
+        return set()
+    return {name.split("[", 1)[0] for w in found if (name := _requirement(w)) and name[0] != "."}
+
+
 def _targets(args: list[str], values: set[str]) -> Iterator[str]:
     """The arguments that aren't options or their values. `-e` has one, but
     it is a target: `pip install -e git+https://...`."""
