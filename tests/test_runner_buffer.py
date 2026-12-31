@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import tarfile
 import threading
@@ -10,9 +11,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from unrot.runner import (_BUFFER_LIMIT, _KEPT_ERRORS, _KEPT_MESSAGE, ShellSession, _bash_errors,
-                          _error_pattern, _holders, _installs_now, _last_command, _matches, _NOTE, _note_each,
-                          _on_own_lines, _pipes_download, _real_errors)
+from tests.timing import cpu_limit
+from unrot.runner import (_BUFFER_LIMIT, _CHANGES_SHELL, _KEPT_ERRORS, _KEPT_MESSAGE, ShellSession,
+                          _bash_errors, _error_pattern, _holders, _installs_now, _last_command, _matches,
+                          _merge_errors, _NOTE, _note_each, _on_own_lines, _pipes_download, _real_errors)
 
 PATH = "/tmp/unrot/block_1_ab.sh"
 
@@ -278,3 +280,84 @@ def test_nothing_is_waited_for_after_a_copy_is_interrupted(tmp_path, monkeypatch
     with pytest.raises(KeyboardInterrupt):
         session._copy_in(tmp_path, "/there")
     assert waited_for == []
+
+
+@pytest.mark.parametrize(("script", "line", "counts"), [
+    ('UID="$(id -u)" npm start', 1, False), ("UID=$(id -u) GID=$(id -g) \\\n  make up", 1, False),
+    ("cd x\nUID=1 a && UID=2 b", 2, False), ("UID=$(id -u)\nmake up", 1, True), ("UID=1; make up", 1, True),
+    ("GID=1 UID=1", 1, True), ("UID=1 a && UID=1", 1, True), ("export UID=1 && make up", 1, True),
+    ("readonly UID=1", 1, True), ("set -euo pipefail\nUID=1 make up", 2, True),
+    ("UID=1 make up\nread UID", 2, True)])
+def test_a_variable_of_bash_itself_in_front_of_a_command(script: str, line: int, counts: bool) -> None:
+    # bash itself: only then does what comes with it run.
+    said = subprocess.run(["bash", "-c", re.sub(r"make up|npm start|\b[ab]\b", "echo ran", script)],
+                          check=False, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    assert said.stderr.count("UID: readonly variable") >= 1
+    assert counts or "ran" in said.stdout
+    assert _real_errors(script, [(line, b"UID: readonly variable")]) == [line] * counts
+
+
+@pytest.mark.parametrize(("script", "at", "real"), [
+    ("x=$(\n  echo a\n  nope\n  echo b\n)\necho 1 || :", 6, [6]),
+    ("x=$(\n  nope || echo none\n  echo b\n)\nls", 4, []),
+    ("x=$(\n  nope\n  echo b\n) || echo none\nls", 4, []),
+    ("if x=$(\n  nope\n  echo b\n); then\n  ls\nfi", 4, []),
+    ("if true; then\n  x=`\n  nope\n  echo b\n  `\nfi\nls", 5, [5]),
+    ("x=$(\n  nope || :\n  nope\n)\nls", 4, [4]),  # which of them?
+    ("x=$(\n  nope || :\n)\nT=nope\n$T\nls", 5, [5]),
+    ("x=$(\n  echo nope\n)\nls\ntool", 5, [5]),
+    ("(\n  nope || :\n)\nls", 4, [4]),
+])
+def test_an_error_in_a_substitution_over_several_lines(script: str, at: int, real: list[int]) -> None:
+    """bash counts its lines from its end on. What finds the missing tool goes by bash's number."""
+    assert _real_errors(script, [(at, b"nope: command not found")]) == real
+
+
+def test_an_error_in_a_substitution_is_not_put_on_a_command_below_it() -> None:
+    script = "x=$(\n  cd nope && ls\n  echo a\n  echo b\n)\necho 1 || :"
+    for at, line in ((5, 5), (6, 2)):
+        assert _real_errors(script, [(at, b"cd: nope: No such file or directory")]) == [line]
+
+
+def test_a_dropped_error_that_is_handled_stands_for_no_other_on_its_line() -> None:
+    handled, real = (4, b"nope: command not found"), (4, b"tool: command not found")
+    script = "x=$(\n  nope || :; echo b; ls\n)\ntool x"
+    assert _real_errors(script, _merge_errors(script, [], [handled, handled, real, real])) == [4]
+
+
+@pytest.mark.parametrize(("script", "at", "real"), [
+    ("have() {\n  nope -q\n}\nhave || echo no  # have it?\nif ! have; then\n  ls\nfi", 2, []),
+    ("function have() { nope; }\nhave || echo no", 1, []),
+    ("have() {\n  nope\n  echo x\n}\nhave || echo no", 2, [2]),  # its failure isn't have's
+    ("have() { nope; echo x; }\nhave || echo no", 1, [1]), ("have() {\n  nope\n}\nhave || :\nhave", 2, [2]),
+    ("have() {\n  echo $(nope)\n}\nhave || :", 2, [2]), ("have() {\n  echo `nope`\n}\nhave || :", 2, [2]),
+    ("have() {\n  nope\n}\necho have", 2, [2]), ("have() {\n  nope &&\n    ls\n}\nhave || :", 2, [2]),
+])
+def test_an_error_in_a_function_whose_callers_handle_it(script: str, at: int, real: list[int]) -> None:
+    assert _real_errors(script, [(at, b"nope: command not found")]) == real
+
+
+def test_what_bash_gives_up_at_in_a_function_is_not_handled_by_its_callers() -> None:
+    # It doesn't come to the `|| echo no`.
+    for command, said in (("UID=5", "UID: readonly variable"), ("echo ${a.b}", "${a.b}: bad substitution")):
+        script = f"have() {{\n  {command}\n}}\nhave || echo no\necho on"
+        shown = subprocess.run(["bash", "-c", script], check=False, capture_output=True, text=True)
+        assert said in shown.stderr and shown.stdout == "on\n"
+        assert _real_errors(script, [(2, said.encode())]) == [2]
+
+
+def test_a_thousand_errors_in_a_long_script_are_looked_up_quickly() -> None:
+    long = "\n".join(f"echo {i} && demo run {i} --x 'a b' | tee log" for i in range(2000))
+    body = "f() {\n" + "\n".join(f"  demo {i}" for i in range(2000)) + "\n  last x\n}\nf || echo no"
+    flood = "for i in $(seq 9); do UID=$i true; done\n" + long
+    with cpu_limit(2):
+        _real_errors(long, [(i + 1, b"tool%d: command not found" % i) for i in range(1000)])
+        _real_errors(body, [(i + 2, b"tool%d: command not found" % i) for i in range(1000)])
+        _merge_errors(flood, [], [(1, b"UID: readonly variable")] * 50_000)
+
+
+def test_what_changes_the_shell() -> None:
+    for text in ("cd x", "make\n \n  cd x", "a &&  builtin\n cd x", " x=$(ask)", "(. x)"):
+        assert _CHANGES_SHELL.search(text), text
+    with cpu_limit(2):
+        assert not _CHANGES_SHELL.search(" \n" * 100_000 + "make")

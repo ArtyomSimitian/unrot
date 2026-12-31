@@ -4,7 +4,7 @@ import pytest
 
 from tests.timing import cpu_limit
 from unrot.parser import parse
-from unrot.planner import notes, prepare, prepare_all
+from unrot.planner import _calls_what_uvx_runs, notes, prepare, prepare_all
 
 
 def _steps(md: str):
@@ -901,3 +901,9 @@ def test_what_the_project_lacks_after_a_blank_clone() -> None:
 def test_a_go_module_of_nobody(path: str, blank: bool) -> None:
     [s] = _plan(f"```sh\ngo get {path}\ngo mod tidy\n```\n")
     assert (s.unverified == "placeholder") is blank
+
+
+def test_uvx_with_many_options_is_fast() -> None:
+    md = f"```bash\nuvx {'-uvx ' * 100_000}\nuvx -q --from x demo init\ndemo run\n```\n"
+    with cpu_limit(3):
+        assert _calls_what_uvx_runs([prepare(b) for b in parse(md)])
