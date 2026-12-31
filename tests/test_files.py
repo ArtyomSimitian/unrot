@@ -296,6 +296,7 @@ def test_a_private_field_in_code_stays() -> None:
     ('export K="first-line-1\nsecond-line-2"\nL=third-line-3',
      ["first-line-1\nsecond-line-2", "| first-line-1\n| second-line-2", "third-line-3"]),
     ('K="open-1\nL="third-line-3"', ["third-line-3"]), (r'K="line-one\nline-two"', ["line-one\n  line-two"]),
+    ("# K=an-old-one", ["an-old-one"]), ("  ## export K='an-old-one' # x", ["an-old-one"]),
     ("\ufeffK=after-a-mark", ["after-a-mark"]), ("K= \nL=third-line-3", ["third-line-3"])])
 def test_a_value_in_all_its_forms(tmp_path: Path, line: str, printed: list[str]) -> None:
     (tmp_path / ".env").write_text(line, encoding="utf-8")

@@ -115,7 +115,8 @@ def holds_secrets(name: str) -> bool:
     return bool(_SECRET.fullmatch(name)) and not _EXAMPLE.fullmatch(PurePosixPath(name).name)
 
 
-_SETTING = re.compile(r"\s*(?:export\s+)?([A-Za-z_][\w.]*)\s*=\s*(.+)")
+# Also one in a comment: `cat .env` prints an old key there.
+_SETTING = re.compile(r"\s*(?:#[#\s]*)?(?:export\s+)?([A-Za-z_][\w.]*)\s*=\s*(.+)")
 _SECRET_NAME = re.compile(r"(?:^|[_.]|DB|PG)"
                           r"(?:PASS(?:WORD|WD|PHRASE)?|SECRET|TOKEN|(?:API|SECRET|ACCESS)?KEY)(?:[_.]|$)",
                           re.IGNORECASE)
