@@ -1942,3 +1942,12 @@ def test_what_two_later_options_need_runs_once() -> None:
 def test_a_program_is_no_way_to_get_a_module(program: str, use: str, runs: bool) -> None:
     md = f"# X\n\n## Install\n\n### CLI\n\n{_sh(program)}### Python\n\n{_sh('pip install foo-bar', use)}"
     assert _runs(md) == [True, runs, True]
+
+
+def test_a_deactivate_goes_with_the_environment() -> None:
+    venv = "python -m venv env\nsource env/bin/activate\npip install foo"
+    md = _sh("pip install foo", venv, "foo\ndeactivate", "deactivate")
+    assert [s.script for s in _steps(md)] == ["pip install foo\n", None, "foo\n", None]
+    assert _steps(_sh("uv venv\n. .venv/bin/activate\nuv pip install foo", "pip install foo", "deactivate")
+                  )[2].skip_reason == "alternative to line 8"
+    assert _steps(_sh(venv, "deactivate"))[1].script == "deactivate\n"

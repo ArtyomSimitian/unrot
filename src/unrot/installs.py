@@ -1196,6 +1196,7 @@ def alternatives(scripts: list[Candidate | None], all_headings: list[tuple[str, 
                  for c in whole_blocks[n]
                  if c.first in instead_of and c.first not in gone]
         out[n] = sorted([*out.get(n, []), *extra], key=lambda p: p.first)
+    _leave_deactivations(scripts, whole_blocks, out)
     return {n: [part if part.run else replace(part, instead=moved_on.get(part.instead, part.instead))
                 for part in left]
             for n, left in out.items()}
@@ -2336,6 +2337,22 @@ def _leave_environments(scripts: list[Candidate | None], parsed: list[list[_Comm
             line = out[n][0].instead
             out[m] = [LeftOut(c.first, c.last, line) for c in parsed[m]]
             m += 1
+
+
+def _leave_deactivations(scripts: list[Candidate | None], parsed: list[list[_Command]],
+                         out: dict[int, list[LeftOut]]) -> None:
+    """Leave out a `deactivate` if what activated the environment is left out."""
+    line = 0  # README line of what runs instead, while the environment isn't there
+    for n, script in enumerate(scripts):
+        gone = {part.first: part.instead for part in out.get(n, [])}
+        for command in parsed[n] if script else ():
+            for words in command.parts:
+                if _activates(words) or _enters_conda(words):
+                    line = gone.get(command.first, 0)
+            if line and command.parts == (("deactivate",),) and command.first not in gone and not (
+                    script and script.forced):
+                out[n] = sorted([*out.get(n, []), LeftOut(command.first, command.last, line)],
+                                key=lambda part: part.first)
 
 
 def _keep_cd(parsed: list[list[_Command]], n: int, chosen: _Option, left: list[LeftOut],
