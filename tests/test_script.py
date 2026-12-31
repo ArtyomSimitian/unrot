@@ -102,3 +102,25 @@ def test_a_fence_with_what_is_typed_into_a_program() -> None:
     first, second = prepare_all(parse(md), md)
     assert first.expected == ()
     assert second.reason == "output shown for line 2 (with input, not compared)"
+
+
+@pytest.mark.parametrize(("entered", "asked"), [
+    ("cd sub", "sub$ "), ("cd sub/", "~/x/sub$ "), ("mkdir -p a/sub && cd a/sub", "(venv) sub $ "),
+    ("cd ./sub", "~/sub$ "),
+])
+def test_a_prompt_with_the_new_folder_is_one(entered: str, asked: str) -> None:
+    md = f"```console\n$ {entered}\n{asked}make x\nok\n{asked}make y\n$ make z\n```\n"
+    [step] = prepare_all(parse(md), md)
+    assert step.script == f"{entered}\nmake x\nmake y\nmake z\n" and step.line_map == (2, 3, 5, 6)
+    assert step.expected == ((4, "ok"),)
+
+
+@pytest.mark.parametrize(("first", "asked"), [
+    ("cd sub", "other$ make"), ("cd sub && pushd a", "sub$ make"), ("(cd sub)", "sub$ make"),
+    ("cd ..", "x$ make"), ("demo in", "root@host:~# make"), ("make", "sub$ make"),
+])
+def test_a_prompt_of_another_shell_is_no_output(first: str, asked: str) -> None:
+    md = f"```console\n$ demo\nhi\n$ {first}\nshown\n{asked}\nfine\n$ demo x\nPrice $ 100\n100 $ x\n```\n"
+    [step] = prepare_all(parse(md), md)
+    assert step.script == f"demo\n{first}\ndemo x\n"
+    assert [text for _, text in step.expected] == ["hi", "shown", "Price $ 100", "100 $ x"]

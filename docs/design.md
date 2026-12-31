@@ -164,7 +164,9 @@ Rules run in order; the first match wins, and the match is the reason:
 3. Prompt style: in `console` blocks or blocks where lines start with `$ ` or
    `% `, only prompt lines are commands; the other lines are the expected
    output shown in the README. In shell blocks, `> `, `➜ `, `❯ `, `λ ` and
-   `~ $ ` count too if the first line that isn't a comment has one.
+   `~ $ ` count too if the first line that isn't a comment has one. So does `sub$ make` or
+   `~/sub$ make` below `$ cd sub`. Below a prompt of another shell (`root@host:/# make`, `x$ make`) nothing is
+   compared, up to the next command.
 4. Other OS: `brew`, `choco`, `winget`, `dnf`, `pacman`, PowerShell and the
    like, or a comment such as `# Windows`, drop the command. A label right
    before the block ("On macOS:", "For Python 3.13 on Windows, ..."), the `<summary>` of the `<details>` it
