@@ -115,7 +115,7 @@ _NOT_A_COMMAND = re.compile(r"""
     | import[ ]\w+$ | import[ ][\w.]+[ ]as[ ]\w+$ | from[ ][\w.]+[ ]import[ ] | \w+(?:\.\w+)*\([^\s)]
     | \"{3} | '{3} | \[{1,2}[^\s\[] | \d{1,3}(?:\.\d{1,3}){3}\s
     | Traceback[ ]\(most[ ]
-    | \{\s*\"[^\"]*\"\s*: | (?:http|ws)s?://\S+$""", re.VERBOSE)
+    | \{\s*\"[^\"]*\"\s*: | [a-z][a-z\d+.-]*://\S+$""", re.VERBOSE)
 # First lines that only the second gives away: JSON, and `uv tool list`.
 _OUTPUT_START = re.compile(
     r"\s*[{\[]\s*\n\s*(?:\"[^\"\n]*\"\s*[:,\]]|[{\[]\s*$)|[\w.-]+ v\d+(?:\.\d+)+\s*\n- ")

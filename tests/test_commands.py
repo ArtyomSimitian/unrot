@@ -442,7 +442,7 @@ def test_a_folder_tree_tagged_as_shell_does_not_run() -> None:
 @pytest.mark.parametrize(("text", "is_output"), [
     ('{\n  "response": "hi",\n  "status": 200\n}', True), ('[\n  {\n    "a": 1\n  }\n]', True),
     ('{"response": "hi"}', True), ("http://localhost:7860/", True), ("demo v0.102.0\n- demo", True),
-    ("ws://localhost:80/x", True),
+    ("ws://localhost:80/x", True), ("postgresql://demo:x@localhost/demo", True), ("make a://b", False),
     ("{\n  make\n}", False), ('{ "$cmd"; }', False), ('{\n  "$cmd" a\n}', False), ("bump v1.2.3", False),
     ("[\n-f x ]", False),
 ])
