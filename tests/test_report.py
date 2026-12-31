@@ -2860,3 +2860,19 @@ def test_a_plugin_that_unrot_left_out_with_its_installer(others: str, pip: str, 
                2: BlockResult(2, "Usage: tidy\nError: No such command 'db'.\n", 1, 0.1)}
     last = report.build("README.md", steps, results, markdown=md, own={"tidy"}).blocks[2]
     assert (last.status, last.waits_for is not None) == (status, status != "fail"), last.detail
+
+
+@pytest.mark.parametrize(("start", "asks", "status"), [
+    ("docker run -p 8000:8000 x/tidy", "curl localhost:8000/health", "couldn't-verify"),
+    ("docker run -d -p 9000:8000 x/tidy", "curl localhost:8000/health", "fail"),  # on another port
+    ("docker run x/tidy", "curl localhost:8000/health", "fail"),
+    ("docker pull x/tidy", "curl localhost:8000/health", "fail"),
+])
+def test_a_server_that_unrot_left_out_for_an_install(start: str, asks: str, status: str) -> None:
+    md = f"# Tidy\n\n## Install\n\n```sh\n{start}\n```\n```sh\npip install tidy\n```\n```sh\n{asks}\n```\n"
+    steps = prepare_all(parse(md), md)
+    assert (steps[0].skip_reason or "").startswith("alternative to line ")
+    refused = "curl: (7) Failed to connect to localhost port 8000 after 0 ms: Couldn't connect to server\n"
+    results = {1: BlockResult(0, "", None, 0.1), 2: BlockResult(7, refused, 1, 0.1)}
+    last = _strict("README.md", steps, results, markdown=md).blocks[2]
+    assert (last.status, last.waits_for) == (status, 6 if status != "fail" else None), last.detail

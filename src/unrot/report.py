@@ -647,6 +647,9 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
     env: list[ShownFile] = []  # what unrot put in a `.env`, which later steps read too
     no_builds: dict[str, int] = {}  # programs that are for another machine, and the first line with each
     left_with_more = _left_with_more(steps)
+    # `docker run -p 80:80 demo`, left out for a `pip install demo`, which starts no server
+    left_servers = [(at, " ".join(words)) for s in steps for at, words in _left_for_another_way(s)
+                    if words[0] == "docker"]
     pinned: dict[str, int] = {}  # packages of which a step put another version there, and its line
     for s in steps:
         without: BlockReport | None = None
@@ -788,6 +791,11 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                     names_program(name, markdown)):
                 b = replace(b, status=COULDNT_VERIFY, reason=PRODUCT,
                             detail=f"{PRODUCT}: {name} ({b.detail})")
+            if b.status == "fail" and kind is None and b.missing_tool is None and (left_at := next((
+                    at for at, run in left_servers if waits_for(run, _failed_command(s, b), screen_lines(
+                        result.output), serving is not None)), None)):
+                b = replace(b, status=COULDNT_VERIFY, reason=DOCKER, waits_for=left_at,
+                            detail=f"{DOCKER}, as line {left_at} does ({b.detail})")
             if b.status == "fail" and kind is None and b.missing_tool is not None and (
                     not _may_be_own(b.missing_tool, {*own, *result.own_commands})) and (
                     not any(f"{package_name(b.missing_tool)}-".startswith(f"{p}-") for p in programs)) and (
@@ -1144,20 +1152,27 @@ def _without_new_terminal(b: BlockReport, t: Terminal) -> BlockReport:
                    evidence_reason=None, diff=None, sure=False, supplied=b, also_supplied=())
 
 
+def _left_for_another_way(step: Step) -> Iterator[tuple[int, tuple[str, ...]]]:
+    """The commands of a step that unrot left out for another way to install the same: README line, words."""
+    whole = (step.skip_reason or "").startswith(OTHER_WAY)
+    part = {at for at, why in step.left_out if why.startswith(OTHER_WAY)}
+    for at, _, words in commands_of(step.block) if whole or part else ():
+        if whole or at in part:
+            yield at, words
+
+
 def _left_with_more(steps: list[Step]) -> dict[int, list[tuple[int, str]]]:
     """By block, the commands that unrot left out for another way to install the same, though they also
     bring a plugin or the like that no step installs, with their README lines."""
     out: dict[int, list[tuple[int, str]]] = {}
-    if not any((s.skip_reason or "").startswith(OTHER_WAY) or s.left_out for s in steps):
+    left = [(s, at, words) for s in steps for at, words in _left_for_another_way(s)]
+    if not left:
         return out
     got = {p.split("[", 1)[0] for s in steps for c in commands_in(s.script or "") if c.words
            and (found := parse_install((c.name, *c.args()))) for p in found.packages}
-    for s in steps:
-        whole = (s.skip_reason or "").startswith(OTHER_WAY)
-        part = {at for at, why in s.left_out if why.startswith(OTHER_WAY)}
-        for at, _, words in commands_of(s.block) if whole or part else ():
-            if (whole or at in part) and not puts_beside(words) <= got:
-                out.setdefault(s.block.index, []).append((at, " ".join(words)))
+    for s, at, words in left:
+        if not puts_beside(words) <= got:
+            out.setdefault(s.block.index, []).append((at, " ".join(words)))
     return out
 
 
