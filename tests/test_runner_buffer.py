@@ -107,9 +107,22 @@ def test_a_notice_does_not_hide_a_dropped_error(notices: list[tuple[int, str]]) 
     (2, "71 Hangup                  sleep 100", False), (1, "71 Killed   ./worker.sh --all", True),
     (3, "71 Killed   python3 big.py > log 2>&1", True), (4, "71 Killed   cat x | python3 big.py", True),
     (2, "71 Segmentation fault   ./worker.sh --all", True), (3, "71 Killed", True)])
-def test_a_job_that_another_line_ended(line: int, message: str, counts: bool) -> None:
+def test_a_job_that_another_line_ended(line: int, message: str, counts: bool, monkeypatch) -> None:
     script = "./worker.sh  --all &\n./stop.sh; sleep 1\npython3 big.py >log 2>&1\ncat x |\n  python3 big.py\n"
-    assert _real_errors(script, [(line, message.encode())]) == [line] * counts
+    s, errors, killed = ShellSession("img"), [(line, message.encode())], 3
+    monkeypatch.setattr(s, "_ran_out_of_memory", lambda: killed)
+    s._oom_kills = 3
+    assert s._without_stopped(script, errors) == errors * counts
+    assert _real_errors(script, errors) == [line]
+    killed = 4  # that is what ended it: no line did
+    assert s._without_stopped(script, errors) == errors
+
+
+def test_a_stopped_job_does_not_hide_a_dropped_error() -> None:
+    said = "".join(f"{PATH}: line 1: {msg}\n" for msg in ("71 Killed   sleep 9", "nope: command not found"))
+    s = _feed([said.encode(), b"1\n" * _BUFFER_LIMIT], "./stop.sh; nope; seq 200000")
+    s._ran_out_of_memory = lambda: 0  # type: ignore[method-assign]
+    assert s._without_stopped(s._text, s._dropped_errors) == [(1, b"nope: command not found")]
 
 
 def test_listen_ports_from_proc_net_tcp() -> None:

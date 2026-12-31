@@ -2047,6 +2047,7 @@ class ShellSession:
         with self._cond:
             errors = self._dropped_errors + _bash_errors(path, out)
             self._error_pattern = None
+        errors = self._without_stopped(text, errors)
         if ended:  # the block ran `exit` (or bash died)
             assert self._proc is not None
             code = self._proc.wait()
@@ -2083,6 +2084,12 @@ class ShellSession:
         if rc == "0 " and (dead := _dead_download(text, out)) is not None:
             rc = f"1 {dead}"
         return replace(_result(rc, text, errors, output, duration), truncated=truncated)
+
+    def _without_stopped(self, text: str, errors: list[tuple[int, bytes]]) -> list[tuple[int, bytes]]:
+        """bash's errors without those about a job that another line's command stopped, such as `./stop.sh`.
+        But if memory ran out, that is what ended it."""
+        left = [(n, msg) for n, msg in errors if not _ended_by_another(text, n, msg)]
+        return errors if left == errors or self._ran_out_of_memory() > self._oom_kills else left
 
     def _line_now(self, at_now: str) -> int | None:
         """The script line of the command that the block is at (_note_each)."""
@@ -3275,7 +3282,7 @@ def _dead_download(script: str, out: bytes) -> int | None:
 def _real_errors(script: str, errors: list[tuple[int, bytes]]) -> list[int]:
     """The lines of bash's errors that the script doesn't handle itself."""
     lines = script.split("\n")
-    return [n for n, msg in errors if not _is_notice(script, n, msg) and not _handled(lines, n)]
+    return [n for n, msg in errors if not _is_notice(script, msg) and not _handled(lines, n)]
 
 
 # As the last command of a line. One that ended with SIGHUP, SIGINT or SIGTERM was told to: a crash
@@ -3328,17 +3335,21 @@ _ENDED = re.compile(rb"\s*\d+ (?:Killed|Terminated|Hangup|Quit)\b *([^\n]*)")
 _KILLS = re.compile(r"\b(?:p?kill|killall|fuser)\b")
 
 
-def _is_notice(script: str, n: int, message: bytes) -> bool:
-    """Whether bash's message about 1-based line n is a warning, or tells that a job ended by the
-    script's own `kill`: "67 Killed   python3 -m x". Or by what that line runs, such as `./stop.sh`,
-    if the job isn't of that line. Else a command crashed or ran out of memory."""
+def _is_notice(script: str, message: bytes) -> bool:
+    """Whether bash's message is a warning, or tells that a job ended by the
+    script's own `kill`: "67 Killed   python3 -m x". Without one, a command
+    crashed or ran out of memory, or see _ended_by_another."""
+    return message.startswith(b"warning:") or bool(_ENDED.match(message) and _KILLS.search(script))
+
+
+def _ended_by_another(script: str, n: int, message: bytes) -> bool:
+    """Whether bash tells at 1-based line n that a job ended which isn't of that line."""
     if (ended := _ENDED.match(message)) is None:
-        return message.startswith(b"warning:")
+        return False
     lines = script.split("\n")
     command = "\n".join(lines[slice(*_command_lines(lines, n))])
     # Only its first words: bash writes the rest its own way, `>log` as `> log`.
-    return _KILLS.search(script) is not None or any(
-        word not in command for word in _decode(ended[1]).split()[:2])
+    return any(word not in command for word in _decode(ended[1]).split()[:2])
 
 
 _QUOTED = re.compile(r"'[^']*(?:'|$)|\"(?:[^\"\\]|\\.)*(?:\"|$|\\$)")
@@ -3566,14 +3577,15 @@ def _merge_errors(script: str, kept: list[tuple[int, bytes]],
     needs, per line, whether bash said something that isn't a notice, so keep
     the first such message per line, cut short, and at most _KEPT_ERRORS of
     them: only the first real one decides the result, and a block can print
-    made-up line numbers."""
-    seen = {n for n, _ in kept}
+    made-up line numbers. One that tells of a job's end may not count
+    (_without_stopped), so it doesn't stand for the line's others."""
+    seen = {(n, _ENDED.match(msg) is None) for n, msg in kept}
     out = list(kept)
     for n, msg in new:
         if len(out) >= _KEPT_ERRORS:
             break
-        if n not in seen and not _is_notice(script, n, msg):
-            seen.add(n)
+        if (key := (n, _ENDED.match(msg) is None)) not in seen and not _is_notice(script, msg):
+            seen.add(key)
             out.append((n, msg[:_KEPT_MESSAGE]))
     return out
 

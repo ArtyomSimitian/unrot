@@ -1353,6 +1353,9 @@ def test_the_container_has_its_limits(base_image: str) -> None:
         # Not if the block passed all the same, nor for the next one.
         r = shell.run("python3 -c 'x = bytearray(900 << 20)' || echo skipped\n", timeout=60)
         assert (r.exit_code, r.out_of_memory) == (0, False), r
+        # bash names a line without the command: it only waits for it.
+        r = shell.run("python3 -c 'x = bytearray(900 << 20)' &\nwait\necho end\n", timeout=60)
+        assert (r.ok, r.out_of_memory, r.failed_line) == (False, True, 2), r
         r = shell.run("sh -c 'kill -9 $$'\n")
         assert (r.exit_code, r.out_of_memory) == (137, False), r
 
