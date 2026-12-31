@@ -1660,6 +1660,11 @@ def test_a_line_that_unrot_runs_further_up_is_told_of_as_it_is(fake_run, monkeyp
     _, blocks, _ = fake_run(md, OK, strict=False)
     assert blocks[0]["detail"] == (
         "assumes a tool the README doesn't install: tool (line 11, which needs your file, too)")
+    # It fails here and there: that isn't because of itself.
+    md = "# X\n\nRun it:\n\n```sh\nbrew install demo\ndemo run\n```\n\n```sh\npip install demo\n```\n"
+    fails = BlockResult(1, "went wrong\n", 1, 0.1)
+    _, blocks, _ = fake_run(md, fails, fails, strict=False)
+    assert [b["detail"] for b in blocks] == ["unclear error (exit 1 at line 11)"] * 2
 
 
 def test_questions_are_answered(fake_run, monkeypatch) -> None:

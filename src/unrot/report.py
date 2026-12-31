@@ -914,7 +914,9 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                            and _is_from(name, _failed_command(s, b), screen_lines(result.output))), None)
             doubt = doubt or by_pin is not None or blamed is not None and may_come_from(
                 blamed, near, _failed_command(s, b), ours, so_far_ran, for_team)
-            if unverified_line is not None and (
+            # A line that ran further up, too, and failed there doesn't wait for itself.
+            again = blamed is None and not lost and (cause or unverified_line) == (b.line or b.start_line)
+            if unverified_line is not None and not again and (
                     lost or blamed is None and cause is not None and not (
                         only_keys and shown_line is None and result is not None and _nothing_to_run(result))
                     or doubt and blamed is not None and may_come_from(
