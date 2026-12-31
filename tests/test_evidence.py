@@ -1528,6 +1528,7 @@ def test_patterns_are_fast_on_a_long_line() -> None:
     (evidence._GETS_A_TOOL, "wget -a--"),
     (evidence._OTHER_INDEX, "@a:registry=http://"), (evidence._ITS_VERSION, "v "), (evidence._GOES, " \n"),
     (evidence._RUNS_PYTHON, " \n"), (evidence._PROMPT, "\n"), (evidence._WITH_ITS_REPO, "repo."),
+    (evidence._NO_PLUGINS, "\n"),
 ], ids=lambda v: v if isinstance(v, str) else "")
 def test_a_pattern_does_not_go_to_the_end_from_each_word(pattern: re.Pattern[str], text: str) -> None:
     with cpu_limit(1):

@@ -327,8 +327,9 @@ _SAYS_WINDOWS = re.compile(r"(?<![a-z])win(?:dows|1[01])(?![a-z])", re.IGNORECAS
 # "plugins: demo", in the settings that the README shows for the program. Not `plugins: [react()]`.
 _LOADS_PLUGINS = re.compile(
     r"^[ \t]*(?:\{ ?)?\"?plugins\"? ?[:=](?![^\n]*\()|^[ \t]*\[(?:[\w.-]+\.)?plugins[\].]", re.MULTILINE)
-_NO_PLUGINS = re.compile(r"(?:^|&&|;)\s*(?:sudo )?(?:python\S* -m )?(?:pip\w?|uvx?|pipx|npm|npx|yarn|pnpm"
-                         r"|bun\w?|conda|apt(?:-get)?|brew|git|docker|cargo|go|make)\s", re.MULTILINE)
+_NO_PLUGINS = re.compile(
+    r"(?:^[^\S\n]*|(?:&&|;)\s*)(?:sudo )?(?:python\S* -m )?(?:pip\w?|uvx?|pipx|npm|npx|yarn|pnpm"
+    r"|bun\w?|conda|apt(?:-get)?|brew|git|docker|cargo|go|make)\s", re.MULTILINE)
 # Ubuntu has them ready-made for its own Python; the image's Python has to build them.
 _FROM_APT = re.compile(r"\bpython3-(?:gi|gobject|cairo|dbus|pyqt\w{1,20})\b", re.IGNORECASE)
 _BUILDS_APTS = re.compile(r"\b(?:pygobject|pycairo|dbus-python|pyqt\w*)\b", re.IGNORECASE)
