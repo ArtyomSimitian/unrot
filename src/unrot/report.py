@@ -2939,6 +2939,11 @@ _COMMAND = re.compile(r"[^!-~]*:[^ -~]*:")
 _OLD_COMMAND = re.compile(r"#([^ -~]*)#([^ -~]*)\[")
 
 
+def quoted(line: str) -> str:
+    """Safe to print on a line of its own."""
+    return _quote(line)
+
+
 def _quote(line: str) -> str:
     """A line that starts with "::" (leading spaces aside), say from git's
     stderr, would run as a GitHub Actions workflow command."""

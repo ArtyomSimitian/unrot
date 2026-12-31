@@ -18,7 +18,8 @@ from typing import NamedTuple, Protocol
 from unrot.check import is_installer, package_name
 from unrot.needs import NETWORK, ONLY_THE_READER, commands_in
 from unrot.planner import COULDNT_VERIFY, Step
-from unrot.report import BlockReport, RunReport, screen_lines
+from unrot.rules import YOUR_FILE
+from unrot.report import BlockReport, RunReport, says_most, screen_lines
 from unrot.runner import SessionError
 from unrot.script import statements
 from unrot.usage import Extras
@@ -59,6 +60,8 @@ class Failure:
     """What the project's package may be called."""
     slug: str | None
     """The project's owner/repo on GitHub."""
+    ran: bool = True
+    """Whether the command ran. Else `output` is what unrot says of it."""
 
 
 @dataclass(frozen=True)
@@ -85,6 +88,21 @@ class Corrected(NamedTuple):
 # -- which step, and how a proposal changes the README ---------------------------------------------
 
 
+def what_it_says(failed: Failure) -> str:
+    """The line of its output that says best what went wrong."""
+    if not failed.ran:
+        return failed.output
+    lines = [line for line in failed.output.split("\n") if not _NOISE.search(line)]
+    says = [p for p in (_NO_OPTION, _NO_COMMAND, _NO_FOLDER, *_NO_FILE, _NO_MODULE)]
+    text = next((line.strip() for line in reversed(lines) if any(p.search(line) for p in says)), "")
+    # bash names the script that unrot made of the step.
+    return re.sub(r"^/tmp/unrot/\S+: line \d+: ", "bash: ", text or says_most(failed.block))
+
+
+# npm's last lines, whatever went wrong.
+_NOISE = re.compile(r"^npm (?:error|ERR!) (?:A complete log|[Tt]o see a list|\s+npm |code |$)")
+
+
 def failure(report: RunReport, steps: Sequence[Step], own: Collection[str],
             slug: str | None) -> Failure | None:
     """The first step that failed, else the first whose error doesn't show whose mistake it is: a line
@@ -101,26 +119,39 @@ def failure(report: RunReport, steps: Sequence[Step], own: Collection[str],
     readme_lines = step.line_map[start:end] or (b.line,)
     before = [s.script or "" for s in steps if s.block.index < b.index] + ["\n".join(lines[:start])]
     return Failure(b, min(readme_lines), max(readme_lines),
-                   " ".join(re.sub(r"\\\n", " ", "\n".join(lines[start:end])).split()), lines[start].strip(),
-                   "\n".join(screen_lines(b.output or ""))[-_MOST_OUTPUT:], "\n".join(before), own, slug)
+                   _one_line("\n".join(lines[start:end])), lines[start].strip(" \t"),
+                   _LONG_WORD.sub(r"\1...", "\n".join(screen_lines(b.output or ""))[-_MOST_OUTPUT:]),
+                   "\n".join(before), own, slug)
 
 
-_PROMPT = re.compile(r"[ \t>]*(?:(?:\([\w.-]+\) ?)?[$%#\u276f] )?")
+_LONG_WORD = re.compile(r"(\S{500})\S+")  # data, and slow to search
+
+
+def _one_line(command: str) -> str:
+    return re.sub(r"[ \t\n]+", " ", re.sub(r"\\\n", " ", command)).strip(" ")
+
+
+_PROMPT = re.compile(r"[ \t>]*(?:(?:\([\w.-]+\) ?)?(?:[\w.-]+@[\w.-]+[:~\w/.-]*)?[$%#\u276f] )?")
 # What a line does before the command that needs something: `cd demo && pip install .`
-_FIRST = re.compile(r"(?:cd|pushd|mkdir|source|\.|export|git clone)\s[^;&|\n]*(?:&&|;)\s*")
+_FIRST = re.compile(r"((?:cd|pushd|mkdir|source|\.|export|git clone)\s[^;&|\n]*?)[ \t]*(?:&&|;)[ \t]*")
+
+
+def _begins(line: str, failed: Failure) -> int:
+    """Where the command begins in its README line."""
+    first = re.escape(failed.first)
+    code = failed.block.in_prose and (re.search(f"`{first}`", line) or re.search(rf"`{first}(?![\w-])", line))
+    at = code.start() + 1 if code else line.find(failed.first)
+    return at if at >= 0 else len((_PROMPT.match(line) or [""])[0])
 
 
 def correct(markdown: str, failed: Failure, proposal: Proposal) -> Corrected | None:
     """The README with that proposal in it. None if its text isn't where the command should be."""
     lines = markdown.split("\n")
     old = lines[failed.line - 1:failed.end]
-    if not old:
+    if not old or failed.block.in_prose and failed.first not in old[0]:
         return None
-    at = old[0].find(failed.first)
-    if failed.block.in_prose and at < 0:
-        return None
-    head = old[0][:at] if at >= 0 else (_PROMPT.match(old[0]) or [""])[0]
-    new = [old[0][len(head):], *old[1:]]
+    at = _begins(old[0], failed)
+    head, new, mine = old[0][:at], [old[0][at:], *old[1:]], 1
     for before, after in proposal.swaps:
         word = re.compile((r"(?<![\w-])" if re.match(r"[\w-]", before) else "") + re.escape(before)
                           + (r"(?![\w-])" if before[-1:].isalnum() else ""))
@@ -129,33 +160,58 @@ def correct(markdown: str, failed: Failure, proposal: Proposal) -> Corrected | N
             return None
         new[n] = word.sub(after.replace("\\", r"\\"), new[n], count=1)
     if proposal.more:
+        # At the end of `a | b` or `a && b` it may be an option of the other one.
+        if re.search(r"[|&;<>]", failed.command):
+            return None
         new[-1] = _added(new[-1], proposal.more, failed)
-    above: list[str] = []
-    if proposal.above:
-        begins = 0
-        while m := _FIRST.match(new[0], begins):
-            begins = m.end()
-        if failed.block.in_prose or begins:
-            new[0] = f"{new[0][:begins]}{' && '.join(proposal.above)} && {new[0][begins:]}"
-        else:
-            above = [head + text for text in proposal.above]
-    new[0] = head + new[0]
-    if [*above, *new] == old:
+    if proposal.above and failed.block.in_prose:
+        new[0] = f"{' && '.join(proposal.above)} && {new[0]}"
+    elif proposal.above:
+        # Each on a line of its own: bash goes on after an `a && b && c` whose `b` fails.
+        first = []
+        while (m := _FIRST.match(new[0])) and m[1].count('"') % 2 == m[1].count("'") % 2 == 0:
+            first.append(m[1])
+            new[0] = new[0][m.end():]
+            if new[0].strip() == "\\" and len(new) > 1:  # `cd x && \`: it goes on in the next line
+                new[:2] = [new[1].lstrip(" \t>")]
+        new[:1] = [*first, *proposal.above, new[0]]
+        mine = len(first) + len(proposal.above) + 1
+    # Only the first line is on that of a list's "1." or an HTML tag. The next ones are below it.
+    around, prompt = head, ""
+    if m := re.search(r"[$%#\u276f] $", head):
+        around, prompt = head[:m.start()], m[0]
+    if _PROMPT.fullmatch(head) is None:
+        around = "" if "<" in head else re.sub(r"[^\s>]", " ", around)
+    count = len(new) - len(old)
+    new = [head + new[0], *(around + prompt + line for line in new[1:mine]), *new[mine:]]
+    if new == old:
         return None
-    lines[failed.line - 1:failed.end] = [*above, *new]
-    same = [a == b for a, b in zip(old, new, strict=True)]
-    return Corrected("\n".join(lines), failed.line + len(above), failed.end + len(above),
+    lines[failed.line - 1:failed.end] = new
+    same = [a == b for a, b in zip(old, new[count:], strict=True)]
+    return Corrected("\n".join(lines), failed.line + count, failed.end + count,
                      tuple(a for a, keep in zip(old, same, strict=True) if not keep),
-                     (*above, *(b for b, keep in zip(new, same, strict=True) if not keep)))
+                     (*new[:count], *(b for b, keep in zip(new[count:], same, strict=True) if not keep)))
 
 
 def _added(line: str, more: str, failed: Failure) -> str:
     """The line with that at the end of its command: before a comment, or the text around `code`."""
     if failed.block.in_prose:
         return line.replace(failed.first, f"{failed.first} {more}", 1)
-    m = re.search(r"\s+#\s.*$|\s*$", line)
-    at = m.start() if m else len(line)
-    return f"{line[:at]} {more}{line[at:]}"
+    at = len(line)
+    for m in _QUOTED.finditer(line):
+        if m[1] is not None:  # a comment, or the end of <code>
+            at = m.start()
+            break
+    return f"{line[:at].rstrip()} {more}{line[len(line[:at].rstrip()):]}"
+
+
+# What is in quotes, or what comes after a command in its line.
+_QUOTED = re.compile(r"""\\.|"(?:[^"\\]|\\.)*"|'[^']*'|((?<=\s)#|</(?:code|pre)\b)""")
+
+
+def same_script(a: str, b: str) -> bool:
+    """Whether two scripts do the same: only comments differ."""
+    return re.sub(r"(?m)(?:^|\s)#.*$", "", a).split() == re.sub(r"(?m)(?:^|\s)#.*$", "", b).split()
 
 
 # -- what became of it -----------------------------------------------------------------------------
@@ -189,10 +245,46 @@ def outcome(before: RunReport, after: RunReport, failed: Failure, corrected: Cor
         return None
     if here.line > corrected.end:  # it got to a later command of the step
         return Outcome(True, here if _wrong(here) else later)
-    if corrected.line <= here.line and (here.reason in ONLY_THE_READER or (
-            here.reason == NETWORK and not is_installer(failed.command))):
+    if corrected.line <= here.line and here.reason != failed.block.reason and (
+            here.reason in ONLY_THE_READER or here.reason == NETWORK and not is_installer(failed.command)):
         return Outcome(False, here)
     return None
+
+
+# -- a file that is somewhere else -----------------------------------------------------------------
+
+_A_FILE = re.compile(r"(?:[\w.-]+/)*[\w-][\w.-]*\.[A-Za-z]\w{0,7}")
+
+
+def misplaced(report: RunReport, steps: Sequence[Step], markdown: str, files: Collection[str],
+              own: Collection[str], slug: str | None) -> Iterator[tuple[Failure, list[Proposal]]]:
+    """Commands that unrot didn't run to their end, as they name a file that isn't there. It may be the
+    reader's own, or the project's, which has one of that name in another folder, or a similar one beside it.
+    `files`: all that the project has, from its top folder. A guess each time."""
+    lines = markdown.split("\n")
+    for b, step in zip(report.blocks, steps, strict=False):
+        if b.reason != YOUR_FILE or b.line is None or not 0 < b.line <= len(lines) or step.in_prose:
+            continue
+        end = b.line
+        while end < b.end_line and lines[end - 1].endswith("\\"):
+            end += 1
+        first = lines[b.line - 1][len((_PROMPT.match(lines[b.line - 1]) or [""])[0]):]
+        command = _one_line("\n".join([first, *lines[b.line:end]]))
+        found: list[Proposal] = []
+        for path in dict.fromkeys(w.removeprefix("./") for c in commands_in(command) for w in c.args()):
+            if not _A_FILE.fullmatch(path) or path in files:
+                continue
+            folder, name = posixpath.split(path)
+            places = sorted((f for f in files if f.endswith("/" + name) or f == name),
+                            key=lambda f: (f.count("/"), f))
+            alike = [f for f in files if posixpath.dirname(f) == folder
+                     and posixpath.splitext(f)[1] == posixpath.splitext(path)[1]]
+            for other in places[:_MOST_NEAR] or near(path, alike, 0.7):
+                why = "where the project has that file" if places else "a file with a similar name"
+                found.append(Proposal(why, swaps=((path, other),), guess=True))
+        if found:
+            said = f"the project has no {found[0].swaps[0][0]} there"
+            yield Failure(b, b.line, end, command, first.strip(), said, "", own, slug, ran=False), found
 
 
 # -- the rules -------------------------------------------------------------------------------------
@@ -203,19 +295,72 @@ def proposals(failed: Failure, probe: Probe) -> list[Proposal]:
     found: list[Proposal] = []
     for rule in _RULES:
         with contextlib.suppress(SessionError):
-            found += [p for p in rule(failed, probe) if p not in found]
-    return sorted(found, key=lambda p: p.guess)
+            found += [p for p in rule(failed, probe) if _harmless(p, failed)]
+    return sorted(dict.fromkeys(found), key=lambda p: p.guess)
+
+
+# What makes an install or a download less safe, or hides an error, is nothing to put into a README.
+_NOT_THESE = re.compile(
+    r"--(?:help|version|verbose|debug|dry-run|list|quiet|force|insecure|trusted-host|no-(?:check|verify|strict)\S*"
+    r"|break-system-packages|(?:dangerously|allow|disable|skip|ignore|accept)-\S+|yes)\b"
+    r"|\bnpm (?:fund|audit|help|doctor|publish)\b"
+    r"|strict-ssl|sslverify|\bgit (?:reset|clean|push|config)\b|\bconfig set\b", re.IGNORECASE)
+_UNSAFE_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSW|CREDENTIAL|SSL|TLS|VERIFY|INSECURE|UNSAFE|TRUST|BREAK"
+                          r"|ALLOW|DISABLE|SKIP|IGNORE|UNAUTHORIZED|FORCE|WARN")
+# A word that takes something away or goes public isn't what a README meant with another one.
+_GRAVE = frozenset("reset delete del remove rm drop destroy purge wipe uninstall clean prune kill erase "
+                   "revoke logout prod production deploy publish release push clear overwrite discard "
+                   "truncate".split())
+# An error may name such an option, too. It turns something off, or what fails into what passes.
+_HIDES = frozenset("no not without skip ignore unsafe insecure force allow disable exit zero continue empty "
+                   "error errors pass silent quiet suppress".split())
+_OPPOSITE = re.compile(r"^(-*)(?:no-?|un|in|dis|de)(?=\w)", re.IGNORECASE)
+_OPPOSITES = frozenset(frozenset(pair.split("/")) for pair in (
+    "with/without encrypt/decrypt enable/disable start/stop up/down on/off add/remove open/close "
+    "import/export include/exclude encode/decode attach/detach allow/deny grant/revoke "
+    "compress/decompress min/max "
+    "pack/unpack mount/umount connect/disconnect activate/deactivate increase/decrease").split())
+
+
+def _words_of(text: str) -> set[str]:
+    return set(re.split(r"[^a-z]+", re.sub(r"([a-z])([A-Z])", r"\1 \2", text).lower())) - {""}
+
+
+def _grave(text: str) -> bool:
+    return not _GRAVE.isdisjoint(_words_of(text))
+
+
+def _against(old: str, new: str) -> bool:
+    """Whether one takes something away, or means the opposite of the other."""
+    a, b = _words_of(old), _words_of(new)
+    return _grave(old) or _grave(new) or _OPPOSITE.sub(r"\1", new) == old or (
+        _OPPOSITE.sub(r"\1", old) == new) or any(
+            frozenset((x, y)) in _OPPOSITES for x in a - b for y in b - a)
+
+
+def _harmless(p: Proposal, failed: Failure) -> bool:
+    swapped = [new.replace(old, "") for old, new in p.swaps]
+    if _NOT_THESE.search("\n".join([*p.above, p.more, *swapped])):
+        return False
+    if p.more and not (_GRAVE | _HIDES).isdisjoint(_words_of(p.more)):
+        return False
+    return not p.guess or not any(_against(old, new) for old, new in p.swaps)
 
 
 def _plain(name: str) -> str:
-    return re.sub(r"[-_. ]+", "", name).lower()
+    return re.sub(r"[-_. ]+", "", name)
+
+
+def _same(name: str) -> str:
+    return _plain(name).lower()
 
 
 def near(name: str, names: Iterable[str], least: float = 0.6) -> list[str]:
-    """The names like this one, the most similar first."""
+    """The names like this one, the most similar first. Not those that are much less so than the best."""
     def like(other: str) -> float:
         return difflib.SequenceMatcher(None, name.lower().strip("-"), other.lower().strip("-")).ratio()
     found = {n: like(n) for n in names if n != name}
+    least = max([least, *(ratio - 0.2 for ratio in found.values())])
     return sorted((n for n in found if found[n] >= least), key=lambda n: (-found[n], n))[:_MOST_NEAR]
 
 
@@ -259,12 +404,20 @@ _OPTION = re.compile(r"(?<![\w-])--?[A-Za-z][\w-]*")
 
 def _options(failed: Failure, probe: Probe) -> Iterator[Proposal]:
     """An option that the program doesn't have (any more)."""
+    if (m := re.search(r"arguments are required: (--[\w-]+)", failed.output)) and m[1] not in failed.command:
+        # argparse says so before it says which one it doesn't know.
+        given = _OPTION.findall(failed.command)
+        has = probe.look(f"{_program(failed, given[0])} --help | head -c 60000") if given else ""
+        unknown = [o for o in given if has and o not in _OPTION.findall(has)]
+        if len(unknown) == 1:
+            yield Proposal("the option that the program needs", swaps=((unknown[0], m[1]),), guess=True)
+        return
     if (m := _NO_OPTION.search(failed.output)) is None or m[1] not in failed.command:
         return
     program = _program(failed, m[1])
-    said = _OPTION.findall(failed.output)
-    has = _OPTION.findall(probe.look(f"{program} --help | head -c 60000")) if program else []
-    yield from _instead(failed, m[1], [o for o in (*said, *has) if len(o) > 2 or len(m[1]) == 2],
+    told = probe.look(f"{program} --help | head -c 60000") if program else ""
+    options = _OPTION.findall(f"{failed.output}\n{told}")
+    yield from _instead(failed, m[1], [o for o in options if len(o) > 2 or len(m[1]) == 2],
                         "an option that the program has")
     if re.search(r"\bpip3? ", failed.command) and "uv pip" not in failed.command:
         yield Proposal("a newer pip may have the option", above=("pip install --upgrade pip",))
@@ -296,13 +449,14 @@ _LISTED = re.compile(r"^[ \t|\u2502*]{1,8}([a-z][\w:-]+)(?=[ \t,:]|$)", re.MULTI
 def _words(failed: Failure, probe: Probe) -> Iterator[Proposal]:
     """A command, a script or a value that the program doesn't have."""
     if m := _ONE_OF.search(failed.output):
-        yield from _instead(failed, m[1], re.findall(r"[\w-]+", m[2]), "one that the error names", 0.3)
+        yield from _instead(failed, m[1], re.findall(r"[\w-]+", m[2]), "one that the error names", 0.55)
         return
     if (m := _NO_COMMAND.search(failed.output)) is None:
         return
     word = m[1].rstrip(".:")
     if choices := _CHOICES.search(failed.output, m.start()):
-        yield from _instead(failed, word, re.findall(r"[\w:-]+", choices[1]), "one that the error names", 0.3)
+        names = re.findall(r"[\w:-]+", choices[1])
+        yield from _instead(failed, word, names, "one that the error names", 0.55)
         return
     kind = m[0].lower()
     if kind.startswith("missing script"):
@@ -322,8 +476,8 @@ def _words(failed: Failure, probe: Probe) -> Iterator[Proposal]:
 def _own_program(failed: Failure, probe: Probe) -> Iterator[Proposal]:
     """The project's program goes by another name than in the README."""
     if m := re.search(r"([\w.-]+): command not found", failed.output):
-        called = _plain(m[1])
-        if any(called.startswith(_plain(n)) or _plain(n).startswith(called) for n in failed.own if n):
+        called = _same(m[1])
+        if any(called.startswith(n) or n.startswith(called) for n in map(_same, failed.own) if n):
             yield from _instead(failed, m[1], probe.commands_of(failed.own),
                                 "the program that the package installs", 0.4)
 
@@ -354,7 +508,9 @@ _NO_FILE = [re.compile(p) for p in (
     r"No such file or directory: '([^'\n]+)'",
     r"cannot (?:stat|access|open) ['\u2018]?([^'\u2019:\n]+)['\u2019]?:",
     r"File not found: `([^`\n]+)`", r"Cannot find module '(/[^'\n]+)'",
-    r"(?:^|: )([\w./~-]*[\w-][\w.-]*): No such file or directory", r"Path '([^'\n]+)' does not exist")]
+    r"file or directory not found: ([^\s:]+)", r"no required module provides package ([\w./-]+\.go)",
+    r"(?:^|\n)stat ([\w./-]+\.go): no such file",
+    r"(?:^|[: ])([\w./~-]*[\w-][\w.-]*/?): No such file or directory", r"Path '([^'\n]+)' does not exist")]
 # What a tool needs in the folder that it runs in.
 _PROJECT = [(re.compile(p, re.IGNORECASE), files) for p, files in (
     (r"does not appear to be a Python project|neither 'setup\.py' nor 'pyproject\.toml' found"
@@ -384,34 +540,39 @@ def _missing(failed: Failure, probe: Probe) -> str:
     """The file that the command says isn't there, from the folder that it runs in. Else ""."""
     names = [m[1].strip() for pattern in _NO_FILE for m in pattern.finditer(failed.output)]
     here = probe.look("pwd -P").strip() + "/" if any(n.startswith("/") for n in names) else ""
-    names = [n.removeprefix(here).removeprefix("./") for n in names]
-    return next((n for n in names if n and " " not in n and n[0] not in "/~" and n[-1] != "/"), "")
+    names = [n.removeprefix(here).removeprefix("./").rstrip("/") for n in names]
+    return next((n for n in names if n and " " not in n and n[0] not in "/~"), "")
 
 
 def _folders(failed: Failure, probe: Probe) -> Iterator[Proposal]:
     """`cd server` for what is in `app/server`, or for a clone that has another name."""
     if (m := _NO_FOLDER.search(failed.output)) is None:
         return
-    to = m[1].strip("'\"")
-    name = posixpath.basename(to.rstrip("/"))
-    if not name or not re.search(rf"\bcd\s+[\"']?{re.escape(to)}", failed.command):
+    to = m[1].strip("'\"").rstrip("/")
+    name = posixpath.basename(to)
+    call = re.search(rf"\bcd\s+([\"']?){re.escape(to)}/?\1(?=[\s;&)]|$)", failed.command)
+    if not name or call is None:
         return
 
     def instead(path: str) -> tuple[tuple[str, str], ...]:
-        return ((f"cd {to}", f"cd {path}"),)
+        return ((call[0], f"cd {shlex.quote(path)}"),)
 
-    here = probe.look("ls -d -- */").replace("/\n", "\n").split()
+    places = [p for p in _find(probe, [name], folder=True) if p not in (to, ".")][:_MOST_NEAR]
+    here = probe.look("ls -d -- */").replace("/\n", "\n").split("\n")
     clones = [g.removesuffix(".git") for g in re.findall(
         r"git clone\s[^\n;&|]*?[/:]([\w.-]+?)/?(?=[\s;&|]|$)", f"{failed.before}\n{failed.command}")]
-    for clone in reversed(clones):
-        if clone in here:
-            yield Proposal("the folder that the clone makes", swaps=instead(clone))
-    places = [p for p in _find(probe, [name], folder=True) if p != to.rstrip("/")]
-    for p in places[:_MOST_NEAR]:
-        yield Proposal("where the project has that folder", swaps=instead(p), guess=len(places) > 1)
-    if not places:
-        for p in near(name, here, 0.7):
-            yield Proposal("a folder with a similar name", swaps=instead(p), guess=_plain(p) != _plain(name))
+    clones = [c for c in dict.fromkeys(reversed(clones)) if c in here]
+    # `cd mytool` after a clone of my-tool: that has a folder mytool, too, but isn't what is meant.
+    named = [c for c in clones if _same(c) == _same(name)]
+    sure = len(named) == 1 or not named and len(places) + len(clones) == 1
+    for clone in named or clones:
+        yield Proposal("the folder that the clone makes", swaps=instead(clone), guess=not sure)
+    for p in places if not named else ():
+        yield Proposal("where the project has that folder", swaps=instead(p), guess=not sure)
+    if places:
+        return
+    for p in near(name, [h for h in here if h and h not in clones], 0.7):
+        yield Proposal("a folder with a similar name", swaps=instead(p), guess=_same(p) != _same(name))
 
 
 def _enter(folders: list[str]) -> Iterator[Proposal]:
@@ -433,7 +594,17 @@ def _files(failed: Failure, probe: Probe) -> Iterator[Proposal]:
     if not (path := _missing(failed, probe)):
         return
     name, folder = posixpath.basename(path), posixpath.dirname(path) or "."
+    if name == "activate":
+        return  # _environment
     beside = probe.look(f"ls -A -- {shlex.quote(folder)}").split("\n")
+    if name == "requirements.txt" and not _find(probe, [name]):
+        lists = probe.look("ls requirements/*.txt requirements[-_]*.txt").split()
+        for other in lists[:_MOST_NEAR]:
+            yield Proposal("a list of packages that the project has", swaps=((path, other),), guess=True)
+    if re.match(r"(?:dist|build|lib|out)/", path) and probe.look(
+            "node -p '!!require(\"./package.json\").scripts.build'").strip() == "true" and (
+            "run build" not in failed.before):
+        yield Proposal("nothing has built it yet", above=("npm run build",))
     example = re.compile(rf"{re.escape(name)}[._-]?(?:example|sample|template|dist)"
                          rf"|(?:example|sample|template)[._-]?{re.escape(name.lstrip('.'))}"
                          rf"|{re.escape(posixpath.splitext(name)[0])}[._-](?:example|sample|template)"
@@ -453,7 +624,7 @@ def _files(failed: Failure, probe: Probe) -> Iterator[Proposal]:
         ending = posixpath.splitext(name)[1]
         for other in near(name, [b for b in beside if posixpath.splitext(b)[1] == ending], 0.7):
             yield Proposal("a file with a similar name", swaps=((name, other),),
-                           guess=_plain(other) != _plain(name))
+                           guess=_same(other) != _same(name))
 
 
 _CANT_WRITE = [re.compile(p) for p in (
@@ -501,6 +672,12 @@ def _environment(failed: Failure, probe: Probe) -> Iterator[Proposal]:
     elif "externally-managed-environment" in failed.output:
         yield Proposal("this Python only installs into an environment",
                        above=("python3 -m venv .venv", enter))
+    if m := re.search(r"([\w.-]+)/bin/activate: No such file", failed.output):
+        there = probe.look("ls -d .venv/bin/activate venv/bin/activate env/bin/activate").split()
+        if there:
+            yield Proposal("where the environment is", swaps=((f"{m[1]}/bin/activate", there[0]),))
+        elif not re.search(r"\bvenv\b|virtualenv", failed.before):
+            yield Proposal("nothing makes that environment", above=(f"python3 -m venv {m[1]}",))
     module = _NO_MODULE.search(failed.output)
     program = re.search(r"([\w.-]+): command not found", failed.output)
     if module and probe.look(f"{_IS_THERE}.venv/bin/python -c 'import {module[1].split('.')[0]}' && echo yes"
@@ -512,11 +689,35 @@ def _environment(failed: Failure, probe: Probe) -> Iterator[Proposal]:
 # Packages whose module has another name.
 _PACKAGES = {
     "attr": "attrs", "bs4": "beautifulsoup4", "crypto": "pycryptodome", "cv2": "opencv-python",
-    "dateutil": "python-dateutil", "docx": "python-docx", "dotenv": "python-dotenv", "fitz": "pymupdf",
-    "git": "gitpython", "jwt": "pyjwt", "magic": "python-magic", "openssl": "pyopenssl", "pil": "pillow",
-    "pptx": "python-pptx", "psycopg2": "psycopg2-binary", "serial": "pyserial", "skimage": "scikit-image",
-    "sklearn": "scikit-learn", "usb": "pyusb", "yaml": "pyyaml", "zmq": "pyzmq",
+    "dateutil": "python-dateutil", "discord": "discord.py", "docx": "python-docx", "dotenv": "python-dotenv",
+    "fitz": "pymupdf", "frontmatter": "python-frontmatter", "git": "gitpython",
+    "hydra": "hydra-core", "jose": "python-jose",
+    "jwt": "pyjwt", "magic": "python-magic", "multipart": "python-multipart", "openssl": "pyopenssl",
+    "pil": "pillow", "pptx": "python-pptx", "psycopg2": "psycopg2-binary", "serial": "pyserial",
+    "skimage": "scikit-image", "sklearn": "scikit-learn", "slugify": "python-slugify",
+    "socketio": "python-socketio", "telegram": "python-telegram-bot", "usb": "pyusb", "yaml": "pyyaml",
+    "zmq": "pyzmq",
 }
+# Those that nearly everyone means with a module of that name. Any other package that is only called like the
+# missing module may be a stranger's: nobody should install it because unrot says so.
+_KNOWN = frozenset("""
+accelerate aiohttp altair anthropic black bokeh boto3 celery chromadb click colorama cryptography cupy cython
+datasets diffusers django duckdb einops fastapi flask gensim gradio gunicorn h5py hatchling httpx
+huggingface_hub imageio ipykernel ipython jax jinja2 joblib jupyter keras langchain langchain_openai
+langgraph librosa lightgbm litellm loguru lxml matplotlib mcp meson mypy networkx nltk notebook numba numpy
+omegaconf onnx onnxruntime openai openpyxl packaging pandas peft plotly polars prompt_toolkit
+protobuf psutil psycopg pyarrow pybind11 pydantic pygments pymongo pytest redis requests rich ruff safetensors
+scipy seaborn selenium sentence_transformers sentencepiece setuptools six soundfile spacy sqlalchemy starlette
+statsmodels streamlit sympy tabulate tenacity tensorboard tensorflow tiktoken timm tokenizers toml tomli torch
+torchaudio torchvision tornado tqdm transformers trl typer uvicorn wandb websockets wheel xgboost
+""".split())
+
+
+def _package(module: str) -> str:
+    """The package that has it, "" if only its name says so."""
+    return _PACKAGES.get(module.lower(), module if module in _KNOWN else "")
+
+
 _GONE = frozenset({"imp", "distutils", "asynchat", "asyncore", "smtpd", "cgi", "telnetlib", "pipes", "crypt",
                    "imghdr", "sndhdr", "audioop", "pkg_resources"})  # another Python or setuptools has them
 _WHOSE_EXTRA = """
@@ -536,7 +737,7 @@ def _modules(failed: Failure, probe: Probe) -> Iterator[Proposal]:
     if is_installer(failed.command) or (m := _NO_MODULE.search(failed.output)) is None:
         return
     module = m[1].split(".")[0]
-    package = _PACKAGES.get(module.lower(), module)
+    package = _package(module) or module
     if module in _GONE:
         return
     pip = _pip(failed)
@@ -549,8 +750,12 @@ def _modules(failed: Failure, probe: Probe) -> Iterator[Proposal]:
             yield Proposal("the module is in the project",
                            above=(f"export PYTHONPATH={posixpath.dirname(at) or '.'}",))
         return
+    if re.search(rf"-m {re.escape(m[1])}(?![\w.])", failed.command):
+        ours = probe.look("ls -d */__main__.py src/*/__main__.py *.py").split()
+        names = [posixpath.basename(posixpath.dirname(p)) or p.removesuffix(".py") for p in ours]
+        yield from _instead(failed, m[1], names, "a module that the project has")
     lines = probe.look(f"python3 -I -c {shlex.quote(_WHOSE_EXTRA)} {package} {module}").split("\n")
-    known = False
+    known = _package(module) != ""
     for line in lines:
         words = line.split()
         if len(words) == 3 and words[0] == "needs":
@@ -563,9 +768,8 @@ def _modules(failed: Failure, probe: Probe) -> Iterator[Proposal]:
     for name in lists[:2]:
         if name not in text:
             yield Proposal("a file of the project lists it", above=(f"{pip} -r {name}",))
-    if probe.on_pypi(package) == ("here",):
-        yield Proposal("nothing installs that module", above=(f"{pip} {package}",),
-                       guess=not (known or lists or module.lower() in _PACKAGES))
+    if (known or lists) and probe.on_pypi(package) == ("here",):
+        yield Proposal("nothing installs that module", above=(f"{pip} {package}",))
 
 
 _NODE_MODULE = re.compile(r"Cannot find (?:module|package) '((?:@[\w.-]+/)?[\w-][\w.-]*)")
@@ -575,8 +779,8 @@ def _node_modules(failed: Failure, probe: Probe) -> Iterator[Proposal]:
     if (m := _NODE_MODULE.search(failed.output)) or re.search(r"sh: \d*:? ?[\w-]+: not found", failed.output):
         if probe.look("[ -f package.json ] && [ ! -d node_modules ] && echo yes").strip() == "yes":
             yield Proposal("nothing installs what package.json lists", above=("npm install",))
-        elif m:
-            yield Proposal("nothing installs that module", above=(f"npm install {m[1]}",), guess=True)
+        elif m and probe.look(f"grep -c '\"{m[1]}\"' package.json").strip() not in ("", "0"):
+            yield Proposal("package.json lists that module", above=("npm install",))
     if "npm ci" in failed.command and "can only install with an existing package-lock" in failed.output:
         yield Proposal("the project has no package-lock.json", swaps=(("npm ci", "npm install"),))
 
@@ -592,8 +796,8 @@ def _builds(failed: Failure, probe: Probe) -> Iterator[Proposal]:
     call = _ALONE.search(failed.command)
     if not m or not call or m[1].split(".")[0] in _GONE:
         return
-    module = m[1].split(".")[0]
-    package = _PACKAGES.get(module.lower(), module)
+    if not (package := _package(m[1].split(".")[0])):
+        return
     needs = " ".join(dict.fromkeys([package, "setuptools", "wheel"]))
     if "--no-build-isolation" in failed.command:
         yield Proposal("the build needs it first", above=(f"{_pip(failed)} {needs}",))
@@ -621,6 +825,8 @@ def _packages(failed: Failure, probe: Probe) -> Iterator[Proposal]:
     if missing is None or versions and versions[1] != "none":
         return
     name = missing[1]
+    if package := _PACKAGES.get(name.lower()):
+        yield Proposal("the package of that module has another name", swaps=((name, package),))
     if not re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", failed.command):
         return
     mine = package_name(name) in {package_name(n) for n in failed.own}
@@ -640,12 +846,13 @@ _NO_APT = re.compile(
     r"Unable to locate package ([\w.+-]+)|Package '([\w.+-]+)' has no installation candidate")
 _LACKS = [(re.compile(p), kind) for p, kind in (
     (r"fatal error: ([\w./+-]+\.h(?:pp)?): No such file", "header"),
-    (r"(lib[\w.+-]+\.so[\w.]*): cannot open shared object", "library"),
+    (r"(?<![\w.+-])(lib[\w.+-]{1,80}): cannot open shared object", "library"),
     (r"cannot load library '(lib[\w.+-]+)'", "loaded"), (r"cannot find -l([\w+-]+)", "linked"),
-    (r"(\w+) library not found", "linked"),
+    (r"\b(\w{2,40}) library not found", "linked"),
     (r"No package '([\w.+-]+)' found", "pc"), (r"Package '?([\w.+-]+)'?(?: was)? not found", "pc"),
     (r"Dependency \"?([\w.+-]+)\"? not found|Dependency lookup for ([\w.+-]+) with", "pc"),
-    (r"(\w+) executable not found", "program"), (r"No such file or directory: '([a-z][\w-]*)'", "program"),
+    (r"\b(\w{2,40}) executable not found", "program"),
+    (r"No such file or directory: '([a-z][\w-]*)'", "program"),
     (r"sh: \d+: ([\w-]+): not found", "program"), (r"line \d+: ([\w-]+): command not found", "program"),
     (r"Did not find (pkg-config)|(?i:(pkg-config) (?:script )?(?:could not be|not) found)", "program"))]
 _WHERE = {"header": r"/{}$", "library": r"/{}$", "loaded": r"/{}[.-].*so[.0-9]*$",
@@ -664,6 +871,8 @@ def _system(failed: Failure, probe: Probe) -> Iterator[Proposal]:
         for m in pattern.finditer(failed.output):
             what = next((g for g in m.groups() if g), "")
             what = what.lower() if kind == "linked" else what
+            if kind == "program" and _same(what) in map(_same, failed.own):
+                continue  # Ubuntu's is another one
             if what and (what, kind) not in lacks and not re.match(
                     r"(?:python3?|pip3?|nvcc|nvidia-smi|docker|torch)$|libcuda|libnvidia", what):
                 lacks.append((what, kind))
@@ -682,8 +891,10 @@ def _system(failed: Failure, probe: Probe) -> Iterator[Proposal]:
             like = difflib.SequenceMatcher(None, what.lower(), name.removesuffix("-dev")).ratio()
             return name.endswith("-dev") != builds, -like, len(name), name
 
-        if packages:
-            found.append((what, sorted(packages, key=order)))
+        best = [n for n in sorted(packages, key=order) if n.endswith("-dev") or not builds]
+        # A program of that name may be another one.
+        if best and (kind != "program" or best[0] == what or re.search(r"[-_]config$", what)):
+            found.append((what, best))
     if len(found) > 1:  # most likely it lacks them all
         yield Proposal(f"the Ubuntu packages that have {', '.join(what for what, _ in found)}", above=(
             f"sudo apt-get install -y {' '.join(dict.fromkeys(names[0] for _, names in found))}",))
@@ -695,8 +906,13 @@ def _system(failed: Failure, probe: Probe) -> Iterator[Proposal]:
 
 # -- what the error says itself
 
-_SAID_INSTALL = re.compile(r"(?<![\w-])((?:uv )?pip3? install (?:-U |--upgrade )?"
-                           r"(?:\"[^\"\n]+\"|'[^'\n]+'|[\w.\[\],=<>~!-]+))")
+_REQUIREMENTS = r"(?:uv )?pip3? install (?:-U |--upgrade )?"
+_SAID_INSTALL = [re.compile(p, re.MULTILINE) for p in (
+    rf"[`'\"]({_REQUIREMENTS}[^`'\"\n]{{1,200}})[`'\"]", rf"^[ \t$>]+({_REQUIREMENTS}[^\n]{{1,200}}?)[ \t]*$",
+    rf"(?<![\w`'\"-])({_REQUIREMENTS}(?:\"[^\"\n]+\"|'[^'\n]+'|[\w.\[\],=<>~!-]+))"
+    r"(?=[.,;:)]?(?:\s(?!-)|$))")]
+_GOES_ON = re.compile(r"[.,;:)]*\s+(?:to|for|and|or|first|in|if|then|before|with|the)\b.*|[.,;:)]+$")
+_REQUIREMENT = re.compile(r"[\w'\".\[\],=<>~!/:@+-]+")
 _INSTEAD = re.compile(r"(?:use|install) (?:the )?(?:PyPI )?['`\"]([\w-]+)['`\"] "
                       r"(?:package instead|rather than)",
                       re.IGNORECASE)
@@ -706,11 +922,15 @@ _SAID_NEXT_LINE = re.compile(r"\b(?:run|execute) the following(?: command)?s?:?[
                              r"((?:playwright|python3? -m|npx|uv|npm) [\w ./-]+)", re.IGNORECASE)
 _SAID_OPTION = re.compile(r"\b(?:use|try|pass|add|with|specify|set|adding|using|passing)\b[^\n]{0,40}?"
                           r"[`'\" ](--[a-z][\w-]+(?:=[\w.-]*\w)?)(?![\w=-])", re.I)
-_SAID_VARIABLE = re.compile(r"\b(?:export|set)\s+[`'\"]?([A-Z][A-Z0-9_]{2,})=(\$\([^)\n]*\)|[^\s\"'`,;)]+)")
+_SAID_VARIABLE = re.compile(
+    r"\b(?:export|set)\s+[`'\"]?([A-Z][A-Z0-9_]{2,})=([\w./:~-]*[\w/])(?=[\s\"'`,;).]|$)")
 _IN_BRACKETS = re.compile(r"[<>{}]|your|xxx|\.\.\.", re.I)
-# What makes an install or a download less safe, or hides an error, is nothing to put into a README.
-_NOT_THESE = re.compile(r"--(?:help|version|verbose|debug|dry-run|list|quiet|force|insecure|trusted-host"
-                        r"|no-check-\w+|no-verify\S*|break-system-packages|allow-\w+|disable-\w+|skip-\w+|ignore-\w+|yes)")
+_GIT = re.compile(r"git (?:lfs (?:install|pull)|submodule (?:update|init)|init|fetch)\b")  # nothing gets lost
+
+
+def _quoted(words: list[str]) -> str:
+    """Each in quotes that needs them: to bash `a>=2` is `a`, and a file "=2"."""
+    return " ".join(f"'{w}'" if w[0] not in "'\"" and re.search(r"[<>*!~\[]", w) else w for w in words)
 
 
 def _said(failed: Failure, probe: Probe) -> Iterator[Proposal]:
@@ -722,20 +942,27 @@ def _said(failed: Failure, probe: Probe) -> Iterator[Proposal]:
                     word in m[1] or _PACKAGES.get(word) == m[1]):
                 yield Proposal(said, swaps=((word, m[1]),))
     text = f"{failed.before}\n{failed.command}"
-    for m in _SAID_INSTALL.finditer(output):
-        command = m[1].rstrip(".,")
-        what = command.split()[-1].strip("'\"")
-        if (command not in text and what not in ("install", "pip", "-r", "-e", "-U", "--upgrade", ".")
-                and not what.startswith("-") and not _IN_BRACKETS.search(what)):
-            yield Proposal(said, above=(command,))
+    for m in (m for pattern in _SAID_INSTALL for m in pattern.finditer(output)):
+        command = _GOES_ON.sub("", m[1])
+        words = command.split("install ", 1)[1].split()
+        what = [w for w in words if w not in ("-U", "--upgrade")]
+        if (what and command not in text and all(map(_REQUIREMENT.fullmatch, what)) and len(what) < 6
+                and not re.search(r"<\w|[{}]|\byour|\.\.\.", command)
+                and all(w.count("'") % 2 == w.count('"') % 2 == 0 for w in what)
+                and not any(w.startswith("-") or w in ("pip", ".") for w in what)):
+            command = " ".join([*command.split("install ", 1)[0].split(), "install", _quoted(words)])
+            if command not in text:
+                yield Proposal(said, above=(command,))
     names = {c.name for c in commands_in(text)} | {"playwright", "python", "npx", "npm", "uv", "poetry"}
     for m in (*_SAID_RUN.finditer(output), *_SAID_NEXT_LINE.finditer(output)):
         command = " ".join(m[1].split())
-        if command.split()[0] in names and command not in text and not _NOT_THESE.search(command) and (
+        if command.split()[0] in names and command not in text and not (
+                _GRAVE | _HIDES).intersection(_words_of(command)) and (
+                not command.startswith("git ") or _GIT.match(command)) and (
                 not re.search(r"\bpip3?(?: install)?$|--upgrade pip$", command)):
             yield Proposal(said, above=(command,))
     for m in _SAID_VARIABLE.finditer(output):
-        if f"{m[1]}=" not in text and not _IN_BRACKETS.search(m[2]):
+        if f"{m[1]}=" not in text and not (_IN_BRACKETS.search(m[2]) or _UNSAFE_NAME.search(m[1])):
             yield Proposal(said, above=(f"export {m[1]}={m[2]}",))
     # A program that names many of its options says what else it can do, not what to do.
     options = dict.fromkeys(m[1] for m in _SAID_OPTION.finditer("\n".join(output.split("\n")[-12:]))
@@ -767,7 +994,8 @@ def _downloads(failed: Failure, probe: Probe) -> Iterator[Proposal]:
                       failed.output):
         branch = m[1] or m[2]
         address = re.search(r"https://[\w./-]+", failed.command)
-        told = probe.look(f"git ls-remote {shlex.quote(address[0]) if address else 'origin'} 'refs/heads/*'")
+        told = probe.look(f"git ls-remote {shlex.quote(address[0]) if address else 'origin'} 'refs/heads/*'"
+                          + ("" if address else " || git for-each-ref 'refs/heads/*'"))
         branches = re.findall(r"refs/heads/(\S+)", told)
         yield from _instead(failed, branch, branches, "a branch that there is")
         other = {"master": "main", "main": "master"}.get(branch, "")

@@ -22,7 +22,7 @@ import tempfile
 import time
 from collections.abc import Callable, Collection, Iterator
 from contextlib import AbstractContextManager, contextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple, NoReturn
@@ -36,7 +36,8 @@ from unrot.checkout import (COPY, NEW_CLONE, Checkout, CheckoutError, Copy, clon
                             enters_from_above, from_local, git_parts, github_page, github_path, has_remote,
                             hidden_beside, lacks_parts, left_alone, makes_branches, makes_repo, new_beside,
                             not_its_repo, past_the_copy, shares_history, state_matters, top_folder)
-from unrot.fix import EXTRA_TIME, MOST_TRIES, Corrected, Failure, Proposal, failure, proposals
+from unrot.fix import (EXTRA_TIME, MOST_TRIES, Corrected, Failure, Proposal, failure, misplaced,
+                       proposals, same_script)
 from unrot.image import IMAGE_PYTHON, ImageError, ensure_image, find_docker, still
 from unrot.installs import (adds_to_project, block_for_contributors, example_for_users, for_a_project_of,
                             for_contributors, installs_release, said_for_contributors)
@@ -51,16 +52,16 @@ from unrot.check import Mismatch, compare, compare_help, only_asks_help, package
 from unrot.evidence import LINK, NO_REPO, PACKAGE, allows, pip_installs, python_for
 from unrot.needs import ONLY_THE_READER, commands_in, missing_need
 from unrot.planner import COULDNT_VERIFY, Step, apt_without_update, prepare_all
-from unrot.rules import commands_by_line, paths_here, written_by
+from unrot.rules import YOUR_FILE, commands_by_line, paths_here, written_by
 from unrot.retry import BLOCK_TIMEOUT, UV_PIP, Budget, Ran, from_failure, run_step
 from unrot.script import split_lines
 from unrot.second_look import (DEFAULT_LIMIT, KEY, MODEL_NAME, NO_ANSWER, NOT_ASKED, PROBLEM, AiError, Look,
                                connect, look, take_key)
 from unrot.shown import ShownFiles
-from unrot.suggest import Search, as_json, search, text
+from unrot.suggest import BrokeOff, Search, as_json, search, text
 from unrot.verdict import (NEEDS_VENV, PRINTED_ERROR, SHOWN_FIRST, UNCLEAR_ERROR, WORKS_SO_FAR, installs,
                            installs_repo, uses_repo)
-from unrot.usage import (APART_TIMEOUT, READ_TIMEOUT, START_TIMEOUT, Example, Start, cant_start,
+from unrot.usage import (APART_TIMEOUT, READ_TIMEOUT, START_TIMEOUT, Example, Extras, Start, cant_start,
                          example_imports, examples_notes, for_another_version, invalid_examples, left_out,
                          names_called, old_release_note, picks_version, programs_not_run, python_examples,
                          runs_apart, undefined_names, what_it_needs)
@@ -216,7 +217,7 @@ def _arguments(argv: list[str]) -> argparse.Namespace:
         if option is None:
             raise _UsageError(f"one folder or repo at a time: what is '{unknown[0]}' for?")
         name = option.partition("=")[0]
-        other = next((c for c in _COMMANDS if name in parser.options(c)), "")
+        other = next((c for c in _COMMANDS if c != args.command and name in parser.options(c)), "")
         near = difflib.get_close_matches(name, parser.options(args.command), n=1)
         raise _UsageError((f"{name} is for `unrot {other}`, not `unrot {args.command}`"
                            if other else f"there is no option {name}"
@@ -877,9 +878,9 @@ def _plan(args: argparse.Namespace) -> int:
 
 
 def _run(args: argparse.Namespace, loaded: _Loaded | None = None,
-         take: Callable[[report.RunReport, ShellSession | None], None] | None = None) -> int:
+         take: Callable[[report.RunReport, ShellSession | None, dict[int, str]], None] | None = None) -> int:
     """`unrot fix` runs what it has `loaded`, and has the report go to `take`, while the container is still
-    there, instead of printing it."""
+    there, instead of printing it. With the folders in which the steps ended that went wrong."""
     started = time.monotonic()
     key = take_key(args.ai)
     claude = connect(key) if key is not None else None
@@ -922,6 +923,7 @@ def _run(args: argparse.Namespace, loaded: _Loaded | None = None,
         in_venv: dict[str, list[int]] = {}  # what only worked in a virtual environment, and where
         only_in_new: dict[int, report.Terminal] = {}  # with --strict, instead of a note
         as_root: list[int] = []
+        ended: dict[int, str] = {}  # the folder in which a step went wrong, for `unrot fix`
         lacking: dict[int, list[BlockResult]] = {}  # how blocks failed before unrot installed a tool
 
         def finish(results: dict[int, BlockResult], out_of_time: int | None = None,
@@ -1022,7 +1024,7 @@ def _run(args: argparse.Namespace, loaded: _Loaded | None = None,
                 r.notes.append(clone_note)
             if take is not None:
                 r.target, r.duration = target, time.monotonic() - started
-                take(r, shell)
+                take(r, shell, ended)
                 return EXIT_FAIL if r.failed else EXIT_PASS
             if claude is not None and r.verdict == COULDNT_VERIFY and not r.steps_work:
                 if shell is not None:
@@ -1231,6 +1233,8 @@ def _run(args: argparse.Namespace, loaded: _Loaded | None = None,
                 if ran.lacked:
                     lacking[step.block.index] = ran.lacked
                 results[step.block.index] = result
+                if take is not None and not result.ok:
+                    ended[step.block.index] = shell.folder()
                 if result.timed_out and budget.left() <= 0:
                     out_of_time = step.block.index
                     break
@@ -1288,50 +1292,111 @@ def _fix(args: argparse.Namespace) -> int:
         loaded = _planned(args, tmp, checkout, rel, markdown)
         own = _package_names(checkout)
         reports: list[report.RunReport] = []
-        failed: Failure | None = None
-        found: list[Proposal] = []
+        chances: list[tuple[Failure, list[Proposal]]] = []
         until = 0.0
 
-        def take(r: report.RunReport, shell: ShellSession | None) -> None:
-            nonlocal failed, found, until
+        def take(r: report.RunReport, shell: ShellSession | None, ended: dict[int, str]) -> None:
+            nonlocal until
             reports.append(r)
             until = time.monotonic() + EXTRA_TIME
             with _judging():
                 failed = failure(r, loaded.steps, own, checkout.slug)
+                if failed is None and not r.failed:
+                    chances.extend(misplaced(r, loaded.steps, markdown, _files_of(checkout.path), own,
+                                             checkout.slug))
+            if failed is not None:
+                chances.append((failed, []))
             if failed is not None and shell is not None:
                 print(f"unrot: line {failed.line} goes wrong; looking for a correction ...", file=sys.stderr)
-                found = proposals(failed, shell)
+                folder = ended.get(failed.block.index, "")
+                with contextlib.suppress(UnrotError), _time_limit(EXTRA_TIME // 3, "too slow"):
+                    chances[:] = [(failed, proposals(failed, InFolder(shell, folder)))]
 
-        def again(proposal: Proposal, corrected: Corrected) -> report.RunReport | None:
-            assert failed is not None
+        def again(failed: Failure, corrected: Corrected) -> report.RunReport | None:
             added = corrected.line - failed.line
 
-            def moved(lines: list[int], at: int = failed.line) -> list[int]:
-                return [n + added if n >= at else n for n in lines]
+            def moved(lines: list[int]) -> list[int]:
+                return [n + added if n >= failed.line else n for n in lines]
 
             changed = argparse.Namespace(**{
                 **vars(args), "total_timeout": min(args.total_timeout, until - time.monotonic()),
                 "skip_line": moved(args.skip_line), "stop_line": moved(args.stop_line)})
             with contextlib.redirect_stderr(io.StringIO()):
                 plan = _planned(changed, tmp, checkout, rel, corrected.markdown)
-            to_run = "\n".join(s.script or "" for s in plan.steps)
-            if not all(it in to_run for it in (
-                    *proposal.above, proposal.more, *(new for _, new in proposal.swaps))):
+            # Not if the plan leaves out the command now, or the line that is new.
+            step = next((s for s in plan.steps if s.block.index == failed.block.index), None)
+            if step is None or len(plan.steps) != len(loaded.steps) or (
+                    step.block.start_line != failed.block.start_line) or not {
+                        *range(failed.line, corrected.line + 1)} <= {*step.line_map}:
                 return None
-            _run(changed, plan, lambda r, _: reports.append(r))
+            old = next(s for s in loaded.steps if s.block.index == failed.block.index)
+            if same_script(old.script or "", step.script or ""):
+                return None
+            _run(changed, plan, lambda r, *_: reports.append(r))
             return reports.pop()
+
+        def tried(failed: Failure, corrected: Corrected) -> report.RunReport | None:
+            try:
+                return again(failed, corrected)
+            except (UnrotError, CheckoutError, SessionError, ImageError) as e:
+                raise BrokeOff(str(e)) from None
 
         code = _run(args, loaded, take)
         r = reports[0]
-        result = Search() if failed is None else search(
-            r, failed, markdown, found, again, lambda: until - time.monotonic(),
-            lambda what: print(f"unrot: {what}", file=sys.stderr))
+        shown: Failure | None = None
+        result = Search()
+        most = MOST_TRIES
+        for failed, found in chances:
+            search_of = search(r, failed, markdown, found, tried, lambda: until - time.monotonic(),
+                               lambda what: print(f"unrot: {what}", file=sys.stderr), most)
+            most -= search_of.runs
+            # A file that isn't there may well be the reader's own, if nothing else runs.
+            if search_of.helped or failed.block.reason != YOUR_FILE or r.failed:
+                shown, result = failed, search_of
+                break
+            result.tries += search_of.tries
+            result.left += search_of.left
+            result.broke = result.broke or search_of.broke
         if args.json:
-            report.print_json(as_json(r, failed, result))
+            report.print_json(as_json(r, shown, result))
         else:
-            for line in text(r, failed, result):
+            for line in text(r, shown, result, markdown):
                 print(line)
         return code
+
+
+@dataclass(frozen=True)
+class InFolder:
+    """What the rules of `unrot fix` ask, from the folder where the step ended: the next ones go on."""
+    shell: ShellSession
+    folder: str
+
+    def look(self, command: str, timeout: float = 30) -> str:
+        there = f"cd {shlex.quote(self.folder)} && {{ {command}\n}}" if self.folder else command
+        return self.shell.look(there, timeout)
+
+    def commands_of(self, names: Collection[str]) -> tuple[str, ...]:
+        return self.shell.commands_of(names)
+
+    def extras_of(self, name: str) -> Extras | None:
+        return self.shell.extras_of(name)
+
+    def on_pypi(self, requirement: str) -> tuple[str, ...]:
+        return self.shell.on_pypi(requirement)
+
+
+_NOT_ITS_OWN = frozenset({".git", "node_modules", ".venv", "venv", "site-packages", ".tox"})
+
+
+def _files_of(folder: Path) -> set[str]:
+    """The project's files, from its folder."""
+    found: set[str] = set()
+    for at, folders, files in os.walk(folder):
+        folders[:] = [f for f in folders if f not in _NOT_ITS_OWN]
+        found |= {(Path(at) / f).relative_to(folder).as_posix() for f in files}
+        if len(found) > MANY_FILES:
+            break
+    return found
 
 
 _UNPACKS = re.compile(r"\b(?:tar\s+-?-?\w*x|unzip\s|git submodule\b)")  # the source of something else, maybe

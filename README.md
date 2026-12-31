@@ -123,7 +123,7 @@ Read it before you use it: running isn't proof that it's what you meant.
 
 - **It never changes your README**, and no AI is involved. Only you know what the line should say.
 - **"Did you mean"** stands above a line that is only a guess, from a similar name for example. unrot
-  then lists every guess that ran. In a trial, more of these were wrong than right.
+  then lists every guess that ran.
 - **"Gets past the error"** means that the command now stops at something else that unrot doesn't have, such as a
   GPU or an API key. Nobody has seen it work.
 - It corrects one step per run, with 5 tries and 30 more minutes at most. Often it finds nothing: in a trial on

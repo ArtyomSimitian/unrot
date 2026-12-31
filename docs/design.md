@@ -1241,24 +1241,35 @@ proposes one that it has seen run, and never changes the README. No AI: fixed ru
 
 - **Which step.** The first that failed. Without `--strict`, else the first with an unclear error: a line that
   repairs it shows whose mistake it was. A step that timed out, that ended without a command to blame or whose
-  output differs from the README's has no rule.
+  output differs from the README's has no rule. If nothing fails, a step that `unrot run` didn't finish because
+  it names a file that isn't there counts too, if the project has one of that name elsewhere, or a similar one
+  beside it (`misplaced`). That is always a guess, and not mentioned as a failure if no guess runs.
 - **Where proposals come from.** The end of the output, and questions to the container that the step failed in,
   while it is still there: a program's `--help`, where the project has a file, which package has a missing
   Ubuntu file (`apt-file`), an extra of the installed package that has a missing module, PyPI, the branches of a
   repository. The rules are for mistakes in the README itself: a wrong folder, name or option, an install or an
   environment that is missing, what the error says to do. An older Python or a pinned version, for packages that
   moved on, come later.
-- **Guesses.** A similar name, one of several places, or a package that is only called like the missing module is
-  a guess. Guesses come after all other proposals and are printed as "did you mean". In a count on 118 broken
-  READMEs, they were right 3 times and wrong 4 times, and no other proposal was wrong.
-- **Never proposed:** options that make an install less safe or hide an error (`--force`,
-  `--break-system-packages`, `--insecure`), and a value that the reader has to fill in.
+- **Guesses.** A similar name or one of several places is a guess. Guesses come after all other proposals and
+  are printed as "did you mean". In a count on 118 broken READMEs, they were right 3 times and wrong 4 times, and
+  no other proposal was wrong.
+- **Never proposed:** what makes an install less safe or hides an error (`--force`, `--break-system-packages`,
+  `--insecure`, `--passWithNoTests`), what may delete something (`reset`, `--overwrite`), the opposite of what the
+  README says (`--cache` for `--no-cache`), a value that the reader has to fill in, and a package only because
+  it's called like the missing module: anybody can take such a name on PyPI. So only packages from a
+  list, or that the project's own files name.
+- **Where the line goes.** An added line is always one of its own. `cd demo && pip install .` is split for that:
+  in `a && b && c`, bash's `set -e` goes on after a `b` that fails, and the test would call it repaired. An option
+  isn't added to a command with `|` or `&&`, as it may be the other command's.
 - **The test.** Each proposal goes into a copy of the README's text, which is planned and run from the start in
   a new container, with the same options. It helps if the command now passes, or fails at nothing before a later
   line, and no step above it is worse than before. If it stops at what only the reader has (a key, a GPU), it
-  "gets past the error". Another error at the same command doesn't count.
+  "gets past the error". Another error at the same command doesn't count. A copy whose script does the same as
+  before isn't run. `cd` to a folder that exists always works, so if something goes wrong after a new
+  `cd`, the next proposal is tried too, and the best one shown.
 - **Limits.** One correction per run, 5 tries, 30 minutes from the first failure on. The first proposal that helps
-  ends the search, but of guesses all are tried, as several may run. What was left out is said.
+  ends the search, but of guesses all are tried, as several may run. What was left out is said, and so is a try
+  that broke off, by Docker for example: it says nothing about the line.
 - **It runs isn't it is right**, and the output says so each time. Hence a person decides.
 - **Exit code** and `--json` are those of `unrot run`. The JSON also has `fix`: null if there was nothing to
   correct, else `line`, `command`, `error`, `not_tried` (a number) and `tries`, each with `line`, `remove`, `add`,
