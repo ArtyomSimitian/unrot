@@ -16,7 +16,7 @@ import time
 from collections.abc import Iterable, Iterator
 from itertools import chain, islice
 from pathlib import Path, PurePosixPath
-from urllib.parse import quote
+from urllib.parse import quote, quote_plus
 
 from unrot.checkout import git_files, top_folder
 
@@ -159,8 +159,9 @@ def _as_quoted(value: str) -> Iterator[str]:
     yield re.sub(r"(['\\])", r"\\\1", value)
     if "\n" not in value:
         yield json.dumps(value)[1:-1]  # also `ü` as `\u00fc`
-        yield quote(value)  # in an address
-        yield quote(value, safe="")
+        for form in (quote(value), quote(value, safe=""), quote_plus(value)):  # in an address
+            yield form
+            yield re.sub(r"%[0-9A-F]{2}", lambda m: m[0].lower(), form)
 
 
 def _settings(text: str, start: int, end: int) -> Iterator[re.Match[str]]:

@@ -73,7 +73,16 @@ class Named:
         return self._all
 
     def _needs(self, text: str) -> list[str]:
-        return [line for line in text.split("\n") if self._SAYS_IT_NEEDS.search(line)]
+        """Its lines that do, also those of a list or a code block below such a line."""
+        found, near = list[str](), False
+        for line in text.split("\n"):
+            if self._SAYS_IT_NEEDS.search(line):
+                near = True
+            elif line.strip() and not re.match(r"\s*(?:[-*+] |\d+\. |```|~~~)|\s{2,}\S", line):
+                near = near and found[-1:] != [] and found[-1].endswith("\\")
+            if near:
+                found.append(line)
+        return found
 
     # A name of its own says nothing: PyPI may have someone else's package of that name.
     _ITS_NAME = re.compile(r"""^\s*["']?name["']?\s*[=:].*$""", re.MULTILINE)
@@ -240,14 +249,15 @@ _CONTROL = frozenset("if then else elif fi while until for do done case esac sel
 _DELETES = frozenset("rm rmdir shred dd truncate unlink mv wipefs killall pkill kill dropdb".split())
 # What they do besides what a new user wants: `git stash` takes the reader's own changes away.
 _HARMS = re.compile(
-    r"git (?:-\S+ )*(?:restore|stash|reset|clean|push|rebase|commit|config"
+    r"git (?:-[Cc] \S+ |-\S+ )*(?:restore|stash|reset|clean|push|rebase|commit|config"
     r"|checkout (?:\S+ )*(?:\.|--|-f)(?: |$))"
-    r"|(?:npm|pip3?|yarn|pnpm|poetry|conda) config (?:set|--)|find .*-(?:delete|exec)|chmod .*777")
-_STARTS_SHELL = re.compile(r"(?:.*/)?\.(?:bashrc|bash_profile|profile|zshrc|zprofile|ssh(?:/.*)?|gitconfig"
-                           r"|npmrc|netrc|pypirc)")
+    r"|(?:npm|pip3?|yarn|pnpm|conda) (?:config (?:set|--)|set )"
+    r"|poetry config (?!.*--local)|find .*-(?:delete|exec)|chmod .*777")
+_STARTS_SHELL = re.compile(r"(?:~|/|\$HOME|\$\{HOME\})(?:.*/)?\.(?:bashrc|bash_profile|profile|zshrc|zprofile"
+                           r"|ssh(?:/.*)?|gitconfig|npmrc|netrc|pypirc)")
 # With these a program only looks, or does nothing.
-_LOOKS = frozenset(
-    "--if-present --no-run --collect-only --co --just-print --recon --question --touch".split())
+_LOOKS = frozenset("--if-present --no-run --collect-only".split())
+_LOOKS_IN_MAKE = ("--just-print", "--recon", "--question", "--touch")
 _ONLY_LOOKS = frozenset(
     "ls list status check info view log show outdated root prefix bin env help version".split())
 _HAVE_COMMANDS = frozenset("npm yarn pnpm bun git cargo go docker pip pip3 uv poetry make conda gem".split())
@@ -260,7 +270,10 @@ _OPTION = re.compile(
     r"|strict-ssl|\S*sslverify\S*", re.IGNORECASE)
 _SECRET = re.compile(r"(?!(?:pad|eos|bos|unk|mask|sep|cls|stop)[-_])(?:.*[-_])?"
                      r"(?:(?:api|access|secret|private)[-_]?key|token|secret|(?:pg|db)?pass(?:w(?:or)?d)?"
-                     r"|passphrase|credentials?|pat|auth)|[A-Z][A-Z_]*_KEY", re.IGNORECASE)
+                     r"|passphrase|credentials?|pat|auth)"
+                     r"|(?!(?:.*[-_])?(?:sort|primary|foreign|partition|group|index|cache|row)_)[a-z][a-z_]*_key",
+                     re.IGNORECASE)
+_NO_SECRET = re.compile(r"none|true|false|yes|no|on|off|basic|\d|", re.IGNORECASE)
 _SWITCH = frozenset(
     "SSL TLS VERIFY INSECURE UNSAFE BREAK UNAUTHORIZED SKIP IGNORE DISABLE TRUSTED".split())
 _OTHERS_OPTIONS = frozenset("MAKEFLAGS GNUMAKEFLAGS PYTEST_ADDOPTS BASH_ENV ENV LD_PRELOAD PYTHONSTARTUP "
@@ -292,11 +305,12 @@ def _plain(command: str, gone: Sequence[str], named: Named) -> None:
             _value(word, known, named)
             if re.search(r"://[^/@\s:]+:[^/@\s$<{]+@", word) and word not in known:
                 raise Refused("it makes up a key or a password")
-            if _STARTS_SHELL.fullmatch(word) and word not in known:
+            if _STARTS_SHELL.fullmatch(word) and word not in known and words[0] not in ("source", "."):
                 raise Refused(f"it changes {word}, which is the reader's own")
         for option, value in pairwise(words):
             if option.startswith("-") and _SECRET.fullmatch(option.lstrip("-")) and (
-                    not value.startswith(("-", "$", "<"))) and value not in known:
+                    not value.startswith(("-", "$", "<"))) and value not in known and (
+                        not _NO_SECRET.fullmatch(value)):
                 raise Refused("it makes up a key or a password")
         program, *args = without_prefix(words) or ("",)
         line = " ".join([program.rpartition("/")[2], *args])
@@ -312,10 +326,12 @@ def _plain(command: str, gone: Sequence[str], named: Named) -> None:
                 raise Refused("it deletes or moves something, or ends a program")
             if new & _CONTROL or any(re.fullmatch(r"-\w*c", a) for a in args):
                 raise Refused(f"`{min(new)}` can keep a command from running, or hide its error")
-        if any((_OPTION.fullmatch(w.partition("=")[0]) or w in _LOOKS) and w not in known for w in args) or (
+        looks = _LOOKS | ({*_LOOKS_IN_MAKE} if program == "make" else {"--co"} if "pytest" in line else set())
+        if any((_OPTION.fullmatch(w.partition("=")[0]) or w in looks) and w not in known for w in args) or (
                 program == "make" and any(re.fullmatch(r"-\w*[nitqk]\w*", a) and a not in known
                                           for a in args)) or (
-                program in _HAVE_COMMANDS and before and args[:1] and args[0] in _ONLY_LOOKS - known) or (
+                program in _HAVE_COMMANDS - {"make"} and before and args[:1]
+                and args[0] in _ONLY_LOOKS - known and not (args[0] == "env" and args[1:])) or (
                 args[-1:] in (["-h"], ["-V"]) and args[-1] not in known) or (
                 args in (["-v"], ["version"], ["help"]) and args[-1] not in known) or (
                 _CODE.match(program) and {"-c", "-e", "-p"} & {*args[:1]} - known) or (
@@ -340,7 +356,7 @@ def _value(word: str, known: Collection[str], named: Named) -> None:
     m = _SET.fullmatch(word.lstrip("-"))
     if m is None or word in known or m[2].startswith(("$", "<", "=")):
         return
-    if _SECRET.fullmatch(m[1]) and not named.value(m[1], m[2]):
+    if _SECRET.fullmatch(m[1]) and not _NO_SECRET.fullmatch(m[2]) and not named.value(m[1], m[2]):
         raise Refused("it makes up a key or a password")
     if not word.startswith("-") and (m[1] in _OTHERS_OPTIONS
                                      or not _SWITCH.isdisjoint(m[1].upper().split("_"))):
@@ -439,7 +455,7 @@ def _reaches(gone: Iterable[str], added: Iterable[str], named: Named) -> Iterato
             places = [w for w in words if re.match(r"~|/(?!tmp/)|\$HOME|\$\{HOME", w) and w not in had]
             if places and (bare[:1] and bare[0] in _WRITES or re.search(r">\s*['\"]?(?:[~/]|\$)", text)):
                 yield f"it writes to {short(places[-1], 200)}, outside the project."
-            for word in words:
+            for word in words if bare[:1] and bare[0] not in ("conda", "mamba") else ():
                 m = _SET.fullmatch(word)
                 if m and word not in had and not m[2].startswith(("$", "<", "/", "~", ".", "=")) and (
                         m[1] != "PYTHONPATH") and not named.value(m[1], m[2]):

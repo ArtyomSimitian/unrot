@@ -295,6 +295,7 @@ def _blank(text: str, private: list[str]) -> str:
 
 
 _CAN_BE_CUT = 16
+_CUT_OFF = re.compile(r"$|\s|\.\.|\u2026|[\"'`,;:)\]}>|*]")
 
 
 def _without_start(text: str, value: str) -> str:
@@ -304,7 +305,9 @@ def _without_start(text: str, value: str) -> str:
         end = found + len(start)
         while end < len(text) and end - found < len(value) and text[end] == value[end - found]:
             end += 1
-        done += [text[at:found], REMOVED]
+        # One that goes on otherwise is another: `http://localhost:3000`, and not the 8080 of the value.
+        cut = _CUT_OFF.match(text, end) is not None
+        done.append(text[at:found] + (REMOVED if cut else text[found:end]))
         at = end
     return "".join([*done, text[at:]])
 

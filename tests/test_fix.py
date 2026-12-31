@@ -14,7 +14,8 @@ from tests.test_cli import FakeShell, _write
 from unrot import cli
 from unrot.cli import EXIT_FAIL, EXIT_PASS, main
 from unrot.fix import (_WHAT_IS_NEWER, MOST_TRIES, Corrected, Failure, Outcome, Proposal, both, correct,
-                       failure, misplaced, near, other_error, outcome, proposals, what_it_says)
+                       failure, misplaced, near, other_error, outcome, proposals, still_says,
+                       what_it_says)
 from unrot.parser import parse
 from unrot.planner import Step, prepare_all
 from unrot.report import RunReport, build
@@ -316,6 +317,10 @@ def test_an_extra_that_pip_only_warns_of(tmp_path) -> None:
            "ModuleNotFoundError: No module named 'pg'\n")
     assert _fixes("pip install 'demo[postgre]'\ndemo", out, Probe(tmp_path, extras=["postgres"])) == [
         ("pip install 'demo[postgres]'", True)]
+    # That is only a warning if something else goes wrong.
+    out = "WARNING: demo 1.0 does not provide the extra 'x'\nError: No such option: --prot\n"
+    probe = Probe(tmp_path, {"demo --help": "--port N\n"})
+    assert _fixes("pip install 'demo[x]'\ndemo --prot 80", out, probe) == [("demo --port 80", True)]
     # What people call the packages for the tests differs.
     out = "WARNING: demo 1.0 does not provide the extra 'test'\nbash: pytest: command not found\n"
     assert ("pip install 'demo[dev]'", True) in _fixes(
@@ -686,6 +691,14 @@ def test_it_was_cut_off() -> None:
     assert _outcome(BlockResult(None, "error: bad\n", None, 3.0, timed_out=True, at_line=2)) is None
 
 
+def test_the_error_of_bash_has_another_name_for_the_script() -> None:
+    markdown = "```sh\nfoo\n```\n"
+    says = "/tmp/unrot/step-1.sh: line 1: foo: command not found\n"
+    failed, before = _failed(markdown, says)
+    assert still_says(failed, before.blocks[0])
+    assert not still_says(failed, _failed(markdown, "bar: command not found\n")[1].blocks[0])
+
+
 def test_a_step_that_ends_with_exit_or_printed_an_error_before() -> None:
     assert _outcome(BlockResult(0, "done\n", None, 0.1, shell_exited=True), OK) == Outcome(True, None)
     assert _outcome(BlockResult(0, "error: bad\n", None, 0.1, shell_exited=True), OK) is None
@@ -709,6 +722,10 @@ def test_it_prints_something_else_than_the_readme_shows(fix) -> None:
     bad = BlockResult(2, BAD.output, 1, 0.1)
     _, out, _ = fix(readme, bad, BlockResult(0, "bye\n", None, 0.1), options=("--strict",))
     assert "But it prints something else than the README shows" in out
+    # In a later step that isn't the line's.
+    readme = "```sh\ndemo --nmae x\n```\n\n```console\n$ demo y\nhello x\n```\n"
+    _, out, _ = fix(readme, bad, OK, BlockResult(0, "bye\n", None, 0.1), options=("--strict",))
+    assert "But it prints" not in out and "After it, line 7 goes wrong" in out
 
 
 def test_one_file_at_a_time(capsys) -> None:
@@ -725,6 +742,11 @@ def test_what_only_the_reader_has_is_no_help_if_it_was_that_before() -> None:
                               guess=True)]
     corrected = correct(markdown, failed, found[0])
     assert corrected is not None and outcome(report, report, failed, corrected) is None
+    clean = "```sh\npython3 clean_data.py\n```\n"
+    plan = prepare_all(parse(clean), clean, lambda path: False)
+    [(_, there)] = misplaced(build(Path("README.md"), plan, {}, markdown=clean), plan, clean,
+                             {"src/clean_data.py"}, (), None)
+    assert there[0].swaps == (("clean_data.py", "src/clean_data.py"),)
     # Nothing that deletes, and no file of the tests.
     assert [*misplaced(report, steps, markdown, {"db/reset_run.py", "tests/run.py"}, (), None)] == []
     # It is the reader's own.

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from unrot.files import redact
-from unrot.fix import Corrected, Failure, Outcome, Proposal, outcome, what_it_says
+from unrot.fix import Corrected, Failure, Outcome, Proposal, outcome, still_says
 from unrot.proposed import MOST_LINES, Named, Refused
 from unrot.report import BlockReport, RunReport, clean, cost_of, quoted, short
 from unrot.second_look import MODEL, MODEL_NAME, NO_OUTPUT, Material, Talk, as_object, has, why_not
@@ -126,9 +126,7 @@ def _judged(before: RunReport, after: RunReport, failed: Failure, corrected: Cor
     """As `outcome`, but strict: these lines are nobody's rule. The same error is no success, whatever the
     exit code, and nothing above may do worse."""
     here = next((b for b in after.blocks if b.index == failed.block.index), None)
-    said = what_it_says(failed).strip()
-    if here is None or any(_worse(before, after, failed)) or (
-            len(said) > 7 and said in " ".join((here.output or "").split("\n"))):
+    if here is None or any(_worse(before, after, failed)) or still_says(failed, here):
         return None
     return outcome(before, after, failed, corrected)
 

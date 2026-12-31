@@ -135,7 +135,7 @@ def in_readme(text: str, t: Try) -> str:
     def number(m: re.Match[str]) -> str:
         return str(t.corrected.before(int(m[0])))
 
-    return re.sub(r"(?:^|\bat )lines? \d+(?:(?:, | and )\d+)*",
+    return re.sub(r"(?:^|\b(?:at|which) )lines? \d+(?:(?:, | and )\d+)*",
                   lambda m: re.sub(r"\d+", number, m[0]), text)
 
 
@@ -170,18 +170,19 @@ def _then(t: Try, failed: Failure) -> str:
         return (f"Line {failed.line} gets past the error, and then needs what unrot doesn't have{needs}. So "
                 "whether it works isn't checked.")
     text = f"Line {failed.line} {'then runs without an error' if t.proposal.guess else 'now works'}."
-    if then is not None and then.diff:
+    if then is not None and then.diff and then.index == failed.block.index:
         text += (f" But it prints something else than the README shows ({short(then.diff[0], 200)}): check "
                  "that too.")
     elif then is not None and then.line is not None:
-        text += (f" After it, line {t.corrected.before(then.line)} goes wrong: {short(_said(then), 200)}. "
+        text += (f" After it, line {t.corrected.before(then.line)} goes wrong: {short(_said(then, t), 200)}. "
                  "Correct this one first, then run `unrot fix` again.")
     return text
 
 
-def _said(b: BlockReport) -> str:
+def _said(b: BlockReport, t: Try) -> str:
     said = report.says_most(b)
-    return said if report.has_error(b) else f"{in_words(b.detail)}, after it printed: {said}"
+    ended = in_readme(in_words(b.detail), t)
+    return said if report.has_error(b) else f"{ended}, after it printed: {said}"
 
 
 _MOST_LISTED = 5
@@ -274,7 +275,8 @@ def as_json(r: RunReport, failed: Failure | None, found: Search) -> dict[str, An
         o = t.outcome
         return {"line": t.corrected.start, "remove": [clean(x) for x in t.corrected.removed],
                 "add": [clean(x) for x in t.corrected.added], "why": clean(t.proposal.why),
-                "guess": t.proposal.guess, "by_ai": t.proposal.by_ai, "notes": [clean(n) for n in t.notes],
+                "guess": t.proposal.guess, "by_ai": t.proposal.by_ai,
+                "notes": [in_readme(clean(n), t) for n in t.notes],
                 "result": "still fails" if o is None else "works" if o.works else "past the error",
                 "then": None if o is None or o.then is None else {
                     "line": o.then.line and t.corrected.before(o.then.line),

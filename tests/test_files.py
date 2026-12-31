@@ -374,6 +374,8 @@ def test_a_value_that_is_cut_off_or_encoded(tmp_path) -> None:
     for text in ("gr\\u00fcn/horse+battery-staple", "gr%C3%BCn%2Fhorse%2Bbattery-staple",
                  "gr%C3%BCn/horse%2Bbattery-staple", "grün/horse+battery-st"):
         assert _blank(f"a {text}... b", values) == f"a {files.REMOVED}... b"
+    # Another one that begins like it.
+    assert _blank("grün/horse+battery-other", values) == "grün/horse+battery-other"
     assert _blank("grün/horse", values) == "grün/horse"  # it could be anything
 
 
