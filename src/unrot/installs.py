@@ -19,7 +19,7 @@ from bisect import bisect_right
 from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass, replace
 from functools import lru_cache
-from itertools import pairwise
+from itertools import pairwise, takewhile
 
 from unrot.check import CONDAS, is_installer, package_name
 from unrot.parser import Block, InlineCode, first_heading
@@ -2435,6 +2435,8 @@ def _run_in_place(scripts: list[Candidate | None], parsed: list[list[_Command]],
         rest = for_this_os([line for i, line in enumerate(lines)
                             if i not in gone and line.strip() and not line.lstrip().startswith("#")])
         runs: dict[int, list[tuple[str, int]]] = {}  # script line: what to run there
+        line_of: dict[int, int] = {}  # and the README line of the install in that
+        brought: set[tuple[int, int]] = set()
         placed: set[_Option] = set()
         for o, chosen in pairs:
             if (o.command < 0 or chosen.step <= n or chosen.command < 0 or chosen in moved or chosen in placed
@@ -2450,10 +2452,18 @@ def _run_in_place(scripts: list[Candidate | None], parsed: list[list[_Command]],
             cds = [any(w[0] in _CD for c in cmds for w in c.parts) for cmds in ([install], parsed[n])]
             if all(cds):
                 continue  # `cd app && pip install .` where the shell is in app already
-            runs.setdefault(parsed[n][o.command].first, []).extend(
-                numbered[chosen.step][install.first : install.last + 1])
+            with_it = _with_what_it_needs(parsed, here, out, n, chosen)
+            if chosen.install.tool != "apt" and _between(sources, n, chosen.step + 1) and any(
+                    not _exports(c) for m, c in with_it if (m, c) != (chosen.step, install)):
+                continue  # nor what it needs
+            first = parsed[n][o.command].first
+            runs.setdefault(first, []).extend(
+                line for m, c in with_it if (m, c.first) not in brought
+                for line in numbered[m][c.first : c.last + 1])
+            brought |= {(m, c.first) for m, c in with_it}
+            line_of.setdefault(first, chosen.line)
             placed.add(chosen)
-        new = [replace(part, run=tuple(runs[part.first]), instead=runs[part.first][0][1])
+        new = [replace(part, run=tuple(runs[part.first]), instead=line_of[part.first])
                if part.first in runs else part for part in left]
         if new == left:
             continue
@@ -2462,6 +2472,34 @@ def _run_in_place(scripts: list[Candidate | None], parsed: list[list[_Command]],
         if all(o.line in runs_here for o in placed):  # not under a "# Windows" comment
             out[n] = new
             moved |= placed
+
+
+def _with_what_it_needs(parsed: list[list[_Command]], here: list[set[int]], out: dict[int, list[LeftOut]],
+                        n: int, chosen: _Option) -> list[tuple[int, _Command]]:
+    """An install that is to run in step n, and with their steps the `apt install libx-dev` and `export A=1`
+    above it, in its block or in ones of their own right before that, and the `export PATH=...` right
+    below it."""
+    step, at = chosen.step, chosen.command
+    above = [(step, c) for c in parsed[step][max(at - 20, 0):at]]  # all of them would be quadratic
+    for m in range(step - 1, max(n, step - 4), -1):
+        if not all(map(_gets_ready, parsed[m])):
+            break
+        above[:0] = [(m, c) for c in parsed[m][-20:]]
+    ready = [(m, c) for m, c in above if _gets_ready(c) and c.first in here[m]
+             and not any(part.first <= c.first <= part.last for part in out.get(m, []))]
+    below = [(step, c) for c in takewhile(_exports, parsed[step][at + 1:at + 5]) if c.first in here[step]]
+    return [*ready, (step, parsed[step][at]), *below]
+
+
+def _exports(command: _Command) -> bool:
+    return bool(command.parts) and all(words[0] == "export" or not _unwrap(words) for words in command.parts)
+
+
+def _gets_ready(command: _Command) -> bool:
+    """`export A=1`, or an `apt install`, for which unrot runs the `apt update` itself."""
+    tools = [(_tool(bare), bare) for words in command.parts if (bare := _unwrap(words))]
+    return _exports(command) or any("install" in bare[1:3] for _, bare in tools) and all(
+        tool == "apt" for tool, _ in tools)
 
 
 def _between(numbers: list[int], low: int, high: int) -> bool:

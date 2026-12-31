@@ -1901,3 +1901,33 @@ def test_a_virtual_environment_that_is_made_after_all_is_activated() -> None:
                        ".venv/bin/foo run"))
     assert steps[0].script == ("# uv\n# pip\npython -m venv .venv\nsource .venv/bin/activate\n"
                                "pip install foo\n")
+
+
+@pytest.mark.parametrize(("blocks", "script"), [
+    (["sudo apt-get update\nsudo apt-get install -y libfoo-dev\nexport A=1\npip install foo"],
+     "sudo apt-get install -y libfoo-dev\nexport A=1\npip install foo\n"),
+    (["sudo apt update && sudo apt install libfoo-dev", "pip install foo"],
+     "sudo apt update && sudo apt install libfoo-dev\npip install foo\n"),
+    (["go install github.com/me/foo@latest\nexport PATH=$PATH:$(go env GOPATH)/bin\nexport B=1"],
+     "go install github.com/me/foo@latest\nexport PATH=$PATH:$(go env GOPATH)/bin\nexport B=1\n"),
+    # Not what is for something else.
+    (["sudo apt install libfoo-dev\nmake", "echo hi\npip install -U pip\npip install foo\nfoo x\nexport A=1"],
+     "pip install foo\n"),
+    (["# macOS\nbrew install libfoo\n# Linux\nsudo apt install libfoo-dev\n\npip install foo"],
+     "sudo apt install libfoo-dev\npip install foo\n"),
+    (["sudo add-apt-repository ppa:me/foo\nsudo apt install libfoo-dev\npip install foo"], None),
+])
+def test_a_later_option_brings_what_it_needs(blocks: list[str], script: str | None) -> None:
+    md = _sh("conda install foo\nfoo backup", *blocks)
+    step = _steps(md)[0]
+    assert step.script == f"{script or ''}foo backup\n"
+    line = next(n for n, text in enumerate(md.split("\n"), 1) if text.startswith(("pip install foo", "go i")))
+    assert step.left_out == ((2, f"alternative to line {line}" + ", which runs here" * bool(script)),)
+
+
+def test_what_two_later_options_need_runs_once() -> None:
+    first, _ = _steps(_sh("pipx install foo\npipx install bar\nfoo\nbar",
+                          "export A=1\npip install foo\nexport B=1\npip install bar"))
+    assert first.script == "export A=1\npip install foo\nexport B=1\npip install bar\nfoo\nbar\n"
+    assert first.left_out == ((2, "alternative to line 10, which runs here"),
+                              (3, "alternative to line 12, which runs here"))
