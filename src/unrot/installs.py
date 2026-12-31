@@ -300,18 +300,20 @@ def parse_install(words: tuple[str, ...]) -> Install | None:
     return Install(tool, frozenset(packages), runs=one, program=program, origin=origin)
 
 
-def puts_beside(words: tuple[str, ...]) -> set[str]:
-    """What a command adds to the environment that a program has of its own, a plugin say:
+def puts_beside(words: tuple[str, ...]) -> tuple[str, set[str]]:
+    """A program, and what a command adds to the environment that it has of its own, a plugin say:
     `pipx inject x y`, `uv tool install x --with y`."""
     bare = _unwrap(words)
     if bare[:2] == ("pipx", "inject"):
-        found = [*_targets(list(bare[2:]), _VALUES["pipx"])][1:]
+        to, *found = [*_targets(list(bare[2:]), _VALUES["pipx"]), ""]
     elif bare[:3] == ("uv", "tool", "install"):
+        to = next(_targets(list(bare[3:]), {*_VALUES["uv"], "--with"}), "")
         found = [name for a, b in pairwise((*bare, "")) if a == "--with" or a.startswith("--with=")
                  for name in (b if a == "--with" else a[7:]).split(",")]
     else:
-        return set()
-    return {name.split("[", 1)[0] for w in found if (name := _requirement(w)) and name[0] != "."}
+        return "", set()
+    program, *added = [(_requirement(w) or "").split("[", 1)[0] for w in (to, *found)]
+    return program, {name for name in added if name and name[0] != "."}
 
 
 def _targets(args: list[str], values: set[str]) -> Iterator[str]:

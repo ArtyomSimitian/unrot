@@ -336,7 +336,7 @@ _BUILDS_APTS = re.compile(r"\b(?:pygobject|pycairo|dbus-python|pyqt\w*)\b", re.I
 _IN_AN_ENVIRONMENT = re.compile(
     r"(?<!python3-)\b(?:venv|virtualenv|activate|conda|mamba|pipenv|poetry|pdm|hatch|uv|pipx|tox|nox)\b")
 # A module's package has another name often enough to matter here.
-_PACKAGE_OF = {"cv2": "opencv-python", "PIL": "pillow", "yaml": "pyyaml", "sklearn": "scikit-learn"}
+PACKAGE_OF = {"cv2": "opencv-python", "PIL": "pillow", "yaml": "pyyaml", "sklearn": "scikit-learn"}
 _TESTS = re.compile(r"(?:^|[\s/])(?:pytest|unittest|tox|nox|mypy|ruff|pre-commit|tests?/\S+"
                     r"|(?:make|npm|npm run) (?:test|lint|check)\w*)(?=\s|$)")
 
@@ -1151,7 +1151,7 @@ def _provided(module: str, readme: str, own: Collection[str], command: str = "")
         return True  # what another step makes from a .proto file
     if re.search(rf"(?<![\w/-])(?<!─ ){re.escape(top)}\.py\b", readme) or f"/{top}.py" in command:
         return True  # a file, which may be the reader's or only in the repo
-    names = {top, top.replace("_", "-"), _PACKAGE_OF.get(top, top)}
+    names = {top, top.replace("_", "-"), PACKAGE_OF.get(top, top)}
     if below and top not in _NAMESPACES and not _COMPILED.match(below.split(".")[0]):
         # The package has no such module (any more), however it's installed,
         # unless that is a package of its own (ruamel.yaml).

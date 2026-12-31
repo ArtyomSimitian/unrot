@@ -32,12 +32,12 @@ from unrot.evidence import (AT_IMPORT, BUILD, CLEAR, COMMAND, CONFLICT, CRASH, C
                             names_program, needs_python, no_such_extra, not_activated, not_pythons,
                             only_apts_python_has, only_tells, pip_does_it_too, pip_installs, pip_works,
                             raised_in, runs_only, told_to_have, unknown_option, wants_login,
-                            wants_other_python, NO_ROUTE, is_in_named_folder, repo_of_link)
+                            wants_other_python, NO_ROUTE, PACKAGE_OF, is_in_named_folder, repo_of_link)
 from unrot.installs import block_for_contributors, gets_only_others, parse_install, puts_beside
 from unrot.needs import (DISPLAY, GIT_REPO, NETWORK, NO_BUILD, ONLY_THE_READER, PRODUCT, PROMPT,
                          PYTHON_VERSION, RATE_LIMIT, ROOT, STAYS, SYSTEMD, YOUR_ENV, YOUR_PROJECT,
                          absent_server, assumed_product, by_hand, chooses_python,
-                         commands_in, doesnt_answer, ended_as_asked, file_not_found, for_windows,
+                         commands_in, doesnt_answer, ended_as_asked, error_lines, file_not_found, for_windows,
                          gets_input, host_not_found, in_new_folder, lacks_config, lacks_mail_server,
                          lacks_program, lacks_same_file, last_to_print, made_above, makes_environment,
                          may_have_made, missing_need, named_setting, needs_first_shell, no_answer_yet,
@@ -647,6 +647,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
     env: list[ShownFile] = []  # what unrot put in a `.env`, which later steps read too
     no_builds: dict[str, int] = {}  # programs that are for another machine, and the first line with each
     left_with_more = _left_with_more(steps)
+    left_plugins: list[tuple[int, tuple[str, ...], str]] = []  # those above, and the `cd` before each
     # `docker run -p 80:80 demo`, left out for a `pip install demo`, which starts no server
     left_servers = [(at, " ".join(words)) for s in steps for at, words in _left_for_another_way(s)
                     if words[0] == "docker"]
@@ -882,6 +883,14 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
             else:
                 shown_line = b.line
         elif b.status == "fail":
+            for plugin in [*left_plugins]:
+                left_at, words, cd = plugin
+                if result is not None and _may_lack(
+                        words, _failed_command(s, b), screen_lines(result.output), own):
+                    left_plugins.remove(plugin)
+                    undone.append((" ".join(words), False, cd))
+                    only_keys = False
+                    unverified_line, cause = unverified_line or left_at, cause or left_at
             # An install doesn't need what the command would have made; `cd demo` may.
             if (cause is None and shown_line is not None and result is not None and not _installs(s, b)
                     and _NOT_THERE.search("\n".join(screen_lines(result.output)[-TAIL_LINES:]))):
@@ -986,11 +995,8 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                             evidence_reason=None if shown is None else shown.what,
                             sure=kind is not None and kind.sure and not doubt)
                 stopped = b.status
-        for left_at, added in left_with_more.get(s.block.index, ()) if not b.for_contributors else ():
-            # `pipx inject x y`, where unrot installed x with pip: nothing later has y.
-            undone.append((added, False, went))
-            only_keys = False
-            unverified_line, cause = unverified_line or left_at, cause or left_at
+        if not b.for_contributors:  # `pipx inject x y`, where unrot installed x with pip: nothing later has y
+            left_plugins += [(at, words, went) for at, words in left_with_more.get(s.block.index, ())]
         if took_shell:
             old_shell = "\n".join(t.script or "" for t in steps if t.block.index <= s.block.index)
         if s.readers_folder is not None and b.status in ("pass", "fail"):
@@ -1163,19 +1169,31 @@ def _left_for_another_way(step: Step) -> Iterator[tuple[int, tuple[str, ...]]]:
             yield at, words
 
 
-def _left_with_more(steps: list[Step]) -> dict[int, list[tuple[int, str]]]:
+def _left_with_more(steps: list[Step]) -> dict[int, list[tuple[int, tuple[str, ...]]]]:
     """By block, the commands that unrot left out for another way to install the same, though they also
     bring a plugin or the like that no step installs, with their README lines."""
-    out: dict[int, list[tuple[int, str]]] = {}
+    out: dict[int, list[tuple[int, tuple[str, ...]]]] = {}
     left = [(s, at, words) for s in steps for at, words in _left_for_another_way(s)]
     if not left:
         return out
     got = {p.split("[", 1)[0] for s in steps for c in commands_in(s.script or "") if c.words
            and (found := parse_install((c.name, *c.args()))) for p in found.packages}
     for s, at, words in left:
-        if not puts_beside(words) <= got:
-            out.setdefault(s.block.index, []).append((at, " ".join(words)))
+        if not puts_beside(words)[1] <= got:
+            out.setdefault(s.block.index, []).append((at, words))
     return out
+
+
+def _may_lack(words: tuple[str, ...], command: str, output: list[str], own: Collection[str]) -> bool:
+    """Whether a command may have failed as this `pipx inject x y` didn't run: it runs x, or its error
+    names y. A module that isn't there is y, not one that x itself should have brought."""
+    program, added = puts_beside(words)
+    text = "\n".join(error_lines(output))
+    if modules := re.findall(r"No module named ['\"]?(\w+)", text):
+        names = {package_name(name) for m in modules for name in (m, PACKAGE_OF.get(m, m))}
+        return any(name in y or y in name for name in names for y in added)
+    return runs_only(command, own if program in own else {program}) or any(
+        re.search(rf"(?<![\w-]){re.escape(y)}(?![\w-])", text.replace("_", "-").lower()) for y in added)
 
 
 def _with_its_install(i: int, blocks: list[BlockReport], steps: list[Step], markdown: str,

@@ -2862,6 +2862,24 @@ def test_a_plugin_that_unrot_left_out_with_its_installer(others: str, pip: str, 
     assert (last.status, last.waits_for is not None) == (status, status != "fail"), last.detail
 
 
+@pytest.mark.parametrize(("command", "error", "excused"), [
+    ("tidy x", "Error: went wrong", True),
+    ("python -c 'import tidy_db'", "ModuleNotFoundError: No module named 'tidy_db'", True),
+    ("other x", "Error: tidy-db isn't there", True),
+    ("tidy x", "ModuleNotFoundError: No module named 'requests'", False),  # tidy's own
+    ("other x", "Error: went wrong", False),
+    ("git clone https://github.com/x/y", "fatal: repository 'https://github.com/x/y/' not found", False),
+])
+def test_a_plugin_that_was_left_out_excuses_only_what_may_lack_it(command: str, error: str,
+                                                                          excused: bool) -> None:
+    md = ("```sh\npipx install tidy\npipx inject tidy tidy-db\n```\nor\n```sh\npip install tidy\n```\n"
+          f"```sh\n{command}\n```\n")
+    steps = prepare_all(parse(md), md)
+    results = {1: BlockResult(0, "", None, 0.1), 2: BlockResult(1, f"{error}\n", 1, 0.1)}
+    last = _strict("README.md", steps, results, markdown=md, own={"tidy"}).blocks[2]
+    assert (last.status, last.waits_for) == (("couldn't-verify", 3) if excused else ("fail", None))
+
+
 @pytest.mark.parametrize(("start", "asks", "status"), [
     ("docker run -p 8000:8000 x/tidy", "curl localhost:8000/health", "couldn't-verify"),
     ("docker run -d -p 9000:8000 x/tidy", "curl localhost:8000/health", "fail"),  # on another port
