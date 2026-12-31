@@ -1590,9 +1590,11 @@ class ShellSession:
                         pass
         if self.container_id:
             try:
+                # In a session of its own: a second Ctrl-C reaches all that runs in the terminal, and
+                # would end docker before it has asked for that.
                 subprocess.run([self.docker, "rm", "-f", "-v", self.container_id,
                                 *([self._helper] if self._helper else [])],
-                               capture_output=True, check=False, timeout=30)
+                               capture_output=True, check=False, timeout=30, start_new_session=True)
             except subprocess.TimeoutExpired:
                 pass  # the container still removes itself when `sleep` ends
             self.container_id = None
