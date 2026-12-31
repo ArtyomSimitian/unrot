@@ -277,6 +277,11 @@ def _wrong(b: BlockReport) -> bool:
         b.reason == UNCLEAR_ERROR and bool(b.exit_code) or b.timed_out and b.reason == "timed out")
 
 
+def asks(b: BlockReport) -> bool:
+    """Whether it ended because nobody answered its question, whatever it made of that."""
+    return b.exit_code != 0 and re.search(r"\bEOF when reading a line\b", b.output or "") is not None
+
+
 def still_says(failed: Failure, here: BlockReport) -> bool:
     """Whether its output still has the error. That one may be cut, or have another name for the script."""
     said, now = what_it_says(failed).strip(), "\n".join(screen_lines(here.output or ""))
@@ -311,7 +316,7 @@ def outcome(before: RunReport, after: RunReport, failed: Failure, corrected: Cor
     # It got to a later command of the step, or printed something else.
     if here.line > corrected.end and (gone or failed.line == failed.block.line):
         return Outcome(True, here if _wrong(here) or here.diff is not None else later)
-    if gone and here.line >= corrected.line and here.timed_out:
+    if gone and here.line >= corrected.line and (here.timed_out or asks(here)):
         return Outcome(False, here)
     if corrected.line <= here.line and here.reason != failed.block.reason and (
             here.reason in ONLY_THE_READER or here.reason == NETWORK and not is_installer(failed.command)):

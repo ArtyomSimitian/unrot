@@ -1265,9 +1265,12 @@ proposes one that it has seen run, and never changes the README. No AI: fixed ru
   the second container, and the next try has both corrections. A try is a try: 5 in all.
 - **Guesses.** A similar name or one of several places is a guess. Guesses come after all other proposals and
   are printed as "did you mean".
-- **How often it helps.** Measured Dec 31 on 32 broken READMEs, with the rules frozen before: 3 right lines, 1 wrong
-  guess, nothing for 28. With the rules for packages that moved on and for one thing after the other, written after
-  that, 10 of the same 32: not a forecast. Claude judged this, no person.
+- **How often it helps.** Rarely. Measured twice on Dec 31, 2026, each time with the rules frozen before, on broken
+  READMEs of random PyPI projects that they had never seen. First 32 READMEs: 3 right lines, 1 wrong guess, nothing for 28.
+  Then, with the rules for packages that moved on and for one thing after the other, 17 more: 1 right line, 1 wrong,
+  nothing for 15. So 4 of 49. (On the first 32 the newer rules find 10, but they were written after seeing them.)
+  Of the 15, 4 can't be repaired by any README line, 2 need a newer Python, and the wrong one put Ubuntu's `apt-get` into a
+  block for Macs too: such a line has a note since then. Claude agents judged this, no person.
 - **Never proposed:** what makes an install less safe or hides an error (`--force`, `--break-system-packages`,
   `--insecure`, `--passWithNoTests`), what may delete something (`reset`, `--overwrite`, any
   option for what "already exists"), a file of the tests, the opposite of what the
@@ -1279,8 +1282,8 @@ proposes one that it has seen run, and never changes the README. No AI: fixed ru
   isn't added to a command with `|` or `&&`, as it may be the other command's.
 - **The test.** Each proposal goes into a copy of the README's text, which is planned and run from the start in
   a new container, with the same options. It helps if the command now passes, or fails at nothing before a later
-  line, and no step that went well before is worse now. If it stops at what only the reader has (a key, a GPU)
-  or at a time limit, it "gets past the error". Output that differs from what the README shows is said. Another error at the same command doesn't count. A copy whose script does the same as
+  line, and no step that went well before is worse now. If it stops at what only the reader has (a key, a GPU, an answer
+  to its question) or at a time limit, it "gets past the error". Output that differs from what the README shows is said. Another error at the same command doesn't count. A copy whose script does the same as
   before isn't run. Where the file itself can be named, that is tried before a `cd`. `cd` to a folder that exists always works, so if something goes wrong after a new
   `cd`, the next proposal is tried too, and the best one shown.
 - **Limits.** One correction per run, 5 tries, 30 minutes from the first failure on. The first proposal that helps
@@ -1298,9 +1301,12 @@ spending limit, the 15 minutes and what leaves the computer are those of 3.6, wh
 `Material` in `second_look.py`). In addition, the names and versions of the packages in the container are sent,
 and what came of each try.
 
-- **Why.** On the 32 broken READMEs of 3.7, Claude agents that saw the project and could try a line found 22 right
-  ones, 5 that only work around the problem and 1 wrong one (Dec 31; other Claude agents judged that). That was a
-  measurement by hand, not this command: `unrot fix --ai` has never been run with the real API.
+- **How often it helps.** Measured Dec 31, 2026 on 17 broken READMEs that neither the rules nor the prompt had seen,
+  both frozen before: 5 right lines (4 of them Claude's), 1 that only works around the problem, 2 wrong ones (1 Claude's), nothing
+  for 9. Without `--ai` it was 1 right and 1 wrong. **The API wasn't used:** Claude Sonnet agents got what it would get
+  and answered in its place, at an estimated 2 to 10 cents a README. Other Claude agents judged the lines, no person. On 32 READMEs
+  before that, agents who worked by hand found 22 right ones, but they could run things themselves.
+- **Wrong once:** it said that a crate isn't on crates.io, which only had pre-releases there. It can't look at registries.
 - **It only proposes.** It can list, read and search files, and answers with README lines to replace. unrot puts them into
   a copy, which runs from the start in a new container, and tells Claude what came of it, up to 5 tries
   together with those of the rules. Two of the 5 are kept for Claude, so with `--ai` the rules have 3.
@@ -1318,7 +1324,7 @@ and what came of each try.
 - **What counts as helped** is stricter than for a rule: not if the old error is still in the output, whatever the exit
   code, nor if any step above does worse.
 - **Not possible:** a new code block, two places at once, a change of the settings that a README shows for an AI app,
-  and a step that unrot found broken without running it.
+  and a step that unrot found broken without running it, even if Claude knows the right option.
 - `fix_ai` in the JSON: null without `--ai`, else `model`, `status` (`suggested`, `nothing`, `no answer`, `not asked`, `interrupted`),
   `reason` (Claude's, if it has no line), `note` and `cost_usd`.
 
