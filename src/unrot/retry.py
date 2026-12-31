@@ -409,9 +409,11 @@ def _answered(shell: ShellSession, step: Step, result: BlockResult, line: int,
     return None if answered is None or answered.failed_line == result.failed_line else answered
 
 
-# `./install.sh -y`: what it would ask has its yes.
+# `./install.sh -y`: what it would ask has its yes. Only from where a command starts: from each letter of it
+# takes minutes on a line with a file in base64.
 _SAYS_YES = re.compile(
-    r"[^;&|\n]*\s(?:-y|--(?:yes|assume-yes|no-input|non-interactive|unattended))(?=[\s;&|)]|$)[^;&|\n]*")
+    r"(?:(?<![^;&|\n])[^;&|\n]*\s|\n)(?:-y|--(?:yes|assume-yes|no-input|non-interactive|unattended))"
+    r"(?=[\s;&|)]|$)[^;&|\n]*")
 
 
 def _said_no(shell: ShellSession, step: Step, result: BlockResult) -> bool:

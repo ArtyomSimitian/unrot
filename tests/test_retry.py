@@ -829,6 +829,11 @@ def test_many_empty_lines_are_read_fast() -> None:
         _run("./a", BlockResult(1, "\n" * 65000 + "x", 1, 0.1))
 
 
+def test_a_step_with_one_very_long_line_is_read_fast() -> None:
+    with cpu_limit(3):  # a file in base64, say
+        _run(f"echo '{'aGk ' * 25_000}' > x\n./install.sh -y", OK)
+
+
 def test_pypi_among_other_indexes_is_asked() -> None:
     says = "Looking in indexes: https://pypi.org/simple, https://pip.demo.dev/simple\n"
     assert _run("pip install x", BlockResult(1, says + _DOWN, 1, 0.1))[0].asked == ["x"]
