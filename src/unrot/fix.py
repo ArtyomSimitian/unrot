@@ -12,7 +12,7 @@ import posixpath
 import re
 import shlex
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import NamedTuple, Protocol
 
 from unrot.check import is_installer, package_name
@@ -23,7 +23,7 @@ from unrot.report import BlockReport, RunReport, says_most, screen_lines
 from unrot.runner import SessionError
 from unrot.script import statements
 from unrot.usage import Extras
-from unrot.verdict import UNCLEAR_ERROR
+from unrot.verdict import PRINTED_ERROR, UNCLEAR_ERROR
 
 MOST_TRIES = 5
 EXTRA_TIME = 1800  # seconds for all tries together
@@ -100,15 +100,23 @@ def what_it_says(failed: Failure) -> str:
     """The line of its output that says best what went wrong."""
     if not failed.ran:
         return failed.output
+    b = failed.block
+    if warned := _NO_EXTRA.search(failed.output):
+        return warned[0]
     lines = [line for line in failed.output.split("\n") if not _NOISE.search(line)]
-    says = [p for p in (_NO_OPTION, _NO_COMMAND, _NO_FOLDER, *_NO_FILE, _NO_MODULE)]
+    says = [_NO_OPTION, _NO_COMMAND, _NO_FOLDER, *_NO_FILE, _NO_MODULE, *(p for p, _ in _LACKS)]
     text = next((line.strip() for line in reversed(lines) if any(p.search(line) for p in says)), "")
+    if not text and not b.diff:
+        text = b.bad_line or says_most(replace(b, output="\n".join(lines)))
+        if b.timed_out or not any(line.strip() for line in lines):
+            text = b.detail
     # bash names the script that unrot made of the step.
-    return re.sub(r"^/tmp/unrot/\S+: line \d+: ", "bash: ", text or says_most(failed.block))
+    return re.sub(r"^/tmp/unrot/\S+: line \d+: ", "bash: ", text or says_most(b))
 
 
-# npm's last lines, whatever went wrong.
-_NOISE = re.compile(r"^npm (?:error|ERR!) (?:A complete log|[Tt]o see a list|\s+npm |code |$)")
+# npm's and pip's last lines, whatever went wrong.
+_NOISE = re.compile(r"^npm (?:error|ERR!) (?:A complete log|[Tt]o see a list|\s+npm |code |$)|^\s*\[notice\]"
+                    r"|^\s*(?:error: subprocess-exited-with-error|note: This (?:error|is))")
 
 
 def failure(report: RunReport, steps: Sequence[Step], own: Collection[str],
@@ -123,7 +131,12 @@ def failure(report: RunReport, steps: Sequence[Step], own: Collection[str],
     if b is None or step is None or not step.script or b.line not in step.line_map or b.diff is not None:
         return None
     lines, at = step.script.split("\n"), step.line_map.index(b.line)
-    start, end = next(((a, z) for a, z in statements(step.script) if a <= at < z), (at, at + 1))
+    commands = statements(step.script)
+    # pip only warns, and what the extra has is then missing further down.
+    if extra := _NO_EXTRA.search(b.output or ""):
+        at = next((a for a, z in commands if a < at and re.search(
+            rf"install .*\[[^\]\n]*(?<![\w-]){re.escape(extra[2])}(?![\w-])", "\n".join(lines[a:z]))), at)
+    start, end = next(((a, z) for a, z in commands if a <= at < z), (at, at + 1))
     readme_lines = step.line_map[start:end] or (b.line,)
     before = [s.script or "" for s in steps if s.block.index < b.index] + ["\n".join(lines[:start])]
     return Failure(b, min(readme_lines), max(readme_lines),
@@ -228,13 +241,14 @@ def same_script(a: str, b: str) -> bool:
 class Outcome(NamedTuple):
     works: bool
     """Whether the command works now. Else it only gets past the error, to something that nobody
-    but the reader has."""
+    but the reader has, or until its time is up."""
     then: BlockReport | None
     """What goes wrong further down now, or, if it doesn't work yet, the step itself."""
 
 
 def _wrong(b: BlockReport) -> bool:
-    return b.status == "fail" or b.reason == UNCLEAR_ERROR and bool(b.exit_code)
+    return b.status == "fail" or b.status == COULDNT_VERIFY and (
+        b.reason == UNCLEAR_ERROR and bool(b.exit_code) or b.timed_out and b.reason == "timed out")
 
 
 def outcome(before: RunReport, after: RunReport, failed: Failure, corrected: Corrected) -> Outcome | None:
@@ -247,12 +261,24 @@ def outcome(before: RunReport, after: RunReport, failed: Failure, corrected: Cor
     if any(_wrong(b) and not _wrong(was.get(b.start_line, b)) for b in after.blocks if b.index < here.index):
         return None
     later = next((b for b in after.blocks if b.index > here.index and _wrong(b)), None)
+    added = corrected.line - failed.line
+    if later is not None and (old := was.get(later.start_line - added)) and old.status == "pass":
+        return None  # it only works because of the mistake, or the correction is one
     if here.status == "pass":
         return Outcome(True, later)
-    if here.status not in ("fail", COULDNT_VERIFY) or here.line is None:
+    if here.status not in ("fail", COULDNT_VERIFY):
         return None
-    if here.line > corrected.end:  # it got to a later command of the step
-        return Outcome(True, here if _wrong(here) else later)
+    gone = what_it_says(failed) not in (here.output or "")
+    if gone and here.exit_code == 0 and (
+            here.shell_exited or here.reason == PRINTED_ERROR and (here.line or 0) < corrected.line):
+        return Outcome(True, later)  # an `exit` at its end, or an error that a command above it printed
+    if here.line is None:
+        return None
+    # It got to a later command of the step, or printed something else.
+    if here.line > corrected.end and (gone or failed.line == failed.block.line):
+        return Outcome(True, here if _wrong(here) or here.diff is not None else later)
+    if gone and here.line >= corrected.line and here.timed_out:
+        return Outcome(False, here)
     if corrected.line <= here.line and here.reason != failed.block.reason and (
             here.reason in ONLY_THE_READER or here.reason == NETWORK and not is_installer(failed.command)):
         return Outcome(False, here)
@@ -261,6 +287,7 @@ def outcome(before: RunReport, after: RunReport, failed: Failure, corrected: Cor
 
 # -- a file that is somewhere else -----------------------------------------------------------------
 
+_TESTS = re.compile(r"(?:^|/)(?:tests?|testdata|fixtures|__tests__)/")  # nothing for a reader
 _A_FILE = re.compile(r"(?:[\w.-]+/)*[\w-][\w.-]*\.[A-Za-z]\w{0,7}")
 
 
@@ -283,7 +310,8 @@ def misplaced(report: RunReport, steps: Sequence[Step], markdown: str, files: Co
             if not _A_FILE.fullmatch(path) or path in files:
                 continue
             folder, name = posixpath.split(path)
-            places = sorted((f for f in files if f.endswith("/" + name) or f == name),
+            places = sorted((f for f in files
+                             if (f.endswith("/" + name) or f == name) and not _TESTS.search(f)),
                             key=lambda f: (f.count("/"), f))
             alike = [f for f in files if posixpath.dirname(f) == folder
                      and posixpath.splitext(f)[1] == posixpath.splitext(path)[1]]
@@ -292,7 +320,9 @@ def misplaced(report: RunReport, steps: Sequence[Step], markdown: str, files: Co
                 found.append(Proposal(why, swaps=((path, other),), guess=True))
         if found:
             said = f"the project has no {found[0].swaps[0][0]} there"
-            yield Failure(b, b.line, end, command, first.strip(), said, "", own, slug, ran=False), found
+            failed = Failure(b, b.line, end, command, first.strip(), said, "", own, slug, ran=False)
+            if found := [p for p in found if _harmless(p, failed)]:
+                yield failed, found
 
 
 # -- the rules -------------------------------------------------------------------------------------
@@ -344,7 +374,7 @@ _UNSAFE_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSW|CREDENTIAL|SSL|TLS|VERIFY|INS
 # A word that takes something away or goes public isn't what a README meant with another one.
 _GRAVE = frozenset("reset delete del remove rm drop destroy purge wipe uninstall clean prune kill erase "
                    "revoke logout prod production deploy publish release push clear overwrite discard "
-                   "truncate".split())
+                   "truncate recreate replace fresh reinit reinitialize".split())
 # An error may name such an option, too. It turns something off, or what fails into what passes.
 _HIDES = frozenset("no not without skip ignore unsafe insecure force allow disable exit zero continue empty "
                    "error errors pass silent quiet suppress".split())
@@ -373,7 +403,7 @@ def _against(old: str, new: str) -> bool:
 
 
 def _harmless(p: Proposal, failed: Failure) -> bool:
-    swapped = [new.replace(old, "") for old, new in p.swaps]
+    swapped = [new.replace(old, "") for old, new in p.swaps if _plain(old) != _plain(new)]
     if _NOT_THESE.search("\n".join([*p.above, p.more, *swapped])):
         return False
     if p.more and not (_GRAVE | _HIDES).isdisjoint(_words_of(p.more)):
@@ -478,8 +508,12 @@ def _options(failed: Failure, probe: Probe) -> Iterator[Proposal]:
     program = _program(failed, m[1])
     told = probe.look(f"{program} --help | head -c 60000") if program else ""
     options = _OPTION.findall(f"{failed.output}\n{told}")
-    yield from _instead(failed, m[1], [o for o in options if len(o) > 2 or len(m[1]) == 2],
-                        "an option that the program has")
+    options = [o for o in options if len(o) > 2 or len(m[1]) == 2]
+    like = _instead(failed, m[1], options, "an option that the program has")
+    longer = [o for o in dict.fromkeys(options) if o.startswith(m[1]) and o != m[1]] if len(m[1]) > 4 else []
+    if not like and len(longer) == 1:  # `--out`, now `--output-dir`
+        like = [Proposal("an option that the program has", swaps=((m[1], longer[0]),), guess=True)]
+    yield from like
     if re.search(r"\bpip3? ", failed.command) and "uv pip" not in failed.command:
         yield Proposal("a newer pip may have the option", above=("pip install --upgrade pip",))
 
@@ -500,8 +534,9 @@ def _program(failed: Failure, but: str) -> str:
 
 _NO_COMMAND = re.compile(
     r"(?:no such command|invalid choice|unknown (?:sub)?command|unrecognized (?:sub)?command"
-    r"|command not recognized|no command named|missing script|no rule to make target)"
-    r":?[ '\"`\u2018]*([A-Za-z][\w:.-]*)", re.IGNORECASE)
+    r"|command not recognized|no command named|missing script|no rule to make target"
+    r"|^error command(?= \"[^\"\n]+\" not found))"
+    r":?[ '\"`\u2018]*([A-Za-z][\w:.-]*)", re.IGNORECASE | re.MULTILINE)
 _CHOICES = re.compile(r"\(?(?:choose from|possible values:|one of:?)([^)\n]{1,4000})", re.IGNORECASE)
 _ONE_OF = re.compile(r"'([\w-]+)' is not one of ([^\n]{1,4000})")
 _LISTED = re.compile(r"^[ \t|\u2502*]{1,8}([a-z][\w:-]+)(?=[ \t,:]|$)", re.MULTILINE)
@@ -520,7 +555,7 @@ def _words(failed: Failure, probe: Probe) -> Iterator[Proposal]:
         yield from _instead(failed, word, names, "one that the error names", 0.55)
         return
     kind = m[0].lower()
-    if kind.startswith("missing script"):
+    if kind.startswith(("missing script", "error command")):
         listed = probe.look("node -p 'Object.keys(require(\"./package.json\").scripts).join(\" \")'").split()
         why = "a script that package.json has"
     elif kind.startswith("no rule"):
@@ -541,6 +576,21 @@ def _own_program(failed: Failure, probe: Probe) -> Iterator[Proposal]:
         if any(called.startswith(n) or n.startswith(called) for n in map(_same, failed.own) if n):
             yield from _instead(failed, m[1], probe.commands_of(failed.own),
                                 "the program that the package installs", 0.4)
+
+
+# Python programs that a README runs and forgets to install: the package of each.
+_PROGRAMS = {name: name for name in (
+    "alembic bandit black build cookiecutter coverage flake8 gunicorn hatch hypercorn invoke ipython isort "
+    "jupyterlab maturin mkdocs mypy nox pre-commit pylint pyright pytest ruff scrapy streamlit tox twine "
+    "uvicorn celery flask jupyter cython tensorboard").split()} | {
+        "django-admin": "django", "sphinx-build": "sphinx"}
+
+
+def _programs(failed: Failure, probe: Probe) -> Iterator[Proposal]:
+    m = re.search(r"([\w.-]+): command not found", failed.output)
+    if m and (package := _PROGRAMS.get(m[1])) and re.search(
+            r"\bpip3? install|\buv ", f"{failed.before}\n{failed.command}"):
+        yield Proposal("nothing installs that program", above=(f"{_pip(failed)} {package}",))
 
 
 _MORE_VALUES = re.compile(r"unexpected extra arguments? \(([^)\n]{1,300})\)")
@@ -677,10 +727,15 @@ def _files(failed: Failure, probe: Probe) -> Iterator[Proposal]:
                            above=(f"cp {shlex.quote(there)} {shlex.quote(path)}",))
     places = [p for p in _find(probe, [name]) if p != path and f"/{p}".endswith(f"/{path}")]
     folders = [f for f in dict.fromkeys(p[:-len(path)].rstrip("/") for p in places) if f]
-    yield from _enter(folders)
+    # First what changes nothing for the commands after it.
     if folders and path in failed.command:
         yield Proposal("where the project has that file", swaps=((path, posixpath.join(folders[0], path)),),
                        guess=len(folders) > 1)
+    yield from _enter(folders)
+    for other in beside if not folders and path in failed.command else ():
+        if other != name and _EXAMPLE.search(name) and _EXAMPLE.sub("example", other) == (
+                _EXAMPLE.sub("example", name)):
+            yield Proposal("the project's example has another name", swaps=((name, other),))
     if not folders and path in failed.command:
         ending = posixpath.splitext(name)[1]
         for other in near(name, [b for b in beside if posixpath.splitext(b)[1] == ending], 0.7):
@@ -688,6 +743,7 @@ def _files(failed: Failure, probe: Probe) -> Iterator[Proposal]:
                            guess=_same(other) != _same(name))
 
 
+_EXAMPLE = re.compile(r"(?<![a-z])(?:example|sample|template|dist)(?![a-z])")
 _CANT_WRITE = [re.compile(p) for p in (
     r"cannot create regular file ['\u2018]([^'\u2019\n]+)['\u2019]: (?:No such|Not a dir)",
     r"cannot move '[^'\n]+' to '([^'\n]+)': No such",
@@ -975,16 +1031,22 @@ def _builds(failed: Failure, probe: Probe) -> Iterator[Proposal]:
                        swaps=((call[1], f"{call[1]} --no-build-isolation"),))
 
 
+_NO_EXTRA = re.compile(r"([\w.-]+) [\w.!+]+ does not provide the extra '([\w.-]+)'")
+_FOR_TESTS = ("dev", "develop", "development", "test", "tests", "testing")
 _NO_PACKAGE = re.compile(r"No matching distribution found for ([\w.-]+)")
 _VERSIONS = re.compile(r"\(from versions: ([^)\n]*)\)")
 
 
 def _packages(failed: Failure, probe: Probe) -> Iterator[Proposal]:
     """PyPI has no such package, or no finished release of it."""
-    if m := re.search(r"([\w.-]+) [\w.!+]+ does not provide the extra '([\w.-]+)'", failed.output):
+    if m := _NO_EXTRA.search(failed.output):
         extras = probe.extras_of(m[1])
         if extras:
-            yield from _instead(failed, m[2], extras.named, "an extra that the package has")
+            yield from _instead(failed, m[2], extras.named, why := "an extra that the package has")
+            if m[2] in _FOR_TESTS and m[2] not in extras.named:
+                for name in extras.named:
+                    if name in _FOR_TESTS and name not in near(m[2], extras.named):
+                        yield Proposal(why, swaps=((m[2], name),), guess=True)
     versions = _VERSIONS.search(failed.output)
     if versions and versions[1] != "none" and "--pre" not in failed.command and all(
             re.search(r"\d(?:a|b|rc|\.dev)\d", v) for v in versions[1].split(", ")):
@@ -1001,9 +1063,13 @@ def _packages(failed: Failure, probe: Probe) -> Iterator[Proposal]:
     mine = package_name(name) in {package_name(n) for n in failed.own}
     others = [n for n in failed.own if package_name(n) != package_name(name)]
     for other in near(name, others, 0.5):
-        if probe.on_pypi(other) == ("here",):
+        # Someone else may have a package of that name.
+        if failed.slug and probe.on_pypi(other) == ("here",) and probe.look(
+                f"curl -sfL https://pypi.org/pypi/{shlex.quote(other)}/json "
+                f"| grep -ic {shlex.quote(f'github.com/{failed.slug}')}").strip() not in ("", "0"):
             yield Proposal("what the project's own files call it", swaps=((name, other),), guess=True)
-    if (mine or near(name, others, 0.7)) and re.search(rf"install {re.escape(name)}(?:\s|$)", failed.command):
+    if (mine or near(name, others, 0.7)) and re.search(
+            rf"install (?:-\S+ )*{re.escape(name)}(?:\s|$)", failed.command):
         if failed.slug:
             yield Proposal("PyPI doesn't have it, the repository does",
                            swaps=((name, f"git+https://github.com/{failed.slug}"),))
@@ -1024,8 +1090,13 @@ _LACKS = [(re.compile(p), kind) for p, kind in (
     (r"No such file or directory: '([a-z][\w-]*)'", "program"),
     (r"sh: \d+: ([\w-]+): not found", "program"), (r"line \d+: ([\w-]+): command not found", "program"),
     (r"Did not find (pkg-config)|(?i:(pkg-config) (?:script )?(?:could not be|not) found)", "program"))]
+# Programs in a package of another name. For any other, Ubuntu's may not be the one that is meant.
+_PACKAGE_OF = {"dot": "graphviz", "pdflatex": "texlive-latex-base", "gs": "ghostscript", "rg": "ripgrep",
+               "java": "default-jre-headless", "psql": "postgresql-client", "convert": "imagemagick",
+               "ifconfig": "net-tools", "7z": "p7zip-full", "protoc": "protobuf-compiler"}
+# To apt-file, `^/?` is an error.
 _WHERE = {"header": r"/{}$", "library": r"/{}$", "loaded": r"/{}[.-].*so[.0-9]*$",
-          "linked": r"/lib{}\.so[.0-9]*$", "pc": r"/pkgconfig/{}\.pc$", "program": r"^/?(usr/)?s?bin/{}$"}
+          "linked": r"/lib{}\.so[.0-9]*$", "pc": r"/pkgconfig/{}\.pc$", "program": r"^/(usr/)?s?bin/{}$"}
 
 
 def _system(failed: Failure, probe: Probe) -> Iterator[Proposal]:
@@ -1064,6 +1135,8 @@ def _system(failed: Failure, probe: Probe) -> Iterator[Proposal]:
         # A program of that name may be another one.
         if best and (kind != "program" or best[0] == what or re.search(r"[-_]config$", what)):
             found.append((what, best))
+        elif kind == "program" and _PACKAGE_OF.get(what) in best:
+            found.append((what, [_PACKAGE_OF[what]]))
     if len(found) > 1:  # most likely it lacks them all
         yield Proposal(f"the Ubuntu packages that have {', '.join(what for what, _ in found)}", above=(
             f"sudo apt-get install -y {' '.join(dict.fromkeys(names[0] for _, names in found))}",))
@@ -1091,6 +1164,8 @@ _SAID_NEXT_LINE = re.compile(r"\b(?:run|execute) the following(?: command)?s?:?[
                              r"((?:playwright|python3? -m|npx|uv|npm) [\w ./-]+)", re.IGNORECASE)
 _SAID_OPTION = re.compile(r"\b(?:use|try|pass|add|with|specify|set|adding|using|passing)\b[^\n]{0,40}?"
                           r"[`'\" ](--[a-z][\w-]+(?:=[\w.-]*\w)?)(?![\w=-])", re.I)
+_IN_THE_WAY = re.compile(r"\b(?:already (?:exists?|there|initiali[sz]ed)|not empty|would be (?:over|lost))",
+                         re.IGNORECASE)
 _SAID_VARIABLE = re.compile(
     r"\b(?:export|set)\s+[`'\"]?([A-Z][A-Z0-9_]{2,})=([\w./:~-]*[\w/])(?=[\s\"'`,;).]|$)")
 _IN_BRACKETS = re.compile(r"[<>{}]|your|xxx|\.\.\.", re.I)
@@ -1134,8 +1209,10 @@ def _said(failed: Failure, probe: Probe) -> Iterator[Proposal]:
         if f"{m[1]}=" not in text and not (_IN_BRACKETS.search(m[2]) or _UNSAFE_NAME.search(m[1])):
             yield Proposal(said, above=(f"export {m[1]}={m[2]}",))
     # A program that names many of its options says what else it can do, not what to do.
-    options = dict.fromkeys(m[1] for m in _SAID_OPTION.finditer("\n".join(output.split("\n")[-12:]))
-                            if m[1] not in failed.command and not _NOT_THESE.match(m[1]))
+    # And how to go on although something is there already mostly means: without it.
+    end = "\n".join(output.split("\n")[-12:])
+    options = dict.fromkeys(m[1] for m in _SAID_OPTION.finditer(end) if m[1] not in failed.command
+                            and not _NOT_THESE.match(m[1]) and not _IN_THE_WAY.search(end))
     for option in options if len(options) < 3 else ():
         yield Proposal(said, more=option)
     if "is not a main package" in output and "go install" in failed.command:
@@ -1175,4 +1252,5 @@ def _downloads(failed: Failure, probe: Probe) -> Iterator[Proposal]:
 Rule = Callable[[Failure, Probe], Iterator[Proposal]]
 _RULES: tuple[Rule, ...] = (
     _typography, _environment, _folders, _files, _makes_folder, _repeats, _options, _words, _own_program,
-    _said, _builds, _packages, _moved_on, _modules, _node_modules, _system, _downloads, _permission)
+    _programs, _said, _builds, _packages, _moved_on, _modules, _node_modules, _system, _downloads,
+    _permission)

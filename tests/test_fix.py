@@ -112,9 +112,10 @@ def test_a_file_that_is_in_another_folder(tmp_path) -> None:
     probe = Probe(tmp_path)
     missing = "python3: can't open file '/home/x/run.py': [Errno 2] No such file or directory\n"
     assert _fixes("python3 run.py", missing.replace("/home/x", str(tmp_path)), probe) == [
-        ("cd examples", False), ("python3 examples/run.py", False)]
+        ("python3 examples/run.py", False), ("cd examples", False)]
     assert _fixes("pip install -r requirements.txt", "ERROR: Could not open requirements file: [Errno 2] No "
-                  "such file or directory: 'requirements.txt'\n", probe)[0] == ("cd server", False)
+                  "such file or directory: 'requirements.txt'\n", probe)[:2] == [
+                      ("pip install -r server/requirements.txt", False), ("cd server", False)]
     assert _fixes("npm install", "npm error enoent Could not read package.json: Error: ENOENT: no such file "
                   f"or directory, open '{tmp_path}/package.json'\n", probe)[0] == ("cd web", False)
     assert _fixes("pip install -e .", "ERROR: file:///x does not appear to be a Python project: neither "
@@ -124,7 +125,8 @@ def test_a_file_that_is_in_another_folder(tmp_path) -> None:
 def test_a_file_above_the_folder(tmp_path) -> None:
     _files(tmp_path, "run.py", "docs/a.md")
     out = "python3: can't open file 'run.py': [Errno 2] No such file or directory\n"
-    assert _fixes("python3 run.py", out, Probe(tmp_path / "docs"))[0] == ("cd ..", False)
+    assert _fixes("python3 run.py", out, Probe(tmp_path / "docs")) == [
+        ("python3 ../run.py", False), ("cd ..", False)]
 
 
 def test_a_file_that_the_project_has_an_example_of(tmp_path) -> None:
@@ -254,9 +256,11 @@ def test_a_package_that_pypi_does_not_have(tmp_path) -> None:
     # Not a package of another project.
     assert _fixes("pip install other", (none + NOT_THERE).replace("demo", "other"), Probe(tmp_path),
                   slug="me/demo") == []
-    probe = Probe(tmp_path, on_pypi=["demo-tool"])
-    assert _fixes("pip install demo", none + NOT_THERE, probe, own=["demo", "demo-tool"]) == [
-        ("pip install demo-tool", True)]
+    # The project's own name, if PyPI's page of it says that it's this project's.
+    for links, found in (("2\n", ["pip install demo-tool"]), ("0\n", []), ("", [])):
+        probe = Probe(tmp_path, {"pypi.org/pypi/demo-tool/json": links}, on_pypi=["demo-tool"])
+        assert [f for f, _ in _fixes("pip install demo", none + NOT_THERE, probe, own=["demo", "demo-tool"],
+                                     slug="me/demo") if "git+" not in f] == found
     out = "WARNING: demo 1.0 does not provide the extra 'postgre'\n"
     assert _fixes("pip install demo[postgre]", out, Probe(tmp_path, extras=["postgres", "all"])) == [
         ("pip install demo[postgres]", True)]
@@ -283,6 +287,45 @@ def test_what_the_error_says(tmp_path) -> None:
         ("demo up --local  # start", False)]
     assert _fixes("demo", "Set it: export DEMO_HOME=/tmp/demo\n", probe) == [
         ("export DEMO_HOME=/tmp/demo", False)]
+
+
+@pytest.mark.parametrize("error", [
+    "Error: collection exists already, it already exists. Use --renew to go on\n",
+    "Error: folder is not empty: add --recreate-all\n", "Error: use --fresh\n"])
+def test_no_option_that_wipes_what_is_there(tmp_path, error: str) -> None:
+    assert _fixes("demo up", error, Probe(tmp_path)) == []
+
+
+def test_a_program_that_only_a_python_package_has(tmp_path) -> None:
+    out = "bash: pytest: command not found\n"
+    assert _fixes("pip install demo\npytest", out, Probe(tmp_path)) == [("pip install pytest", False)]
+    assert _fixes("pytest", out, Probe(tmp_path)) == []  # nothing says that it's about Python
+
+
+def test_an_option_that_got_longer(tmp_path) -> None:
+    probe = Probe(tmp_path, {"demo --help": "--output-dir DIR\n--name\n"})
+    assert _fixes("demo --out x", "demo: error: unrecognized arguments: --out x\n", probe) == [
+        ("demo --output-dir x", True)]
+    probe = Probe(tmp_path, {"demo --help": "--ignore-case\n"})
+    assert _fixes("demo --ignorecase", "error: unrecognized arguments: --ignorecase\n", probe) == [
+        ("demo --ignore-case", False)]
+
+
+def test_an_extra_that_pip_only_warns_of(tmp_path) -> None:
+    out = ("WARNING: demo 1.0 does not provide the extra 'postgre'\n"
+           "ModuleNotFoundError: No module named 'pg'\n")
+    assert _fixes("pip install 'demo[postgre]'\ndemo", out, Probe(tmp_path, extras=["postgres"])) == [
+        ("pip install 'demo[postgres]'", True)]
+    # What people call the packages for the tests differs.
+    out = "WARNING: demo 1.0 does not provide the extra 'test'\nbash: pytest: command not found\n"
+    assert ("pip install 'demo[dev]'", True) in _fixes(
+        "pip install 'demo[test]'\npytest", out, Probe(tmp_path, extras=["dev", "docs"]))
+
+
+def test_an_example_file_with_another_name(tmp_path) -> None:
+    _files(tmp_path, ".env.sample")
+    out = "cp: cannot stat '.env.example': No such file or directory\n"
+    assert ("cp .env.sample .env", False) in _fixes("cp .env.example .env", out, Probe(tmp_path))
 
 
 def test_a_program_that_lists_its_options(tmp_path) -> None:
@@ -637,6 +680,42 @@ def test_it_only_gets_past_the_error() -> None:
     assert _outcome(BlockResult(1, "Error: OPENAI_API_KEY is not set\n", 1, 0.1)) is None  # the new line
 
 
+def test_it_was_cut_off() -> None:
+    past = _outcome(BlockResult(None, "working\n", None, 3.0, timed_out=True, at_line=2))
+    assert past is not None and not past.works and past.then is not None and past.then.timed_out
+    assert _outcome(BlockResult(None, "error: bad\n", None, 3.0, timed_out=True, at_line=2)) is None
+
+
+def test_a_step_that_ends_with_exit_or_printed_an_error_before() -> None:
+    assert _outcome(BlockResult(0, "done\n", None, 0.1, shell_exited=True), OK) == Outcome(True, None)
+    assert _outcome(BlockResult(0, "error: bad\n", None, 0.1, shell_exited=True), OK) is None
+
+
+def test_a_later_step_that_went_well_before() -> None:
+    markdown = "```sh\ncd x\n```\n\n```sh\ndemo c\n```\n"
+    steps = prepare_all(parse(markdown), markdown)
+    bad = BlockResult(1, "error: bad\n", 1, 0.1)
+    before = build(Path("README.md"), steps, {0: bad, 1: OK}, markdown=markdown, strict=True)
+    failed = failure(before, steps, (), None)
+    assert failed is not None
+    corrected = correct(markdown, failed, Proposal("", swaps=(("x", "y"),)))
+    assert corrected is not None
+    after = build(Path("README.md"), steps, {0: OK, 1: bad}, markdown=corrected.markdown, strict=True)
+    assert outcome(before, after, failed, corrected) is None
+
+
+def test_it_prints_something_else_than_the_readme_shows(fix) -> None:
+    readme = "```console\n$ demo --nmae x\nhello x\n```\n"
+    bad = BlockResult(2, BAD.output, 1, 0.1)
+    _, out, _ = fix(readme, bad, BlockResult(0, "bye\n", None, 0.1), options=("--strict",))
+    assert "But it prints something else than the README shows" in out
+
+
+def test_one_file_at_a_time(capsys) -> None:
+    assert main(["fix", ".", "--file", "a.md", "--file", "b.md"]) == 2
+    assert "one file at a time" in capsys.readouterr().err
+
+
 def test_what_only_the_reader_has_is_no_help_if_it_was_that_before() -> None:
     markdown = "```sh\npython3 run.py\n```\n"
     steps = prepare_all(parse(markdown), markdown, lambda path: False)
@@ -646,6 +725,8 @@ def test_what_only_the_reader_has_is_no_help_if_it_was_that_before() -> None:
                               guess=True)]
     corrected = correct(markdown, failed, found[0])
     assert corrected is not None and outcome(report, report, failed, corrected) is None
+    # Nothing that deletes, and no file of the tests.
+    assert [*misplaced(report, steps, markdown, {"db/reset_run.py", "tests/run.py"}, (), None)] == []
     # It is the reader's own.
     assert [*misplaced(report, steps, markdown, {"a.py"}, (), None)] == []
 
@@ -753,6 +834,36 @@ def test_what_may_help_alone_is_tried_alone_first() -> None:
         ("pip install a",), ("pip install b",), ("pip install a b",)]
 
 
+def test_a_folder_that_is_wrong_is_not_the_only_one_tried() -> None:
+    # `cd b` always works; what fails after it says that it's the wrong one.
+    markdown = "```sh\ncd a\ndemo\n```\n"
+    failed, before = _failed(markdown, "bash: cd: a: No such file or directory\n")
+
+    def again(failed: Failure, corrected: Corrected) -> tuple[RunReport, list[Proposal]] | None:
+        steps = prepare_all(parse(corrected.markdown), corrected.markdown)
+        bad = BlockResult(2, "error: x\n", 2, 0.1)
+        return build(Path("README.md"), steps, {0: OK if corrected.added == ("demo c",) else bad},
+                     markdown=corrected.markdown), []
+
+    found = [Proposal("why", swaps=(("cd a", "cd b"),)), Proposal("why", swaps=(("cd a", "demo c"),))]
+    result = search(before, failed, markdown, found, again, lambda: 900, lambda what: None)
+    assert [t.corrected.added for t in result.tries] == [("cd b",), ("demo c",)]
+
+
+def test_a_try_that_unrots_own_time_ends() -> None:
+    markdown = "```sh\ndemo a\n```\n"
+    failed, before = _failed(markdown, "error: bad\n")
+    left = iter((900, 0, 0, 0))
+
+    def again(failed: Failure, corrected: Corrected) -> tuple[RunReport, list[Proposal]] | None:
+        steps = prepare_all(parse(corrected.markdown), corrected.markdown)
+        return build(Path("README.md"), steps, {}, out_of_time=0, total_timeout=1800,
+                     markdown=corrected.markdown), []
+
+    result = search(before, failed, markdown, _to("b1"), again, lambda: next(left), lambda what: None)
+    assert (result.tries, result.runs) == ([], 1) and "were over" in result.broke
+
+
 def test_the_same_error_with_another_address() -> None:
     a, b, c = (_failed("```sh\ndemo\n```\n", f"TypeError: <App at {x}> is bad in /tmp/{x}/a.py\n")[0]
                for x in ("0x7f00", "0x8abc", "0x1 not"))
@@ -804,7 +915,10 @@ Read it before you use it: running isn't proof that it's what you meant."""
     assert "Read them before you use one: running isn't proof" in said
     assert "Did you mean this? It ran in a fresh container:" in _text(_search(_to("b1", guess=True), ["b"]))
     assert "No correction that unrot tried works:\n  - demo a\n  + demo b1" in _text(_search(_to("b1"), []))
-    assert "unrot found no line to suggest for it." in _text(Search())
+    skip = 'If line 2 is right as it is, say so in a line above its block: <!-- unrot: skip "why" -->'
+    said = _text(Search())
+    assert "unrot found no line to suggest for it." in said and skip in said
+    assert skip in _text(_search(_to("b1", guess=True), ["b"]))
 
 
 def test_no_text_of_the_readme_is_a_command_to_github_or_the_terminal() -> None:
@@ -884,7 +998,7 @@ def test_fix_tries_the_file_that_the_project_has(fix, tmp_path) -> None:
     code, out, ran = fix("```sh\nnode index.js\n```\n", OK)
     assert (code, ran) == (EXIT_PASS, ["node src/index.js\n"])
     assert "Did you mean this?" in out and "+ node src/index.js\n" in out
-    assert "line 2 goes wrong: the project has no index.js there\n" in out
+    assert "line 2 may be wrong: the project has no index.js there\n" in out
 
 
 def test_fix_says_how_unrot_helped(fix, tmp_path) -> None:
@@ -918,3 +1032,13 @@ def test_fix_in_a_container(tmp_path, base_image, capsys) -> None:
     assert main(["fix", "--strict", str(repo)]) == EXIT_FAIL
     out = capsys.readouterr().out
     assert "- $ cd server\n+ $ cd app/server\n" in out and "Line 4 now works." in out
+
+
+@pytest.mark.docker
+@pytest.mark.network
+def test_fix_finds_the_package_of_a_program(tmp_path, base_image, capsys) -> None:
+    repo = _make_repo(tmp_path)
+    (repo / "show.py").write_text("import subprocess\nsubprocess.run(['tree', '--version'], check=True)\n")
+    _write(repo, "# Demo\n\n```sh\npython3 show.py\n```\n")
+    assert main(["fix", "--strict", str(repo)]) == EXIT_FAIL
+    assert "+ sudo apt-get install -y tree\n" in capsys.readouterr().out
