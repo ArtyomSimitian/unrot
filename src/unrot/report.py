@@ -2718,7 +2718,7 @@ def ai_lines(ai: Look, rel: str) -> list[str]:
         return [f"{by}no answer: {short(ai.note, 500)}"]
     unseen = [] if ai.saw_files else [
         f"{about(rel, 'Claude saw only the README')}{' and the output' * ai.saw_output}, not your files: "
-        "this folder isn't a git repository."]
+        + ("git names none here that it may open." if ai.in_git else "this folder isn't a git repository.")]
     if not ai.saw_output:
         unseen.append(f"{NO_OUTPUT}.")
     if ai.status != PROBLEM:

@@ -72,6 +72,7 @@ def test_what_git_has_encrypted_stays_private(repo: Path, monkeypatch: pytest.Mo
         return ask(path, *(("check-attr", "--no-such") if args[0] == "check-attr" else args), **more)
     monkeypatch.setattr(checkout, "_run_git", fails)
     assert ProjectFiles(repo).names == []
+    assert "git names none here" in ProjectFiles(repo).list()
 
 
 @pytest.mark.parametrize("name", [

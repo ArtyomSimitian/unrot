@@ -17,7 +17,7 @@ from collections.abc import Iterable, Iterator
 from itertools import chain, islice
 from pathlib import Path, PurePosixPath
 
-from unrot.checkout import git_files
+from unrot.checkout import git_files, top_folder
 
 MAX_FILE = 1024 * 1024  # bytes; more is data or a bundle, not code to read
 MAX_LINES = 400  # per read
@@ -254,12 +254,14 @@ class ProjectFiles:
         # As git holds them, so there are no links (nor submodules) among them.
         self.names = [n for n in git_files(self.root) if not holds_secrets(n)]
         self._known = frozenset(self.names)
+        self.in_git = bool(self.names) or top_folder(self.root) is not None
 
     def list(self, folder: str = "") -> str:
         prefix = _folder(folder)
         found = [n for n in self.names if n.startswith(prefix)]
         if not found:
             return (f"No tracked files in {_short(folder)!r}." if prefix
+                    else "No files: git names none here that you may open." if self.in_git
                     else "No files: this folder isn't a git repository.")
         if len(found) <= MAX_NAMES:
             return _cut("\n".join(found))

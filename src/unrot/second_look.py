@@ -131,8 +131,9 @@ class Look:
     note: str = ""
     """For `no answer` and `not asked`: why."""
     saw_files: bool = True
+    """Whether git named files that Claude could open."""
+    in_git: bool = True
     saw_output: bool = True
-    """Whether the project is a git repository, so that Claude could open files."""
     lost: float = 0.0
     """Dollars that the requests whose reply never came may have cost at most, on top of `cost`."""
 
@@ -204,7 +205,7 @@ def look(client: Anthropic, limit: float, markdown: str, blocks: list[BlockRepor
         answer = talk.run(_question(markdown, blocks, outputs, private))
         found = _checked(answer, markdown, blocks, outputs, steps, files)
         return replace(found, cost=talk.cost, lost=talk.lost, saw_files=bool(files.names),
-                       saw_output=private is not None,
+                       in_git=files.in_git, saw_output=private is not None,
                        note=found.note or ("" if private is not None else NO_OUTPUT))
     except _NoAnswer as e:
         return nothing(str(e))

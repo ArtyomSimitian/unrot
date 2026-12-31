@@ -248,6 +248,12 @@ def test_a_folder_without_git(ask: Ask, repo: Path, capsys: pytest.CaptureFixtur
     assert not found.saw_files
     report.print_table(_report(found))
     assert "isn't a git repository" in capsys.readouterr().out
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)  # and nothing added yet
+    found = ask(FakeClaude(answer(problem=False)))
+    assert not found.saw_files
+    report.print_table(_report(found))
+    out = capsys.readouterr().out
+    assert "not your files: git names none here that it may open." in out and "isn't a git" not in out
 
 
 def test_cost(ask: Ask) -> None:
