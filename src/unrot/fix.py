@@ -299,6 +299,25 @@ def proposals(failed: Failure, probe: Probe) -> list[Proposal]:
     return sorted(dict.fromkeys(found), key=lambda p: p.guess)
 
 
+_INSTALLER = re.compile(r"((?:uv |poetry run )?pip install|sudo apt-get install -y) (?!-)(.+)")
+
+
+def both(first: Proposal, then: Proposal) -> Proposal | None:
+    """One that lacked something else, too. None if the second says nothing new."""
+    above = list(first.above)
+    for line in then.above:
+        last, new = _INSTALLER.fullmatch(above[-1]) if above else None, _INSTALLER.fullmatch(line)
+        if last and new and last[1] == new[1]:
+            above[-1] = " ".join(dict.fromkeys(f"{above[-1]} {new[2]}".split(" ")))
+        elif line not in above:
+            above.append(line)
+    if tuple(above) == first.above and not then.swaps and not then.more:
+        return None
+    return Proposal(first.why if first.why == then.why else f"{first.why}, and {then.why}", tuple(above),
+                    (*first.swaps, *then.swaps), " ".join(filter(None, (first.more, then.more))),
+                    first.guess or then.guess)
+
+
 # What makes an install or a download less safe, or hides an error, is nothing to put into a README.
 _NOT_THESE = re.compile(
     r"--(?:help|version|verbose|debug|dry-run|list|quiet|force|insecure|trusted-host|no-(?:check|verify|strict)\S*"
@@ -371,6 +390,22 @@ def _instead(failed: Failure, name: str, names: Iterable[str], why: str,
         return []
     like = near(name, names, least)
     return [Proposal(why, swaps=((name, n),), guess=_plain(n) != _plain(name)) for n in like]
+
+
+_TOOL = re.compile(r"/uv/tools/([\w.-]+)/|/pipx/venvs/([\w.-]+)/")
+
+
+def _install(failed: Failure, why: str, *packages: str) -> Proposal:
+    """These packages for the program that failed, in the environment that it runs in."""
+    quoted = _quoted([*packages])
+    with_them = f"--with {quoted.replace(' ', ' --with ')}"
+    if m := _TOOL.search(failed.output):
+        return Proposal(why, above=(f"uv tool install {with_them} {m[1]}" if m[1] else
+                                    f"pipx runpip {m[2]} install {quoted}",))
+    if m := re.search(r"(?<![\w-])(?:uvx|uv run)(?= )", failed.command):
+        return Proposal(why, swaps=((m[0], f"{m[0]} {with_them}"),))
+    run = "poetry run " if "poetry run " in failed.command else ""
+    return Proposal(why, above=(f"{run}{_pip(failed)} {quoted}",))
 
 
 def _pip(failed: Failure) -> str:
@@ -736,6 +771,10 @@ def _modules(failed: Failure, probe: Probe) -> Iterator[Proposal]:
     """A Python module that nothing in the README installs."""
     if is_installer(failed.command) or (m := _NO_MODULE.search(failed.output)) is None:
         return
+    if m[1].split(".")[0] == "distutils":
+        yield _install(failed, "Python 3.12 has no distutils any more, setuptools has", "setuptools")
+    if "." in m[1] and f"-m {m[1]}" not in failed.command and not m[1].startswith("google."):
+        return  # the package is there, and lacks that part: _moved_on
     module = m[1].split(".")[0]
     package = _package(module) or module
     if module in _GONE:
@@ -769,8 +808,84 @@ def _modules(failed: Failure, probe: Probe) -> Iterator[Proposal]:
         if name not in text:
             yield Proposal("a file of the project lists it", above=(f"{pip} -r {name}",))
     if (known or lists) and probe.on_pypi(package) == ("here",):
-        yield Proposal("nothing installs that module", above=(f"{pip} {package}",))
+        yield _install(failed, "nothing installs that module", package)
 
+
+# -- packages that moved on
+
+_HAS_PKG_RESOURCES = "setuptools<82"
+_INSTALLED = re.compile(r"(/[^\s'\"]*?/site-packages)/([A-Za-z_][\w-]*)")
+_CHANGED = re.compile(r"cannot import name '[^'\n]+' from (?:partially initialized module )?'([A-Za-z_]\w*)"
+                      r"|module '([A-Za-z_]\w*)[^'\n]*' has no attribute|No module named '([A-Za-z_]\w*)\.")
+# For each of these modules, whether its package has had a release since that breaks what came before, by its
+# number, and which was the newest when the project's own release came out, or else its last commit.
+_WHAT_IS_NEWER = """
+import importlib.metadata as meta, json, re, subprocess, sys, urllib.request
+folder, own, modules = sys.argv[1], sys.argv[2].split(","), sys.argv[3].split(",")
+plain = lambda name: re.sub("[-_.]+", "-", name or "").lower()
+def releases(name):
+    with urllib.request.urlopen("https://pypi.org/pypi/" + plain(name) + "/json", timeout=15) as told:
+        found = json.load(told)["releases"]
+    return {v: min(f["upload_time"] for f in files) for v, files in found.items()
+            if files and not all(f["yanked"] for f in files)}
+def numbers(version):
+    if re.fullmatch("[0-9]+([.][0-9]+)*", version):
+        return tuple(map(int, version.split("."))) + (0, 0)
+packages = list(meta.distributions(path=[folder]))
+when = ""
+for p in packages:
+    if plain(p.metadata["Name"]) in own:
+        try:
+            when = releases(p.metadata["Name"]).get(p.version, "")
+        except OSError:
+            pass
+if not when:
+    when = subprocess.run(["git", "log", "-1", "--format=%cI"], capture_output=True, text=True).stdout.strip()
+for module in modules if when else ():
+    for p in packages:
+        if plain(p.metadata["Name"]) in own or not any(
+                f.parts[0] in (module, module + ".py") for f in p.files or ()):
+            continue
+        now = numbers(p.version)
+        then = max((numbers(v), v) for v, at in list(releases(p.metadata["Name"]).items()) + [("0", "")]
+                   if numbers(v) and at[:19] <= when[:19])
+        if now and then[1] != "0" and now[:2] > then[0][:2]:
+            major, minor = then[0][:2]
+            limit = str(major + 1) if now[0] > major else str(major) + "." + str(minor + 1)
+            print("newer", p.metadata["Name"], p.version, then[1], limit)
+        break
+"""
+
+
+def _moved_on(failed: Failure, probe: Probe) -> Iterator[Proposal]:
+    """A package that the project needs has a new release that breaks it, and nothing keeps pip from it."""
+    if is_installer(failed.command):
+        return
+    if re.search(r"No module named '?pkg_resources", failed.output):
+        yield _install(failed, "setuptools 82 dropped pkg_resources", _HAS_PKG_RESOURCES)
+        return
+    # rich breaks long paths into lines, in a box.
+    output = re.sub(r"[ \t]*\u2502\n\u2502[ \t]*", "", failed.output)
+    places = _INSTALLED.findall(output)
+    if not places or not re.search(r"^[\w.]*(?:Error|Exception)\b", output, re.MULTILINE):
+        return
+    named = [next(filter(None, m.groups())) for m in _CHANGED.finditer(output)]
+    folder = places[-1][0]
+    modules = list(dict.fromkeys(
+        [*reversed(named), *(name for at, name in reversed(places) if at == folder)]))
+    own = ",".join(package_name(n) for n in failed.own)
+    told = probe.look(f"python3 -I -c {shlex.quote(_WHAT_IS_NEWER)} {shlex.quote(folder)} {shlex.quote(own)} "
+                      f"{shlex.quote(','.join(modules[:_MOST_MODULES]))}", 90)
+    for line in told.split("\n")[:3]:
+        words = line.split()
+        if len(words) == 5 and words[0] == "newer" and all(re.fullmatch(r"[\w.+-]+", w) for w in words):
+            _, name, now, then, limit = words
+            why = (f"{name} {now} is newer than this project, which came out when {then} was the newest. A "
+                   "limit in its own dependencies would repair it for everyone")
+            yield _install(failed, why, f"{name}<{limit}")
+
+
+_MOST_MODULES = 5
 
 _NODE_MODULE = re.compile(r"Cannot find (?:module|package) '((?:@[\w.-]+/)?[\w-][\w.-]*)")
 
@@ -794,11 +909,15 @@ def _builds(failed: Failure, probe: Probe) -> Iterator[Proposal]:
     """A package that needs torch, say, to be built, and pip builds each in an empty environment."""
     m = _NO_MODULE.search(failed.output)
     call = _ALONE.search(failed.command)
-    if not m or not call or m[1].split(".")[0] in _GONE:
+    if not m or not call:
         return
-    if not (package := _package(m[1].split(".")[0])):
+    module = m[1].split(".")[0]
+    if module == "pkg_resources":
+        needs = f"'{_HAS_PKG_RESOURCES}' wheel"
+    elif module not in _GONE and (package := _package(module)):
+        needs = " ".join(dict.fromkeys([package, "setuptools", "wheel"]))
+    else:
         return
-    needs = " ".join(dict.fromkeys([package, "setuptools", "wheel"]))
     if "--no-build-isolation" in failed.command:
         yield Proposal("the build needs it first", above=(f"{_pip(failed)} {needs}",))
     else:
@@ -1006,4 +1125,4 @@ def _downloads(failed: Failure, probe: Probe) -> Iterator[Proposal]:
 Rule = Callable[[Failure, Probe], Iterator[Proposal]]
 _RULES: tuple[Rule, ...] = (
     _typography, _environment, _folders, _files, _makes_folder, _repeats, _options, _words, _own_program,
-    _said, _builds, _packages, _modules, _node_modules, _system, _downloads, _permission)
+    _said, _builds, _packages, _moved_on, _modules, _node_modules, _system, _downloads, _permission)

@@ -126,10 +126,12 @@ Read it before you use it: running isn't proof that it's what you meant.
   then lists every guess that ran.
 - **"Gets past the error"** means that the command now stops at something else that unrot doesn't have, such as a
   GPU or an API key. Nobody has seen it work.
-- It corrects one step per run, with 5 tries and 30 more minutes at most.
-- **Mostly it finds nothing.** On 32 broken READMEs that its rules had never seen, it found the right line for 3,
-  a wrong "did you mean" for 1, and nothing for 28. About 10 of them probably need an older version of a
-  package, which it doesn't try yet.
+- It corrects one step per run, with several lines if it lacks one thing after the other, 5 tries and 30 more minutes at most.
+- **If a package broke your project with a new release**, it suggests a limit such as `pip install 'mcp<2'`, from
+  the version that was the newest when yours came out. Better put that limit into your project's dependencies.
+- **Mostly it finds nothing.** On 32 broken READMEs that its rules had never seen, it found the right line for 3, and
+  a wrong "did you mean" for 1. Since then it has learned to limit packages: now it's 10 of the same 32,
+  but on new ones expect fewer.
 
 ## What it can't check
 

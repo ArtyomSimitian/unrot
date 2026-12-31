@@ -1248,13 +1248,20 @@ proposes one that it has seen run, and never changes the README. No AI: fixed ru
   while it is still there: a program's `--help`, where the project has a file, which package has a missing
   Ubuntu file (`apt-file`), an extra of the installed package that has a missing module, PyPI, the branches of a
   repository. The rules are for mistakes in the README itself: a wrong folder, name or option, an install or an
-  environment that is missing, what the error says to do. An older Python or a pinned version, for packages that
-  moved on, come later.
+  environment that is missing, what the error says to do. An older Python comes later.
+- **Packages that moved on** (`_moved_on`). If the error comes out of an installed package, or says that it lacks a
+  name, unrot asks PyPI which version of it was the newest when the project's installed version came out (else at
+  its last commit). If the one installed now is a later major or minor version, it proposes that limit:
+  `mcp<2`, `click<8.2`. The name comes from what is installed, so it's never a stranger's. The line goes into the
+  environment that the program runs in (`uv tool install --with`, `pipx runpip`, `uvx --with`). It's no
+  guess, but the lasting repair is in the project's dependencies, and the reason says so.
+- **One thing after the other.** If the command then fails with another error, the rules look at that one in
+  the second container, and the next try has both corrections. A try is a try: 5 in all.
 - **Guesses.** A similar name or one of several places is a guess. Guesses come after all other proposals and
   are printed as "did you mean".
 - **How often it helps.** Measured Dec 31 on 32 broken READMEs, with the rules frozen before: 3 right lines, 1 wrong
-  guess, nothing for 28. Of these, about 10 probably need an older version of a package, 4 need several
-  lines or another way to install, 3 have a bug that no line repairs. Claude judged this, no person.
+  guess, nothing for 28. With the rules for packages that moved on and for one thing after the other, written after
+  that, 10 of the same 32: not a forecast. Claude judged this, no person.
 - **Never proposed:** what makes an install less safe or hides an error (`--force`, `--break-system-packages`,
   `--insecure`, `--passWithNoTests`), what may delete something (`reset`, `--overwrite`), the opposite of what the
   README says (`--cache` for `--no-cache`), a value that the reader has to fill in, and a package only because

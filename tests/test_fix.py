@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import sys
 from collections.abc import Collection
 from pathlib import Path
 
@@ -11,8 +12,8 @@ from tests.test_checkout import _make_repo
 from tests.test_cli import FakeShell, _write
 from unrot import cli
 from unrot.cli import EXIT_FAIL, EXIT_PASS, main
-from unrot.fix import (MOST_TRIES, Corrected, Failure, Outcome, Proposal, correct, failure, misplaced, near,
-                       outcome, proposals, what_it_says)
+from unrot.fix import (_WHAT_IS_NEWER, MOST_TRIES, Corrected, Failure, Outcome, Proposal, both, correct,
+                       failure, misplaced, near, outcome, proposals, what_it_says)
 from unrot.parser import parse
 from unrot.planner import Step, prepare_all
 from unrot.report import RunReport, build
@@ -356,6 +357,57 @@ def test_the_name_of_a_package_whose_module_is_another(tmp_path) -> None:
     assert _fixes("pip install sklearn", out, Probe(tmp_path)) == [("pip install scikit-learn", False)]
 
 
+_TRACE = """Traceback (most recent call last):
+  File "/x/bin/demo", line 3, in <module>
+    from demo.cli import main
+  File "/x/lib/python3.12/site-packages/demo/cli.py", line 5, in <module>
+    import mcp.server.fastmcp
+"""
+
+
+@pytest.mark.parametrize("command, trace, line", [
+    ("demo", _TRACE, "pip install 'mcp<2'"),
+    ("uvx demo", _TRACE, "uvx --with 'mcp<2' demo"),
+    ("uv run demo", _TRACE, "uv run --with 'mcp<2' demo"),
+    ("poetry run demo", _TRACE, "poetry run pip install 'mcp<2'"),
+    ("demo", _TRACE.replace("/x/", "/h/.local/share/uv/tools/demo/"), "uv tool install --with 'mcp<2' demo"),
+    ("demo", _TRACE.replace("/x/", "/h/.local/share/pipx/venvs/demo/"), "pipx runpip demo install 'mcp<2'")])
+def test_a_package_that_moved_on(tmp_path, command: str, trace: str, line: str) -> None:
+    probe = Probe(tmp_path, {"site-packages": "newer mcp 2.4.1 1.26.0 2\n"})
+    out = f"{trace}ModuleNotFoundError: No module named 'mcp.server.fastmcp'\n"
+    assert _fixes(command, out, probe) == [(line, False)]
+
+
+def test_which_packages_moved_on(tmp_path, monkeypatch) -> None:
+    folder = tmp_path / "site-packages"
+    for name, version, module in (("Demo", "1.0", "demo"), ("mcp", "2.4.1", "mcp"), ("click", "8.4", "click"),
+                                  ("typer", "0.9.0", "typer"), ("old", "3.1", "old")):
+        _files(folder, f"{name}-{version}.dist-info/METADATA", f"{module}/__init__.py")
+        (folder / f"{name}-{version}.dist-info/METADATA").write_text(f"Name: {name}\nVersion: {version}\n")
+        (folder / f"{name}-{version}.dist-info/RECORD").write_text(f"{module}/__init__.py,,\n")
+    out = {"demo": {"1.0": 5}, "mcp": {"1.9": 1, "1.26.0": 4, "2.0.0b1": 4, "2.0.0": 6, "2.4.1": 9},
+           "click": {"8.1.8": 3, "8.2": 6, "8.4": 9}, "typer": {"0.9.0": 1, "0.10": 3},
+           "old": {"3.0": 2, "3.1": 9}}
+    pages = {name: {"releases": {v: [{"upload_time": f"2026-0{month}-01T00:00:00", "yanked": False}]
+                                 for v, month in found.items()}} for name, found in out.items()}
+    said = subprocess.run(
+        [sys.executable, "-c", f"""
+import io, json, urllib.request
+pages = {pages!r}
+urllib.request.urlopen = lambda url, timeout: io.StringIO(json.dumps(pages[url.split("/")[4]]))
+exec({_WHAT_IS_NEWER!r})""", str(folder), "demo", "mcp,click,typer,old,demo,gone"],
+        capture_output=True, text=True, check=True).stdout
+    assert said.split("\n") == [
+        "newer mcp 2.4.1 1.26.0 2", "newer click 8.4 8.1.8 8.2", "newer old 3.1 3.0 3.1", ""]
+
+
+def test_pkg_resources(tmp_path) -> None:
+    out = "ModuleNotFoundError: No module named 'pkg_resources'\n"
+    assert _fixes("demo", out, Probe(tmp_path)) == [("pip install 'setuptools<82'", False)]
+    assert _fixes("pip install demo", out, Probe(tmp_path)) == [
+        ("pip install 'setuptools<82' wheel\npip install --no-build-isolation demo", False)]
+
+
 def test_a_folder_for_an_environment(tmp_path) -> None:
     out = "bash: venv/bin/activate: No such file or directory\n"
     assert _fixes("source venv/bin/activate", out, Probe(tmp_path)) == [("python3 -m venv venv", False)]
@@ -561,14 +613,14 @@ def _search(found: list[Proposal], works: Collection[str], seconds: float = 900)
     markdown = "```sh\ndemo a\n```\n"
     failed, before = _failed(markdown, "error: bad\n")
 
-    def again(failed: Failure, corrected: Corrected) -> RunReport | None:
+    def again(failed: Failure, corrected: Corrected) -> tuple[RunReport, list[Proposal]] | None:
         if "never run" in corrected.markdown:
             return None
         ok = any(w in corrected.markdown for w in works)
         steps = prepare_all(parse(corrected.markdown), corrected.markdown)
         last = corrected.end - 1
         return build(Path("README.md"), steps, {0: OK if ok else BlockResult(2, "error: bad\n", last, 0.1)},
-                     markdown=corrected.markdown, strict=True)
+                     markdown=corrected.markdown, strict=True), []
 
     return search(before, failed, markdown, found, again, lambda: seconds, lambda what: None)
 
@@ -583,11 +635,11 @@ def test_a_folder_that_always_works_is_not_the_answer_yet() -> None:
     markdown = "```sh\ncd a\ndemo\n```\n"
     failed, before = _failed(markdown, "bash: cd: a: No such file or directory\n")
 
-    def again(failed: Failure, corrected: Corrected) -> RunReport | None:
+    def again(failed: Failure, corrected: Corrected) -> tuple[RunReport, list[Proposal]] | None:
         steps = prepare_all(parse(corrected.markdown), corrected.markdown)
         right = "cd c" in corrected.markdown
         return build(Path("README.md"), steps, {0: OK if right else BlockResult(2, "error: x\n", 2, 0.1)},
-                     markdown=corrected.markdown, strict=True)
+                     markdown=corrected.markdown, strict=True), []
 
     found = [Proposal("", swaps=(("cd a", f"cd {x}"),)) for x in ("b", "c", "d")]
     result = search(before, failed, markdown, found, again, lambda: 900, lambda what: None)
@@ -598,7 +650,7 @@ def test_a_folder_that_always_works_is_not_the_answer_yet() -> None:
 def test_a_try_that_breaks_off_says_nothing() -> None:
     failed, before = _failed("```sh\ndemo a\n```\n", "error: bad\n")
 
-    def again(failed: Failure, corrected: Corrected) -> RunReport | None:
+    def again(failed: Failure, corrected: Corrected) -> tuple[RunReport, list[Proposal]] | None:
         raise BrokeOff("no space left")
 
     assert search(before, failed, "```sh\ndemo a\n```\n", _to("b1"), again, lambda: 900,
@@ -608,7 +660,7 @@ def test_a_try_that_breaks_off_says_nothing() -> None:
 def test_tries_that_break_off_count() -> None:
     failed, before = _failed("```sh\ndemo a\n```\n", "error: bad\n")
 
-    def again(failed: Failure, corrected: Corrected) -> RunReport | None:
+    def again(failed: Failure, corrected: Corrected) -> tuple[RunReport, list[Proposal]] | None:
         raise BrokeOff("no space left")
 
     result = search(before, failed, "```sh\ndemo a\n```\n", _to(*"bcdefghi"), again, lambda: 900,
@@ -627,6 +679,34 @@ def test_it_stops_at_the_first_that_works_but_lists_every_guess() -> None:
     assert [t.corrected.added[0] for t in sure.tries] == ["demo b1", "demo b2"]
     guesses = _search([*_to("b1"), *_to("b2", "b3", "b4", guess=True)], ["b2", "b4"])
     assert [t.corrected.added[0] for t in guesses.helped] == ["demo b2", "demo b4"]
+
+
+def test_a_command_that_lacks_one_thing_after_the_other() -> None:
+    markdown = "```sh\ndemo\n```\n"
+    failed, before = _failed(markdown, "error: bad\n")
+    lacks = [Proposal(f"needs {x}", above=(f"pip install {x}",)) for x in ("b", "c", "d")]
+
+    def again(failed: Failure, corrected: Corrected) -> tuple[RunReport, list[Proposal]] | None:
+        steps = prepare_all(parse(corrected.markdown), corrected.markdown)
+        has = sum(x in corrected.added[0].split() for x in ("b", "c"))
+        result = OK if has == 2 else BlockResult(2, "error: x\n", 2, 0.1)
+        return build(Path("README.md"), steps, {0: result}, markdown=corrected.markdown), lacks[has:has + 1]
+
+    result = search(before, failed, markdown, [lacks[0], lacks[2]], again, lambda: 900, lambda what: None)
+    assert [t.corrected.added for t in result.tries] == [("pip install b",), ("pip install b c",)]
+    assert [t.proposal.why for t in result.helped] == ["needs b, and needs c"]
+
+
+def test_both_corrections_in_one() -> None:
+    def add(*lines: str) -> Proposal:
+        return Proposal("x", above=lines)
+
+    assert both(add("sudo apt-get install -y a"), add("sudo apt-get install -y b a")) == add(
+        "sudo apt-get install -y a b")
+    assert both(add("cd a"), add("pip install b")) == add("cd a", "pip install b")
+    assert both(add("pip install b"), add("pip install b")) is None
+    assert both(add("pip install a"), add("pip install -r b.txt")) == add(
+        "pip install a", "pip install -r b.txt")
 
 
 def test_it_has_so_many_tries_and_so_much_time() -> None:

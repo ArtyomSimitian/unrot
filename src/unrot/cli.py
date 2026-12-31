@@ -37,7 +37,7 @@ from unrot.checkout import (COPY, NEW_CLONE, Checkout, CheckoutError, Copy, clon
                             hidden_beside, lacks_parts, left_alone, makes_branches, makes_repo, new_beside,
                             not_its_repo, past_the_copy, shares_history, state_matters, top_folder)
 from unrot.fix import (EXTRA_TIME, MOST_TRIES, Corrected, Failure, Proposal, failure, misplaced,
-                       proposals, same_script)
+                       outcome, proposals, same_script, what_it_says)
 from unrot.image import IMAGE_PYTHON, ImageError, ensure_image, find_docker, still
 from unrot.installs import (adds_to_project, block_for_contributors, example_for_users, for_a_project_of,
                             for_contributors, installs_release, said_for_contributors)
@@ -1295,6 +1295,11 @@ def _fix(args: argparse.Namespace) -> int:
         chances: list[tuple[Failure, list[Proposal]]] = []
         until = 0.0
 
+        def look(failed: Failure, shell: ShellSession, ended: dict[int, str]) -> list[Proposal]:
+            with contextlib.suppress(UnrotError), _time_limit(EXTRA_TIME // 3, "too slow"):
+                return proposals(failed, InFolder(shell, ended.get(failed.block.index, "")))
+            return []
+
         def take(r: report.RunReport, shell: ShellSession | None, ended: dict[int, str]) -> None:
             nonlocal until
             reports.append(r)
@@ -1308,11 +1313,9 @@ def _fix(args: argparse.Namespace) -> int:
                 chances.append((failed, []))
             if failed is not None and shell is not None:
                 print(f"unrot: line {failed.line} goes wrong; looking for a correction ...", file=sys.stderr)
-                folder = ended.get(failed.block.index, "")
-                with contextlib.suppress(UnrotError), _time_limit(EXTRA_TIME // 3, "too slow"):
-                    chances[:] = [(failed, proposals(failed, InFolder(shell, folder)))]
+                chances[:] = [(failed, look(failed, shell, ended))]
 
-        def again(failed: Failure, corrected: Corrected) -> report.RunReport | None:
+        def again(failed: Failure, corrected: Corrected) -> tuple[report.RunReport, list[Proposal]] | None:
             added = corrected.line - failed.line
 
             def moved(lines: list[int]) -> list[int]:
@@ -1332,10 +1335,23 @@ def _fix(args: argparse.Namespace) -> int:
             old = next(s for s in loaded.steps if s.block.index == failed.block.index)
             if same_script(old.script or "", step.script or ""):
                 return None
-            _run(changed, plan, lambda r, *_: reports.append(r))
-            return reports.pop()
+            told: list[report.RunReport] = []
+            more: list[Proposal] = []
 
-        def tried(failed: Failure, corrected: Corrected) -> report.RunReport | None:
+            def then(r: report.RunReport, shell: ShellSession | None, ended: dict[int, str]) -> None:
+                told.append(r)
+                with _judging():
+                    now = failure(r, plan.steps, own, checkout.slug)
+                    helped = outcome(reports[0], r, failed, corrected)
+                # It may lack one thing after the other.
+                if shell and not helped and now and now.block.index == failed.block.index and (
+                        now.line == corrected.line and what_it_says(now) != what_it_says(failed)):
+                    more.extend(look(now, shell, ended))
+
+            _run(changed, plan, then)
+            return told[0], more
+
+        def tried(failed: Failure, corrected: Corrected) -> tuple[report.RunReport, list[Proposal]] | None:
             try:
                 return again(failed, corrected)
             except (UnrotError, CheckoutError, SessionError, ImageError) as e:

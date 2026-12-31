@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import re
 import textwrap
+from collections import deque
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, NamedTuple
 
 from unrot import report
-from unrot.fix import (EXTRA_TIME, MOST_TRIES, Corrected, Failure, Outcome, Proposal, correct, outcome,
+from unrot.fix import (EXTRA_TIME, MOST_TRIES, Corrected, Failure, Outcome, Proposal, both, correct, outcome,
                        what_it_says)
 from unrot.report import BlockReport, RunReport, clean, in_words, quoted, short
 from unrot.verdict import COULDNT_VERIFY
@@ -50,14 +52,18 @@ class Search:
         return found
 
 
-def search(before: RunReport, failed: Failure, markdown: str, found: Sequence[Proposal],
-           again: Callable[[Failure, Corrected], RunReport | None], time_left: Callable[[], float],
-           say: Callable[[str], None], most: int = MOST_TRIES) -> Search:
+Again = Callable[[Failure, Corrected], tuple[RunReport, Sequence[Proposal]] | None]
+
+
+def search(before: RunReport, failed: Failure, markdown: str, found: Sequence[Proposal], again: Again,
+           time_left: Callable[[], float], say: Callable[[str], None], most: int = MOST_TRIES) -> Search:
     """Run the README `again` with one proposal after another in it, until one helps. Of guesses all that
     there is a try for, as more than one of them may run. `again` gives None if there is nothing to try:
-    the plan leaves out what the proposal adds."""
-    result, seen = Search(), {markdown}
-    for proposal in found:
+    the plan leaves out what the proposal adds. Else also what may repair the error that the same command has
+    then, if it's another one: the next try has both."""
+    result, seen, left = Search(), {markdown}, deque(found)
+    while left:
+        proposal = left.popleft()
         if any(not t.proposal.guess and (t.outcome is None or t.outcome.then is None or not _moves(proposal))
                or t.proposal.guess != proposal.guess for t in result.helped):
             break
@@ -80,8 +86,11 @@ def search(before: RunReport, failed: Failure, markdown: str, found: Sequence[Pr
         if after is None:
             result.runs -= 1
         else:
-            result.tries.append(Try(proposal, corrected, outcome(before, after, failed, corrected),
-                                    _with_help(before, after, corrected)))
+            r, more = after
+            became = outcome(before, r, failed, corrected)
+            result.tries.append(Try(proposal, corrected, became, _with_help(before, r, corrected)))
+            if became is None and not proposal.guess:
+                left.extendleft(p for p in map(partial(both, proposal), reversed(more)) if p and not p.guess)
     return result
 
 
