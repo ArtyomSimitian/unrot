@@ -2062,6 +2062,15 @@ def test_conda_is_answered_with_its_hook_loaded(shell: ShellSession) -> None:
     assert "made" in done.output, done
 
 
+def test_a_new_terminal_with_a_locale_that_is_not_there(shell: ShellSession, quick: None) -> None:
+    assert shell.run("export LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8\n").ok
+    assert shell.run(f"python3 -c '{_SERVE.format(8166)}'\n", timeout=60).kept_terminal
+    r = shell.run("sleep 60\n", timeout=2)
+    assert r.timed_out and r.went_on, r
+    r = shell.run("echo $LANG\n")
+    assert r.ok and r.output == "en_US.UTF-8\n", r
+
+
 def test_exported_functions_are_in_the_new_terminal(shell: ShellSession, quick: None) -> None:
     assert shell.run("greet() { echo hi; }\nexport -f greet\n").ok
     assert shell.run(f"python3 -c '{_SERVE.format(8164)}'\n", timeout=60).kept_terminal

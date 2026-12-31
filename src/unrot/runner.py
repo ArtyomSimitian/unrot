@@ -687,6 +687,9 @@ g update-ref "refs/heads/$name" "$commit" && g symbolic-ref HEAD "refs/heads/$na
 } || :
 """
 
+# What each new bash says after `export LC_ALL=en_US.UTF-8`, which the image doesn't have.
+_NO_LOCALE = re.compile(r"^.*\bwarning: setlocale: .*\n", re.MULTILINE)
+
 # What of the copy a new clone doesn't have: files with changes that aren't
 # committed, new files, and branches but for the one that it is on.
 _COPY_STATE = r"""
@@ -1259,7 +1262,7 @@ class ShellSession:
         # Wait for the setup to finish and check it printed nothing else, so a
         # broken wrapper can't leak errors into the first block's output.
         rc, out, _, ended = self._control("\n".join(setup), timeout=60)
-        pid = _decode(out).strip()
+        pid = _NO_LOCALE.sub("", _decode(out)).strip()
         if ended or rc != "0" or not pid.isdecimal():
             raise SessionError(f"shell setup failed (exit {rc}): {_decode(out)[-500:]}")
         self._shell_pid = pid
