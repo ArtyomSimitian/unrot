@@ -1952,7 +1952,8 @@ def _clear_kind(step: Step, b: BlockReport, result: BlockResult, markdown: str,
             folders or {}):
         return None  # "In `web`:"
     if kind in (OPTION, VALUE, NEEDS_OPTION, NEEDS_ARGUMENT) and any(
-            two_of_a_name(c.name, markdown) for c in commands_in(command) if package_name(c.name) not in own):
+            two_of_a_name(c.name, f"{ran}\n{above}") for c in commands_in(command)
+            if package_name(c.name) not in own):
         return None  # which of them runs depends on the reader's PATH
     if result.shorthand:
         return None  # `demo start/stop`: the reader takes one of the two
