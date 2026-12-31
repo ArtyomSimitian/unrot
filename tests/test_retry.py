@@ -525,6 +525,13 @@ def test_a_server_that_is_needed_or_in_trouble_stays() -> None:
         assert len(shell.ran) == runs, later
 
 
+def test_a_server_that_lacked_a_tool_does_not_run_beside_the_next_one() -> None:
+    shell, ran = _run('BIN="$(yarn global bin)" foo', replace(_missing("yarn", 1, 1), port=8000), OK)
+    assert ran.result.ok and shell.supplied == ["yarn"] and shell.stopped == ["port 8000"]
+    shell, _ = _run("yarn x", _missing("yarn", 1, 1), OK)
+    assert shell.supplied == ["yarn"] and not shell.stopped
+
+
 def test_only_a_later_step_needs_the_server() -> None:
     md = "```sh\ncurl localhost:80\n```\n\n```sh\ndemo\ndemo -d\n```\n"
     steps = prepare_all(parse(md), md)

@@ -649,6 +649,9 @@ def _from_line(script: str, at: int) -> str:
 
 def _again(shell: ShellSession, step: Step, rest: tuple[str, int], budget: Budget,
            before: BlockResult) -> BlockResult:
+    if before.port is not None and not before.kept_terminal:
+        # Its server is up, though the command had an error: a second one beside it may not start.
+        shell.stop_server_on(f"port {before.port}")
     again = _run(shell, step, rest[0], budget)
     return replace(again, duration=before.duration + again.duration)
 
