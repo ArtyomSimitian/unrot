@@ -82,10 +82,12 @@ def test_the_tested_repos_python_modules_are_not_used(tmp_path: Path, work: Path
 
 
 def test_the_jobs_settings_dont_leave_unrot_out(tmp_path: Path, work: Path) -> None:
-    # They are for `uv sync` in a Docker build, and unrot is a project, too.
-    uv = "#!/bin/bash\necho \"${UV_NO_INSTALL_PROJECT-unset} ${UV_NO_INSTALL_LOCAL-unset}\"\n"
-    code, printed, _ = run_action(tmp_path, ".", uv, UV_NO_INSTALL_PROJECT="1", UV_NO_INSTALL_LOCAL="1")
-    assert (code, printed) == (0, "unset unset\n" * 2)
+    # They are for `uv sync` in a Docker build, or for torch, and unrot is a project, too.
+    names = ["UV_NO_INSTALL_PROJECT", "UV_NO_INSTALL_LOCAL", "UV_NO_INSTALL_WORKSPACE",
+             "UV_NO_BUILD_ISOLATION"]
+    uv = f"#!/bin/bash\necho \"{' '.join(f'${{{name}-unset}}' for name in names)}\"\n"
+    code, printed, _ = run_action(tmp_path, ".", uv, **dict.fromkeys(names, "1"))
+    assert (code, printed) == (0, "unset unset unset unset\n" * 2)
 
 
 @pytest.mark.parametrize("code", [1, 2, 137])
