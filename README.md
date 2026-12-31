@@ -126,9 +126,10 @@ Read it before you use it: running isn't proof that it's what you meant.
   then lists every guess that ran.
 - **"Gets past the error"** means that the command now stops at something else that unrot doesn't have, such as a
   GPU or an API key. Nobody has seen it work.
-- It corrects one step per run, with 5 tries and 30 more minutes at most. Often it finds nothing: in a trial on
-  28 broken READMEs, fixed rules like these repaired 11, and 4 of those needed older versions of packages or of
-  Python, which `unrot fix` doesn't try yet.
+- It corrects one step per run, with 5 tries and 30 more minutes at most.
+- **Mostly it finds nothing.** On 32 broken READMEs that its rules had never seen, it found the right line for 3,
+  a wrong "did you mean" for 1, and nothing for 28. About 10 of them probably need an older version of a
+  package, which it doesn't try yet.
 
 ## What it can't check
 

@@ -1251,8 +1251,10 @@ proposes one that it has seen run, and never changes the README. No AI: fixed ru
   environment that is missing, what the error says to do. An older Python or a pinned version, for packages that
   moved on, come later.
 - **Guesses.** A similar name or one of several places is a guess. Guesses come after all other proposals and
-  are printed as "did you mean". In a count on 118 broken READMEs, they were right 3 times and wrong 4 times, and
-  no other proposal was wrong.
+  are printed as "did you mean".
+- **How often it helps.** Measured Dec 31 on 32 broken READMEs, with the rules frozen before: 3 right lines, 1 wrong
+  guess, nothing for 28. Of these, about 10 probably need an older version of a package, 4 need several
+  lines or another way to install, 3 have a bug that no line repairs. Claude judged this, no person.
 - **Never proposed:** what makes an install less safe or hides an error (`--force`, `--break-system-packages`,
   `--insecure`, `--passWithNoTests`), what may delete something (`reset`, `--overwrite`), the opposite of what the
   README says (`--cache` for `--no-cache`), a value that the reader has to fill in, and a package only because
