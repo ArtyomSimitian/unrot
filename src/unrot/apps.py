@@ -101,7 +101,7 @@ def _commands_in(settings: object, depth: int = 0) -> Iterator[tuple[list[str], 
 
 def _added(text: str) -> Iterator[tuple[int, list[str], dict[str, str], bool]]:
     """The same for `claude mcp add demo -e KEY=x -- uvx demo`, with the line in the block."""
-    for at, line in commands_by_line(split_lines(re.sub(r"(?m)^\s*[$%] ", "", text))):
+    for at, line in commands_by_line(split_lines(re.sub(r"(?m)^[^\S\n]*[$%] ", "", text))):
         for c in line:
             words = [w.text for w in c.words]
             if words[:1] and words[0] in _ADDS_SERVER and words[1:3] == ["mcp", "add"] and "--" in words:
