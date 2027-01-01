@@ -450,7 +450,7 @@ READMEs:
   installs, the block stops there (3.2, rule 4).
 - **Untagged and indented blocks**, and console blocks without prompts, run
   only if every line looks like a command. Not if the last one is `[ -f x ] && . x`, for a `~/.bashrc`: it returns 1
-  where there is no x.
+  where there is no x. Nor if it has a `dpkg -i x.deb`, unless a line above gets that file.
 - **An install command in prose** (in backticks, or the README's only one, in a quote that is all there is under "Installation": `> pip install demo`) runs only if no code block installs
   anything (a file tree, a config file or a block for another OS doesn't count), and only a plain install, not an optional extra. Nor does it run if its own sentence says that nobody is to run it, or not yet
   ("isn't on PyPI yet, so `pip install x` won't work", "Coming soon: `pip install x`", "don't `pip install x`"); "If you

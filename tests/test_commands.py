@@ -44,6 +44,7 @@ def _steps(md: str):
     "autoreconf -i\n./configure --with-x\nmake\nsudo ldconfig",
     "[ $(uname -m) = x86_64 ] && curl -Lo ./kind https://x.dev/kind\nchmod +x ./kind",
     "[[ -f x ]] || touch x", "test -f x && rm x\nmake", "pip install x\nhash -r",
+    'wget -q \\\n  "https://x.dev/v1/x_${V}.deb"\nsudo dpkg -i "./x_${V}.deb"  # or apt\ndemo run',
     "test -f x && rm x || true", "[ -f x ] && . ./x\nmake",
 ])
 def test_commands(text: str) -> None:
@@ -83,6 +84,10 @@ def test_commands(text: str) -> None:
     "$ 100",
     "[ OK ] Started it", "[ OK ]", "[ 12% ] x\n[ 50% ] y", "test 1 passed", "test: a && b", "hash 3f2a9c",
     "dpkg: error processing archive", "ldconfig 2.39",
+    # A file that the reader gets somewhere else.
+    "sudo dpkg -i demo_1.0_amd64.deb", "sudo dpkg -i demo_*.deb\nsudo apt-get install -f",
+    "curl -LO https://x.dev/a.deb\nsudo dpkg -i b.deb", "make\n# get a.deb\nsudo dpkg -i a.deb",
+    "sudo dpkg -i <file>.deb\nmake", "sudo dpkg -r demo",
     # The block ends with 1 if there is no such file, which nobody sees in a `~/.bashrc`.
     "[ -f ~/.x.bash ] && source ~/.x.bash", 'export A="$HOME/.x"\n[ -s "$A/x.sh" ] && \\. "$A/x.sh"  # load',
     "make\n[[ -r x ]] && . x", "make\ntest -f x && rm x\n\n# done", "make\n[ -f x ] && \\\n  rm x",
