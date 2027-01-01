@@ -202,12 +202,15 @@ class Start:
     """Of that package."""
     others: str | None = None
     """If uvx finds no program of this name in its package: those that it has, with a space between them."""
+    refused: str = ""
+    """The option or the command that an app gives it and its parser doesn't know."""
 
 
 # Run like _SCRIPT: does what the program's own command does before it calls its `main`, and the imports that
 # its `main` makes in any case, and no more.
 _START_SCRIPT = r'''
-import ast, importlib, inspect, json, os, re, runpy, select, shutil, signal, sys, textwrap, threading
+import ast, importlib, inspect, json, os, re, runpy, select, shutil, signal, sys, tempfile, textwrap
+import threading
 from importlib import metadata
 def same(name): return name.lower().replace("_", "-").replace(".", "-")
 out, serving = os.dup(1), False
@@ -275,12 +278,23 @@ def begin(e):
             later = True  # what comes before may end with what the reader lacks
             continue
         exec(compile(ast.Module([node], []), "main", "exec"), {**inspect.unwrap(main).__globals__})
+def refusal(args):  # in the words of argparse and click
+    os.lseek(2, 0, 0)
+    said = os.read(2, 65536).decode("utf-8", "replace")
+    for words in re.findall(r"(?m)^[\w. -]+: error: unrecognized arguments: (.+)|No such option:? '?(-[\w-]+)"
+                            r"|No such command '([\w-]+)'", said):
+        for word in " ".join(words).split():
+            word = word.split("=")[0].rstrip(".")
+            if any(word == a.split("=")[0] for a in args): return word
 def tell(kind, *said):
     sys.stdout.flush()
     os.write(out, ("\n" + "\t".join((kind, *said)) + "\n").encode("utf-8", "replace"))
 def attempt(program, module, load):
     try: load()
     except BaseException as error:
+        if serving and isinstance(error, SystemExit) and error.code == 2:
+            if word := refusal(sys.argv[1:]): tell("unrot-no-such", program, module, word)
+            return
         while len(getattr(error, "exceptions", ())) == 1: error = error.exceptions[0]  # of a task group
         # Else it wants a key, a screen or a file of the reader's.
         if not isinstance(error, (ImportError, AttributeError, TypeError)) or serving and after(error): return
@@ -300,7 +314,7 @@ def serve(load, args, env):  # as the app does, up to the answer to its first qu
     hears, says = os.pipe()
     os.dup2(asks, 0)
     os.dup2(says, 1)
-    os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
+    with tempfile.TemporaryFile() as errors: os.dup2(errors.fileno(), 2)
     def listen(tells):
         got = b""
         while not re.search(rb'"id" *: *1\b', got):
@@ -375,7 +389,11 @@ def read_starts(output: str) -> list[Start]:
     lacks = re.findall(r"^unrot-none\t([^\t\n]+)\t(.{0,300})$", output, re.MULTILINE)
     found = re.findall(r"^unrot-start\t([^\t\n]*)\t([^\t\n]+)\t([^\t\n]*)\t([^\t\n]*)\t(.{1,1000})",
                        output, re.MULTILINE)
-    return [*(Start(program, "", f"uvx: no program `{program}` in its package", others=others)
+    refused = re.findall(r"^unrot-no-such\t([^\t\n]*)\t([^\t\n]*)\t(-{0,2}[\w-]{1,100})$", output,
+                         re.MULTILINE)
+    return [*(Start(program, "" if program else module, f"it has no `{word}`", refused=word)
+              for program, module, word in refused),
+            *(Start(program, "", f"uvx: no program `{program}` in its package", others=others)
               for program, others in lacks),
             *(Start(program, module, re.sub(r"(No module named '[^']*')\. .*", r"\1", error), top,
                     *package.partition(" ")[::2])
@@ -513,6 +531,8 @@ def cant_start(start: Start, readme: str, own: Collection[str], alone: bool = Fa
     missing, is_module = _missing(start)
     if start.others is not None:
         return True
+    if start.refused:  # `--your-option` stands for one
+        return not re.match(r"--?(?:your|my|some|option|flag|arg)", start.refused)
     if not missing or _OTHER_SYSTEM.search(missing):
         return False
     if start.package:
@@ -546,6 +566,9 @@ def what_it_needs(start: Start) -> str:
 def why_not(start: Start) -> str:
     """Why nobody can start or import it, for the report."""
     name = f"`{start.program or start.module}`"
+    if start.refused:
+        kind = "option" if start.refused.startswith("-") else "command"
+        return f"{name} ends at once: it has no {kind} `{start.refused}`"
     if start.others is None:
         return f"{name} needs {what_it_needs(start)}"
     only = ", ".join(f"`{other}`" for other in start.others.split())

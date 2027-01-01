@@ -14,6 +14,7 @@ from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from functools import lru_cache
 from importlib.resources import files
+from pathlib import Path
 from shlex import quote
 
 from unrot.check import package_name
@@ -25,6 +26,7 @@ from unrot.usage import NOT_NOW, for_another_version, installs
 TIMEOUT = 60  # for all of them
 MARK = "unrot-refused"
 _MOST_LINES = 200
+_BY_MODULE = "python -m "
 
 
 @dataclass(frozen=True)
@@ -39,7 +41,7 @@ class Call:
 class Refusal:
     call: Call
     kind: str
-    """`command` or `option`."""
+    """`command`, `option` or `module` (of `python -m`)."""
     word: str
     """What the program doesn't have, as the README spells it."""
     has: str
@@ -50,6 +52,13 @@ class Refusal:
         args = self.call.args
         above = args[:args.index(self.word)] if self.kind == "command" and self.word in args else ()
         return " ".join((self.call.program, *above))
+
+
+    def says(self) -> str:
+        """What is wrong, for the report."""
+        if self.kind == "module":
+            return f"the installed package has no module `{self.word}` to run"
+        return f"`{self.of()}` has no {self.kind} `{self.word}`"
 
 
 # Extras that bring no command.
@@ -122,20 +131,45 @@ def only_gets(line: str, own: Collection[str]) -> bool:
                                for w, n in zip(words, names, strict=True))
 
 
-def calls(block: Block, programs: Collection[str], first: int = 0) -> list[Call]:
-    """The lines of a block, from README line `first` on, that start one of these programs."""
+_MODULE = re.compile(r"[A-Za-z_]\w*(?:\.\w+)*")
+
+
+def calls(block: Block, programs: Collection[str], first: int = 0, own: Collection[str] = ()) -> list[Call]:
+    """The lines of a block, from README line `first` on, that start one of these programs, or with
+    `python -m` a module of a package in `own`."""
+    ours = {package_name(name) for name in own}
     lines = split_lines(block.text)
     if any(map(_PROMPT.match, lines)):  # the others are output
         lines = [_PROMPT.sub("", line, count=1) if _PROMPT.match(line) else "" for line in lines]
     found = []
+    elsewhere = _ELSEWHERE.search(block.text) is not None
     for at, line in commands_by_line(lines):
         for c in line if block.start_line + at >= first else []:
-            words = c.words[2:] if [w.text for w in c.words[:2]] == ["uv", "run"] else c.words
-            # `DEMO_BETA=1 demo x`: that may be what brings it.
-            if (words and words[0].text in programs and not c.assigns
-                    and not any(_SYNTAX.search(w.text) for w in words if not w.quoted)):
-                found.append(Call(block.start_line + at, words[0].text, tuple(w.text for w in words[1:])))
+            words = [w.text for w in c.words]
+            words = words[2:] if words[:2] == ["uv", "run"] else words
+            if not words or any(_SYNTAX.search(w.text) for w in c.words[-len(words):] if not w.quoted):
+                continue
+            if words[0] in programs:
+                if not c.assigns:  # `DEMO_BETA=1 demo x`: that may be what brings it
+                    found.append(Call(block.start_line + at, words[0], tuple(words[1:])))
+            elif (len(words) > 2 and re.fullmatch(r"python[\d.]*", words[0]) and words[1] == "-m"
+                  and not elsewhere and _MODULE.fullmatch(words[2])
+                  and package_name(words[2].split(".")[0]) in ours):
+                found.append(Call(block.start_line + at, f"{_BY_MODULE}{words[2]}",
+                                  () if c.assigns else tuple(words[3:])))
     return found
+
+
+# Python looks for modules in the folder that a block goes to, too.
+_ELSEWHERE = re.compile(r"(?:^|[;&|]\s*|\$ )\s*(?:cd|pushd)\s|\bPYTHONPATH\b", re.MULTILINE)
+
+
+def has_module(folder: Path, call: Call) -> bool:
+    """Whether the project has, in any of its folders, the module that `python -m` is to run: then that is
+    the one that the README may mean."""
+    module = Path(*call.program.removeprefix(_BY_MODULE).split("."))
+    return any(f"/{at}/".endswith(f"/{module}/") for path in folder.rglob(f"{module.name}*")
+               for at in [path.relative_to(folder).with_suffix("")])
 
 
 def inline_calls(codes: Iterable[InlineCode], programs: Collection[str]) -> list[Call]:
@@ -177,6 +211,12 @@ def _above_list(readme: str, line: int) -> tuple[str, str]:
     return "\n".join(above[start + 1:]), "\n".join(section)
 
 
+def brought_otherwise(block: Block) -> bool:
+    """Whether the heading or the text above a block says that a plugin or another version has it."""
+    return for_another_version(block) or _BROUGHT_BY.search(
+        f"{block.headings[-1] if block.headings else ''} {block.prose_before or ''}") is not None
+
+
 def may_know_better(refusal: Refusal, readme: str, blocks: Collection[Block], own: Collection[str],
                     worked: Iterable[str]) -> bool:
     """Whether the README may say why the program doesn't have it: the block is about another version, shows a
@@ -184,13 +224,17 @@ def may_know_better(refusal: Refusal, readme: str, blocks: Collection[Block], ow
     `worked` installed, or the reader's settings or code do (`"up": "x up"`, `[tasks.up]`, `def up():`,
     `commands/up.py`)."""
     of = next((b for b in blocks if b.start_line <= refusal.call.line <= b.end_line), None)
-    if of and (for_another_version(of) or _BROUGHT_BY.search(
-            f"{of.headings[-1] if of.headings else ''} {of.prose_before or ''}")):
+    if of and brought_otherwise(of):
         return True
     if of is None:
         above, section = _above_list(readme, refusal.call.line)
         if _not_as_it_is(above) or _PLANS.search(section):
             return True
+    if refusal.kind == "module":  # `demo-server` may bring `demo.server`, or the reader writes it
+        *_, above, last = ["", *refusal.word.split(".")]
+        last = re.escape(last)
+        return re.search(rf"(?<![\w-])(?<!-m ){re.escape(above)}[-_/.]{last}(?![\w-])|\b{last}\.py\b",
+                         readme) is not None
     if refusal.kind != "command":
         return False
     text, word = readme, re.sub("[-_]", "[-_]", refusal.word)  # it has only letters and digits else
@@ -232,10 +276,16 @@ def ask_command(asked: Iterable[Call]) -> str:
     for n, c in enumerate([*asked][:_MOST_LINES]):
         of.setdefault(c.program, []).append((n, c.args))
     script = (files("unrot") / "parsers.py").read_text(encoding="utf-8")
+
+    def its_python(program: str) -> str:
+        if program.startswith(_BY_MODULE):
+            return r'py="$(\builtin type -P python)" && '
+        return (rf'p="$(\builtin type -P {quote(program)})" || p="$PWD/.venv/bin/"{quote(program)}; '
+                r'''py="$(\builtin command -p head -n 3 -- "$p" 2>/dev/null | '''
+                r'''\builtin command -p grep -aom1 '/[^ "'"'"']*python[0-9.]*')" && ''')
+
     ask = "; ".join(
-        rf'p="$(\builtin type -P {quote(program)})" || p="$PWD/.venv/bin/"{quote(program)}; '
-        r'''py="$(\builtin command -p head -n 3 -- "$p" 2>/dev/null | '''
-        r'''\builtin command -p grep -aom1 '/[^ "'"'"']*python[0-9.]*')" && '''
+        its_python(program) +
         r'( here=$PWD; \builtin cd -- "$(\builtin command -p mktemp -d)" && '
         rf'\builtin command -p timeout -s KILL {TIMEOUT // 2} "$py" -c {quote(script)} "$here" '
         rf"{quote(program)} {quote(json.dumps(lines))} </dev/null 2>/dev/null )"
@@ -246,10 +296,17 @@ def ask_command(asked: Iterable[Call]) -> str:
 def read_refusals(output: str, asked: Iterable[Call]) -> list[Refusal]:
     """What ask_command() printed, but only of what the README spells out."""
     these, found = [*asked], []
-    for n, kind, word, has in re.findall(rf"^{MARK}\t(\d{{1,4}})\t(command|option)\t([^\t\n]*)\t([^\t\n]*)$",
-                                         output, re.MULTILINE):
+    for n, kind, word, has in re.findall(
+            rf"^{MARK}\t(\d{{1,4}})\t(command|option|module)\t([^\t\n]*)\t([^\t\n]*)$", output,
+            re.MULTILINE):
         call = these[int(n)] if int(n) < len(these) else None
-        if call is None or not any(word == a or a.startswith(f"{word}=") for a in call.args):
+        if call is None:
+            continue
+        if kind == "module":
+            if call.program == _BY_MODULE + word:
+                found.append(Refusal(call, kind, word, has))
+            continue
+        if not any(word == a or a.startswith(f"{word}=") for a in call.args):
             continue
         if (_AN_OPTION.fullmatch(word) and not _AN_OPTION_OF_YOURS.fullmatch(word) if kind == "option" else
                 _A_COMMAND.fullmatch(word) and not _STANDS_FOR_ONE.fullmatch(word)):

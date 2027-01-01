@@ -1556,7 +1556,7 @@ each `fail` says whether its error shows what's wrong with the README:
   old for this Python, a missing system library, a requirement that pip can't read, a dead link, a download
   address that has moved, a GitHub repository that a stranger can't clone, because it's gone
   or private (GitHub asks for a login, does so again, and serves a public one in between), an option the tool doesn't have (in Go's words only for the project's own program, as `docker` lacks some of its options here), a command that the installed package calls
-  something else (`my_demo` for `my-demo`), spells another way (`demo-live-stream` for `demo-livestream`; neither if
+  something else (`my_demo` for `my-demo`), spells another way (`demo-live-stream` for `demo-livestream`, `video-demos` for `videos-demos`; neither if
   the README gets or links that name as a package of its own, `pip install demo-mcp` in a sentence, which a mere `_` for a `-` isn't) or doesn't have (it is installed, brings no command, and the README shows no other way to get one), a module of the
   project's own that its installed package doesn't have, or that is only installed as a tool of its own
   (`uv tool install demo`, then `python -m demo`), a `make` target that a clone made right above doesn't have,
@@ -1567,7 +1567,10 @@ each `fail` says whether its error shows what's wrong with the README:
   (not one in quotes, as in `demo ask "why —explain it"`), a note after `//` that npm takes for one more
   package, a build that needs OpenSSL's old hashes, so a Node.js before 17, in a README that
   names no version of it, a lockfile that is out
-  of date. Not where the README's "Requirements" list
+  of date. Also a program of the project's that stops and asks for a package (`X is not installed: pip install x`) which the README
+  never names (not if it speaks of settings, optional dependencies or extras: there may be another way); a script that imports the folder it is in, where Python doesn't look
+  (not with `PYTHONPATH` or an editable install); a project that uv wants beside this one, and that the README doesn't get; a number or a date in the command that the program
+  can't read; an argument that another package doesn't take any more; an `ssh://host:name` address; and a program that doesn't end but did nothing except crash, as a server that reloads its code does. Not where the README's "Requirements" list
   macOS or Windows and it never names Linux, or it says "This package can only be installed on z/OS" (or "Requires Windows",
   if that isn't about one feature), nor a build in "the virtual environment of your Demo Server", nor a `flask` command that isn't
   there, if Flask found no app: an extension adds such a command to the reader's own one (but that is a failure if the README has the
@@ -1711,11 +1714,14 @@ a step that went wrong may do so for an earlier one. But if the project's instal
 programs about such lines, those for contributors aside: at most 200 lines, 10 seconds each. The program isn't asked for its help, whose words say little. `parsers.py`, run by the Python that the program's script in `bin` names, starts
 it as that script does, up to where it hands the line's words to argparse, click or Typer, and is stopped there. From there on only the parser that it has built is asked, and without its types, defaults and required options, which are about values.
 A program that gets to know what its parser refuses (`standalone_mode=False`, `exit_on_error=False`, an `error()` that doesn't exit) isn't blamed for an unknown subcommand: it may take `demo hello` for a question.
+`python -m demo.server` is asked in the same way, if `demo` is the project's own installed package: whether it has that module, and then its parser. Not if the project's folder has that module, or the README another thing of its name (`demo-server`, `server.py`), nor in a block that goes to another folder or sets `PYTHONPATH`.
 A program without one of the three isn't asked, nor one that uses another such library too, nor one that goes online, starts another program or writes a file before that (it may do anything else, in the container, as the last thing there), changes the words first, or finds its commands in a way of its own (a click group with a `get_command`).
 
 Such a line is a `fail` (`no such option or command`), a "probably broken" one. Not if the word may be a blank or the line is syntax (`[--x]`, `a|b`, `COMMAND`); if a step was to install something else than the project and didn't, a plugin
 say; if the line sets a variable (`DEMO_BETA=1 demo x`); if the text right above speaks of a plugin or a new version; for a subcommand, if the program's source adds one of that name that isn't there now (it may need another package or system), if the README names an extra that no step which worked installed, or has the word as a key, a table, a value or in quotes, as settings do, as a function or a file; nor if the text says that it is about another version,
 or a mistake on purpose. A value that isn't among an option's choices, or an argument too many, says nothing: too often a file, a model or a server decides that.
+
+The same counts for a program that unrot starts as an AI app would: if it ends at once and says that it knows no such option or command, and the app's settings in the README give it that one, the line is a `fail`. One that lacks a required option isn't, as a variable may stand in for it.
 
 The same question about the commands that a sentence or a table names (`` `demo pull x` ``) only gives a note, as code in a sentence can be
 about anything. There is none if the text, its headings or what stands above its list or table speaks of a version, a plan, a plugin or what is gone or wrong, or if a step was to install something else and didn't.

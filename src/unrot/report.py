@@ -21,19 +21,20 @@ from typing import Any, NamedTuple
 from unrot.annotate import shorten
 from unrot.check import Mismatch, is_installer, no_manual, normalize, package_name, says_wrong
 from unrot.checkout import COPY, NEW_CLONE, Copy, blames_copy, clone_folder, github_slug, wants_branch
-from unrot.evidence import (AT_IMPORT, BUILD, CLEAR, COMMAND, CONFLICT, CRASH, CUT, EXTRA, FLAG, IMPORT,
-                            INSTALLED_CLASH, INSTALLED_IMPORT, LINK, MISSPELT, NEEDS_ARGUMENT, NEEDS_OPTION,
-                            NEVER_STARTS, NOT_ACTIVATED, NOT_IN_PACKAGE, NOT_ON_PYPI, NO_COMMAND, NO_FOLDER,
-                            NO_OPTION, NO_REPO, NO_TARGET, OLD_PYTHON, PACKAGE, SCRIPT, TOOL, UNCLEAR,
-                            WRONG_FOLDER, WRONG_PYTHON, Kind, MissingExtra, Place, after_cd,
-                            asks_extra, bad_line, beside_extras, clear_error, comes_otherwise,
+from unrot.evidence import (AT_IMPORT, BUILD, CLEAR, COMMAND, CONFLICT, CRASH, CUT, EXTRA, FLAG,
+                            IMPORT, INSTALLED_CLASH, INSTALLED_IMPORT, LINK, MISSPELT, NEEDS_ARGUMENT,
+                            NEEDS_OPTION, NEVER_STARTS, NOT_ACTIVATED, NOT_IN_PACKAGE, NOT_ON_PYPI,
+                            NO_COMMAND, NO_FOLDER, NO_OPTION, NO_REPO, NO_TARGET, OLD_PYTHON, PACKAGE,
+                            SCRIPT, TOOL, UNCLEAR, WRONG_FOLDER, WRONG_PYTHON, Kind, MissingExtra, Place,
+                            after_cd, asks_extra, bad_line, beside_extras, clear_error, comes_otherwise,
                             expects_no_extra, gets_program, has_it_anyway, is_apart, may_lack_extra,
                             in_other_folder, installs_build, last_cd, last_error, left_to_reader,
                             may_be_elsewhere, may_come_from, misnames, missing_extras, misspells,
                             names_program, needs_python, no_such_extra, not_activated, not_pythons,
                             only_apts_python_has, only_tells, pip_does_it_too, pip_installs, pip_works,
                             raised_in, runs_only, told_to_have, unknown_option, wants_login,
-                            wants_other_python, NO_ROUTE, PACKAGE_OF, is_in_named_folder, repo_of_link)
+                            wants_other_python,
+                            NO_ROUTE, PACKAGE_OF, is_in_named_folder, repo_of_link)
 from unrot.installs import block_for_contributors, gets_only_others, parse_install, puts_beside
 from unrot.needs import (DISPLAY, GIT_REPO, NETWORK, NO_BUILD, ONLY_THE_READER, PRODUCT, PROMPT,
                          PYTHON_VERSION, RATE_LIMIT, ROOT, STAYS, SYSTEMD, YOUR_ENV, YOUR_PROJECT,
@@ -1558,8 +1559,8 @@ def lines_not_tried(report: RunReport, steps: list[Step], programs: Collection[s
     what may be another reason."""
     return [] if left_to_install(report, steps, own) else [
         c for _, s, b in _not_done(report, steps) if b.status == COULDNT_VERIFY and b.reason != OTHER_OS
-        for c in calls(s.block, programs, place_in(s, b.line or b.start_line))
-        if c.line not in dict(s.left_out)
+        for c in calls(s.block, programs, place_in(s, b.line or b.start_line), own)
+        if c.line not in dict(s.left_out) and not (b.port and b.line in (None, c.line))  # it runs
         and not unknown_option(shown_below(s, c.line))]  # the README shows that it is refused
 
 
@@ -1587,7 +1588,7 @@ def refuses(report: RunReport, refusal: Refusal, steps: list[Step]) -> None:
             has = f", only {refusal.has}" if refusal.has else ""
             report.blocks[i] = replace(
                 b, status="fail", line=at, reason=REFUSED, evidence=CLEAR, evidence_reason=REFUSED,
-                detail=f"line {at} can't work: `{refusal.of()}` has no {refusal.kind} `{refusal.word}`{has}",
+                detail=f"line {at} can't work: {refusal.says()}{has}",
                 command=_shown_at(s, at), skip_reason=None,
                 output=f"(unrot didn't run this line, it only asked the parser of the installed {program})")
             report.only_installs = False
@@ -1605,7 +1606,8 @@ def wont_start(report: RunReport, start: Start, steps: list[Step], line: int | N
         if not s.block.start_line <= (line or 0) <= s.block.end_line:
             continue
         report.blocks[i] = replace(
-            b, status="fail", line=line, reason=CANT_START, evidence=CLEAR, evidence_reason=IMPORT.what,
+            b, status="fail", line=line, reason=CANT_START, evidence=CLEAR,
+            evidence_reason=REFUSED if start.refused else IMPORT.what,
             detail=f"line {line} can't work: {why_not(start)} "
                    f"({'unrot started it as the app would' if started else 'only the import was tried'})",
             command=_shown_at(s, line or 0),
@@ -1825,6 +1827,9 @@ def _not_from_files(step: Step, b: BlockReport, kind: Kind | None, result: Block
             b.missing_tool in f.text or f.name not in command and _BRINGS_PROGRAMS.fullmatch(f.name)
             for f in step.files):
         return True  # `demo db.json`: the shell has no `demo`, whatever is in the file
+    if kind is INSTALLED_CLASH and (m := _NO_KEYWORD.search(text)) and not any(
+            m[1] in f.text for f in step.files):
+        return True  # its installed code calls another package's so
     if any(f.name in command for f in step.files):
         return False
     if kind is NOT_ON_PYPI:
@@ -1838,7 +1843,7 @@ def _not_from_files(step: Step, b: BlockReport, kind: Kind | None, result: Block
     # A program among them may add options of its own (conftest.py).
     if code:
         return False
-    if kind is NEEDS_OPTION:  # not one that a file sets, or defines for a task
+    if kind == NEEDS_OPTION:  # not one that a file sets, or defines for a task
         needed = {w.replace("-", "_") for line in re.findall(r"(?:are required:|Missing option)(.*)", text)
                   for w in re.findall(r"(?<![\w-])--?([A-Za-z][\w-]+)", line)}
         shown = "\n".join(f.text for f in step.files).replace("-", "_")
@@ -1847,6 +1852,7 @@ def _not_from_files(step: Step, b: BlockReport, kind: Kind | None, result: Block
         option in command.replace("=", " ").split() for option in _ASKED.findall(text))
 
 
+_NO_KEYWORD = re.compile(r"^TypeError: [\w.<>]+\(\) got an unexpected keyword argument '(\w+)'", re.MULTILINE)
 # The last line that a command prints, if a file or folder that it was given isn't there. Not a program
 # that it calls, a header or a library: "FileNotFoundError: ... 'sox'", "libGL.so.1: cannot open ...".
 _NO_SUCH_FILE = re.compile(
@@ -1885,7 +1891,7 @@ def in_readers_folder(step: Step, b: BlockReport, kind: Kind | None, result: Blo
         lacks = re.search(r"^ModuleNotFoundError: No module named '(\w+)", result.output, re.MULTILINE)
         # The installed program's own, wherever it runs, but not "Checks your Django project".
         return lacks is not None and re.search(rf"\b{lacks[1]}\b", markdown, re.IGNORECASE) is not None
-    return kind is NEEDS_OPTION or not _not_from_files(step, b, kind, result)
+    return kind == NEEDS_OPTION or not _not_from_files(step, b, kind, result)
 
 
 def _command_shown(step: Step, b: BlockReport) -> str | None:
@@ -1952,7 +1958,9 @@ def _clear_kind(step: Step, b: BlockReport, result: BlockResult, markdown: str,
     it does. An earlier line that went wrong, a time limit, or (if `for_users`)
     a section for contributors leaves it open."""
     command = _failed_command(step, b)
-    if result.timed_out or result.shell_exited or b.diff is not None:
+    if result.timed_out and not _never_got_going(screen_lines(result.output)):
+        return None
+    if result.shell_exited or b.diff is not None:
         return None
     at = step.line_map.index(b.line) if b.line in step.line_map else None
     above = "\n".join((step.script or "").split("\n")[:at])
@@ -2003,7 +2011,28 @@ def _clear_kind(step: Step, b: BlockReport, result: BlockResult, markdown: str,
     if kind is IMPORT and (m := _TOOL_AS_MODULE.search(result.output)) and m[1] in COMMON_TOOLS and (
             pip_works(markdown, own)):
         return None  # `python -m pipx install x`: as for `pipx` itself
+    if result.timed_out and kind not in (INSTALLED_IMPORT, INSTALLED_CLASH, AT_IMPORT, NEVER_STARTS):
+        return None
     return kind if result.earlier_error is None or kind is WRONG_FOLDER else None
+
+
+def _ends_in_crash(lines: list[str]) -> bool:
+    """Whether the last thing in the output is Python's traceback."""
+    lines = [line for line in lines if line.strip()]
+    at = next((n for n in reversed(range(len(lines))) if lines[n].startswith("Traceback (most recent")), None)
+    # Below it the frames are indented; the exception is not.
+    return at is not None and sum(bool(line[:1].strip()) for line in lines[at + 1:]) == 1 and (
+        bool(lines[-1][:1].strip()))
+
+
+def _never_got_going(lines: list[str]) -> bool:
+    """Whether a program that didn't end has done nothing but crash: a server that waits for its code to
+    change, say. Not one that says what it does, and then logs what a part of it lacks."""
+    lines = [line for line in lines if line.strip()]
+    at = next((n for n, line in enumerate(lines) if line.startswith("Traceback (most recent")), 0)
+    return _ends_in_crash(lines) and (
+        at > 0 and re.match(r"Process SpawnProcess-\d+:$", lines[at - 1]) is not None  # a reloader's
+        or at > 0 and all((said := line.partition(": ")[2]) and said in lines[-1] for line in lines[:at]))
 
 
 # `sudo apt install cmake libdemo-dev`
@@ -2466,8 +2495,9 @@ def _broken_notes(report: RunReport) -> list[str]:
     notes = [f"line {line} shows another install command, which didn't run and can't work: {why}"
              for line, why in report.broken_ways if why]
     if it := report.wont_start:
+        says = why_not(it) if it.refused else f"it needs {what_it_needs(it)}"
         notes.append(f"the README names the program `{it.program}`, which no step ran, and it can't start: "
-                     f"it needs {what_it_needs(it)}")
+                     f"{says}")
     return notes
 
 

@@ -1328,7 +1328,7 @@ class FakeShell:
 
     def refusals(self, asked: list[Call], timeout: float) -> list[Refusal]:
         self.calls.append(("refusals", *(c.line for c in asked)))
-        return [Refusal(c, "command", c.args[0], "go") for c in asked if c.args[0] == "gone"]
+        return [Refusal(c, "command", c.args[0], "go") for c in asked if c.args[:1] == ("gone",)]
 
     def commands_of(self, names: set[str], in_folder: bool = False) -> tuple[str, ...]:
         return self.commands

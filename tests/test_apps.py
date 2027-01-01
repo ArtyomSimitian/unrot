@@ -230,3 +230,21 @@ def test_a_part_of_its_own_that_the_release_lacks(tried) -> None:
     lacks = "ModuleNotFoundError: No module named 'hypothesis'"
     assert cant_start(Start("demo-x", "demo_x", lacks), "", {"demo-x"})
     assert not cant_start(Start("", "demo_x.testing", lacks), "", {"demo-x"})
+
+
+@pytest.mark.parametrize(("code", "args", "says"), [
+    ("import argparse\np = argparse.ArgumentParser()\np.add_argument('--key')\np.parse_args()",
+     ("--fast", "x"),
+     "has no option `--fast`"),
+    ("import argparse\np = argparse.ArgumentParser()\np.add_argument('--key', required=True)\np.parse_args()",
+     (), ""),  # it may come from a variable
+    ("print(\"Error: No such command 'serve'.\", file=sys.stderr)\nsys.exit(2)", ("serve",),
+     "has no command `serve`"),
+    ("print('Error: no key', file=sys.stderr)\nsys.exit(2)", ("serve",), ""),
+    ("print(\"Error: No such command 'other'.\", file=sys.stderr)\nsys.exit(2)", ("serve",), ""),
+])
+def test_a_program_that_refuses_what_the_app_gives_it(
+        code: str, args: tuple[str, ...], says: str, tried) -> None:
+    found = tried(code, "demo-srv", *args)
+    assert [why_not(s) for s in found if cant_start(s, "", {"demo-x"}, alone=True)] == (
+        [f"`demo-srv` ends at once: it {says}"] if says else [])

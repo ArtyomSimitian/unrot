@@ -13,9 +13,11 @@ import argparse
 import ast
 import contextlib
 import importlib
+import importlib.util
 import inspect
 import json
 import os
+import runpy
 import signal
 import sys
 import textwrap
@@ -218,15 +220,64 @@ def _try(program: Callable[[], object], number: int, words: list[str], out: int)
     program()
 
 
+def _imports(module: str, code: str) -> bool:
+    """Do what a module imports before it runs anything, and tell whether its package has a parser then."""
+    its = {"__name__": "x", "__package__": module.rpartition(".")[0]}
+    with contextlib.suppress(Exception):
+        imports: list[ast.stmt] = [n for n in ast.parse(code).body
+                                   if isinstance(n, (ast.Import, ast.ImportFrom))]
+        exec(compile(ast.Module(imports, []), "main", "exec"), its)
+    return not _OTHERS & {*sys.modules} and (bool(_PARSERS & {*its}) or any(
+        name.split(".")[0] == module.split(".")[0] and _PARSERS & {*getattr(it, "__dict__", ())}
+        for name, it in [*sys.modules.items()]))
+
+
+def _by_module(module: str, folder: str, lines: list[tuple[int, list[str]]], out: int) -> Any:
+    """What `python -m` runs, if its package is installed and that has a parser. If the package has no such
+    module, it is told for each of the lines. Not if the reader's folder has it."""
+    top, path = module.partition(".")[0], Path(folder, *module.split("."))
+    package = importlib.util.find_spec(top)
+    there = [*(package.submodule_search_locations or ())] if package else []
+    if not there or any(p.exists() for p in (path, path.with_suffix(".py"), Path(folder, "src", top))):
+        return None
+    try:
+        spec = importlib.util.find_spec(module)
+        if spec and spec.submodule_search_locations is not None:
+            spec = importlib.util.find_spec(module := f"{module}.__main__")
+    except ModuleNotFoundError as e:
+        if not f"{module}.".startswith(f"{e.name}."):
+            return None  # the package needs something else
+        spec = None
+    if spec is None:
+        if all("-packages" in Path(p).parts[-2] for p in there if len(Path(p).parts) > 1):
+            for number, _ in lines:
+                os.write(out, f"\nunrot-refused\t{number}\tmodule\t{module.removesuffix('.__main__')}\t\n"
+                         .encode("utf-8", "replace"))
+        return None
+    _package[0] = top
+    code = getattr(spec.loader, "get_source", lambda _: "")(module) or ""
+    return (lambda: runpy.run_module(module, run_name="__main__", alter_sys=True)) if _imports(
+        module, code) else None
+
+
 def main(folder: str, name: str, lines: list[tuple[int, list[str]]], out: int) -> None:
     sys.path[:] = [path for path in sys.path if path]
     os.chdir(folder)  # with the reader's settings, if there are any
+    if name.startswith("python -m "):
+        sys.argv = [name]
+        if (module := _by_module(name.rpartition(" ")[2], folder, lines, out)) is not None:
+            _each(module, lines, out)
+        return
     entry: Any = next((e for d in metadata.distributions() for e in d.entry_points
                        if e.group == "console_scripts" and e.name == name), None)
     sys.argv = [name]
     _package[0] = entry.value.partition(":")[0].partition(".")[0].strip() if entry else ""
     if entry is None or not _has_parser(entry.value.split(":")[0].strip(), program := entry.load()):
         return
+    _each(program, lines, out)
+
+
+def _each(program: Callable[[], object], lines: list[tuple[int, list[str]]], out: int) -> None:
     for number, words in lines:
         if child := os.fork():
             os.waitpid(child, 0)

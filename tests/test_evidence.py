@@ -10,7 +10,7 @@ from tests.timing import cpu_limit
 from unrot import evidence, report
 from unrot.check import Mismatch
 from unrot.checkout import Copy
-from unrot.evidence import (BUILD, NO_REPO, TOOL, Kind, MissingExtra, allows, bad_line, clear_error,
+from unrot.evidence import (BUILD, MISSPELT, NO_REPO, TOOL, Kind, MissingExtra, allows, bad_line, clear_error,
                             comes_otherwise, effects, left_to_reader, may_come_from, misnames,
                             missing_extras, misspells, needs_python, not_activated, only_tells,
                             pip_does_it_too, pip_installs, pip_works, pipx_extras, python_for,
@@ -19,7 +19,7 @@ from unrot.parser import parse
 from unrot.planner import prepare_all
 from unrot.runner import BlockResult
 from unrot.shown import ShownFile
-from unrot.verdict import sets_up_repo
+from unrot.verdict import sets_up_repo, ssh_key_missing
 
 NOTICE = "\n[notice] A new release of pip is available: 26.1.2 -> 26.3.1\n"
 
@@ -1495,6 +1495,7 @@ def _without(module: str, md: str, file: str = "/x/site-packages/demo/web.py") -
     "For the server: `pip install demo[server]`\n\n## Usage\n\n```sh\ndemo serve\n```\n",
     "| Extra | What |\n|---|---|\n| `web` | the UI |\n\n## Usage\n\n```sh\ndemo web\n```\n",
     "### Optional extras\n\n- `viz`: plots\n- **gpu**: fast\n\n## Usage\n\n```sh\ndemo plot\n```\n",
+    "All of them: `demo[viz, fastapi]`\n\n## Usage\n\n```sh\ndemo up\n```\n",
     "Extras: `api` (FastAPI)\n\n## Usage\n\n```sh\ndemo up\n```\n",
     "Or `uv sync --extra web`.\n\n## Usage\n\n```sh\npython -m demo web\n```\n",
     "Install the extra for your part: `api` here, or `web`.\n\n## Usage\n\n```sh\ndemo web\n```\n",
@@ -2010,7 +2011,7 @@ def test_an_installed_module_that_refuses_to_be_imported() -> None:
     assert (found := crash(gone)) and "folder" not in found.causes
     assert crash(gone, "/home/ubuntu/demo/old.py") is None
     assert crash(gone, where="load") is None
-    for other in ("demo needs an extra, pip install demo[all]", "Python 3.13 or newer is required",
+    for other in ("demo needs an extra, see the docs", "Python 3.13 or newer is required",
                   "This module is only supported on Windows.", "Could not find ffmpeg",
                   "ROCm runtime missing", "Python versions below 3.13 are no longer supported",
                   "SQLite 3.30 is no longer supported", "Support for 32-bit was removed",
@@ -3090,3 +3091,193 @@ def test_a_word_that_stands_for_the_argument_itself() -> None:
     for word in "brand_name", "Brand-Name", "<brand_name>":
         assert clear_error([said.format(word)], f"python x.py user '{word}'") is None
     assert clear_error([said.format("acme")], "python x.py user acme") is not None
+
+
+_CRASH = ["Traceback (most recent call last):",
+          '  File "/opt/lib/python3.12/site-packages/demo/cli.py", line 9, in main', "    x"]
+
+
+@pytest.mark.parametrize(("said", "readme", "asks"), [
+    ("Error: Boards is not installed. Install it with: pip install 'demo[boards]'", "", True),
+    ("Error: Boards is not installed. Install it with: pip install 'demo[boards]'",
+     "`pip install demo[boards]` for the boards", False),
+    ("ImportError: boards is required. Run: uv add boards-lib", "", True),
+    ("ImportError: boards is required. Run: uv add fast-tiles", "", False),
+    ("ImportError: boards is required. Run: uv add boards-lib", "Or set `DEMO_BACKEND=tiles`.", False),
+    ("ImportError: boards is required. Run: uv add boards-lib", "See the optional dependencies.", False),
+    ("ImportError: boards is required. Run: uv add boards-lib", "Your own config (optional).", True),
+    ("Error: Boards is not installed. Install it with: pip install 'demo[boards]'", "pip install demo[all]",
+     False),
+    ("Error: Boards is not installed. Install it with: pip install 'demo[boards]'",
+     "See [Installation](docs/installation.md).", False),
+    ("Error: PyTorch is not installed. Install it with: pip install torch", "Needs PyTorch for your GPU.",
+     False),
+    ("CUDA is not available. To run on the CPU: pip install onnxruntime", "", False),
+    ("Error: no model.\nTip: llama-cpp is required for local ones: pip install llama-cpp-python", "", False),
+    ("Redis is required. Start it, or for a test run: pip install fakeredis", "", False),
+    ("ImportError: Please install demo-parts from conda-forge to enable it", "", True),
+    ("ImportError: Please install demo-parts from conda-forge to enable it", "It needs demo_parts.", False),
+    ("Error: demo is not installed. Run: pip install demo", "", False),  # it is there
+])
+def test_a_program_that_tells_what_to_install(said: str, readme: str, asks: bool) -> None:
+    kind = clear_error([said], "demo show", readme=readme, own={"demo"})
+    assert (kind is not None and "asks for a package" in kind.what) is asks
+    if kind and asks:
+        assert not kind.sure and may_come_from(kind, ["pip install -r all.txt"], "demo show", {"demo"})
+        assert not may_come_from(kind, ["demo login"], "demo show", {"demo"})
+
+
+def test_a_script_that_imports_the_folder_it_is_in() -> None:
+    def crash(file: str, module: str, readme: str = "") -> Kind | None:
+        return clear_error(["Traceback (most recent call last):", f'  File "{file}", line 3, in <module>',
+                            f"    from {module} import x",
+                            f"ModuleNotFoundError: No module named '{module}'"],
+                           "python examples/more.py", own={"demo"}, readme=readme)
+    found = crash("/home/ubuntu/demo/examples/more.py", "examples")
+    assert found and "the folder that it is in" in found.what
+    assert found == crash("/home/ubuntu/demo/examples/more.py", "examples", "It has examples.")
+    for readme in ("export PYTHONPATH=.", "Add the folder to your Python path.",
+                   "Install the package itself with `pip install -e .`, then:"):
+        told = crash("/home/ubuntu/demo/examples/more.py", "examples", readme)
+        assert told is None or "the folder that it is in" not in told.what, readme
+    other = crash("/home/ubuntu/demo/examples/more.py", "helpers")
+    assert other is None or "the folder that it is in" not in other.what
+
+
+@pytest.mark.parametrize(("command", "said", "wrong"), [
+    ("demo 1473305798", "ValueError: Invalid isoformat string: '1473305798'", True),
+    ("demo --at=12:30", "ValueError: invalid literal for int() with base 10: '12:30'", True),
+    ("demo $(date +%s)9", "ValueError: Invalid isoformat string: '$(date +%s)9'", False),
+    ("demo 2025-MM-01", "ValueError: Invalid isoformat string: '2025-MM-01'", False),
+    ("demo item12", "ValueError: invalid literal for int() with base 10: 'item12'", False),
+    ("demo now", "ValueError: Invalid isoformat string: 'now'", False),
+    ("demo x.csv", "ValueError: invalid literal for int() with base 10: '4.5'", False),  # from the file
+])
+def test_a_value_that_the_program_cant_read(command: str, said: str, wrong: bool) -> None:
+    kind = clear_error([*_CRASH, said], command, own={"demo"})
+    assert (kind is not None and "can't read a value" in kind.what) is wrong
+
+
+def test_a_value_that_was_looked_for_first_is_no_mistake() -> None:
+    first = [*_CRASH, "KeyError: '7f3a9c'", "",
+             "During handling of the above exception, another exception occurred:", ""]
+    said = "ValueError: invalid literal for int() with base 10: '7f3a9c'"
+    assert clear_error([*first, *_CRASH, said], "demo 7f3a9c", own={"demo"}) is None
+
+
+def test_a_project_that_is_to_lie_beside_this_one() -> None:
+    said = ["error: Failed to generate package metadata for `demo-core==0.3 @ editable+../demo-core`",
+            "  cause: Distribution not found at: file:///home/ubuntu/demo-core"]
+    kind = clear_error(said, "uv sync", own={"demo"})
+    assert kind is not None and "beside its own" in kind.what
+    assert not may_come_from(kind, ["export KEY=x"]) and may_come_from(kind, ["cd ../x"])
+    assert clear_error(said, "uv sync", own={"demo"}, readme="git clone https://x.y/a/demo-core") is None
+    for told in ("Put `demo-core` beside it.", "You need ../demo-core, too.",
+                 "Download these:\n\n- demo-core", "Get both repositories:\n\nhttps://x.y/a/demo\nhttps://x.y/a/demo-core"):
+        assert clear_error(said, "uv sync", own={"demo"}, readme=told) is None, told
+    assert clear_error(said, "uv sync", own={"demo"}, readme="It has local parts: `demo-core`.") == kind
+
+
+def test_an_option_that_the_projects_own_parser_refuses() -> None:
+    for said in ("ValueError: Unknown argument or flag: --fast", "error: unrecognized option '--fast'"):
+        kind = clear_error([said], "demo go --fast", own={"demo"})
+        assert kind is not None and kind.causes, said
+        assert clear_error([said], "demo go", own={"demo"}) is None  # from elsewhere
+        assert clear_error([f"{said}, ignored"], "demo go --fast", own={"demo"}) is None
+
+
+def test_what_python_ignores_says_nothing_of_the_error_above() -> None:
+    crash = ["Traceback (most recent call last):",
+             '  File "/opt/lib/python3.12/site-packages/demo/cli.py", line 1, in <module>', "    import y",
+             "ModuleNotFoundError: No module named 'y'"]
+    after = ["Exception ignored in: <function X.__del__ at 0x7f>", "Traceback (most recent call last):",
+             '  File "/opt/lib/python3.12/site-packages/z.py", line 3, in __del__', "    self.x",
+             "AttributeError: 'X' object has no attribute 'x'"]
+    assert clear_error([*crash, *after], "demo", own={"demo"}) == clear_error(crash, "demo", own={"demo"})
+    assert clear_error(after, "demo", own={"demo"}) is None
+    last = "demo.errors.ServerError: no server at the address in your settings"
+    assert clear_error([*crash, *after, last], "demo", own={"demo"}) is None
+
+
+def test_what_another_package_no_longer_takes() -> None:
+    def crash(file: str, error: str) -> Kind | None:
+        return clear_error([*_CRASH, f'  File "{file}", line 3, in go', "    x", error], "demo go",
+                           own={"demo"})
+    lib, no_bytes = "/opt/lib/python3.12/site-packages/lib/a.py", "TypeError: expected bytes, str found"
+    found = crash(lib, no_bytes)
+    assert found is not None and "don't fit together" in found.what and not found.sure
+    assert found == crash(lib, "TypeError: Unknown option 'sample_rate'")
+    assert crash("/opt/lib/python3.12/site-packages/demo/a.py", no_bytes) is None  # its own, or a file
+    for unset in ("TypeError: expected str, got NoneType", "TypeError: Expecting a PEM-formatted key.",
+                  "TypeError: key must be a string."):  # a setting that isn't there
+        assert crash(lib, unset) is None, unset
+
+
+def test_a_program_that_says_which_part_of_it_is_not_there() -> None:
+    said = ["Error: 'demo mcp' is unavailable: could not import 'demo.mcp.cli' "
+            "(ModuleNotFoundError: No module named 'demo.mcp.cli')"]
+    readme = "```sh\npip install demo\ndemo mcp\n```\n"
+
+    def judged(readme: str, ran: str = "pip install demo") -> Kind | None:
+        return clear_error(said, "demo mcp", readme=readme, own={"demo"}, ran=ran)
+    found = judged(readme)
+    assert found is not None and "package" in found.what
+    for more in ("See `demo/mcp/cli.py`.", "It comes with `pip install demo-mcp`."):
+        assert judged(readme + more) is None, more
+    assert judged("```sh\ndemo mcp\n```\n") is None
+    assert may_come_from(found, ["pip install demo-mcp"], "demo mcp", {"demo"})
+
+
+def test_an_own_extra_is_no_package() -> None:
+    error = [*_CRASH[:1], '  File "/opt/lib/python3.12/site-packages/demo/cli.py", line 9, in <module>',
+             "    import web", "ModuleNotFoundError: No module named 'web'"]
+    install = "pip install demo[web]"
+    found = clear_error(error, "demo", readme=install, own={"demo"}, ran=install)
+    assert found is not None and not may_come_from(found, [], "demo", {"demo"})
+    for undone, may in (("pip install demo[web]", False), ("pip install demo[cuda]", True),
+                        ("pip install web", True)):
+        assert may_come_from(found, [undone], "demo", {"demo"}, "pip install demo[all]") is may, undone
+
+
+def test_a_program_that_tells_others_of_itself_adds_nothing() -> None:
+    for undone, may in (("demo mcp install claude-code", False), ("demo hooks install", False),
+                        ("demo skill install claude-code", False), ("demo skills install acme/pdf", True),
+                        ("demo plugins install x", True)):
+        assert bool(effects(undone, {"demo"})) is may, undone
+
+
+@pytest.mark.parametrize(("command", "has", "wrong"), [
+    ("video-demos", ("videos-demos",), True), ("demot", ("demo-tool",), True),
+    ("demo", ("demo-tool",), False),
+    ("demos", ("videos",), False), ("ruff", ("ruff-demo",), False), ("dem", ("demo-tool",), False)])
+def test_commands_with_a_letter_too_few(command: str, has: tuple[str, ...], wrong: bool) -> None:
+    assert misspells(command, has) is wrong
+
+
+def test_the_command_that_it_has_does_not_bring_the_misspelt_one() -> None:
+    assert not may_come_from(MISSPELT, ["demo-tool -f x.log"], "demot -f x.log", {"demo-tool"})
+    assert may_come_from(MISSPELT, ["pip install demot"], "demot -f x.log", {"demo-tool"})
+
+
+def test_an_option_that_settings_may_stand_in_for() -> None:
+    click = clear_error(["Error: Missing option '--project'."], "demo report", own={"demo"})
+    argparse = clear_error(["demo: error: the following arguments are required: --project"], "demo report",
+                           own={"demo"})
+    assert click is not None and argparse is not None
+    for undone, may in (("source <your-env-file>", True), ("./setup.sh <your-project>", True),
+                        ("demo setup", False), ("demo login", False)):
+        assert may_come_from(argparse, [undone], "demo report", {"demo"}, "pip install demo") is may, undone
+        assert may_come_from(click, [undone], "demo report", {"demo"}, "pip install demo") is (
+            undone != "demo login"), undone
+
+
+def test_an_address_with_a_name_for_a_port() -> None:
+    said = ["  ssh: Could not resolve hostname github.com:demo: Name or service not known",
+            "  fatal: Could not read from remote repository."]
+    command = "pip install git+ssh://git@github.com:demo/demo.git"
+    kind = clear_error(said, command)
+    assert kind is not None and not may_come_from(kind, ["ssh-keygen"]) and not ssh_key_missing(
+        command, "\n".join(said))
+    for host in "github.com", "github.com:PORT":
+        other = [said[0].replace("github.com:demo", host), said[1]]
+        assert clear_error(other, command) is None and ssh_key_missing(command, "\n".join(other)), host

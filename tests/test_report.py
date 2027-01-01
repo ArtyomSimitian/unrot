@@ -2963,3 +2963,32 @@ def test_many_blank_lines_are_fast() -> None:
     with cpu_limit(2):
         assert report._only_sets(" \n" * 100_000 + "$ export A=1\n\n % export B=2")
         assert not report._only_sets(" \n" * 100_000 + "make")
+
+
+def test_a_server_that_crashed_and_waits_is_judged_by_its_crash() -> None:
+    crash = ("INFO: watching\nTraceback (most recent call last):\n"
+             '  File "/opt/lib/python3.12/site-packages/demo/app.py", line 3, in <module>\n    import y.z\n'
+             "ModuleNotFoundError: No module named 'y'\n")
+    md = f"{FIRST}```sh\ndemo serve\n```\n"
+    for output, status in ((f"Process SpawnProcess-1:\n{crash[15:]}", "fail"),
+                           (crash.replace("INFO: watching", "INFO: on\nProcess SpawnProcess-1:"), "fail"),
+                           (crash.replace("INFO: watching", "Process Worker-1:"), "couldn't-verify"),
+                           (crash.replace("INFO: watching", "Error: No module named 'y'"), "fail"),
+                           (crash.replace("INFO: watching", "It runs. Press Ctrl+C."), "couldn't-verify"),
+                           (crash, "couldn't-verify"),  # it may go on without that part
+                           (crash[15:], "couldn't-verify"),
+                           (crash + "INFO: listening\n", "couldn't-verify"),
+                           ("INFO: listening\n", "couldn't-verify")):
+        stays = BlockResult(None, output, None, 90.0, timed_out=True)
+        assert _judged(md, GOOD, stays).blocks[1].status == status, output
+
+
+def test_a_library_that_no_longer_takes_what_it_is_given() -> None:
+    def crash(names: str) -> report.BlockReport:
+        md = f"{FIRST}Create `a.json`:\n\n```json\n{names}\n```\n\n```sh\ndemo go a.json\n```\n"
+        out = ("Traceback (most recent call last):\n"
+               '  File "/opt/lib/python3.12/site-packages/demo/a.py", line 3, in go\n    Client(proxies=x)\n'
+               "TypeError: Client.__init__() got an unexpected keyword argument 'proxies'\n")
+        return _judged(md, GOOD, BlockResult(1, out, 1, 0.1)).blocks[-1]
+    assert crash("{}").status == "fail"
+    assert crash('{"proxies": 1}').status == "couldn't-verify"  # the file may hand it on

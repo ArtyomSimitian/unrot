@@ -44,7 +44,8 @@ from unrot.installs import (adds_to_project, block_for_contributors, example_for
 from unrot.parser import heading_lines, inline_code, parse
 from unrot.registry import MOST_NAMES, Asked, cant_work, to_ask
 from unrot.published import Published, built_here, other_index, published, read_settings, with_neighbours
-from unrot.refused import TIMEOUT as REFUSED_TIMEOUT, Call, inline_calls, may_know_better, not_there
+from unrot.refused import (TIMEOUT as REFUSED_TIMEOUT, Call, brought_otherwise, has_module, inline_calls,
+                           may_know_better, not_there)
 from unrot.runner import (DEFAULT_LIFETIME, DEFAULT_MEMORY, DEFAULT_PIDS, BlockResult, Limits, SessionError,
                           ShellSession)
 from unrot import report, summary
@@ -778,7 +779,7 @@ def _ask_registries(r: report.RunReport, steps: list[Step], shell: ShellSession,
 
 
 def _ask_parsers(r: report.RunReport, steps: list[Step], shell: ShellSession, markdown: str,
-                 names: set[str], worked: list[str], left: Callable[[], float]) -> None:
+                 names: set[str], worked: list[str], left: Callable[[], float], folder: Path | None) -> None:
     """Take in which lines that weren't run the project's own programs wouldn't take from anyone, and note
     which commands of a sentence or a table they don't have."""
     lines: list[Call] = []
@@ -797,7 +798,8 @@ def _ask_parsers(r: report.RunReport, steps: list[Step], shell: ShellSession, ma
     refusals = shell.refusals(lines + beside, min(2 * REFUSED_TIMEOUT, max(1.0, left())))
     with contextlib.suppress(UnrotError), _judging():
         refusals = [x for x in refusals if not may_know_better(x, markdown, [s.block for s in steps], names,
-                                                               worked)]
+                                                               worked)
+                    and not (x.kind == "module" and folder and has_module(folder, x.call))]
         for refusal in refusals:
             if refusal.call in lines:
                 report.refuses(r, refusal, steps)
@@ -863,7 +865,9 @@ def _try_starts(r: report.RunReport, steps: list[Step], shell: ShellSession, mar
         r.notes.append(f"the README installs a program that it never has anyone run, `{start.program}`, and "
                        f"that can't start: it needs {what_it_needs(start)}")
     for app in apps:
-        if not r.failed and left() > 0 and (start := load([], [], app.package, app)):
+        if not r.failed and left() > 0 and (start := load([], [], app.package, app)) and not (
+                start.refused and any(b.start_line <= app.line <= b.end_line and brought_otherwise(b)
+                                      for b in blocks)):
             report.wont_start(r, start, steps, app.line, alone=True, started=True)
     if apart and {*apart}.isdisjoint(a.program for a in apps) and not r.failed and left() > 0:
         # `uvx` gives each program an environment of its own. One is enough.
@@ -1013,7 +1017,8 @@ def _run(args: argparse.Namespace, loaded: _Loaded | None = None,
                 ran = [s.script or "" for s in steps if s.block.index in results]
                 worked = [s.script or "" for s in steps if (it := results.get(s.block.index)) and it.ok]
                 if not old_release and not r.failed:
-                    _ask_parsers(r, steps, shell, markdown, names, worked, left)
+                    _ask_parsers(r, steps, shell, markdown, names, worked, left,
+                                 checkout.top or checkout.path)
                 if not old_release and not r.failed:
                     _try_starts(r, steps, shell, markdown, names, examples, ran, worked, left)
             if python is not None and python != IMAGE_PYTHON:
