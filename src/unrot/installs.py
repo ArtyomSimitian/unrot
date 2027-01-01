@@ -318,24 +318,6 @@ def parse_install(words: tuple[str, ...]) -> Install | None:
     return Install(tool, frozenset(packages), runs=one, program=program, origin=origin)
 
 
-def _runs_from(words: tuple[str, ...], found: Install) -> Install:
-    """`uvx --from demo dm` as a way to get demo, as `uvx demo` is, and not dm."""
-    given, before = "", ""
-    bare = _unwrap(words)
-    for word in bare[1 if bare[0] == "uvx" else bare.index("run") + 1:]:
-        option, _, value = word.partition("=")
-        if before in ("--from", "--spec") or option in ("--from", "--spec") and value:
-            given = value if option in ("--from", "--spec") else word
-            break
-        if not word.startswith("-") and before not in _VALUES[found.tool]:
-            break  # what comes after dm is for dm
-        before = word
-    name = _requirement(given) if given and "://" not in given else None
-    if not name or name[0] == "." or name.partition("[")[0] in found.packages:
-        return found
-    return replace(found, packages=frozenset({name}))
-
-
 def puts_beside(words: tuple[str, ...]) -> tuple[str, set[str]]:
     """A program, and what a command adds to the environment that it has of its own, a plugin say:
     `pipx inject x y`, `uv tool install x --with y`."""
@@ -1109,8 +1091,6 @@ def alternatives(scripts: list[Candidate | None], all_headings: list[tuple[str, 
                     if (found := parse_install(words)) is not None and not _is_service(words, own, services):
                         if found.tool == "pipenv" and available("pipenv"):
                             continue  # a later `pipenv run` needs what it installs
-                        if found.runs and not available(found.tool):
-                            found = _runs_from(words, found)
                         if found.origin == "source" and listed and own and not _clones(parsed[n]):
                             of_repo.add(len(options))
                         options.append(_Option(n, c, script.lines[command.first], found,

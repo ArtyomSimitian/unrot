@@ -1312,14 +1312,11 @@ def test_an_install_into_a_group_is_another_way() -> None:
     assert _runs(_INSTALL + _sh("pip install foo", "pip install -e . --group dev")) == [True, True]
 
 
-def test_uvx_with_a_program_of_another_name_is_another_way() -> None:
-    for way in "uvx --from foo fo", "uvx -p 3.12 --from foo fo", "pipx run --spec=foo==1 fo":
-        assert _reasons(_INSTALL + _sh("pip install foo", way)) == ["run", "alternative to line 6"]
-    for other in "uvx --from bar foo", "uvx --from 'foo[cli]' fo", "uvx --from . fo", "uvx fo --from foo":
-        assert _runs(_INSTALL + _sh("pip install foo", other)) == [True, True]
-    # How to use it, not to install it; and with uv there, no later command finds fo.
-    assert _runs(f"# Foo\n\n{_sh('pip install foo')}\n## Usage\n\n{_sh('uvx --from foo fo')}") == [True, True]
-    assert _runs(_INSTALL + _sh(f"{_UV}uvx --from foo fo", "pip install foo", "fo")) == [True, True, True]
+def test_uvx_with_a_program_of_another_name_is_a_step_of_its_own() -> None:
+    # It may make what a later step needs, and foo may have no such program.
+    for way in "uvx --from foo foo-init docs", "uvx --from foo fo", "uvx -p 3.12 --from 'foo[cli]' fo":
+        assert _runs(_INSTALL + _sh("pip install foo", way)) == [True, True]
+        assert _scripts(_INSTALL + _sh(f"pip install foo\n{way}")) == [f"pip install foo\n{way}\n"]
 
 
 _SSH, _HTTPS = "git clone git@github.com:me/foo.git", "git clone https://github.com/me/foo"

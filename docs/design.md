@@ -354,7 +354,8 @@ READMEs:
   (and `pip install -e .` and `uv pip install -e .` are two ways),
   but not in a contributor section, and not if a later block goes into the
   clone. `curl .../x/install.sh | sh` and `npx @smithery/cli install x` count as ways to install `x`, and so
-  do `uvx x` (or `uvx --from x y`, if uv isn't there) and `docker run x`, but only in a section about installing;
+  do `uvx x` and `docker run x`, but only in a section about installing (not `uvx --from x y`, which may be a step of
+  its own: `uvx --from sphinx sphinx-quickstart docs`);
   `docker run -d redis`, or with `-p` (and a `docker pull redis` for that or for
   `docker compose up`), is
   a service, not a way to install pip's `redis`. From
