@@ -459,10 +459,12 @@ def _labels_other_os(text: str) -> bool:
     after = re.search(r"[:,]\s", text)
     if after is None:
         return True
-    # "# Fedora: sudo dnf install x" is all there is to do there, "# macOS: use brew" isn't.
+    # "# Fedora: sudo dnf install x" is all there is to do there, "# macOS: use brew" isn't. Only a
+    # command that we don't have is surely one: "# Windows: git bash", "# macOS: open Terminal".
     said = text[after.end():].strip("` ")
+    theirs = _OTHER_OS_COMMANDS | {"py"}
     return not (_OWN_COMMAND.search(said) or after[0][0] == ":" and " " in said
-                and looks_like_commands([said], _OTHER_OS_COMMANDS | {"py"}))
+                and said.removeprefix("sudo ").split()[0] in theirs and looks_like_commands([said], theirs))
 
 
 def _is_only_for_other_os(comment: str) -> bool:

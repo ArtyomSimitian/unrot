@@ -829,6 +829,8 @@ def test_a_trailing_note_gives_the_other_systems_command() -> None:
     "# macOS (Homebrew):\nx setup", "# On Windows, run\nset A=1",
     # Words, no command.
     "# macOS: brew\nx setup", "# macOS: use brew\nx setup", "# Windows: open PowerShell as admin\nx setup",
+    "# Windows: git bash only\nx setup", "# macOS: open Terminal\nx setup", "# macOS: just use pip\nx setup",
+    "# macOS: npm needs sudo\nx setup", "# macOS: pip install x\npip install x-mac",
     "# macOS: make sure that it is there\nx setup", "# macOS, zsh: source ~/.zshrc\nx setup",
 ])
 def test_a_label_may_go_on_after_the_system(block: str) -> None:
