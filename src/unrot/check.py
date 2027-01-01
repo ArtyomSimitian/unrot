@@ -60,6 +60,9 @@ _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|
 # Shown lines that stand for "something here": skipped, which the in-order
 # rule already allows.
 _WILDCARD = re.compile(r"^(?:\.\.\.|…|\[\.\.\.\]|\[…\])$")
+# And within a line, where the README left the rest out: "Loaded a.txt, b.txt, ...", `{"a": 1, ...}`,
+# "Once upon a time ...". Not "Loading...", which is what programs print.
+_LEFT_OUT = re.compile(r"(?<=,)\s?(?:\.\.\.|…)(?!\.)|(?<=\w\s)(?:\.\.\.|…)$")
 # A progress bar or download meter as a terminal draws it. With no
 # terminal (unrot's case) tools print none or a different one, so such a
 # shown line is never required. Narrow on purpose: a table cell ("| 95% |")
@@ -70,6 +73,10 @@ _PROGRESS = re.compile(
     r"|\[(?=[ -]*[=#>])[=#>\- ]{5,}\]"  # [====>    ]
     r"|\b(?i:eta)\s*(?:[:=]\s*)?(?:[\d-]+:[\d-]|\d+\s?[smh]\b)"  # eta 0:00:12, eta -:--:--, ETA: 3s
     r"|^\s*\d+%\s*$"
+    # git's: "remote: Counting objects: 7, done.", "Resolving deltas: 100% (2/2), done."
+    r"|^\s*(?:remote: )?(?:(?:Enumerating|Counting|Compressing|Receiving|Unpacking|Writing) objects"
+    r"|Resolving deltas|Updating files|Checking out files): +\d"
+    r"|^\s*(?:remote: )?Total \d+ \(delta \d+\)"
 )
 
 # Commands whose shown output is illustrative: what gets downloaded, how
@@ -291,6 +298,32 @@ def _names(text: str) -> list[list[str]]:
     return [_options(text) if m[1] else [m[2]]]
 
 
+def _found(want: str, real: list[str], pos: int) -> int:
+    """Where `want` is in `real` from `pos` on, or ValueError. What stands for the part that the README left
+    out is anything but the word of an error."""
+    parts = _LEFT_OUT.split(want)
+    if len(parts) == 1:
+        return real.index(want, pos)
+    for i in range(pos, len(real)):
+        if real[i] == want or _has_parts(parts, real[i]):
+            return i
+    raise ValueError
+
+
+def _has_parts(parts: list[str], line: str) -> bool:
+    """Whether the line is these parts with anything between them."""
+    first, *between, last = parts
+    if not line.startswith(first) or len(line) < len(first) + len(last) or not line.endswith(last):
+        return False
+    at, end, rest = len(first), len(line) - len(last), ""
+    for part in between:
+        if (then := line.find(part, at, end)) < 0:
+            return False
+        rest += line[at:then] + " "
+        at = then + len(part)
+    return not says_wrong(rest + line[at:end])
+
+
 def _required(text: str) -> bool:
     want = normalize(text)
     return bool(want) and not _WILDCARD.match(want) and not _PROGRESS.search(text)
@@ -300,7 +333,7 @@ def _find(wanted: list[tuple[int, str, str]], real: list[str], real_raw: list[st
     pos = 0
     for line_no, text, want in wanted:
         try:
-            pos = real.index(want, pos) + 1
+            pos = _found(want, real, pos) + 1
         except ValueError:
             return Mismatch(line_no, text.strip(), tuple(real_raw[pos : pos + NEAR_LINES]))
     return None

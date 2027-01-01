@@ -1033,8 +1033,10 @@ tests (how many pass changes all the time). After `pip install demo`, `demo run`
   `1m2s`), sizes (`62 kB`), versions (`1.2.3`, `v1.2`, `1.2.3rc1`) and hex ids
   (7+ characters with a digit and a letter). Plain numbers are compared.
 - **Skipped shown lines:** `...`, `…`, `[...]`, and progress bars or meters
-  (`━━━`, `40%|###   | 4/10`, `[===>  ]`, `eta 0:12`), which a run without a
-  terminal never prints.
+  (`━━━`, `40%|###   | 4/10`, `[===>  ]`, `eta 0:12`, git's `Receiving objects: 100% (7/7), done.`), which a
+  run without a terminal never prints.
+- **A part that the README left out** (`a.txt, b.txt, ...`, `{"a": 1, ...}`, `Once upon a time ...`) matches anything
+  but the word of an error. Only behind a comma, or behind a space at the end: `Loading...` is what a program prints.
 - **Help texts** (a block that only runs `demo --help` or `demo x -h`, with a
   "usage:" on both sides) are compared by the options and commands they list,
   each under any of its names. They only count where a help text lists them (or, for options, in
