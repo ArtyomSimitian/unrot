@@ -124,15 +124,22 @@ def _extras(text: str) -> str:
 _VALUES: dict[str, set[str]] = {
     "pip": {"-i", "--index-url", "--extra-index-url", "-f", "--find-links", "-c", "--constraint", "-t",
             "--target", "--prefix", "--root", "--platform", "--python-version", "--only-binary",
-            "--no-binary", "--progress-bar", "--trusted-host", "--timeout", "--retries", "--proxy"},
+            "--no-binary", "--progress-bar", "--trusted-host", "--timeout", "--retries", "--proxy",
+            "--config-settings", "-C", "--upgrade-strategy", "--cache-dir", "--log", "--src", "--abi",
+            "--implementation", "--python", "--use-feature", "--use-deprecated", "--report", "--cert"},
     "uv": {"-i", "--index-url", "--extra-index-url", "--index", "--default-index", "-f", "--find-links",
            "-c", "--constraint", "-p", "--python", "--with", "--torch-backend", "--prerelease",
-           "--resolution", "--from", "--index-strategy", "--refresh-package", "--directory", "--project"},
+           "--resolution", "--from", "--index-strategy", "--refresh-package", "--directory", "--project",
+           "--optional", "--package", "--bounds", "-m", "--marker", "--rev", "--tag", "--branch",
+           "--python-version", "--python-platform", "--exclude-newer", "--link-mode", "-C",
+           "--config-setting", "-P", "--upgrade-package", "--reinstall-package", "-t", "--target", "--prefix",
+           "--only-binary", "--cache-dir", "-w", "--with-editable", "--with-requirements", "--env-file",
+           "--constraints", "--overrides", "--allow-insecure-host", "--keyring-provider"},
     "pipx": {"--python", "--pip-args", "-i", "--index-url", "--preinstall", "--suffix", "--spec"},
     "conda": {"-c", "--channel", "-n", "--name", "-p", "--prefix", "--solver"},
     "npm": {"--prefix", "--registry", "--tag", "-w", "--workspace"},
     "poetry": {"-G", "--group", "-E", "--extras", "--source", "--python"},
-    "pdm": {"-G", "--group", "-p", "--project"},
+    "pdm": {"-G", "-dG", "--group", "-p", "--project"},
     "pipenv": {"--python", "-i", "--index", "--pypi-mirror", "--categories", "--extra-pip-args"},
     "pixi": {"-c", "--channel", "-f", "--feature", "--platform", "-e", "--environment"},
     "cargo": {"--git", "--branch", "--tag", "--rev", "--path", "--version", "--vers", "-F", "--features",
@@ -184,6 +191,7 @@ _VERBS: dict[str, tuple[tuple[str, ...], ...]] = {
     "urpmi": ((),),
     "pacman": (("-S",), ("-Sy",), ("-Syu",)),
 }
+_NPM_LIKE = {"npm", "yarn", "pnpm", "bun"}
 _SAME_TOOL = {"pip3": "pip", "apt-get": "apt", "micromamba": "mamba"}
 _PIP = re.compile(r"pip3?(?:\.\d+)?$")
 _PYTHON = re.compile(r"python[\d.]*$")
@@ -269,6 +277,7 @@ def parse_install(words: tuple[str, ...]) -> Install | None:
         return None
     one = verb[-1:] == ("run",)  # only the first word is the package, the rest is its arguments
     packages: set[str] = set()
+    extras: list[str] = []
     i = len(verb)
     while i < len(args):
         word = args[i]
@@ -276,6 +285,12 @@ def parse_install(words: tuple[str, ...]) -> Install | None:
         if tool in ("pip", "uv", "pipenv") and i < len(args) and word in (
                 "-r", "--requirement", "--requirements"):
             packages.add(f"-r {args[i]}")
+            i += 1
+        elif tool in ("pip", "uv") and i < len(args) and word in ("--group", "--extra"):
+            if verb == ("add",):  # `uv add --group dev x` is about x, and `uv add --extra y x` about x[y]
+                extras += [args[i]] if word == "--extra" else []
+            else:  # `pip install --group dev`: what the folder's pyproject.toml lists there
+                packages.add(f"-r {args[i]}")
             i += 1
         elif tool == "cargo" and word == "--git" and i < len(args):
             packages.add(_from_url(args[i]) or "")
@@ -290,14 +305,35 @@ def parse_install(words: tuple[str, ...]) -> Install | None:
                 break
     if "" in packages or not packages:
         return None
+    if extras:
+        named = (p.partition("[") for p in packages)
+        packages = {f"{name}[{_extras(','.join((*extras, more.rstrip(']'))))}]" for name, _, more in named}
     origin = ""
     if all(p.startswith(".") for p in packages):
         origin = "source"
     elif tool in ("pip", "uv", "pipx", "pipenv") and any("://" in w for w in _targets(args, values)):
         origin = "git"
     everywhere = not {"-g", "--global", "--location=global"}.isdisjoint(words)
-    program = verb[:1] == ("tool",) or (tool == "npm" and everywhere)
+    program = verb[:1] == ("tool",) or (tool in _NPM_LIKE and (everywhere or verb[:1] == ("global",)))
     return Install(tool, frozenset(packages), runs=one, program=program, origin=origin)
+
+
+def _runs_from(words: tuple[str, ...], found: Install) -> Install:
+    """`uvx --from demo dm` as a way to get demo, as `uvx demo` is, and not dm."""
+    given, before = "", ""
+    bare = _unwrap(words)
+    for word in bare[1 if bare[0] == "uvx" else bare.index("run") + 1:]:
+        option, _, value = word.partition("=")
+        if before in ("--from", "--spec") or option in ("--from", "--spec") and value:
+            given = value if option in ("--from", "--spec") else word
+            break
+        if not word.startswith("-") and before not in _VALUES[found.tool]:
+            break  # what comes after dm is for dm
+        before = word
+    name = _requirement(given) if given and "://" not in given else None
+    if not name or name[0] == "." or name.partition("[")[0] in found.packages:
+        return found
+    return replace(found, packages=frozenset({name}))
 
 
 def puts_beside(words: tuple[str, ...]) -> tuple[str, set[str]]:
@@ -987,8 +1023,19 @@ def _two_languages(a: _Option, b: _Option) -> bool:
     return {a.install.tool, b.install.tool} == {"npm", "pip"} and not (a.install.program or b.install.program)
 
 
+def _split_languages(groups: dict[tuple[object, str], list[_Option]]) -> None:
+    """The same with several ways for each: `yarn add x`, and `pip install x` or `uv add x`. Only if all of
+    them are for a library: a `brew install x` or `uvx x` beside them says that x is one program."""
+    for (where, package), group in list(groups.items()):
+        node = [o for o in group if o.install.tool in _NPM_LIKE and not o.install.program]
+        rest = [o for o in group if o not in node]
+        if node and rest and all(o.install.library for o in rest):
+            groups[where, package] = rest
+            groups[where, f"{package} (npm)"] = node
+
+
 # What brings a program of a name, and never the Python module of that name that pip has.
-_NOT_PYTHONS = {"npm", "yarn", "pnpm", "bun", "cargo", "cargo-binstall", "go", "script"}
+_NOT_PYTHONS = {"npm", "yarn", "pnpm", "bun", "cargo", "cargo-binstall", "go", "script", "apt", "pipx"}
 _IMPORTS = re.compile(r"\b(?:import|from|python[\d.]* -m)\s{1,9}([A-Za-z_]\w*)")
 
 
@@ -1062,6 +1109,8 @@ def alternatives(scripts: list[Candidate | None], all_headings: list[tuple[str, 
                     if (found := parse_install(words)) is not None and not _is_service(words, own, services):
                         if found.tool == "pipenv" and available("pipenv"):
                             continue  # a later `pipenv run` needs what it installs
+                        if found.runs and not available(found.tool):
+                            found = _runs_from(words, found)
                         if found.origin == "source" and listed and own and not _clones(parsed[n]):
                             of_repo.add(len(options))
                         options.append(_Option(n, c, script.lines[command.first], found,
@@ -1121,6 +1170,8 @@ def alternatives(scripts: list[Candidate | None], all_headings: list[tuple[str, 
             # `pip install` repeats.
             groups[where, f"{package} (system)"] = [o for o in group if not o.install.library]
 
+    _split_languages(groups)
+
     kept: set[_Option] = set()
     instead: dict[_Option, set[_Option]] = {}
     imported = {_name(m): n for n, script in enumerate(scripts) if script  # and the last step that does
@@ -1136,7 +1187,8 @@ def alternatives(scripts: list[Candidate | None], all_headings: list[tuple[str, 
         for o in group:
             forced = scripts[o.step].forced  # type: ignore[union-attr]
             if o.install.way == chosen.install.way or _two_languages(o, chosen) or forced or (
-                    o.available and o.install.tool == "pip" and chosen.install.tool in _NOT_PYTHONS
+                    o.available and o.install.tool == "pip" and (
+                        chosen.install.tool in _NOT_PYTHONS or chosen.install.program)
                     and any(imported.get(p.split("[")[0], -1) >= o.step for p in o.install.packages)):
                 kept.add(o)
             else:
@@ -1205,14 +1257,18 @@ def alternatives(scripts: list[Candidate | None], all_headings: list[tuple[str, 
             for n, left in out.items()}
 
 
-_NPM_LIKE = {"npm", "yarn", "pnpm", "bun"}
-
-
 def _npm_script(words: tuple[str, ...]) -> tuple[str, tuple[str, ...]]:
     """`yarn dev` and `npm run dev` -> their tool and ("dev",); `npm ci` and
     `yarn` -> ("install",); `npx x`, `pnpm dlx x` and `bunx x` -> ("\\0run", "x"),
-    where `yarn create x` runs create-x; other commands as they are, with no tool."""
+    where `yarn create x` runs create-x, as do `deno init --npm x` and `deno create npm:x`; other
+    commands as they are, with no tool."""
     bare = _unwrap(words)
+    if bare[:3] == ("deno", "init", "--npm"):
+        bare = ("deno", "create", *bare[3:])
+    elif bare[:2] == ("deno", "create"):
+        if not bare[2:] or not bare[2].startswith("npm:") or bare[3:4] not in ((), ("--",)):
+            return "", words  # deno refuses `deno create npm:x my-app`, without the `--`
+        bare = ("deno", "create", bare[2].removeprefix("npm:"), *bare[3:])
     runs = next((n for n in (1, 2) if bare[:n] in _NODE_RUNS), 0)
     if runs or bare[:2] in _NODE_MAKES:
         package, *rest = [w for w in bare[runs or 2:] if w not in _FOR_THE_RUNNER] or ["-"]
@@ -1316,7 +1372,7 @@ _NODE_RUNS = {("npx",): "npm", ("npm", "exec"): "npm", ("npm", "x"): "npm", ("pn
 _FOR_THE_RUNNER = {"-y", "--yes", "--bun", "--"}
 _TO_A_CRATE = {"--path", "-p", "--package", "--manifest-path"}
 _NODE_MAKES = {("npm", "create"), ("npm", "init"), ("npm", "innit"), ("yarn", "create"), ("pnpm", "create"),
-               ("bun", "create")}
+               ("bun", "create"), ("deno", "create")}
 
 
 def for_a_project_of(script: str, ours: Published, names: Collection[str], has_go: Callable[[str], bool]
@@ -2823,6 +2879,77 @@ def _is_exactly(code: InlineCode, install: Install, names: Collection[str], line
     return not any(map(_DOUBT.search, near))
 
 
+# What a sentence says right before or after a command that nobody is to run, or not yet: "don't run `x`",
+# "`x` won't work". Not "If you don't have it: `x`", "conda isn't supported: `x`", "`x` doesn't work on ARM".
+_AN_INDEX = r"(?:the )?(?:public )?(?:pypi|npm|crates\.io)\b"
+# "once it's published", "after the first release", not "when a new version is released"
+_ONCE_OUT = (
+    r"\b(?:(?:once|when|after|as soon as) "
+    r"(?:(?!(?:an?|new|newer|next|each|every|any|another|version|you)\b)[\w.-]+(?: |(?='s ))){1,4}"
+    rf"(?:is|are|gets|'s|has been) (?:\w+ )?(?:published|released|out(?! of)|on {_AN_INDEX})"
+    r"|once (?:published|released)|after (?:(?:the|its|our) )?"
+    r"(?:publication|publishing|(?:(?:first|initial|public|official|stable) )+release))\b")
+# What these follow is about some readers, or about how to run it.
+_FOR_SOME = (r"(?! (?:on|with|without|for(?! now)|if|unless|when|while|in|inside|outside|from(?! pypi)|under"
+             r"|behind|before|as root|until you|globally|everywhere)\b)")
+_DO_NOT = re.compile(
+    r"(?:(?<!\byou )(?<!\bwe )(?<!\bthey )\bdo(?: not|n't)|\b(?:never|avoid|cannot|can't|instead of"
+    r"|rather than|(?:must|should)(?: not|n't))|(?:\bnot|n't) (?:recommend(?:ed)?|need|have)|\bno need|\bnot)"
+    r"(?: (?:to|yet|just|simply|directly|us(?:e|ing)|run(?:ning)?|try(?:ing)?|do(?:ing)?|execute|install"
+    r"|with|via|by|a|the|plain|sudo|command))*[^\w,:;]*$", re.IGNORECASE)
+_LATER = re.compile(
+    r"(?:\bcoming soon|\bplanned|~~|(?:\bnot|n't) (?:yet )?(?:published|released)(?: yet)?"
+    r"|\bnot yet available|(?:\bnot|n't) available yet|\bonce (?:it|this|that) (?:is|has been))\W*$"
+    rf"|{_ONCE_OUT}[^`]*$", re.IGNORECASE)
+_NOT_NOW = re.compile(
+    r"\W{0,6}(?:(?:currently|still|unfortunately|also|now|which|this|it|that|would) ){0,3}(?:"
+    r"(?:(?:wo|does|do|ca|is|are)n't|(?:will|does|do|is|are) not|cannot|not) "
+    r"(?:(?:yet|be|currently|actually) )*"
+    r"(?>(?:work|available|possible|recommended|published|released|supported)"
+    rf"(?: (?:yet|properly|correctly|reliably|well))*)\b{_FOR_SOME}"
+    rf"|(?:(?:is|are) )?no longer (?:works?|available|possible|published|supported)\b{_FOR_SOME}"
+    r"|(?:(?:will be )?(?:coming|available) )?(?:soon|planned)(?=\W*$|[,;)])"
+    r"|will (?:(?:then|only|also|soon) )?be (?:available|possible|published)"
+    r"(?=\W*$|[,;)]| (?:soon|later|shortly|(?:once|when|after|as soon as) (?!you\b)"
+    r"|in (?:a|the) (?:near |next |future )|with the (?:first|next) ))"
+    rf"|(?:(?:will )?(?:(?:then|only) )?work )?{_ONCE_OUT}"
+    r"|(?:is|gets?|gives?|installs?) (?:you )?(?:another project\b|some(?:one|body) else's"
+    r"|(?:(?:a |an )?(?:different|unrelated)(?: \w+)? (?:project|package|tool|library|program)\b)))",
+    re.IGNORECASE)
+_NOT_ON = re.compile(r"(?:\bnot|n't) (?:(?:yet|been|currently|available|published|released) )*(?:on|to) "
+                     rf"({_AN_INDEX})", re.IGNORECASE)
+_OF_A_VERSION = re.compile(r"\b(?:versions?|wheels?|latest|newest|releases?|builds?|fork)\b|\d\.\d",
+                           re.IGNORECASE)
+_IF = re.compile(r"\b(?:if|unless|until|why)\b", re.IGNORECASE)
+
+
+def _told_not_to(code: InlineCode, install: Install) -> bool:
+    """Whether the sentence that an inline command stands in says that nobody is to run it, or not yet:
+    each one that has the command, if the paragraph has it more than once."""
+    parts = re.split(rf"`\s*(?:\$ )?{re.escape(code.text)}\s*`", code.prose)
+    around = [(_plainly(a[-400:]), _plainly(b[:400])) for a, b in pairwise(parts)]
+    return bool(around) and all(_says_not_to(before, after, install) for before, after in around)
+
+
+def _plainly(prose: str) -> str:
+    """On one line, without emphasis."""
+    return re.sub(r"[*_]+", "", " ".join(prose.replace("\u2019", "'").split()))
+
+
+def _says_not_to(before: str, after: str, install: Install) -> bool:
+    before = re.split(r"[.!?] ", before)[-1]
+    after = re.split(r"[.!?](?: |$)", after)[0]
+    if _NOT_NOW.match(after):
+        return True
+    if _IF.search(before):
+        return False  # "If you can't `git clone` it, `x`", "Why not `x`?"
+    if _LATER.search(before) or _DO_NOT.search(before) and re.match(_FOR_SOME, f" {after}", re.IGNORECASE):
+        return True
+    said = _NOT_ON.search(f"{before} ` {after}")
+    return (said is not None and not install.origin and not _OF_A_VERSION.search(f"{before} {after}")
+            and _INDEX_OF.get(install.tool, "crates.io").lower() in said[1].lower())
+
+
 def install_in_prose(codes: list[InlineCode], markdown: str, only_own: bool = False,
                      names: Collection[str] = (), exactly: bool = False) -> InlineCode | None:
     """The install command to run when no code block has one: a plain one
@@ -2845,7 +2972,7 @@ def install_in_prose(codes: list[InlineCode], markdown: str, only_own: bool = Fa
             continue
         if exactly and not _is_exactly(code, install, names, lines, first_heading(markdown)):
             continue
-        if _under_other_os(code.headings):
+        if _under_other_os(code.headings) or _told_not_to(code, install):
             continue
         packages = sorted(install.packages)[:20]  # each is looked for in the whole README
         own = exactly or any(p in names or p.replace("-", "") in title for p in packages)
@@ -2940,9 +3067,8 @@ def asked_for(words: tuple[str, ...]) -> tuple[str, list[str], bool]:
             found.append(word)
             if runs:
                 break
-        elif runs and word.partition("=")[0] in ("--from", "--spec"):
-            found = [word.partition("=")[2] or "".join(args[:1])]
-            break
+        elif word.partition("=")[0] in ("--from", "--spec"):  # where x is, also for `uv tool install x`
+            return _INDEX_OF[tool], [word.partition("=")[2] or "".join(args[:1])], False
         elif "=" not in word and word not in _ALONE or word in _VALUES.get(tool, ()):
             if runs and word not in _VALUES.get(tool, ()):
                 return "", [], False  # `uvx --offline x y`: nobody knows whether x is its value

@@ -344,7 +344,8 @@ READMEs:
   It must be the same package (extras included: `x[dev]` is another one, except to conda, which has none; a
   system package from `apt` or an install script and a Python library
   of the same name are two things, and both run, unless it is the README's
-  own package) in
+  own package and no later step imports it or runs `python -m x`; what `pipx` or `uv tool install` brings isn't a
+  module either) in
   the same part of the README, where all sections about installing are one
   part ("Usage / Installation" too, "Contributing / Installation" not). The
   same package from a git URL or from source (`git clone`, `cd`, `pip install
@@ -353,7 +354,7 @@ READMEs:
   (and `pip install -e .` and `uv pip install -e .` are two ways),
   but not in a contributor section, and not if a later block goes into the
   clone. `curl .../x/install.sh | sh` and `npx @smithery/cli install x` count as ways to install `x`, and so
-  do `uvx x` and `docker run x`, but only in a section about installing;
+  do `uvx x` (or `uvx --from x y`, if uv isn't there) and `docker run x`, but only in a section about installing;
   `docker run -d redis`, or with `-p` (and a `docker pull redis` for that or for
   `docker compose up`), is
   a service, not a way to install pip's `redis`. From
@@ -393,7 +394,7 @@ READMEs:
   one section (or the sections about installing), with no `cd` between them
   or after the same `cd` in blocks of their own, npm's runs if the README
   doesn't install the other tool. So are `npx x`, `pnpm dlx x`, `yarn dlx x` and `bunx x`, and
-  `npm create x` and the like. deno and mise give way to another tool: what they install isn't on the `PATH` yet. An SSH clone, or `gh repo clone x/y`, gives way to the same one over HTTPS
+  `npm create x` and the like (`deno init --npm x`, `deno create npm:x`). deno and mise give way to another tool: what they install isn't on the `PATH` yet. An SSH clone, or `gh repo clone x/y`, gives way to the same one over HTTPS
   in its section. `uv run x`, "# Or", `x` are one command: the second is left out. So is a block that starts
   with "Or" and the same `git clone` and `cd` as the one before it, and only installs, unless later steps may
   need it. "With pip:" `pip install x[y]` and "With conda:" `conda install x-y` are two ways as well (`y` is one of the
@@ -419,7 +420,7 @@ READMEs:
   the option kept comes after a line that can't run here, the package isn't
   installed at all (later failures "may depend on" that line); an `npm install -g x`
   and a pip package of the same name count as one (without `-g` they are two
-  libraries, and both run); clones of one repo under two
+  libraries, and one way for each language runs); clones of one repo under two
   names count as two projects, and a folder with the title's first word as
   the repo; with uv installed, a block between `cd ../b` and its `pip install` can
   hide that install from the one in `a`; a whole block left out takes its `cd` with it,
@@ -450,7 +451,9 @@ READMEs:
 - **Untagged and indented blocks**, and console blocks without prompts, run
   only if every line looks like a command.
 - **An install command in prose** (in backticks, or the README's only one, in a quote that is all there is under "Installation": `> pip install demo`) runs only if no code block installs
-  anything (a file tree, a config file or a block for another OS doesn't count), and only a plain install, not an optional extra. Of several, the
+  anything (a file tree, a config file or a block for another OS doesn't count), and only a plain install, not an optional extra. Nor does it run if its own sentence says that nobody is to run it, or not yet
+  ("isn't on PyPI yet, so `pip install x` won't work", "Coming soon: `pip install x`", "don't `pip install x`"); "If you
+  don't have it: `pip install x`" and "`pip install x` doesn't work on ARM" are for some readers, and it runs. Of several, the
   project's own package is preferred (named in the title, else the one the
   README mentions most). One for the project itself also runs from a table's
   cell, or if the only "install" in a block is its own command's (`demo install x`)
