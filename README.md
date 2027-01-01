@@ -96,6 +96,43 @@ lists the limits: 10 minutes for a block (longer while it still installs
 something), 30 minutes in total and 8 GB of memory. A step that is cut off by the total time is
 `couldn't-verify` (a failure with `--strict`), as nobody can tell whether it works.
 
+## Finding a line that works
+
+When a step fails, `unrot fix` looks for a line that repairs it (new: it comes with the release after 0.1.2):
+
+<!-- unrot: skip "needs Docker" -->
+```sh
+unrot fix --strict .
+```
+
+It runs the README like `unrot run`. Then it works out possible corrections from the error, the program's
+`--help`, your project's files and PyPI, puts each into a copy of the README, and runs that copy from the
+start in a new container. It prints one that works:
+
+```text
+In README.md, line 12 fails: bash: cd: server: No such file or directory
+The command: cd server
+
+Suggestion, tested in a fresh container:
+- cd server
++ cd app/server
+Why: where the project has that folder.
+Line 12 now works.
+
+Read it before you use it: running isn't proof that it's what you meant.
+```
+
+- **It never changes your README**, and no AI is involved. Only you know what the line should say.
+- **"Did you mean"** stands above a line that is only a guess, from a similar name for example. unrot
+  then lists every guess that ran.
+- **"Gets past the error"** means that the command now stops at something else that unrot doesn't have, such as a
+  GPU or an API key. Nobody has seen it work.
+- It corrects one step per run, with several lines if it lacks one thing after the other, 5 tries and 30 more minutes at most.
+- **If a package broke your project with a new release**, it suggests a limit such as `pip install 'mcp<2'`, from
+  the version that was the newest when yours came out. Better put that limit into your project's dependencies.
+- **Mostly it finds nothing.** On 49 broken READMEs that its rules had never seen, it found the right line for 4 and
+  a wrong one for 2. Some of the others can't be repaired by any line of the README.
+
 ## What it can't check
 
 - **Steps that need Docker, a GPU, a screen or an account.** They come out as

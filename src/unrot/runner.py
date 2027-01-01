@@ -1821,6 +1821,19 @@ class ShellSession:
                  rf"\builtin cd -- {project}; else \builtin cd -- {repo}; fi; fi 2>/dev/null")
         self._leave_if_only_there(self._project_folder(), needs)
 
+    def look(self, command: str, timeout: float = 30) -> str:
+        """What a command prints that is given the README's folder and environment as they are now, "" if the
+        shell is gone. In a bash of its own, so it changes nothing there: no `cd`, no variable."""
+        if self._dead:
+            return ""
+        try:
+            return _decode(self._ask(
+                rf"(\builtin command timeout -k 1 {timeout:g} bash --norc -c {shlex.quote(command)} "
+                rf"</dev/null 2>/dev/null) || \builtin :", timeout + 10)[1])
+        except (SessionError, _ShellGone):
+            self._dead = True
+            return ""
+
     def commands_of(self, names: Collection[str], in_folder: bool = False) -> tuple[str, ...]:
         """The commands of these packages, of the ones that the README
         installed for its Python, or as a tool of its own. `in_folder`: or in the `.venv` there."""
