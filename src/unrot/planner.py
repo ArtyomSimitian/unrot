@@ -8,7 +8,7 @@ needs no Docker and gives the same answer every time.
 from __future__ import annotations
 
 import re
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass, replace
 
@@ -739,10 +739,15 @@ def _until_unverified(rules: Rules, step: Step, stop_lines: Collection[int] = ()
                        readers_folder=(step.line_map[at], name))
     if found is not None and step.forced:
         found = None
-    # The command with that line in it, which may start above.
-    starts = [first for first, _ in commands_by_line(split_lines(step.script or ""))]
-    noted = [starts[max(bisect_right(starts, i) - 1, 0)] for i, line in enumerate(step.line_map)
-             if line in stop_lines and starts]
+    # The command with that line in it, which may start above, or the next one below a comment.
+    spans = statements(step.script or "") if stop_lines else []
+    noted = []
+    for i, line in enumerate(step.line_map):
+        if spans and line in stop_lines:
+            at = bisect_left(spans, i, key=lambda span: span[1] - 1)
+            if at == len(spans):
+                raise ValueError(f"no command is on line {line} or below it in its code block")
+            noted.append(spans[at][0])
     if noted and (found is None or min(noted) <= found[0]):
         found = min(noted), BY_HAND
     if found is None:

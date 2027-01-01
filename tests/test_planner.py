@@ -723,6 +723,14 @@ def test_a_line_noted_by_hand() -> None:
     assert noted([], [9])[1] == "noted by hand at line 9"
     [first, _] = prepare_all(parse(NOTED), NOTED, None, [], [4])
     assert (first.unverified, first.stop_line) == ("noted by hand", 3)
+    # A line between two commands is about the one below it.
+    md = "```sh\nmake a\n\nmake \\\n  b\n\n# about c\nmake c\n# the end\n```\n"
+    for line, left in ((2, "noted by hand at line 2"), (3, "make a\n\n"), (5, "make a\n\n"),
+                       (6, "make a\n\nmake \\\n  b\n\n# about c\n"),
+                       (7, "make a\n\nmake \\\n  b\n\n# about c\n")):
+        assert noted([], [line], md) == [left]
+    with pytest.raises(ValueError, match="no command is on line 9 or below it"):
+        noted([], [9], md)
     # What an earlier rule stops at stays the reason.
     [s] = prepare_all(parse(md := "```sh\ndemo <your-file>\nmake\n```\n"), md, None, [], [3])
     assert s.unverified == "placeholder"
