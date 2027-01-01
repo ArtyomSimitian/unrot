@@ -1394,7 +1394,8 @@ More kinds of missing things are `couldn't-verify` (Dec 24):
   mean just that, and so may `TASK-ALPHA`, but `TASK-ID` is a task's.
 - `needs your project`, too: a `uv init` that ran in the project's copy and finds a `pyproject.toml` there already,
   unless the README has its reader clone the project and go there, or runs it twice. The project's own `demo init`
-  should cope with it.
+  should cope with it. Nor is it a `go get x/demo` for a program: the README then runs `demo`, imports no such package
+  and has no `go install` for it. Go refuses that since 1.17, in any folder without a module, so it is a clear failure.
 - `other OS`, if the last thing that a command lacks is a module that only Windows has (`winreg`) and the README says
   that it only works there, or if pip has no `pywin32` and the README says so on a line that names it.
 - `another Python version`: `python3.10 -m venv x` says itself what it needs. If the Python that the README asks for

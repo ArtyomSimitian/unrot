@@ -2474,6 +2474,34 @@ def test_a_flask_command_without_an_app() -> None:
     assert clear_error(unknown, "flask db init") is not None
 
 
+_GONE = ["go: go.mod file not found in current directory or any parent directory.",
+         "\t'go get' is no longer supported outside a module.",
+         "\tTo build and install a command, use 'go install' with a version,",
+         "\tlike 'go install example.com/cmd@latest'"]
+
+
+@pytest.mark.parametrize(("command", "shown", "broken"), [
+    ("go get github.com/acme/demo", "demo --help", True),
+    ("go get -u github.com/acme/tools/cmd/demo@latest", "$ demo run", True),
+    ("go get github.com/acme/demo/v2", "demo run", True),
+    # A library, which the README doesn't run.
+    ("go get github.com/acme/demo", "go run .", False),
+    ("go get github.com/acme/demo", 'import "github.com/acme/demo"\n\ndemo.Run()\ndemo := 1', False),
+    ("go get github.com/acme/demo", "demo := demo.New()", False),
+    ("go get github.com/acme/demo/sdk/go/...", "go run .", False),
+    ("go get github.com/acme/docker", "docker run x", False),
+    # The README has the way that works, too.
+    ("go get github.com/acme/demo", "go install github.com/acme/demo@latest\ndemo", False),
+])
+def test_go_get_for_a_program(command: str, shown: str, broken: bool) -> None:
+    md = f"# Demo\n\nRun demo:\n\n{_sh(command)}```\n{shown}\n```\n"
+    b = _build(md, BlockResult(1, "\n".join(_GONE) + "\n", 1, 0.1), OK, own={"demo"}).blocks[0]
+    assert (b.status, b.reason) == (("fail", "exit code") if broken else (
+        "couldn't-verify", "needs your project"))
+    if broken:
+        assert b.evidence_reason is not None and "go install" in b.evidence_reason
+
+
 def test_only_another_version_would_know_the_flag() -> None:
     assert runs_only("./dm add --x", {"dm"}) and not runs_only("./other add --x", {"dm"})
     kind = clear_error(["Error: unknown flag: --x"], "dm add --x")

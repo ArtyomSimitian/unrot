@@ -36,7 +36,7 @@ from unrot.evidence import (AT_IMPORT, BUILD, CLEAR, COMMAND, CONFLICT, CRASH, C
 from unrot.installs import block_for_contributors, gets_only_others, parse_install, puts_beside
 from unrot.needs import (DISPLAY, GIT_REPO, NETWORK, NO_BUILD, ONLY_THE_READER, PRODUCT, PROMPT,
                          PYTHON_VERSION, RATE_LIMIT, ROOT, STAYS, SYSTEMD, YOUR_ENV, YOUR_PROJECT,
-                         absent_server, assumed_product, by_hand, chooses_python,
+                         absent_server, assumed_product, by_hand, chooses_python, gets_program,
                          commands_in, doesnt_answer, ended_as_asked, error_lines, file_not_found, for_windows,
                          gets_input, host_not_found, in_new_folder, lacks_config, lacks_mail_server,
                          lacks_program, lacks_same_file, last_to_print, made_above, makes_environment,
@@ -475,6 +475,8 @@ def _unless_needs(r: BlockReport, result: BlockResult, before: str, lines: list[
     if need is None and stand_in(command, output):
         need = PLACEHOLDER
     if need is None:
+        return r
+    if need == YOUR_PROJECT and gets_program(command, commands):
         return r
     if need in (GIT_REPO, YOUR_PROJECT) and in_new_folder("\n".join([before, *lines])):
         return r

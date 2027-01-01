@@ -30,7 +30,8 @@ from itertools import dropwhile, pairwise
 from urllib.parse import unquote
 
 from unrot.check import CONDAS, not_installs, package_name as _plain
-from unrot.needs import error_lines
+from unrot.needs import error_lines, gets_program
+from unrot.parser import parse
 from unrot.rules import Simple, commands_by_line, names_ours
 from unrot.script import split_lines
 from unrot.runner import BLOCK_DIR
@@ -121,6 +122,7 @@ APART = _kind("installed only as a tool of its own, where Python doesn't find it
               _FOLDER, _SETUP)
 NO_TARGET = _kind("the project that it clones has no such make target")
 NO_FOLDER = _kind("it writes into a folder that nobody has made")
+GO_GET = _kind("`go get` doesn't install programs any more, `go install` does, with a version", _TOOL)
 CUT = _kind("a line break cuts the command in two")
 DASH = _kind("a long dash stands where an option needs `-` or `--`")
 NOTE = _kind("npm takes the note after `//` for a folder to install")
@@ -430,6 +432,8 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
         return None
     if dashes:
         return DASH
+    if _NO_GO_GET.search(text) and gets_program(command, "\n".join(b.text for b in parse(readme))):
+        return GO_GET
     if _TESTS.search(not_installs(command)) and not (kind is SCRIPT and "npm" in command):
         return None  # a test that fails says something about the code
     if _CLONE.search(above) and _NOT_THERE.search("\n".join(output[-3:] if not text else [text])):
@@ -672,6 +676,7 @@ _CONDA_FINDS_NONE = re.compile(r"^PackagesNotFound", re.MULTILINE)
 _NOT_FOUND = re.compile(r"^  - (?!https?://)(\S+)", re.MULTILINE)
 _FOR_LINUX = re.compile(r"^Platform: linux-64$", re.MULTILINE)  # there are fewer for ARM
 _SAMPLE_COMMAND = re.compile(r"\bNo such command '(?:SUB)?(?:COMMAND|CMD)'")
+_NO_GO_GET = re.compile(r"^\W*'?go get'? is no longer supported outside a module\b", re.MULTILINE)
 _NO_SUCH_PATH = re.compile(r"^Hint: It looks like a path\. File '\.\.?/[\w./-]*' does not exist\.$",
                            re.MULTILINE)
 _NO_FLASK_APP = re.compile(r"(?:Error: )?Could not locate a Flask application\.")
