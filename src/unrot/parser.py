@@ -7,7 +7,7 @@ The parser only records what is in the file. Deciding what a block means
 import html as html_lib
 import re
 from collections.abc import Collection, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
@@ -65,6 +65,10 @@ class Block:
     summary: tuple[str, ...] = ()
     """The <summary> of each <details> that the block is in, innermost first."""
 
+    lost: tuple[int, ...] = ()
+    """README lines of the unrot comments above it, up to the block before, that no block
+    gets: with a heading below them, say. The last block also has those below it."""
+
 
 @dataclass(frozen=True)
 class InlineCode:
@@ -79,7 +83,9 @@ class InlineCode:
     heading_levels: tuple[int, ...]
 
 
-_DIRECTIVE = re.compile(r"unrot\s*:(.*)", re.DOTALL | re.IGNORECASE)
+# `unrot: skip`, and without its colon only what can't be a sentence: not "unrot runs this".
+_DIRECTIVE = re.compile(r"unrot(?:\s*:(.*)|\s+((?:skip|no[-_]?run)(?![\w-]).*|(?:run|background)$))",
+                        re.DOTALL | re.IGNORECASE)
 
 # "commonmark" rather than the default preset, so what counts as a code block
 # matches the spec GitHub builds on, plus GitHub's tables: without them a
@@ -158,6 +164,20 @@ def _ends_comment(tok: Token) -> bool:
         c.type in ("text", "html_inline") and "-->" in c.content for c in tok.children or [])
 
 
+def _directive_lines(tok: Token) -> Iterator[int]:
+    """The README lines of the directives in some HTML, or within a text, where they do nothing."""
+    if tok.type not in ("html_block", "inline") or tok.map is None or "unrot" not in tok.content.lower():
+        return
+    html = tok.content if tok.type == "html_block" else "".join(
+        c.content if c.type == "html_inline" else "\n" * ("break" in c.type) for c in tok.children or [])
+    line, counted = tok.map[0] + 1, 0
+    for start, body, _ in _comments(html):
+        line += html.count("\n", counted, start)
+        counted = start
+        if _directive(body) is not None:
+            yield line
+
+
 def _trailing_directive(html: str) -> str | None:
     """The last directive in an HTML block, if only opening tags (or
     nothing) follow it: `</details>\n<!-- unrot: skip -->` still sits right
@@ -170,11 +190,12 @@ def _trailing_directive(html: str) -> str | None:
 
 
 def _directive(body: str) -> str | None:
-    """Text after "unrot:" in a comment body; None if it isn't one or is empty."""
-    m = _DIRECTIVE.match(body.strip())
+    """Text after "unrot:" in a comment body; None if it isn't one or is empty. `<!--- x --->`
+    has a dash too many on both sides."""
+    m = _DIRECTIVE.match(body.strip("- \t\r\n"))
     if not m:
         return None
-    return m.group(1).strip() or None
+    return (m[1] or m[2] or "").strip() or None
 
 
 def _tags(html: str) -> list[tuple[str, str, bool, bool]]:
@@ -311,11 +332,11 @@ def _enter_details(html: str, inside: list[_Details], headings: list[tuple[int, 
 def _html_in(tok: Token) -> str:
     """The HTML of a block or within a text, without its comments. `a < b` and `<b>` in code open nothing."""
     if tok.type == "inline":
-        children = tok.children or []
-        if not any(c.type == "html_inline" for c in children):
+        parts = [(c.type == "html_inline", c.content) for c in tok.children or []]
+        if not any(is_html for is_html, _ in parts):
             return ""
         return _split_comments("".join(
-            c.content if c.type == "html_inline" else c.content.replace("<", " ") or " " for c in children))[0]
+            text if is_html else text.replace("<", " ") or " " for is_html, text in parts))[0]
     return _split_comments(tok.content)[0]
 
 
@@ -521,6 +542,7 @@ def parse(text: str) -> list[Block]:
     prev_para: str | None = None  # set only while the last block token was a paragraph
     directive: str | None = None  # set only while the last block token was a directive
     details: list[_Details] = []  # the open ones
+    unclaimed: list[int] = []  # the lines of the directives since the last block
 
     def add(text: str, info: str, start: int, fenced: bool, prose: str | None, says: str | None) -> None:
         # Count "\n" only: splitlines() would also split on \f, \u2028
@@ -542,10 +564,13 @@ def parse(text: str) -> list[Block]:
                 directive=says,
                 indented=not fenced,
                 summary=tuple(d.summary for d in reversed(details[-_MOST_DETAILS:]) if d.summary),
+                lost=tuple(unclaimed[:-1] if says else unclaimed),
             )
         )
+        unclaimed.clear()
 
     for i, tok in enumerate(tokens):
+        unclaimed += _directive_lines(tok)
         if tok.type == "inline":  # its text is read through its parent's _open token below
             # "Get the [installer](...).</details>": one that opens or ends within a line.
             were_open = len(details)
@@ -597,6 +622,7 @@ def parse(text: str) -> list[Block]:
                 directive = _trailing_directive(tok.content)
                 assert tok.map is not None
                 for n, pre in enumerate(_pres(tok.content)):
+                    unclaimed.clear()  # which comment in there is whose, isn't looked at
                     # The first one may follow a Markdown paragraph.
                     first = n == 0
                     add(pre.text, pre.lang, tok.map[0] + 1 + pre.line, True,
@@ -626,4 +652,6 @@ def parse(text: str) -> list[Block]:
             # separates the next block from earlier prose and directives.
             prev_para = directive = None
 
+    if unclaimed and blocks:
+        blocks[-1] = replace(blocks[-1], lost=(*blocks[-1].lost, *unclaimed))
     return blocks

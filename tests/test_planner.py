@@ -123,6 +123,14 @@ def test_directives(comment: str, reason: str) -> None:
     assert s.skip_reason == reason
 
 
+def test_a_note_for_a_comment_that_does_nothing() -> None:
+    md = ("<!-- unrot: skip -->\n## Use\n\n```sh\nmake\n```\n"
+          "<!-- unrot: skip -->\n```sh\n<!-- unrot run -->\n```\n")
+    inside, lost = notes(_steps(md))
+    assert lost.startswith("the unrot comment on line 1 does nothing: put it on a line of its own")
+    assert "line 9 is inside the code block" in inside
+
+
 @pytest.mark.parametrize(
     "info", ["{.bash}", "{ .bash }", "{#setup .bash}", "shellsession", "Bash", "sh-session"]
 )

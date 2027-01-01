@@ -27,7 +27,7 @@ def test_fixture(case: str) -> None:
     got = [asdict(b) | {"headings": list(b.headings), "heading_levels": list(b.heading_levels)}
            for b in parse(source)]
     for b in got:
-        del b["summary"]  # see test_the_summaries_around_a_block
+        del b["summary"], b["lost"]  # these have tests of their own, below
 
     assert got == expected
 
@@ -147,6 +147,20 @@ def test_opening_tag_keeps_prose() -> None:
         ("<!-- UNROT: Skip -->", "Skip"),
         ("<!--unrot:skip: needs db-->", "skip: needs db"),
         ("<!-- just a note -->", None),
+        ('<!-- unrot skip "needs db" -->', 'skip "needs db"'),
+        ("<!-- unrot No-Run -->", "No-Run"),
+        ("<!-- unrot run -->", "run"),
+        ("<!-- unrot  background -->", "background"),
+        ("<!--- unrot: skip --->", "skip"),
+        ("<!-- unrot: skip --->", "skip"),
+        ("<!-- unrot: skipp -->", "skipp"),
+        # Words about it, no orders.
+        ("<!-- unrot runs this README -->", None),
+        ("<!-- unrot run by CI -->", None),
+        ("<!-- unrot skips this -->", None),
+        ("<!-- unrot skip-output -->", None),
+        ("<!-- unrot badge -->", None),
+        ("<!-- see unrot: skip -->", None),
     ],
 )
 def test_directive_comments(comment: str, directive: str | None) -> None:
@@ -380,3 +394,19 @@ def test_many_open_comments_and_details_are_fast() -> None:
 ])
 def test_the_title_of_an_alert_is_not_its_text(text: str, prose: str) -> None:
     assert _one(f"{text}> ```sh\n> a\n> ```\n").prose_before == prose
+
+
+@pytest.mark.parametrize(("md", "lost"), [
+    ("<!-- unrot: skip -->\n{}", [()]),
+    ("<!-- unrot: skip -->\nFirst:\n\n{}", [(1,)]),
+    ("a\n\n<!-- x -->\n<!-- unrot run -->\n\n## X\n\n{}{}", [(4,), ()]),
+    ("<!-- unrot: skip -->\n\n<!-- unrot: run -->\n{}", [(1,)]),
+    ("Run\nit: <!-- unrot: skip -->\n\n{}", [(2,)]),
+    ("Write `<!-- unrot: skip -->`:\n\n{}", [()]),
+    ("- <!-- unrot: skip -->\n\n{}", [(1,)]),
+    ("{}\nEnd.\n\n<div>\n<!-- unrot: skip -->\n</div>\n", [(8,)]),
+    ("<!-- unrot: skip -->\n<pre lang='sh'>a</pre>\n\n{}", [(), ()]),
+    ("<!-- unrot is on -->\nFirst:\n\n{}", [()]),
+])
+def test_a_comment_that_no_block_gets(md: str, lost: list[tuple[int, ...]]) -> None:
+    assert [b.lost for b in parse(md.replace("{}", "```sh\na\n```\n"))] == lost

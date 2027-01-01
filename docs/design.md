@@ -88,7 +88,8 @@ indented, summary)`.
   them to that block as overrides. Only blank lines, or HTML that only opens
   tags (`<details><summary>On macOS</summary>`), may come between; a closing
   tag such as `</details>`, `<hr>` or other text ends the comment's reach, and
-  that of a `<summary>`'s text.
+  that of a `<summary>`'s text. The colon may be missing (`<!-- unrot skip "why" -->`) or a dash too many
+  (`<!--- unrot: skip --->`), and a note names a comment that no block gets.
 - Each block keeps the `<summary>` of every `<details>` around it: it says for whom all the blocks in
   there are, not only the first. The tags may also be in a line of text (`Get the installer.</details>`).
   Headings in a `<details>` end with it: what follows is under the heading above it, as on the page.

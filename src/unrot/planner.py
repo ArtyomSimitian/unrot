@@ -562,6 +562,8 @@ def notes(steps: list[Step]) -> list[str]:
     found += [f"the unrot comment on line {s.block.start_line + i} is inside the code block, where it does "
               "nothing: put it above the block" for s in steps if language(s.block.info) in ("", *SHELL_LANGS)
               for i, line in enumerate(split_lines(s.block.text)) if _COMMENT_INSIDE.match(line)]
+    found += [f"the unrot comment on line {line} does nothing: put it on a line of its own right above the "
+              "code block, with no text or heading in between" for s in steps for line in s.block.lost]
     found += [f"line {line} installs from the folder the reader is in, but the `git clone` above it makes a "
               "new one, and nothing enters it: a `cd` is missing"
               for s in steps if (s.skip_reason or "").startswith(OTHER_WAY)
@@ -589,7 +591,7 @@ def notes(steps: list[Step]) -> list[str]:
     return found
 
 
-_COMMENT_INSIDE = re.compile(r"\s*<!--\s*unrot\s*:", re.IGNORECASE)
+_COMMENT_INSIDE = re.compile(r"\s*<!--[-\s]*unrot(?:\s*:|\s+(?:skip|run|background)\b)", re.IGNORECASE)
 _APT_UPDATE = re.compile(r"\bapt(?:-get)?\s{1,9}(?:-\S{1,60}\s{1,9}){0,5}update\b")
 
 
