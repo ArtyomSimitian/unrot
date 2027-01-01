@@ -155,8 +155,7 @@ runs:
         # In the background, as bash passes no signal on to the command it waits
         # for: a cancelled job would leave the README's container running, for
         # hours on a machine of your own.
-        ANTHROPIC_API_KEY=$ai_key uv run --project "$GITHUB_ACTION_PATH" --no-sync \
-          unrot "${args[@]}" -- "$UNROT_TARGET" &
+        ANTHROPIC_API_KEY=$ai_key "$UV_PROJECT_ENVIRONMENT/bin/unrot" "${args[@]}" -- "$UNROT_TARGET" &
         unrot=$!
         trap 'kill -TERM "$unrot" 2>/dev/null || :' INT TERM
         code=0
