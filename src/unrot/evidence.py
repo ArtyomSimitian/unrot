@@ -30,10 +30,11 @@ from itertools import dropwhile, pairwise
 from urllib.parse import unquote
 
 from unrot.check import CONDAS, not_installs, package_name as _plain
-from unrot.needs import error_lines, gets_program
+from unrot.commands import KNOWN, looks_like_commands
+from unrot.needs import commands_in, error_lines
 from unrot.parser import parse
 from unrot.rules import Simple, commands_by_line, names_ours
-from unrot.script import split_lines
+from unrot.script import SHELL_LANGS, language, split_lines
 from unrot.runner import BLOCK_DIR
 from unrot.verdict import COMMON_TOOLS, installs, installs_repo, sets_up_repo
 
@@ -432,7 +433,7 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
         return None
     if dashes:
         return DASH
-    if _NO_GO_GET.search(text) and gets_program(command, "\n".join(b.text for b in parse(readme))):
+    if _NO_GO_GET.search(text) and gets_program(command, readme):
         return GO_GET
     if _TESTS.search(not_installs(command)) and not (kind is SCRIPT and "npm" in command):
         return None  # a test that fails says something about the code
@@ -690,6 +691,36 @@ def _long_dashes(command: str) -> set[str]:
     bare = set(_LONG_DASH.findall(_QUOTED.sub("", command)))
     return bare and {m[0] for _, line in commands_by_line(split_lines(command)) for c in line
                      for w in c.words[1:] if (m := _LONG_DASH.match(w.text)) and m[0] in bare}
+
+
+_A_LIBRARY = re.compile(r"\b(?:library|package|module|sdk|api|dependency|import|embed\w*)\b", re.IGNORECASE)
+_READY_MADE = re.compile(r"/releases\b|\breleases? page\b|\bbinar(?:y|ies)\b", re.IGNORECASE)
+
+
+@lru_cache(maxsize=32)
+def gets_program(command: str, readme: str) -> bool:
+    """Whether a `go get x/demo` is to install a program, as it did up to Go 1.17: the README runs `demo`
+    below it, doesn't speak of a library there, and shows no other way to get the program. For a library it
+    needs only the reader's own project, and many a project is both."""
+    paths = {re.sub(r"@\S*$", "", a) for c in commands_in(command)
+             if c.name == "go" and c.args()[:1] == ["get"] for a in c.args()[1:]}
+    return any((m := re.fullmatch(r"[\w.-]+\.\w+/(?:[\w.~-]+/)*?([\w.-]*\w)(?:/v\d+)?", path)) is not None
+               and m[1] not in KNOWN and _only_by_go_get(m[1], path, readme) for path in paths)
+
+
+def _only_by_go_get(program: str, path: str, readme: str) -> bool:
+    blocks = parse(readme)
+    gets = re.compile(rf"\bgo get\b[^\n]*{re.escape(path)}")
+    at = next((i for i, b in enumerate(blocks) if gets.search(b.text)), None)
+    if at is None or _A_LIBRARY.search("\n".join([*blocks[at].headings[-1:], blocks[at].prose_before or ""])):
+        return False
+    others = "\n".join(line for line in split_lines(readme) if not re.search(r"\bgo get\b", line))
+    if f'"{path}' in others or _READY_MADE.search(others) or installs(program, others) or (
+            re.search(rf"\bgit clone\b[^\n]*/{re.escape(program)}\b", others)):
+        return False
+    return any(c.name == program for b in blocks[at:] if language(b.info) in SHELL_LANGS or not b.info and (
+        looks_like_commands(split_lines(b.text), (program,)))
+        for c in commands_in(re.sub(r"(?m)^[ \t]*[$%>] ", "", b.text)))
 
 
 def _newer_release(lead_in: str) -> bool:

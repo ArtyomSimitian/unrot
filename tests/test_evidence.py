@@ -2503,8 +2503,11 @@ _GONE = ["go: go.mod file not found in current directory or any parent directory
     ("go get github.com/acme/demo", "demo := demo.New()", False),
     ("go get github.com/acme/demo/sdk/go/...", "go run .", False),
     ("go get github.com/acme/docker", "docker run x", False),
+    ("go get github.com/acme/demo", "demo\n├── go.mod\n└── main.go", False),
     # The README has the way that works, too.
     ("go get github.com/acme/demo", "go install github.com/acme/demo@latest\ndemo", False),
+    ("go get github.com/acme/demo", "brew install acme/tap/demo\ndemo run", False),
+    ("go get github.com/acme/demo", "git clone https://github.com/acme/demo\nmake install\ndemo run", False),
 ])
 def test_go_get_for_a_program(command: str, shown: str, broken: bool) -> None:
     md = f"# Demo\n\nRun demo:\n\n{_sh(command)}```\n{shown}\n```\n"
@@ -2513,6 +2516,20 @@ def test_go_get_for_a_program(command: str, shown: str, broken: bool) -> None:
         "couldn't-verify", "needs your project"))
     if broken:
         assert b.evidence_reason is not None and "go install" in b.evidence_reason
+
+
+@pytest.mark.parametrize("md", [
+    "## CLI\n\n{run}## Go library\n\n{get}", "## CLI\n\n{run}## Go\n\n{get}",
+    "## Use as a library\n\n{get}## CLI\n\n{run}",
+    "## Go\n\n{get}## CLI\n\nDownload it from the [releases](https://github.com/acme/demo/releases):\n\n{run}"])
+def test_go_get_for_the_library_of_a_program(md: str) -> None:
+    get = _sh("go get github.com/acme/demo")
+    gone = BlockResult(1, "\n".join(_GONE) + "\n", 1, 0.1)
+    md = md.format(get=get, run=_sh("demo run"))
+    at = int(md.index("go get") > md.index("demo run"))
+    for strict in (True, False):
+        b = _build(md, *[OK] * at, gone, own={"demo"}, strict=strict).blocks[at]
+        assert (b.status, b.reason) == ("couldn't-verify", "needs your project")
 
 
 def test_only_another_version_would_know_the_flag() -> None:

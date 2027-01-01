@@ -1266,23 +1266,6 @@ def own_output(lines: list[str], command: str, before: str) -> list[str]:
     return lines[at:]
 
 
-def gets_program(command: str, shown: str) -> bool:
-    """Whether a `go get x/demo` is to install a program, as it did up to Go 1.17: the README's blocks
-    (`shown`) then run `demo`, and have no `go install` for it. A library needs only the reader's own
-    project: the README imports it, or `x/demo/...` are its packages."""
-    names = set()
-    for c in commands_in(command):
-        if c.name == "go" and c.args()[:1] == ["get"]:
-            for a in c.args()[1:]:
-                path = re.sub(r"@\S*$", "", a)
-                m = re.fullmatch(r"[\w.-]+\.\w+/(?:[\w.~-]+/)*?([\w.-]*\w)(?:/v\d+)?", path)
-                if m and m[1] not in KNOWN and f'"{path}' not in shown:
-                    names.add(m[1])
-    return any(c.name in names and c.args()[:1] not in (["="], [":="]) for c in commands_in(
-        re.sub(r"(?m)^[ \t]*[$%>] ", "", shown))) and not any(
-        re.search(rf"\bgo install\b[^\n]*/{re.escape(name)}\b", shown) for name in names)
-
-
 def missing_need(lines: list[str], script: str = "") -> str | None:
     """The need a failed command's output (as screen lines) names, if any.
     `script`: the block's commands, for what an error leaves out."""

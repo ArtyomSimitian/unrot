@@ -27,7 +27,7 @@ from unrot.evidence import (AT_IMPORT, BUILD, CLEAR, COMMAND, CONFLICT, CRASH, C
                             NO_OPTION, NO_REPO, NO_TARGET, OLD_PYTHON, PACKAGE, SCRIPT, TOOL, UNCLEAR,
                             WRONG_FOLDER, WRONG_PYTHON, Kind, MissingExtra, Place, after_cd,
                             asks_extra, bad_line, beside_extras, clear_error, comes_otherwise,
-                            expects_no_extra, is_apart, may_lack_extra,
+                            expects_no_extra, gets_program, is_apart, may_lack_extra,
                             in_other_folder, installs_build, last_cd, last_error, left_to_reader,
                             may_be_elsewhere, may_come_from, misnames, missing_extras, misspells,
                             names_program, needs_python, no_such_extra, not_activated, not_pythons,
@@ -37,7 +37,7 @@ from unrot.evidence import (AT_IMPORT, BUILD, CLEAR, COMMAND, CONFLICT, CRASH, C
 from unrot.installs import block_for_contributors, gets_only_others, parse_install, puts_beside
 from unrot.needs import (DISPLAY, GIT_REPO, NETWORK, NO_BUILD, ONLY_THE_READER, PRODUCT, PROMPT,
                          PYTHON_VERSION, RATE_LIMIT, ROOT, STAYS, SYSTEMD, YOUR_ENV, YOUR_PROJECT,
-                         absent_server, assumed_product, by_hand, chooses_python, gets_program,
+                         absent_server, assumed_product, by_hand, chooses_python,
                          commands_in, doesnt_answer, ended_as_asked, error_lines, file_not_found, for_windows,
                          gets_input, host_not_found, in_new_folder, lacks_config, lacks_mail_server,
                          lacks_program, lacks_same_file, last_to_print, made_above, makes_environment,
@@ -299,13 +299,13 @@ def block_report(step: Step, result: BlockResult | None, out_of_time: bool = Fal
                  total_timeout: float = 0, mismatch: Mismatch | None = None,
                  before: str = "", stopped: str | None = None,
                  shown_first: Collection[str] = (), serving: int | None = None,
-                 own: Collection[str] = (), commands: str = "") -> BlockReport:
+                 own: Collection[str] = (), commands: str = "", readme: str = "") -> BlockReport:
     """One block's row. `before` is the README text before it, to tell
     whether a missing tool was ever installed (only a failed block needs
     it); `stopped` is the status of the block the run stopped at, if it
     stopped before this one; `shown_first` is from own_installed_later, and
     `serving` the README line of the last server that is still running, `own`
-    the names of the repo's package, `commands` all that the README shows."""
+    the names of the repo's package, `commands` all that the README shows, and `readme` its text."""
     r = _block_report(step, result, out_of_time, total_timeout, mismatch, stopped, own)
     if result is None or r.status != "fail" or r.diff is not None:
         return r
@@ -333,7 +333,7 @@ def block_report(step: Step, result: BlockResult | None, out_of_time: bool = Fal
         if tool is not None and not _installed(tool, "\n".join([before, *lines[:server - 1]]), own):
             return _assumes_tool(r, tool, before, shown_first)
         return (_not_there(r, tool, output, step.script or "") if tool is not None
-                else _unless_needs(r, result, before, lines, commands))
+                else _unless_needs(r, result, before, lines, commands, readme))
     earlier = result.earlier_error
     if earlier is None and ssh_key_missing(command_at(lines, result.failed_line)[1], output):
         return replace(r, status=COULDNT_VERIFY, detail=f"{SSH_KEY} ({r.detail})", reason=SSH_KEY)
@@ -349,7 +349,7 @@ def block_report(step: Step, result: BlockResult | None, out_of_time: bool = Fal
             return _assumes_tool(r, tool, before, shown_first)
         return _not_there(r, tool, output, step.script or "") if tool is not None else r
     return (_not_there(r, tool, output, step.script or "") if tool is not None
-            else _unless_needs(r, result, before, lines, commands))
+            else _unless_needs(r, result, before, lines, commands, readme))
 
 
 # "It is gone, so you get a 404:", `curl localhost:8000/users/1  # not found`
@@ -457,7 +457,7 @@ def _no_build(r: BlockReport, result: BlockResult) -> BlockReport:
 
 
 def _unless_needs(r: BlockReport, result: BlockResult, before: str, lines: list[str],
-                  commands: str) -> BlockReport:
+                  commands: str, readme: str) -> BlockReport:
     """The failure, or couldn't-verify if its error asks for something only
     this machine lacks."""
     first, command = command_at(lines, result.failed_line)
@@ -477,7 +477,7 @@ def _unless_needs(r: BlockReport, result: BlockResult, before: str, lines: list[
         need = PLACEHOLDER
     if need is None:
         return r
-    if need == YOUR_PROJECT and gets_program(command, commands):
+    if need == YOUR_PROJECT and gets_program(command, readme):
         return r
     if need in (GIT_REPO, YOUR_PROJECT) and in_new_folder("\n".join([before, *lines])):
         return r
@@ -676,7 +676,8 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
         before = text_before(s, steps, markdown) if failed else ""
         b = block_report(s, result, s.block.index == out_of_time, total_timeout,
                          mismatches.get(s.block.index), before, stopped,
-                         own_installed_later(s, markdown, own) if failed else (), serving, own, commands)
+                         own_installed_later(s, markdown, own) if failed else (), serving, own, commands,
+                         markdown)
         if failed and result is not None and serves_on is not None and serving == serves_on[0] and (
                 asked := _wrong_port(_failed_command(s, b), result)) and asked != str(serves_on[1]):
             b = replace(b, detail=f"{b.detail}: nothing is on port {asked}, and line {serving}'s server "
