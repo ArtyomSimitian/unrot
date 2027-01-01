@@ -556,7 +556,8 @@ How a block runs (accepted Dec 21, revised after the second audit):
    The shell stands for a reader's terminal, so it has a `TERM` and a `SHELL`, and it alone gets past the lines
    with which Debian's and Ubuntu's `~/.bashrc` sends other shells away (only if they are exactly the usual ones): `source
    ~/.bashrc` and `~/.profile` then set what an installer has put there, and whatever their last line returns,
-   the step doesn't fail for it. Of Ubuntu's own file it has `ll`, `la` and `l` from the start. `stty -ixon` gets a terminal of its own to set, and
+   the step doesn't fail for it. Of Ubuntu's own file it has `ll`, `la` and `l` from the start, as functions: the README's own
+   `ll() {` replaces them, and a program of that name goes first. `stty -ixon` gets a terminal of its own to set, and
    the warning of `bind` that there is none doesn't count. `exec $SHELL` and `exec bash`, which would end the shell, read these files again
    instead (`_as_in_a_terminal`). Known gap: variables that aren't exported, functions and aliases survive that.
    An installer often changes `~/.bashrc` and says that a new terminal is needed; the README may not. So if a step
@@ -571,6 +572,7 @@ How a block runs (accepted Dec 21, revised after the second audit):
    and doesn't run (`script.history_expansion`). unrot looks for such a `!` in double quotes in the blocks that worked, and leaves a note;
    with `--strict` the step fails, and the run goes on. Not in a here-document, a script's text (`#!` at the top) or a block marked `sh`, nor
    after `set +H`. Known gaps: a `!` without quotes (`Hello!;`), `!(`, and `!!`, which prints an earlier command and goes on.
+   `!$`, `!*`, `!^` and `!1` put in words of one: for these the note says so, not "event not found".
 2. Each block is written as root to `/tmp/unrot/block_<n>_<random>.sh`,
    mode 0444, in a root-owned directory, so a block can't replace a later
    block's file (a FIFO or a link to `/dev/null` would hang it or fake a
@@ -580,7 +582,10 @@ How a block runs (accepted Dec 21, revised after the second audit):
 3. The shell checks it with `"$BASH" -O extglob -n`, then runs
    `\builtin source FILE </dev/null`. `source`, not `bash FILE`, is what
    keeps state. Job control is on while a block runs (`set -m`), as in a terminal: each command has a process group of its
-   own, so a script with `trap "kill 0" EXIT` ends its own jobs and not this shell, and `fg` and `kill -INT $!` work. What bash
+   own, so a script with `trap "kill 0" EXIT` ends its own jobs and not this shell, and `fg` and `kill -INT $!` work. If a
+   command ends by SIGINT (a Python program that sends it to itself), bash drops the rest of the block: the step fails at that
+   line with 130, and the shell goes on for the next one. It is no failure on the last line if that has `|| true` or a pipe. Known gap: a reader who types the
+   lines one by one goes on with the next line. What bash
    then says of a stopped job (`[1]+  Terminated  ./server`) is taken out of the output. What the README puts in `PROMPT_COMMAND`
    runs before each block, without its output, as direnv's hook sets there what a folder's `.envrc` says. Within a block it doesn't run
    between the lines, as it would for whoever types them. stdin from `/dev/null` stops `pip` or `apt` from reading
@@ -1018,7 +1023,7 @@ what counts as shown output):
   in order, against the block's whole output. Lines that look like comments
   (`# ...`) aren't compared. Nor is what a command prints that is shown with input
   (`demo> list`, `>>> 1+1`, or `$ node` with anything below), also not what it says before that: it gets no input here, and no terminal.
-  A `^D` shows that what stands above it was typed (`$ cat > x.txt`). The file is then empty here, so nothing below
+  A `^D`, alone or right behind a text, shows that what stands above it was typed (`$ cat > x.txt`). The file is then empty here, so nothing below
   is compared either.
 - **Output fence:** a fence with no language, or `text`, `txt`, `output`,
   `plaintext`, `stdout`, or `console`/`shell-session` without prompts, right after a
@@ -1063,7 +1068,7 @@ tests (how many pass changes all the time). After `pip install demo`, `demo run`
   library, and a reader loses nothing by it. An option that is gone still
   counts.
 - **`man`**: Ubuntu's image has no manual pages, and a program in its place that says so and exits 0, whatever it is
-  asked for. Such a block is `couldn't-verify`, and nothing in it is compared.
+  asked for. Such a block is `couldn't-verify`, and only what it shows above the first `man x` (or `git help x`) is compared.
 - **Truncated output** (the runner keeps the last 64 KB per block): shown
   lines may have scrolled off. The first kept line that is also a shown line
   says where in the shown output the kept part starts; shown lines before it

@@ -77,6 +77,10 @@ _SESSION = re.compile(r"\s*(?:node(?:js)?|deno(?: repl)?|bun repl|R|lua(?:jit|[\
                       r"(?:\s+-(?!-?(?:v|h|V|version|help)\b)[\w-]+)*\s*(?:#.*)?")
 
 
+# `^D` on its own or right behind a text, not "Stop it with ^D".
+_ENDS_INPUT = re.compile(r"(?:^\s*|\S)\^D\s*$")
+
+
 def asks_for_input(line: str) -> bool:
     """Whether a line of shown output is a program's own prompt, or the end of what the reader types."""
     return _ASKS.match(line) is not None or ends_input(line)
@@ -84,7 +88,7 @@ def asks_for_input(line: str) -> bool:
 
 def ends_input(line: str) -> bool:
     """Whether a line shows Ctrl+D: what stands above it was typed, as below `$ cat > hello.txt`."""
-    return line.rstrip().endswith("^D")
+    return _ENDS_INPUT.search(line) is not None
 
 
 class Script(NamedTuple):
@@ -220,7 +224,8 @@ def shows_a_session(lines: list[str]) -> bool:
             found := from_prompts(with_dollars(lines), 0)) is None:
         return False
     shown = [ln for i, ln in enumerate(lines) if i not in found.line_map]
-    return any(map(_SESSION.fullmatch, split_lines(found.text))) or any(
+    typed = split_lines(found.text)
+    return any(_SESSION.fullmatch(typed[first]) for first, _ in statements(found.text)) or any(
         asks_for_input(ln) or _IN_FOLDER.match(ln.lstrip())
                or (m := prompt(ln)) and m["who"] and m["cmd"] for ln in shown)
 
@@ -473,7 +478,10 @@ class Scanner:
 # What bash at a terminal takes for an earlier command, also in double quotes: `!/bin/bash`, `!b`. Not a `!`
 # before a blank, `=` or the closing quote, `$!`, `${!x}`, `[!a]` or `\\!`. Nor `!(`, which many shells there
 # are set to leave alone, and `!!`, which always finds one: `echo "Done!!"` prints too much, but runs.
-_EVENT = re.compile(r"""(?<![\\$])(?<!\$\{)(?!(?<=\[)![^\]]{0,200}\])!(?![\s=(!"]|$)[^\s:;"&|<>()=]*""")
+_EVENT = re.compile(r"""(?<!(?<!!)!)(?<![\\$])(?<!\$\{)(?!(?<=\[)![^\]]{0,200}\])"""
+                    r"""!(?![\s=(!"]|$)[^\s:;"&|<>()=]*""")
+# The words of an earlier command, or the command with a number: these it finds.
+PUTS_WORDS = re.compile(r"![$*^%#]|!-?\d")
 _SCRIPT_FILE = re.compile(r"\s*#!")
 
 

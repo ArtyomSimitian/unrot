@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 
 from tests.timing import cpu_limit
-from unrot.check import (NEAR_LINES, compare, compare_help, fails_as_shown, is_installer, normalize,
-                         only_asks_help)
+from unrot.check import (ASKS_MANUAL, NEAR_LINES, compare, compare_help, fails_as_shown, is_installer,
+                         normalize, only_asks_help)
 from unrot.parser import parse
 from unrot.planner import prepare_all
 
@@ -179,11 +179,11 @@ def test_progress_forms_are_not_required(line: str) -> None:
     assert compare(_shown(line), "something else\n") is None
 
 
-def test_what_man_says_without_its_pages_is_not_compared() -> None:
-    out = ("This system has been minimized by removing packages and content that are\n"
-           "not required on a system that users do not log into.\n")
-    assert compare(_shown("LS(1)   User Commands   LS(1)"), f"a\n{out}") is None
-    assert compare(_shown("LS(1)   User Commands   LS(1)"), "No manual entry for ls\n") is not None
+def test_what_asks_for_a_manual_page() -> None:
+    assert all(map(ASKS_MANUAL.search, ("man ls", "sudo man 5 x", "cd a && man ls", "git help add",
+                                        "git add --help", "git --help")))
+    assert not any(map(ASKS_MANUAL.search, ("demo --help", "./man x", "demo-man x", "git commit -m helper",
+                                            "human x")))
 
 
 # -- truncated output: only the end of it was kept -------------------------
