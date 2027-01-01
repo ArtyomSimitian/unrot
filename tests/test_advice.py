@@ -47,6 +47,8 @@ def test_a_command_that_lost_its_code_fence_is_noted() -> None:
     "docker compose support\n",
     "## Requirements\n\ndocker\n\nuv\n\ngit\n",
     "<!-- unrot: skip \"on purpose\" -->\n\npip install demo\n",
+    "<!-- unrot skip -->\n\npip install demo\n",
+    "<!--- unrot: skip --->\npip install demo\n",
     "pytest \u4f7f\u7528 Requests\n",
 ])
 def test_ordinary_text_and_code_blocks_are_not(md: str) -> None:

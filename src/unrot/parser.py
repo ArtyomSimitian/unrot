@@ -174,7 +174,7 @@ def _directive_lines(tok: Token) -> Iterator[int]:
     for start, body, _ in _comments(html):
         line += html.count("\n", counted, start)
         counted = start
-        if _directive(body) is not None:
+        if read_directive(body) is not None:
             yield line
 
 
@@ -183,13 +183,13 @@ def _trailing_directive(html: str) -> str | None:
     nothing) follow it: `</details>\n<!-- unrot: skip -->` still sits right
     on top of the next fence, `<!-- unrot: skip -->\n<hr>` doesn't."""
     for _, body, end in reversed(_comments(html)):
-        if (found := _directive(body)) is not None:
+        if (found := read_directive(body)) is not None:
             after, _ = _split_comments(html[end:])
             return found if not after.strip() or _html_shape(after)[0] else None
     return None
 
 
-def _directive(body: str) -> str | None:
+def read_directive(body: str) -> str | None:
     """Text after "unrot:" in a comment body; None if it isn't one or is empty. `<!--- x --->`
     has a dash too many on both sides."""
     m = _DIRECTIVE.match(body.strip("- \t\r\n"))
@@ -599,7 +599,7 @@ def parse(text: str) -> list[Block]:
 
         elif tok.type == "html_block":
             html, comments = _split_comments(tok.content)
-            found = [d for body in comments if (d := _directive(body)) is not None]
+            found = [d for body in comments if (d := read_directive(body)) is not None]
             if not html.strip():
                 # Comments don't break the link between a paragraph and the
                 # next block; a directive comment also attaches to that block.

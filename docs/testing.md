@@ -87,7 +87,7 @@ says `couldn't-verify` or leaves a note where it used to say `broken`. So the la
 - **Other languages:** 100 popular JavaScript, Go and Rust projects. unrot gave no answer for 83. Of the other 17, it was wrong about 2.
 - **Attacks:** AI agents wrote hostile projects to get out of the container or at an API key. They found no way when unrot is used as its README
   says. Through the GitHub Action they got out if the workflow set certain variables, such as `PYTHONPATH`. That was fixed. A README that is written to fool unrot can still fake a pass.
-- **unrot's own tests:** about 7,800, on Python 3.11 to 3.14, for every change.
+- **unrot's own tests:** about 8,900, on Python 3.11 to 3.14, for every change.
 
 ## What was fixed because of it
 

@@ -2357,7 +2357,8 @@ _A_PLACE = re.compile(r"\.|\S*/|\$(?:\w+|\{\w+\})$|\S+\.(?:whl|zip|tar\.gz)$")
 # `Collecting typer[all] (from demo==1.0)`, not `(from -r requirements.txt (line 1))`
 _BY_ANOTHER = re.compile(
     r"\s*(?:Collecting|Requirement already satisfied:) ([\w.-]+)\[([\w., -]+)\].* \(from (?!-[rc] )")
-_NO_FILE = re.compile(r"(?:cat|find): ['\u2018]?(.+?)['\u2019]?: No such file or directory$")
+_NO_FILE = re.compile(r"(?:cat:|find:|sort: cannot read:|(?:head|tail): cannot open) "
+                      r"['\u2018]?(.+?)['\u2019]?(?: for reading)?: No such file or directory$")
 _FATAL = re.compile(r"fatal: ")
 # What Express, FastAPI and Go's net/http say by themselves of a route that isn't there.
 NO_ROUTE = re.compile(r"<pre>Cannot (?:GET|POST|PUT|PATCH|DELETE) /[^<]*</pre>$"

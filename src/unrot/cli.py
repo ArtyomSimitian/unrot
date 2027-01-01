@@ -108,6 +108,9 @@ def main(argv: list[str] | None = None) -> int:
         return code
     except BrokenPipeError:  # `unrot plan . | head`: nobody reads the rest
         _close_output()
+        if args.json:  # it was the other stream
+            report.print_json(report.error_json("nobody reads what it prints", EXIT_ERROR))
+            _close_output()
         return EXIT_ERROR
     except (UnrotError, CheckoutError, SessionError, ImageError, AiError) as e:
         error = str(e)
@@ -128,8 +131,11 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _say_error(error: str, as_json: bool, annotations: bool) -> int:
+    try:  # of its own: the JSON comes also if nobody can read stderr
+        print(f"unrot: {_clean(error, one_line=False)}", file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        _close_output()
     try:
-        print(f"unrot: {_clean(error, one_line=False)}", file=sys.stderr)
         if as_json:
             report.print_json(report.error_json(error, EXIT_ERROR))
         if annotations:
@@ -246,7 +252,7 @@ def _parser() -> _Parser:
                           "error doesn't show whether the README or unrot is at fault")
     run.add_argument(report.SHOW_OUTPUT, action="store_true",
                      help=f"also print the last {report.TAIL_LINES} lines that each passing step printed "
-                          "(--json always has them)")
+                          f"(--json has up to {report.JSON_TAIL_LINES})")
     for command_parser in (run, plan):
         command_parser.add_argument("target", help="a folder (. is this one), owner/repo, or a GitHub URL")
         command_parser.add_argument("--file",
@@ -533,7 +539,8 @@ def _load(args: argparse.Namespace, tmp: str) -> _Loaded:
             steps = _with_main_files(steps, checkout, markdown)
         except ValueError as e:
             raise UnrotError(f"{_clean(str(rel))}: {e}") from None
-    cloned = checkout.path.is_relative_to(tmp)  # else a local folder, which may have a slug too
+    # Else a local folder, which may have a slug too. On a Mac, `tmp` is behind a link.
+    cloned = checkout.path.is_relative_to(Path(tmp).resolve())
     # A folder is run as it is, so the commit it is on would say too little.
     yours = "in your copy of" if checkout.top else "your copy of"
     what = (f"{where} @ {checkout.sha[:12]}" if cloned and checkout.sha
@@ -899,7 +906,7 @@ def _run(args: argparse.Namespace) -> int:
 
         def finish(results: dict[int, BlockResult], out_of_time: int | None = None,
                    mismatches: dict[int, Mismatch] | None = None, shell: ShellSession | None = None,
-                   left: Callable[[], float] = lambda: 0) -> int:
+                   left: Callable[[], float] = lambda: 0) -> report.RunReport:
             if (typed := _events(steps, results, markdown)) and args.strict:
                 results = {**results, **{i: as_typed for i, (_, _, as_typed) in typed.items()}}
             no_man = {i: line for i, ran in results.items() if ran.ok and (line := no_manual(ran.output))}
@@ -975,7 +982,7 @@ def _run(args: argparse.Namespace) -> int:
             r.notes += [_event_note(*typed[i][:2], args.strict)
                         for s in steps if (i := s.block.index) in typed]
             if no_man:
-                r.notes.append("unrot's container has no manual pages, so what `man` shows isn't checked")
+                r.notes.append("what `man` shows isn't checked: unrot's container has no manual pages")
             r.notes += [note for note in (
                     _shown_on_github(checkout, args.file), inside, _left_behind(checkout),
                     lacks_parts(checkout.path), _not_copied(checkout, runnable),
@@ -1015,18 +1022,21 @@ def _run(args: argparse.Namespace) -> int:
             elif claude is not None:
                 r.ai = Look(NOT_ASKED, note=_NOT_ASKED.get(r.verdict, "unrot's own rules had an answer"))
             r.target, r.duration = target, time.monotonic() - started
-            if args.json:
-                report.print_json(report.to_json(r))
-            else:
+            return r
+
+        def show(r: report.RunReport) -> int:
+            if not args.json:
                 report.print_table(r, args.show_output)
             if args.annotations:
                 for line in _github_annotations(annotated, r):
                     print(line, file=sys.stderr if args.json else sys.stdout)
                 summary.write(annotated, r)
+            if args.json:  # last: what goes wrong before it prints an object of its own
+                report.print_json(report.to_json(r))
             return EXIT_FAIL if r.failed else EXIT_PASS
 
         if not runnable:
-            return finish({})
+            return show(finish({}))
 
         image = ensure_image(args.image)
         mismatches: dict[int, Mismatch] = {}
@@ -1255,7 +1265,9 @@ def _run(args: argparse.Namespace) -> int:
                     if not run_late(tool, step, first, _why_late(tool, step, runnable, bool(lacking))):
                         break
 
-            return finish(results, out_of_time, mismatches, shell, budget.left)
+            done = finish(results, out_of_time, mismatches, shell, budget.left)
+        # Not before the container is gone: an interrupt until then is an error, with an output of its own.
+        return show(done)
 
 
 _UNPACKS = re.compile(r"\b(?:tar\s+-?-?\w*x|unzip\s|git submodule\b)")  # the source of something else, maybe
@@ -2059,7 +2071,7 @@ def _repo_files(root: Path, ignored: Collection[str] = ()) -> Callable[[str], bo
         except (OSError, RuntimeError, ValueError):  # a link loop, a NUL byte, a name too long
             return False
 
-    return exists
+    return lru_cache(maxsize=None)(exists)  # each step asks about every file that the README has shown
 
 
 def _go_programs(root: Path) -> Callable[[str], bool]:

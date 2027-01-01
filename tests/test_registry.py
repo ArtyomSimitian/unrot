@@ -291,3 +291,12 @@ def test_what_the_real_registries_say() -> None:
                                      "npm:@types/node", "pypi+:tabulate"])
     assert told.split("\n")[:-1] == ["gone pypi:tabulate-no-such-thing-xyz",
                                      "gone npm:@types/no-such-thing-xyz", "has pypi+:tabulate widechars"]
+
+
+def test_a_long_block_takes_little_time() -> None:
+    md = "```sh\npip install demo\n" + "".join(f"demo run part{i} --fast\n" for i in range(3000)) + "```\n"
+    steps = prepare_all(parse(md), md)
+    ran = {s.block.index: BlockResult(0, "", None, 0.1) for s in steps}
+    r = report.build("README.md", steps, ran, markdown=md)
+    with cpu_limit(2):
+        to_ask(r, steps, inline_code(md), md, Published(), {"demo"})

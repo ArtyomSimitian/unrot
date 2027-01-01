@@ -71,9 +71,9 @@ If the README is right, put <!-- unrot: skip "why" --> on a line of its own abov
 |---|---|
 | `pass` | Its commands worked. If the README shows their output, that appeared too (versions, dates, paths and extra lines may differ; [some isn't compared](#what-it-cant-check)). Or a command failed with just the error that the README shows for it. |
 | `fail` | It went wrong, or a line that didn't run can't work for anyone, such as an option that your program doesn't have. unrot stops at a step that goes wrong, as a new user would, so fix it and run again to see what comes next. |
-| `couldn't-verify` | It needs something the container doesn't have, such as an API key, or its error doesn't show whose mistake it is. The next blocks still run. |
+| `couldn't-verify` | It needs something the container doesn't have, such as an API key, or its error doesn't show whose mistake it is. The next blocks still run, unless it took all the time or ended the shell. |
 | `skipped` | Not a shell command, only for another system, a second way to do the same, an uninstall that would get in the way, or left out by [a comment](#when-unrot-guesses-wrong). |
-| `not reached` | An earlier block failed. |
+| `not reached` | An earlier block failed, or ended the run. |
 
 | The README is | What it means | Exit code |
 |---|---|---|

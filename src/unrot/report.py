@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import re
 from functools import lru_cache
-from itertools import groupby, takewhile
+from itertools import groupby, islice, takewhile
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from importlib.metadata import PackageNotFoundError, version
@@ -19,7 +19,7 @@ from pathlib import Path, PurePath
 from typing import Any, NamedTuple
 
 from unrot.annotate import shorten
-from unrot.check import Mismatch, is_installer, normalize, package_name, says_wrong
+from unrot.check import Mismatch, is_installer, no_manual, normalize, package_name, says_wrong
 from unrot.checkout import COPY, NEW_CLONE, Copy, blames_copy, clone_folder, github_slug, wants_branch
 from unrot.evidence import (AT_IMPORT, BUILD, CLEAR, COMMAND, CONFLICT, CRASH, CUT, EXTRA, FLAG, IMPORT,
                             INSTALLED_CLASH, INSTALLED_IMPORT, LINK, MISSPELT, NEEDS_ARGUMENT, NEEDS_OPTION,
@@ -1033,7 +1033,8 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
             # Last: its commands did run, so it excuses nothing that fails later.
             passed = b
             b = replace(b, status=COULDNT_VERIFY, reason=PRINTED_ERROR, bad_line=bad,
-                        detail=f"{PRINTED_ERROR}: {shorten(bad, 200)}")
+                        detail="unrot's container has no manual pages to show" if no_manual(bad)
+                        else f"{PRINTED_ERROR}: {shorten(bad, 200)}")
             if result.lacks_extra and (lacks := missing_extras([bad], s.script or "")) and (
                     at := _asks_in_vain(s, b, lacks[0][1], [
                         u for u, *_ in undone if not _goes_to_own(u, own)], strict, markdown)):
@@ -1556,13 +1557,19 @@ def lines_not_tried(report: RunReport, steps: list[Step], programs: Collection[s
         and not unknown_option(shown_below(s, c.line))]  # the README shows that it is refused
 
 
+@lru_cache(maxsize=4)  # asked for each command of a block
+def _as_typed(text: str) -> tuple[list[str], bool]:
+    """The lines of a block, and whether it shows a prompt."""
+    lines = split_lines(text)
+    return lines, any(map(prompt, lines))
+
+
 def shown_below(step: Step, line: int) -> list[str]:
     """The output that the README shows for the command on that line, run or not."""
     until = min((n for n in step.line_map if n > line), default=None)
-    lines = split_lines(step.block.text)
-    typed = any(map(prompt, lines))
+    lines, typed = _as_typed(step.block.text)
     below = takewhile(lambda text: not prompt(text) if typed else text.lstrip().startswith("#"),
-                      lines[line - step.block.start_line + 1:])
+                      islice(lines, line - step.block.start_line + 1, None))
     return [*below, *(text for n, text in step.expected if n > line and (until is None or n < until))]
 
 
@@ -2530,7 +2537,7 @@ def also_wrong(report: RunReport) -> list[str]:
 
 
 MOST_OTHERS = 10
-ALSO_WRONG = "Also went wrong, with one line of the output (`unrot run --json` has it all):"
+ALSO_WRONG = "Also went wrong, with one line of the output (`unrot run --json` has more):"
 # "Error: x", "demo: error: x", "[ERROR] x", "ValueError: x", "error[E01]: x", "cat: x: No such file or ..."
 _AN_ERROR = re.compile(
     r"^\W*+(?:[\w./@-]++: ?){0,3}\W*+(?:(?i:error|fatal|panic)\b(?:\[\w+\])?(?: \w+)?\W?:|ERROR\b|npm ERR!)"
@@ -2611,7 +2618,8 @@ def what_stopped(b: BlockReport) -> str | None:
         return (f"If it only needs longer, {b.limit} gives each step more time (`block-timeout` in the "
                 "GitHub Action).")
     if b.shell_exited:
-        return "The block's shell ended there, as `exit` makes it do, so nothing after that could run."
+        return ("The block's shell ended there, as `exit` or a signal makes it do, so nothing after that "
+                "could run.")
     return None
 
 
@@ -2921,12 +2929,16 @@ def screen_lines(output: str, cleaned: Callable[[str], str] | None = None) -> li
     are dropped: they could recolor or rewrite the user's terminal."""
     # Escapes go first and trailing \r next: neither erases the line, so what
     # is left before a \r at the end is still on the screen.
-    cleaned = cleaned or clean
+    return [*_on_screen(output, cleaned or clean)]
+
+
+@lru_cache(maxsize=64)  # the rules ask for it over and over, and for all steps again after each
+def _on_screen(output: str, cleaned: Callable[[str], str]) -> tuple[str, ...]:
     lines = [cleaned(_ESCAPES.sub("", line).rstrip("\r").rsplit("\r", 1)[-1])
              for line in output.split("\n")]
     while lines and not lines[-1].strip():
         lines.pop()
-    return lines
+    return tuple(lines)
 
 
 # ESC [ ... final (CSI), ESC ] ... BEL or ESC \ (OSC: titles, hyperlinks,

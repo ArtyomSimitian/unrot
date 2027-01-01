@@ -1106,3 +1106,13 @@ def test_unrots_name_for_the_project_is_a_clone_of_it() -> None:
     block = "git clone https://github.com/unrot-copy/demo.git\ncd demo\n"
     assert clones_itself(block, "me/demo-python") and clones_into(block, "me/demo-python") == "demo"
     assert not clones_itself(block, None)
+
+
+@pytest.mark.parametrize("name", ["demo ", " demo", "demo\n", os.fsdecode(b"caf\xe9")])
+def test_from_local_of_a_folder_with_an_odd_name(tmp_path: Path, name: str) -> None:
+    repo = _make_repo(tmp_path, name)
+    (repo / "sub").mkdir()
+    (repo / "sub" / "a.txt").write_text("x\n")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    assert from_local(repo).slug is not None
+    assert from_local(repo / "sub").top == repo.resolve()
