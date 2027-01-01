@@ -40,6 +40,7 @@ FIRST = "# Demo\n\n```sh\npip install demo\n```\n\n"
     ("npm install ./demo a/demo", []),
     # Not a name.
     ("pip install '<name>' your-package my-plugin PACKAGE $NAME example", []),
+    ("pip install demo-my-tool yourproject", []),
     ("npx -y @example/server", []),
     ("uvx --with demo python", []),
     ("npm install -g", []),

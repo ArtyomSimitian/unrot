@@ -2199,6 +2199,39 @@ def test_a_package_that_the_readme_calls_unpublished() -> None:
     out = "ERROR: No matching distribution found for demo"
     assert _what(out, "pip install demo") == "package not found"
     assert _what(out, "pip install demo", above="# Not yet released") is None
+    for says, clear in (
+            ("It isn't on PyPI yet, but soon:", False), ("The package hasn\u2019t been published:", False),
+            ("It has not been released to PyPI yet.", False), ("After the first release:", False),
+            ("Once it's on PyPI:", False), ("It will be published to PyPI:", False),
+            ("It is released on PyPI:", True), ("It isn't on conda-forge yet, so use PyPI:", True),
+            ("After the first run:", True), ("Released after the first release candidate:", True)):
+        assert (_what(out, "pip install demo", lead_in=says) is not None) is clear, says
+
+
+def test_an_apt_source_that_only_the_text_has_the_reader_add() -> None:
+    gone = "E: Unable to locate package demo"
+    for says, clear in (("Set up the [Acme repository](https://x.dev) first, then:", False),
+                        ("Follow its repository setup instructions before running:", False),
+                        ("Add our PPA:", False), ("You don't have to add a repository:", True),
+                        ("Clone the repository, then:", True), ("On Ubuntu:", True)):
+        assert (_what(gone, "sudo apt install demo", lead_in=says) is not None) is clear, says
+    for added in ("sudo add-apt-repository ppa:acme/demo", "echo x | tee /etc/apt/sources.list.d/x.list"):
+        assert _what(gone, "sudo apt install demo", lead_in="Add our PPA:", ran=added), added
+    assert _what("ERROR: No matching distribution found for demo", lead_in="Add our PPA:")
+
+
+@pytest.mark.parametrize(("name", "clear"), [
+    ("myplugin", False), ("my-package", False), ("demo-my-tool", False), ("your_module", False),
+    ("mypy-plugin", True), ("mylibs", True), ("mytorch", True), ("demo-plugin", True)])
+def test_a_package_that_only_its_writer_has(name: str, clear: bool) -> None:
+    assert evidence.is_readers_package(name) is not clear
+    pip = f"ERROR: No matching distribution found for {name}"
+    npm = f"npm error code E404\nnpm error 404\nnpm error 404  '{name}@*' is not in this registry."
+    assert (_what(pip, f"pip install {name}") is not None) is clear
+    assert (_what(npm, f"npm install {name}") is not None) is clear
+    # The project's own, or one that something else asks for.
+    assert _what(pip, f"pip install {name}", own={name})
+    assert _what(pip, "pip install demo")
 
 
 @pytest.mark.parametrize("command", [

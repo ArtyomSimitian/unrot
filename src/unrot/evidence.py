@@ -503,6 +503,12 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
     if kind is PACKAGE and (_APT.search(text) and _newer_release(lead_in)
                             or _UNPUBLISHED.search(f"{lead_in}\n{above}\n{command}")):
         return None
+    if kind is PACKAGE and _APT.search(text) and _other_apt_repo(lead_in, f"{ran}\n{above}\n{command}"):
+        return None
+    if kind is PACKAGE and any(
+            is_readers_package(name) and name in command and _plain(name) not in map(_plain, own)
+            for names in _PACKAGE_ASKED.findall(text) for name in names):
+        return None  # `pip install myplugin`, for those who will have one
     if kind is PACKAGE and (m := _PIP_FINDS_NONE.search(text)) and _shown_as_yours(
             re.split(r"[^\w.-]", text[m.end():], maxsplit=1)[0], readme, own):
         return None
@@ -683,6 +689,36 @@ def _newer_release(lead_in: str) -> bool:
     the image's, or for a Debian that isn't out: "- Ubuntu 26.04 LTS:"."""
     releases = list(_RELEASE.finditer(lead_in))
     return bool(releases) and all(m[1] is None or (int(m[1]), int(m[2])) > _IMAGE_RELEASE for m in releases)
+
+
+# "Follow its repository setup instructions before running:", "Add our PPA, then:"
+_SETS_UP_APT = re.compile(
+    r"\b(?:set(?:ting)? up|add(?:ing|ed)?|enabl(?:e|ed|ing)|configur(?:e|ed|ing))\b[^.\n]{0,60}"
+    r"\b(?:repositor(?:y|ies)|PPA|apt sources?)\b"
+    r"|\b(?:repositor(?:y|ies)|PPA)\b[^.\n]{0,20}\b(?:set-?up|instructions?)\b", re.IGNORECASE)
+_ADDS_APT = re.compile(r"\badd-apt-repository\b|\bapt-add-repository\b|/etc/apt/sources\.list|\bextrepo\b")
+
+
+def _other_apt_repo(lead_in: str, commands: str) -> bool:
+    """Whether the text right above `apt install x` has the reader set up another source for apt first,
+    which no command did."""
+    return _ADDS_APT.search(commands) is None and any(
+        _DONT.search(lead_in[lead_in.rfind("\n", 0, m.start()) + 1:m.start()]) is None
+        for m in _SETS_UP_APT.finditer(lead_in))
+
+
+# What pip, npm and uv say they looked for: "'myplugin@*' is not in this registry"
+_PACKAGE_ASKED = re.compile(
+    r"^ERROR: No matching distribution found for ([\w.-]+)|^npm (?:ERR!|error) 404 +'(@?[\w./-]+)@"
+    r"|\bBecause ([\w.-]+) was not found in the package registry\b", re.MULTILINE)
+_READERS_PACKAGE = re.compile(
+    r"@?(?:[\w.-]+[-_./])?(?:my|your)[-_.]?(?:package|plug-?in|module|lib(?:rary)?|project|tool|extension|app)",
+    re.IGNORECASE)
+
+
+def is_readers_package(name: str) -> bool:
+    """Whether a name only stands for a package that the reader may write: `myplugin`, `demo-my-tool`."""
+    return _READERS_PACKAGE.fullmatch(name) is not None
 
 
 def _shown_as_yours(package: str, readme: str, own: Collection[str]) -> bool:
@@ -1453,9 +1489,16 @@ def _from_another_index(text: str, command: str, readme: str, ran: str) -> bool:
 
 
 _GETS_HEADERS = re.compile(r"\bapt(?:-get)? (?:-\S+ ){0,3}install [^\n;&|`]{0,300}-dev\b")
+_ISNT = r"(?:\bnot|n['\u2019]t)"
+_ON_PYPI = r"(?:on|to|from) (?:the )?(?:public )?PyPI\b"
 _UNPUBLISHED = re.compile(
-    r"\bnot (?:yet )?(?:published|(?:available )?on (?:the )?(?:public )?PyPI)\b|\bnot yet released\b"
-    r"|\bcoming soon\b|\bonce (?:it's |it is |the package is )?(?:published|released)\b", re.IGNORECASE)
+    rf"{_ISNT} (?:(?:yet|been|currently) )*(?:published\b|(?:(?:available|released) )?{_ON_PYPI})"
+    rf"|{_ISNT} (?:been released yet|(?:been )?yet released)\b|\bunreleased\b|\bcoming soon\b"
+    r"|\bonce (?:it['\u2019]s |it is |the package is )?(?:published|released)\b"
+    rf"|\b(?:once|when) (?:it['\u2019]s|it is|the package is) (?:available )?{_ON_PYPI}"
+    rf"|\bwill be (?:published|released|available) {_ON_PYPI}"
+    rf"|\bafter (?:the|its|our) (?:first|initial) (?:public |stable )?release(?: {_ON_PYPI})?"
+    r"(?=\s*(?:[:.,(]|$))", re.IGNORECASE | re.MULTILINE)
 
 
 # "Or `pip install` inside a venv": of what the line is about.
