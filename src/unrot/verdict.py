@@ -70,7 +70,8 @@ def command_at(lines: list[str], n: int | None) -> tuple[int, str]:
 
 
 # `ssh://git@github.com:demo/demo` has a port after the colon, and "demo" is none: no key helps.
-_NO_SSH_HOST = re.compile(r"^[^\S\n]*ssh: Could not resolve hostname [\w.-]+:(?![A-Z_]+: )[A-Za-z]", re.MULTILINE)
+_NO_SSH_HOST = re.compile(r"^[^\S\n]*ssh: Could not resolve hostname [\w.-]+:(?![A-Z_]+: )[A-Za-z]",
+                          re.MULTILINE)
 
 
 def ssh_key_missing(command: str, output: str) -> bool:
