@@ -1508,8 +1508,9 @@ each `fail` says whether its error shows what's wrong with the README:
   if that isn't about one feature), nor a build in "the virtual environment of your Demo Server", nor a `flask` command that isn't
   there, if Flask found no app: an extension adds such a command to the reader's own one, nor a missing module whose extra a comment at the command
   names ("needs the [plot] extra"), nor one that an extra of the project's own may bring, if no command installed
-  that and the README speaks of it beside the command ("The web UI needs `demo[web]`") or with a word of the command or of the
-  module's package (`| web | FastAPI |`, and `demo web`). Any other extra that wasn't installed only makes the failure a "probably
+  that and the README speaks of it beside the command ("The web UI needs `demo[web]`") or with the command's subcommand (`| web | The UI |`, and
+  `demo web`), or names the module's package ("FastAPI"), or the command names the extra (`--model openai`). Other words that
+  both have (`uv`, `https`) say nothing. Any other extra that wasn't installed only makes the failure a "probably
   broken" one: most READMEs name some, and few have to do with the module. Nor is a module in the repo's own code clear if a sentence
   has the reader set the repo up (`pip install -r requirements.txt`), which unrot doesn't do from prose, and no
   command did, nor a crash while the program handles that a file from the command isn't there,

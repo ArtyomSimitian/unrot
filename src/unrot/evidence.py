@@ -796,37 +796,47 @@ def _brings_extra(commands: str, extra: str) -> bool:
     return asked.search(re.sub(r"(?:^|\s)#.*", "", commands, flags=re.MULTILINE)) is not None
 
 
-# `demo[web]`, `".[web]"`, but not `[web](https://...)`; and `uv sync --extra web`, `poetry install -E web`.
-_OWN_EXTRAS = re.compile(r"(?<![\w./-])([\w.-]{1,100})['\"]?\[([\w., -]{1,100})\](?![(:\w])")
-_EXTRA_OPTION = re.compile(r"\s(?:--extras?|-E)[ =]['\"]?([\w-]{1,60})")
-# "the `web` extra", "Extras: `web`, `gpu`", and below "## Extras" or in a table with such a column.
-_SAYS_EXTRAS = re.compile(r"\bextras?\b|\boptional dependenc", re.IGNORECASE)
+# `demo[web]`, `pip install ".[web]"`, but not `[web](https://...)` nor jq's `.[0]`; and
+# `uv sync --extra web`, `poetry install -E web`, but not `grep -E web`.
+_OWN_EXTRAS = re.compile(
+    r"(?:(?<![\w./-])([\w-][\w.-]{0,99})|(?:\binstall|\s-e|\s--editable) ['\"]?\.)['\"]?"
+    r"\[([A-Za-z][\w., -]{0,99})\](?![(:\w])")
+_EXTRA_OPTION = re.compile(
+    r"(?:(?<=[\s`])--extras?|\bpoetry [^\n`]{0,200}?-E)[ =]['\"]?([A-Za-z][\w-]{0,60})")
+# "the `web` extra", "the `web` and `gpu` extras", "install the extra for your model: `openai`, `groq`",
+# "Extras: `web`, `gpu`", "optional dependencies (`web`)". Not "it prints no extra output, so use `jq`".
+_MARKED = r"[`\[*]{1,4}[A-Za-z][\w-]{0,60}[`\]*]{1,4}"
+_SAYS_EXTRAS = re.compile(
+    rf"(?:{_MARKED}(?:,? (?:and|or) |, ?| ?/ ?)){{0,20}}{_MARKED} (?:optional )?extras?\b"
+    rf"|\b(?:the|an|optional) extra {_MARKED}|\binstall(?:ing)? (?:the|an) extra\b[^.;\n]*"
+    r"|\b(?:extras|optional dependenc(?:y|ies))(?: available| are| include| table| list)?[*]{0,2}"
+    r"(?:: ?| \(| (?=[`*]))[^.;\n]*", re.IGNORECASE)
+_EXTRAS_TITLE = re.compile(r"\bextras\b|\boptional dependenc", re.IGNORECASE)
 _EXTRA_COLUMN = re.compile(r"(?>[ \t]*)\|?(?>[*` \t]*)extras?[*` \t]*\|", re.IGNORECASE)
 _NAMED = re.compile(r"(?<!\[)[`\[*]{1,4}([A-Za-z][\w-]{0,60})[`\]*]{1,4}(?![(:\]*`])")
 _LISTS_ONE = re.compile(r"[ \t]*(?:\||[-*+] )[ \t]*[`\[*]{1,4}([A-Za-z][\w-]{0,60})[`\]*]{1,4}")
-# Words of a command that say nothing of what it is for.
-_ANY_WORD = {"add", "app", "build", "create", "demo", "example", "examples", "file", "get", "help", "init",
-             "install", "list", "main", "new", "output", "path", "python", "python3", "run", "show", "start",
-             "test", "true", "update", "version", "with"}
+# Subcommands that say nothing of what the program then does.
+_ANY_WORD = {"add", "app", "build", "create", "example", "file", "get", "help", "init", "install", "list",
+             "main", "make", "new", "run", "show", "start", "test", "update", "version"}
 
 
 def _extras_named(lines: list[str], own: Collection[str]) -> dict[str, list[int]]:
     """The extras of the project's own package that a README names, each with the lines (from 0) that do."""
-    names = {".", *map(_plain, own)}
+    names = {*map(_plain, own)}
     found: dict[str, list[int]] = {}
     listed = fenced = False
     for at, line in enumerate(lines):
         line = line[:2000]
-        said = [e for m in _OWN_EXTRAS.finditer(line) if (m[1] if m[1] == "." else _plain(m[1])) in names
+        said = [e for m in _OWN_EXTRAS.finditer(line) if m[1] is None or _plain(m[1]) in names
                 for e in re.split(r"[\s,]+", m[2])] + _EXTRA_OPTION.findall(line)
         if re.match(r"[ \t]*(?:```|~~~)", line):
             fenced = not fenced
         elif not fenced and re.match(r"#{1,6} ", line):
-            listed = _SAYS_EXTRAS.search(line) is not None
+            listed = _EXTRAS_TITLE.search(line) is not None
         elif not fenced and _EXTRA_COLUMN.match(line):
             listed = True
-        elif _SAYS_EXTRAS.search(line):
-            said += _NAMED.findall(line)
+        elif names_them := [name for m in _SAYS_EXTRAS.finditer(line) for name in _NAMED.findall(m[0])]:
+            said += names_them
         elif listed and not fenced and (m := _LISTS_ONE.match(line)):
             said.append(m[1])
         for extra in {e.lower() for e in said if e} - _FOR_THE_DEVELOPER.keys():
@@ -852,23 +862,40 @@ def may_lack_extra(output: list[str], commands: str, readme: str, own: Collectio
 
 def _told_of_extra(module: str, command: str, ran: str, readme: str, own: Collection[str], at: int) -> bool:
     """Whether a module that isn't there may be of an extra of the project's own that no command brought,
-    and the README tells of it where it speaks of this command: right beside it, or by a word that the two
-    share ("`demo[web]` for the web UI", then `demo web`). Some extra somewhere else is only a doubt."""
+    and the README tells of it where it speaks of this command: right beside it, by its subcommand
+    ("`demo[web]` for the web UI", then `demo web`), or by the name of the module's package ("FastAPI"); or if
+    the command has the extra's own name in it (`--model openai`). An extra elsewhere is only a doubt."""
     lines = split_lines(readme)
     extras = _extras_left(module, f"{ran}\n{command}", lines, own)
     if not extras:
         return False
     top = module.split(".")[0]
     beside = _beside_block(lines, at, own) if at else range(0)
-    mine = {w for name in own for w in re.findall(r"[a-z]{2,}", name.lower())}
-    words = {w for w in re.findall(r"[a-z][a-z\d]+", command.lower()) if w not in mine | _ANY_WORD}
-    words |= {*re.findall(r"[a-z][a-z\d]+", f"{top} {PACKAGE_OF.get(top, '')}".lower())}
+    does = _subcommands(command, own) - _ANY_WORD
+    given = {a.lstrip("-") for c in commands_in(command) for a in c.args()} - _ANY_WORD - {"all", "full"}
+    package = re.compile(
+        rf"(?<![\w-])(?:{re.escape(top)}|{re.escape(PACKAGE_OF.get(top, top))})(?![\w-])", re.IGNORECASE)
 
     def shared(text: str) -> bool:
         return any(a == b or min(len(a), len(b)) > 3 and (a.startswith(b) or b.startswith(a))
-                   for a in re.findall(r"[a-z][a-z\d]+", text.lower()) for b in words)
-    return any(shared(extra) or any(line in beside or shared(_around(lines, line)) for line in where)
-               for extra, where in extras.items())
+                   for a in re.findall(r"[a-z][a-z\d]+", text.lower()) for b in does) or any(
+            # "requests" and "rich" are words, too.
+            m[0] != m[0].lower() or text[:m.start()].endswith(("`", "*", "["))
+            for m in package.finditer(text))
+    return any(extra in given or shared(extra) or any(
+        line in beside or shared(_around(lines, line)) for line in where) for extra, where in extras.items())
+
+
+def _subcommands(command: str, own: Collection[str]) -> set[str]:
+    """What the project's own program is asked to do: `web`, for `uv run demo web --port 80`."""
+    names = {n for name in own for n in (_plain(name), _plain(name).replace("-", "_"))}
+    found = set()
+    for c in commands_in(command):
+        words = [w.text for w in c.words]
+        at = next((i for i, w in enumerate(words) if _plain(w) in names), None)
+        if at is not None and (after := next((w for w in words[at + 1:] if not w.startswith("-")), None)):
+            found |= {*re.findall(r"[a-z][a-z\d]+", after)} if re.fullmatch(r"[a-z][\w-]*", after) else set()
+    return found
 
 
 def _beside_block(lines: list[str], at: int, own: Collection[str]) -> range:

@@ -1483,7 +1483,10 @@ def _without(module: str, md: str, file: str = "/x/site-packages/demo/web.py") -
     "| Extra | What |\n|---|---|\n| `web` | the UI |\n\n## Usage\n\n```sh\ndemo web\n```\n",
     "### Optional extras\n\n- `viz`: plots\n- **gpu**: fast\n\n## Usage\n\n```sh\ndemo plot\n```\n",
     "Extras: `api` (FastAPI)\n\n## Usage\n\n```sh\ndemo up\n```\n",
-    "Or `uv sync --extra web`.\n\n## Usage\n\n```sh\npython -m demo web\n```\n"])
+    "Or `uv sync --extra web`.\n\n## Usage\n\n```sh\npython -m demo web\n```\n",
+    "Install the extra for your part: `api` here, or `web`.\n\n## Usage\n\n```sh\ndemo web\n```\n",
+    "The extras are `cli` and `web`.\n\n## Usage\n\n```sh\nuv run demo web\n```\n",
+    "Providers: `demo[openai]`, `demo[groq]`\n\n## Usage\n\n```sh\ndemo ask --model openai\n```\n"])
 def test_an_extra_that_only_the_text_names(says: str) -> None:
     b = _without("fastapi", INSTALL + says)
     assert (b.status, b.reason) == ("couldn't-verify", "unclear error")
@@ -1496,6 +1499,13 @@ def test_an_extra_that_only_the_text_names(says: str) -> None:
     (f"{INSTALL}See the [web](https://demo.dev) extra.\n\n## Usage\n\n```sh\ndemo web\n```\n", "fastapi"),
     # The package is there, but not that part of it.
     (f"{INSTALL}The web UI needs the `web` extra:\n\n```sh\ndemo web\n```\n", "mcp.server"),
+    # Said of something else than an extra of the package.
+    (f"{INSTALL}No extras or flags are needed, only a `token`.\n\n```sh\ndemo start\n```\n", "fastapi"),
+    (f"{INSTALL}`--json` prints no extra output, so `jq` can read it:\n\n```sh\ndemo start\n```\n",
+     "fastapi"),
+    (f"{INSTALL}Extra arguments go to `curl`.\n\n```sh\ndemo start\n```\n", "fastapi"),
+    (f"{INSTALL}Errors only: `demo list | grep -E bad`\n\n```sh\ndemo start\n```\n", "fastapi"),
+    (f"{INSTALL}Its path: `demo list | jq '.[0].path'`\n\n```sh\ndemo start\n```\n", "fastapi"),
     ("```sh\npip install 'demo[web]'\n```\n\nThe `web` extra:\n\n```sh\ndemo web\n```\n", "fastapi"),
     ("```sh\npip install 'demo[all]'\n```\n\nThe `web` extra:\n\n```sh\ndemo web\n```\n", "fastapi")])
 def test_an_extra_that_brings_nothing_is_no_excuse(md: str, module: str) -> None:
@@ -1503,8 +1513,14 @@ def test_an_extra_that_brings_nothing_is_no_excuse(md: str, module: str) -> None
     assert (b.status, b.sure) == ("fail", True)
 
 
-def test_an_extra_for_something_else_is_only_a_doubt() -> None:
-    b = _without("fastapi", f"{INSTALL}For plots: `demo[viz]`\n\n## Usage\n\n```sh\ndemo serve\n```\n")
+@pytest.mark.parametrize(("says", "command"), [
+    ("For plots: `demo[viz]`", "demo serve"),
+    # Words that they share say nothing of what the command is for.
+    ('For plots: `uv add "demo[viz]"`', "uv run demo serve"),
+    ("For plots: `demo[viz]`, see https://demo.dev/viz", "demo fetch https://example.com/a"),
+    ("For plots and the requests: `demo[viz]`", "demo serve  # reads the config and starts")])
+def test_an_extra_for_something_else_is_only_a_doubt(says: str, command: str) -> None:
+    b = _without("requests", f"{INSTALL}{says}\n\n## Usage\n\n```sh\n{command}\n```\n")
     assert (b.status, b.sure) == ("fail", False)
 
 
