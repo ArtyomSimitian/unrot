@@ -215,8 +215,8 @@ it would run a stranger's commands next to your secrets.
 
 ## When unrot guesses wrong
 
-Put one of these comments right above the code block. It doesn't show on the
-rendered page:
+Put one of these comments right above the code block, with no text or heading in between. It doesn't
+show on the rendered page:
 
 ```markdown
 <!-- unrot: skip "needs a running Postgres" -->
@@ -229,7 +229,7 @@ Otherwise it ends the list or the quote, and later blocks may be read as somethi
 
 `run` runs a shell block that unrot would leave out. `background` is for a server that
 the next blocks talk to. A comment that unrot doesn't know leaves the block out, and the
-report says so. If unrot blames a README that is fine, please
+report says so. It also names a comment that no block gets. If unrot blames a README that is fine, please
 [open an issue](https://github.com/ArtyomSimitian/unrot/issues).
 
 ## More

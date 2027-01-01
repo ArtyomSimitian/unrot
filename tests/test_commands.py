@@ -39,6 +39,11 @@ def _steps(md: str):
     "echo this is the output",
     "make && make install",
     'git commit -m "docs → site"',
+    "curl -LO https://x.dev/demo_1.0_amd64.deb\nsudo dpkg -i demo_1.0_amd64.deb",
+    "sudo add-apt-repository ppa:x/demo\nsudo apt update",
+    "autoreconf -i\n./configure --with-x\nmake\nsudo ldconfig",
+    "[ $(uname -m) = x86_64 ] && curl -Lo ./kind https://x.dev/kind\nchmod +x ./kind",
+    "[[ -f x ]] || touch x", "test -f x && rm x", "pip install x\nhash -r",
 ])
 def test_commands(text: str) -> None:
     assert _looks(text, "demo")
@@ -75,6 +80,8 @@ def test_commands(text: str) -> None:
     "!pip install demo",
     "curl → parse → store",
     "$ 100",
+    "[ OK ] Started it", "[ OK ]", "[ 12% ] x\n[ 50% ] y", "test 1 passed", "test: a && b", "hash 3f2a9c",
+    "dpkg: error processing archive", "ldconfig 2.39",
     "% a LaTeX comment",
     "POST /ocr",
     "make\ngit commit -m it's fine",  # an open quote
@@ -199,6 +206,8 @@ def test_directives_cannot_run_another_language_or_nothing() -> None:
     "Does this and that\n\nUsage: demo <COMMAND>\n\nCommands:\n  init  Set it up",
     "Flushed 10 records from the model.", "Layer times (w/ overlap)\n┏━━━┳━━━┓\n┃ a ┃ 1 ┃",
     "Chatting with demo:latest\nType x", "Traceback (most recent call last):",
+    "#!/usr/bin/env bats\n\n@test \"adds\" {\n  run x\n}", "\n#!/usr/bin/python3\nimport x\npip install x",
+    "#!/usr/bin/env -S uv run --script\n# /// script\nprint(1)", "#! /usr/bin/env node\nls",
     "%prep\n...\ndemo -a change", "(/home/me/x.py, line 15) :: elapsed 0.01 s", "%expert(Python)",
 ])
 def test_shell_tagged_but_not_commands(text: str) -> None:
@@ -218,6 +227,9 @@ def test_shell_tagged_but_not_commands(text: str) -> None:
     "import shot.png", "import -window root x.png",
     "(/opt/demo/bin/demo --x)", "(/opt/demo/bin/demo)", "%1", "f () { ls; }", "demo x==1", "[[ -f x ]] && ls",
     "Demo run all", "Demo start\nDemo stop", "Rscript run.R all done.",
+    "#!/bin/bash -e\nx y", "#!/usr/bin/env -S A=1 zsh\nx y", "#!/usr/bin/env nix-shell\nx",
+    "#!/usr/bin/env\nx",
+    "#! x\nx y", "cat > x.py <<EOF\n#!/usr/bin/env python\nEOF",
     "demo --help\nUsage: demo.py [-h]\n\nOptions:\n  -h", "from demo import x\npip install demo",
 ])
 def test_shell_tagged_and_maybe_commands(text: str) -> None:
@@ -241,6 +253,9 @@ def test_shell_tagged_and_maybe_commands(text: str) -> None:
     ("cat <in.txt | tool >out.txt", False),
     ("cat > a.toml <<EOF\n x [y] z\nEOF", False),
     ("ls [a-z]*", False),
+    ("python x.py --input_path [image folder]|[image path]", True),
+    ("python x.py --size [small]|<number>", True),
+    ("ls [abc]|wc", False), ("ls x[abc]|[ -t 0 ]", False),
     ("tr [a-z] [A-Z]", False),
     ("tr [a-zA-Z] [n-za-m]", False),
     ("sort <in.txt | uniq> out.txt", False),
@@ -397,7 +412,8 @@ def test_long_lines_are_fast() -> None:
                  "a/b" * 100_000, "a (" * 100_000, "x [" * 100_000, "x <a |" * 50_000, "x [a <b " * 50_000,
                  "[a \n" * 100_000, " " * 200_000 + "[", "a  " * 100_000, "* " * 100_000, "from a" * 100_000,
                  "1 " * 100_000, "SELECT 1;" * 50_000, "UPDATE a " * 50_000 + ";", "CREATE A " * 50_000 + ";",
-                 "RUN x\\\n" * 50_000):
+                 "RUN x\\\n" * 50_000, "[\n" * 20_000, "['a'" + ", 'a'" * 50_000, "[" * 100_000 + "]",
+                 "[ a " * 50_000 + "]", "test " + "a " * 100_000, "#!/usr/bin/env " + "-S " * 100_000):
         with cpu_limit(3, text[:9]):
             _looks(text)
             cannot_be_commands(text.split("\n"))

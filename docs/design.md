@@ -88,9 +88,15 @@ indented, summary)`.
   them to that block as overrides. Only blank lines, or HTML that only opens
   tags (`<details><summary>On macOS</summary>`), may come between; a closing
   tag such as `</details>`, `<hr>` or other text ends the comment's reach, and
-  that of a `<summary>`'s text.
+  that of a `<summary>`'s text. The colon may be missing (`<!-- unrot skip "why" -->`) or a dash too many
+  (`<!--- unrot: skip --->`), and a note names a comment that no block gets.
 - Each block keeps the `<summary>` of every `<details>` around it: it says for whom all the blocks in
-  there are, not only the first.
+  there are, not only the first. The tags may also be in a line of text (`Get the installer.</details>`).
+  Headings in a `<details>` end with it, as on the page. One that it has on the same level as the heading
+  above it ends that section, too: what follows both is seldom still about "Windows".
+- What a browser hides isn't there: below a `<div>` and `<!-- old way:`, a blank line ends the HTML for
+  Markdown, but the comment goes on up to its `-->`.
+- The `[!NOTE]` of a box isn't part of the text below it.
 - Heading text is cut at 500 characters: each block under it carries a copy.
 
 Likely source of bugs: line numbers for fences nested in list items, and
@@ -134,13 +140,14 @@ Rules run in order; the first match wins, and the match is the reason:
    (`Passed checks: 1`), a list of options, a file tree (also one drawn by indents alone, below `~/.config/demo/`), a line with no
    letters, a citation, or an image name with its registry or owner on its own
    (`ghcr.io/me/app:1.0`), a URL or JSON, a line for a `requirements.txt` (`x==1.0`, `x @ https://...`), or
-   a value that bash sets (`"$OSTYPE"`) -> `tagged bash, not commands`. So is a block of
+   a value that bash sets (`"$OSTYPE"`) -> `tagged bash, not commands`. So is one whose first line says that it is
+   for something else than a shell (`#!/usr/bin/env bats`), a block of
    nothing but table rows (three or more, with the same columns and wide gaps: `commands.is_table`), and one
    without a well-known command, one of the README's or a call (`java -jar x.jar`) below a text that only says "Output:", or
    that ends in "should look like:" if a line can't be a command (`├─ x`, `[-] x`). It is also skipped
    if from its first command on it only shows
    syntax -> `usage syntax`: a bracketed word that isn't an option (`tool
-   [options] FILE`, `tool [+I x ...]`), a choice (`<s | m | l>`, `--size s|m|l`), or a blank for the command
+   [options] FILE`, `tool [+I x ...]`), a choice (`<s | m | l>`, `--size s|m|l`, `--in [folder]|[file]`), or a blank for the command
    itself (`<command> | tool`), or a menu: every line starts with the same program (not one that
    everyone has, such as `make`) and has a
    description without `#` in a column that most lines share (`demo add NAME   Add one to the list`;
@@ -154,7 +161,7 @@ Rules run in order; the first match wins, and the match is the reason:
    What a command prints, below it in a shell-tagged fence without prompts, is left out
    (`not a command`), each line of it, up to what may be a command, a comment or a blank line: it
    starts with a symbol (`┏━━`, `✅`), a label (`Options:`, `Query: x`), `[INFO]`, a rule of dashes or a table's
-   titles above one, or
+   titles above one, is nothing but a number or JSON (`42`, `[10, 20]`), or
    is a sentence (`Running init!`, `Then set it up`, but not `Rscript run.R`). What could be a command
    runs, also right below such a line: `config done`, `Task default`, `Pip install x`, and whatever starts
    with a program of the repo. If it isn't one, the block doesn't pass. The output isn't compared with
@@ -170,11 +177,13 @@ Rules run in order; the first match wins, and the match is the reason:
 4. Other OS: `brew`, `choco`, `winget`, `dnf`, `pacman`, PowerShell and the
    like, or a comment such as `# Windows`, drop the command. A label right
    before the block ("On macOS:", "For Python 3.13 on Windows, ..."), the `<summary>` of the `<details>` it
-   is in, or the innermost heading that names an OS drops the block, but not "Apple Silicon / CPU". The first
+   is in, or the innermost heading that names an OS drops the block, but not "Apple Silicon / CPU", nor a heading
+   if the block itself begins with nothing but `# macOS and Linux` or the like. The first
    command that uses
    what only a dropped one installs (`cmake ..` after `brew install cmake`)
    ends the block there, `couldn't-verify: other OS`, unless the image has it
-   (`git`, `python`, `node`, ...): what follows may need what it makes.
+   (`git`, `python`, `node`, ...) or a line above puts it there another way (into a folder `bin`, from a `.deb`
+   file, `make install` of its source, or the script of its site): what follows may need what it makes.
    Nothing left but comments and such commands -> `skip: other OS`. A program or folder by its
    Windows path is for Windows too (`.venv\Scripts\python`, `.venv/Scripts/pip`, `.\run`, `C:\x\y.exe`,
    `cd a\b`, `python a\b.py`; an unquoted backslash before a letter, which bash would drop), and so
@@ -183,7 +192,7 @@ Rules run in order; the first match wins, and the match is the reason:
    a comment says it is for Windows or the block also has the `/bin/` way. If a comment beside such a program
    gives the path of the same program in the same venv for macOS or Linux (`.venv\Scripts\python x.py  #
    macOS: .venv/bin/python`), unrot uses that, for the whole venv and README, and a note says so. These drop nothing: a comment that gives the
-   other system's own command (`# On Windows: .venv\Scripts\activate`), a
+   other system's own command (`# On Windows: .venv\Scripts\activate`, `# Fedora: sudo dnf install x`), a
    comment after a command with text after a colon (`x  # Windows: y`), and a
    sentence about a system ("Windows is not supported.", or "Windows: download
    it from x.org", which is all there is to do there). Text that also
@@ -217,7 +226,8 @@ Rules run in order; the first match wins, and the match is the reason:
      two commands that tells the reader to fill in an API key; if the next
      one is `cp .env.example .env`, that and the installs after it still run.
    - `placeholder`: `<your-...>`, `YOUR_ID`, `your-project-name`,
-     `path/to/x`, `vX.Y.Z`, `DATA_PATH`, `[options]`, `...`, or a `$VAR` the README
+     `path/to/x`, `vX.Y.Z`, a version as a word in an address or where a version goes (`/v[VERSION]/`,
+     `x==VERSION`; not a file `VERSION`), `DATA_PATH`, `[options]`, `...`, or a `$VAR` the README
      never sets above. Also `--model MODEL`, `[RUN_ID]`, `BVxxxxx`,
      `https://x.dev/USERNAME/` (not any word in capitals: `NVIDIA` is an owner), and a file in a
      top folder Linux doesn't have (`/user/tf/example.tf`). Not in echoed text, quoted

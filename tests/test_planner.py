@@ -123,6 +123,14 @@ def test_directives(comment: str, reason: str) -> None:
     assert s.skip_reason == reason
 
 
+def test_a_note_for_a_comment_that_does_nothing() -> None:
+    md = ("<!-- unrot: skip -->\n## Use\n\n```sh\nmake\n```\n"
+          "<!-- unrot: skip -->\n```sh\n<!-- unrot run -->\n```\n")
+    inside, lost = notes(_steps(md))
+    assert lost.startswith("the unrot comment on line 1 does nothing: put it on a line of its own")
+    assert "line 9 is inside the code block" in inside
+
+
 @pytest.mark.parametrize(
     "info", ["{.bash}", "{ .bash }", "{#setup .bash}", "shellsession", "Bash", "sh-session"]
 )
@@ -715,6 +723,14 @@ def test_a_line_noted_by_hand() -> None:
     assert noted([], [9])[1] == "noted by hand at line 9"
     [first, _] = prepare_all(parse(NOTED), NOTED, None, [], [4])
     assert (first.unverified, first.stop_line) == ("noted by hand", 3)
+    # A line between two commands is about the one below it.
+    md = "```sh\nmake a\n\nmake \\\n  b\n\n# about c\nmake c\n# the end\n```\n"
+    for line, left in ((2, "noted by hand at line 2"), (3, "make a\n\n"), (5, "make a\n\n"),
+                       (6, "make a\n\nmake \\\n  b\n\n# about c\n"),
+                       (7, "make a\n\nmake \\\n  b\n\n# about c\n")):
+        assert noted([], [line], md) == [left]
+    with pytest.raises(ValueError, match="no command is on line 9 or below it"):
+        noted([], [9], md)
     # What an earlier rule stops at stays the reason.
     [s] = prepare_all(parse(md := "```sh\ndemo <your-file>\nmake\n```\n"), md, None, [], [3])
     assert s.unverified == "placeholder"
@@ -816,6 +832,28 @@ def test_what_a_command_prints_below_it_does_not_run() -> None:
     assert left("demo run\nUploading x\n\nother go")[0] == "demo run\n\nother go\n"
 
 
+@pytest.mark.parametrize("value", [
+    "42", "-1.5", "97%", "1.2.3", "[10, 20]", "[]", '{"a": [1, {"b": null}]}', "['a', 'b c']",
+    "[[1, 2], [3]]",
+    '[\n  {"a": [\n    1\n  ]},\n  {"b": 2}\n]', "{\n}", '  {\n    "a": 1\n  }'])
+def test_a_number_or_a_list_below_a_command_is_printed(value: str) -> None:
+    [s] = _plan(f"```sh\ntool go\n{value}\ntool go on\n```\n")
+    assert s.script == "tool go\ntool go on\n" and {why for _, why in s.left_out} == {"not a command"}
+
+
+@pytest.mark.parametrize("line", [
+    "{\n  ls\n}", "[\n  ls", "{\n\"a\": 1,\n}", "2to3 x.py", "[ -f x ]", "[ -f x ] && rm x", "[x]* y",
+    "{ ls; }", '"tool" x',
+    "7z x a.7z", "[a] tool",
+    "42 | tool", "'tool'"])
+def test_these_are_not_only_a_value(line: str) -> None:
+    [s] = _plan(f"```sh\ntool go\n{line}\n```\n")
+    assert s.script == f"tool go\n{line}\n"
+    # The text of a heredoc, or of a string, isn't below a command.
+    [s] = _plan('```sh\ncat > x <<EOF\n42\nEOF\ntool "a\n42\n"\n```\n')
+    assert s.left_out == ()
+
+
 @pytest.mark.parametrize(("above", "below"), [
     ("Then set it up", "tool init"), ("Then set it up", "Pip install ."), ("Running init!", "config done"),
     ("Then build it:", "  xmake all"), ("Now:", "\n  xmake all"), ("Created the file", "A=1 tool init"),
@@ -907,3 +945,17 @@ def test_uvx_with_many_options_is_fast() -> None:
     md = f"```bash\nuvx {'-uvx ' * 100_000}\nuvx -q --from x demo init\ndemo run\n```\n"
     with cpu_limit(3):
         assert _calls_what_uvx_runs([prepare(b) for b in parse(md)])
+
+
+def test_the_reason_when_only_the_way_for_windows_is_left() -> None:
+    script = "curl -LsSf https://x.dev/my-demo/install.sh | sh"
+    linux = f"# On macOS and Linux.\n{script}"
+    windows = '# On Windows.\npowershell -c "irm https://x.dev/i.ps1 | iex"'
+
+    def reason(block: str) -> str:
+        md = ("# My-demo\n\n## Installation\n\n```sh\npip install my-demo\n```\n\n"
+              f"Or:\n\n```sh\n{block}\n```\n")
+        return str(_plan(md)[1].reason)
+
+    assert reason(f"{linux}\n\n{windows}") == reason(linux) == "alternative to line 6"
+    assert reason(windows) == reason(f"# On macOS\nbrew install my-demo\n\n{windows}") == "other OS"

@@ -21,6 +21,7 @@ from itertools import pairwise
 
 from unrot.check import is_installer
 from unrot.checkout import COPY
+from unrot.commands import looks_like_commands
 from unrot.parser import Block
 from unrot.script import NO_ARGUMENTS, SHELL_LANGS, Scanner, language, split_lines
 from unrot.shown import ShownFile, ShownFiles
@@ -456,7 +457,12 @@ def _labels_other_os(text: str) -> bool:
     if m is None or not _LABEL_END.match(text, m.end()) or names_ours(text):
         return False
     after = re.search(r"[:,]\s", text)
-    return after is None or not _OWN_COMMAND.search(text, after.end())
+    if after is None:
+        return True
+    # "# Fedora: sudo dnf install x" is all there is to do there, "# macOS: use brew" isn't.
+    said = text[after.end():].strip("` ")
+    return not (_OWN_COMMAND.search(said) or after[0][0] == ":" and " " in said
+                and looks_like_commands([said], _OTHER_OS_COMMANDS | {"py"}))
 
 
 def _is_only_for_other_os(comment: str) -> bool:
@@ -551,9 +557,23 @@ def _part_for_other_os(text: str) -> bool:
         len(text) <= 60 or text.endswith((":", "：")) or _LABEL_END.match(text, m.end()) is not None)
 
 
+# "# macOS and Linux", "# Linux/Mac:", and nothing else.
+_SYSTEMS = {"linux", "ubuntu", "debian", "unix", "posix"}
+_BESIDE_SYSTEMS = {"on", "for", "in", "the", "mac", "macos", "os", "x", "osx", "wsl", "bash", "zsh", "shell",
+                   "terminal", "and", "or", "other", "others", "user", "users"}
+
+
+def _begins_with_ours(block: Block) -> bool:
+    """Whether the first line of a block is a comment that only says it is for Linux, too."""
+    first = next(filter(str.strip, block.text.split("\n", 5)[:5]), "")[:200].strip()
+    words = {*re.findall(r"[^\W\d_]+", first.lower())}
+    return first.startswith("#") and bool(words & _SYSTEMS) and words <= _SYSTEMS | _BESIDE_SYSTEMS
+
+
 def for_other_os(block: Block) -> bool:
     """Whether the text around a block says so: the paragraph before it, the <details> that it is
-    in, or the innermost heading that names any OS ("Windows" > "Option 2: WSL" is ours)."""
+    in, or the innermost heading that names any OS ("Windows" > "Option 2: WSL" is ours). The
+    block's own "# macOS and Linux" beats a heading ("Windows, or by hand")."""
     prose = (block.prose_before or "").strip()
     if names_ours(prose):
         return False
@@ -576,7 +596,7 @@ def for_other_os(block: Block) -> bool:
     if any(not names_ours(text) and _part_for_other_os(text) for text in block.summary[:1]):
         return True
     for h in reversed(block.headings[1:] or block.headings):
-        if names_ours(h):
+        if names_ours(h) or _begins_with_ours(block):
             return False
         if _LABEL.match(h) or _IN_HEADING.search(h):
             return True
@@ -815,6 +835,18 @@ _IN_URL = re.compile(r"(?:-[\w-]+=)?https?://[^\s/]+/(?:[^\s?#]*/)?@?"
                      r"(?:USERNAME|CHANNEL|PAGE|SHORTCODE|(?:[A-Z]+_)+ID)(?![\w.-])")
 # git clone --branch vX.Y.Z
 _VERSION = re.compile(r"(?<![A-Za-z0-9])[vV]?X\.[XY]\.[XZ](?![A-Za-z0-9])")
+# The same as a word: v[VERSION], v{version}, {{VERSION}}, VERSION. Only in an address or where a version
+# goes, as a tool may have a use for "{version}", and a repo a file called VERSION.
+_A_VERSION = (r"(?:(?:latest|new|release|your)[-_ ]?)?(?:version|tag)(?:[-_ ]?(?:number|name|tag))?"
+              r"|latest|release")
+_VERSION_BLANK = rf"(?:\[(?:{_A_VERSION})\]|(?<![$%{{])\{{{{1,2}}(?:{_A_VERSION})\}}{{1,2}})"
+_IN_CAPITALS = r"(?-i:(?:LATEST_|RELEASE_)?VERSION)"
+_VERSION_IN_URL = re.compile(
+    rf"{_VERSION_BLANK}|(?<=/)v?{_IN_CAPITALS}(?=/)|(?<=/)v{_IN_CAPITALS}(?!\w)"
+    rf"|(?-i:(?<=[a-z\d][-_])v?{_IN_CAPITALS}(?=[-_./]|$))", re.I)
+# demo==VERSION, demo@v[version]
+_VERSION_OF = re.compile(rf"(?<=[\w\]])(?:[=~>]=|@)v?(?:{_VERSION_BLANK}|{_IN_CAPITALS})$", re.I)
+_A_BRANCH = re.compile(rf"(?:--branch=)?v?(?:{_VERSION_BLANK}|{_IN_CAPITALS})", re.I)
 _CLOSING_TAG = re.compile(r"</([\w-]+)>")
 _YOUR_WORDS = re.compile(
     r"(?i)^(?:your|enter) (?:\w+ ){0,3}(?:key|token|secret|password|path|url|name|id|email|username)\b")
@@ -823,12 +855,14 @@ _IN_WORDS = re.compile(r"^(?:the|your) (?:[\w-]+ ){0,3}(?:address|name|path|key|
                        r" (?:of|for) (?:the|your) [\w-]+(?: [\w-]+){0,4}$")
 _DOTS = re.compile(r"(?:^|[\w=:?&-])(?:\.\.\.|…)$"
                    r"|\w{4}(?:\[(?:\.\.\.|…)\]|…)\w*$")  # a key cut short: "age1pq167[...]", "sk-ab12…9f"
+# pnpm's and turbo's `--filter web...`
+_WITH_WHAT_IT_NEEDS = re.compile(r"(?:--filter(?:-prod)?|-F)=.*\w")
 _BRACKETS = re.compile(
     r"(?i)^\[(?:--?[\w-]+|(?:[-\w]{1,40}[-_ ])?(?:options?|args?|arguments?|flags?|commands?|files?|paths?"
     r"|file_name\.\w+)(?:\.\.\.)?)\]")
 _BRACKETED = re.compile(r"\[[A-Z]{2,}(?:_[A-Z]+)*\]")  # [RUN_ID]
-# {name}, but not the brace expansions {a,b} and {1..5}.
-_CURLY = re.compile(r"(?<![$\w{])\{(?!\w+\.\.\w+\})[A-Za-z_][\w./-]{0,80}\}")
+# {name}, but not the brace expansions {a,b} and {1..5}, nor curl's %{http_code}.
+_CURLY = re.compile(r"(?<![$%\w{])\{(?!\w+\.\.\w+\})[A-Za-z_][\w./-]{0,80}\}")
 # FILE, MODEL_PATH, SCRIPT.py, IP_ADDRESS:PORT, --data=DIR
 _CAPS = re.compile(
     r"(?:^|^--?[\w-]+=)(?:(?:[A-Z0-9]+_){0,5}(?:APIKEY|KEY|SECRET|TOKEN|PASSWORD|FILENAME|FILE|NAME|SCRIPT"
@@ -852,7 +886,7 @@ _STANDARD = {
     "LINENO", "EDITOR", "VISUAL", "PAGER", "DISPLAY", "SHLVL", "PYTHONPATH", "LD_LIBRARY_PATH",
     "PKG_CONFIG_PATH", "CPATH", "LIBRARY_PATH", "MANPATH", "VIRTUAL_ENV", "CONDA_PREFIX", "GOPATH", "GOROOT",
     "GOBIN", "CARGO_HOME", "RUSTUP_HOME", "NVM_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
-    "XDG_RUNTIME_DIR", "SUDO_USER", "SSH_AUTH_SOCK", "PYENV_ROOT",
+    "XDG_RUNTIME_DIR", "SUDO_USER", "SSH_AUTH_SOCK", "PYENV_ROOT", "_",
 }
 
 
@@ -876,7 +910,10 @@ def _is_placeholder(w: Word, command: Simple, makes: bool, flag: str) -> bool:
         return True
     if says:
         return False
-    if _DOTS.search(text) and command.name != "go":
+    if _DOTS.search(text) and command.name != "go" and not _WITH_WHAT_IT_NEEDS.match(
+            text if text.startswith("-") else f"{flag}={text}"):
+        return True
+    if _has_version_blank(w, command, flag):
         return True
     if w.quoted:
         return False
@@ -896,6 +933,17 @@ def _is_placeholder(w: Word, command: Simple, makes: bool, flag: str) -> bool:
     return bool(_BRACKETS.match(text) or _CURLY.search(text) or _CAPS.match(text))
 
 
+def _has_version_blank(w: Word, command: Simple, flag: str) -> bool:
+    """Whether the reader is to put a version in: `curl -LO https://x.dev/v[VERSION]/demo.zip`."""
+    if command.name == "git" and (flag in ("-b", "--branch") or w.text.startswith("--branch=")) and (
+            _A_BRANCH.fullmatch(w.text)):
+        return True
+    # `cargo binstall --pkg-url "https://x.dev/v{version}/x"`: the tool puts it in.
+    if w.quoted and command.name not in ("curl", "wget") and "{" in w.text:
+        return False
+    return (_VERSION_IN_URL.search(w.text.partition("://")[2]) or _VERSION_OF.search(w.text)) is not None
+
+
 def is_blank(text: str) -> bool:
     """Whether a word of a command is one for the reader to fill in."""
     return _is_placeholder(Word(text), Simple(), False, "")
@@ -904,10 +952,18 @@ def is_blank(text: str) -> bool:
 _LOCAL = re.compile(r"(?:^|//|=)(?:localhost|127\.0\.0\.1)(?![\w.])")
 
 
-def _deploys(args: list[str]) -> bool:
+# `cd deploy`, `mkdir login`, `grep login x`: a name there, no order.
+_ON_FILES = {".", "cat", "cd", "chmod", "cp", "echo", "find", "grep", "head", "less", "ln", "ls", "man",
+             "mkdir", "more", "mv", "printf", "pushd", "rg", "rm", "rmdir", "source", "tail", "touch", "tree",
+             "wc", "which"}
+
+
+def _deploys(c: Simple) -> bool:
     """Whether it puts something on somebody's cloud, and not only on this
     machine, or as a trial: `demo deploy --dry-run`."""
-    if args[:1] != ["deploy"] or args[1:2] in (["init"], ["doctor"], ["status"], ["list"]):
+    args = c.args()
+    if c.name in _ON_FILES or args[:1] != ["deploy"] or (
+            args[1:2] in (["init"], ["doctor"], ["status"], ["list"])):
         return False
     return not any(a in ("--help", "--dry-run", "--mock", "--local") or _LOCAL.search(a) for a in args)
 
@@ -1219,7 +1275,7 @@ class Rules:
                 _GPU_WORD.search(w.text) or (name == "CUDA_VISIBLE_DEVICES" and w.text not in ("", "-1"))
                 for name, w in c.assigns):
             return GPU
-        if c.name not in _BUILDS and _deploys(c.args()):
+        if c.name not in _BUILDS and _deploys(c):
             return SECRET
         if any(self._is_yours(name, line) and not self._write(name, line) for name in _files(c)) or any(
                 self._not_there(name) and not self._write(name, line) for name in self._inputs(c, into)):
@@ -1303,12 +1359,12 @@ class Rules:
                 del words[0]
             inner = Simple(words=words)
             if inner.words and inner.name not in _RUN_A_TOOL and (
-                    _deploys(inner.args()) or self._secret(inner, line)):
+                    _deploys(inner) or self._secret(inner, line)):
                 return True
         if args and args[0] in _LOGINS.get(c.name, ()):
             return "--dry-run" not in args and "--help" not in args
         login = args[1:2] if args[:1] in (["auth"], ["account"], ["user"], ["cloud"]) else args[:1]
-        if login == ["login"] and c.name not in _SAYS:
+        if login == ["login"] and c.name not in _ON_FILES:
             return "--help" not in args
         # `demo serve --token mysecret`: the reader makes it up, for a server of their own.
         own = bool(c.words) and c.name != "export" and not any(
@@ -1648,6 +1704,8 @@ def split_by_os(lines: list[str]) -> tuple[list[int], int | None]:
     first command that is only for Windows and that the rest needs (`_goes_on`).
     None if there is no such command, or if nothing but the dropped ones is left."""
     kept: list[tuple[int, int, set[str]]] = []  # first and end line, and the commands it can't do without
+    brings: list[set[str]] = []  # the programs that each of those puts there without `x install`
+    sources: set[str] = set()  # what they got the source of, up to there
     dropped: set[str] = set()  # what the dropped commands install
     installed: set[str] = set()  # words of the kept installs
     label = False  # under a "# Windows" comment, up to a blank line or the next comment
@@ -1659,6 +1717,7 @@ def split_by_os(lines: list[str]) -> tuple[list[int], int | None]:
             label = _labels_other_os(lines[first].strip())
             if not label:
                 kept.append((first, first + 1, set()))
+                brings.append(set())
             continue
         commands, comment = simple_commands("\n".join(lines[first:last]))
         # With an `if`, a function or a `||`, it may handle both systems, but
@@ -1680,6 +1739,7 @@ def split_by_os(lines: list[str]) -> tuple[list[int], int | None]:
                     dropped.update(args)
             continue
         kept.append((first, last, set() if either else {c.name for c in commands}))
+        brings.append(_programs_put(commands, sources))
         installed.update(w for c in commands if "install" in c.args() for w in c.args())
     # What only the dropped commands install isn't there for the others.
     # php8.3-cli has php.
@@ -1687,7 +1747,10 @@ def split_by_os(lines: list[str]) -> tuple[list[int], int | None]:
                        for word in (token, *re.split("[-_]", token))
                        for part in (word, word.rstrip("0123456789"))}
     missing = dropped - _IN_IMAGE - names_installed - {"."}  # `pip install .` isn't what `. x/activate` needs
-    uses = [bool(names & missing) for _, _, names in kept]
+    uses = []
+    for (_, _, needed), put in zip(kept, brings, strict=True):
+        uses.append(bool(needed & missing))
+        missing -= put
 
     def commands_in(spans: list[tuple[int, int, set[str]]]) -> bool:
         return any(lines[i].strip() and not lines[i].lstrip().startswith("#")
@@ -1703,6 +1766,29 @@ def split_by_os(lines: list[str]) -> tuple[list[int], int | None]:
         kept = kept[:uses.index(True)]
     keep = [i for first, end, _ in kept for i in range(first, end)]
     return (keep if len(keep) == len(lines) or commands_in(kept) else []), stop
+
+
+# demo of demo-1.6.tgz, demo_1.0_amd64.deb, demo-linux-amd64, demo.git
+_NAME_OF_FILE = re.compile(
+    r"[a-z][\w+-]*?(?=$|\.|[-_]v?\d|[-_](?:linux|amd64|x86|arm|aarch64|static)(?![a-z]))")
+_BIN = re.compile(r"(?:^|/)s?bin(?:/|$)")
+
+
+def _programs_put(commands: list[Simple], sources: set[str]) -> set[str]:
+    """The programs that a line puts there without a package manager: into a folder `bin`, from a `.deb`
+    file, with the script of its site (`curl https://x.dev/demo/install.sh | sh`), or from its `sources`
+    with `make install`. To those it adds what the line gets."""
+    words = [a.lower() for c in commands for a in [*c.args(), *c.writes]]
+    named = {m[0] for w in words if (m := _NAME_OF_FILE.match(posixpath.basename(w.rstrip("/"))))}
+    found = set(named) if any(c.name == "dpkg" for c in commands) or any(map(_BIN.search, words)) else set()
+    for c, into in pairwise(commands):
+        if c.piped and c.name in ("curl", "wget") and into.name in ("sh", "bash"):
+            found |= {part for w in words if "://" in w for part in re.split(r"[/.]", w)}
+    if any(c.name in ("git", "curl", "wget", "tar", "unzip") for c in commands):
+        sources |= named
+    if any(c.name in ("make", "ninja", "cmake") and {"install", "--install"} & {*c.args()} for c in commands):
+        found |= sources
+    return found
 
 
 _COMPOUND = re.compile(r"\s*(?:(?:if|for|while|until|select|case|function)(?!\S)|[\w-]+[ \t]*\([ \t]*\))")
