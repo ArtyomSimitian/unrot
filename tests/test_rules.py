@@ -698,6 +698,15 @@ def test_a_line_that_stops_leaves_nothing_behind() -> None:
     assert after.unverified is None  # the reader has run it
 
 
+def test_a_subshell_that_stops_leaves_its_shell_as_it_was() -> None:
+    files = {"sub", "sub/there.py"}
+    for inside, after, why in (("cd sub", "python there.py", "needs your file"),
+                               ("cd gone", "python main.py", "needs your file"),
+                               ("source a.sh", "x $REPO_URL", "placeholder")):
+        md = f"```sh\n({inside} && x <your-key>)\n```\n\n```sh\n{after}\n```\n"
+        assert [s.unverified for s in _steps(md, files)] == ["placeholder", why]
+
+
 def test_a_subshell_keeps_its_folder() -> None:
     files = {"sub", "sub/there.py"}
     assert _why("(cd sub && ls)\npython there.py", files) == "needs your file"
