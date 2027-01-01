@@ -34,7 +34,7 @@ from unrot.needs import error_lines
 from unrot.rules import Simple, commands_by_line, names_ours
 from unrot.script import split_lines
 from unrot.runner import BLOCK_DIR
-from unrot.verdict import COMMON_TOOLS, installs
+from unrot.verdict import COMMON_TOOLS, installs, installs_repo, sets_up_repo
 
 CLEAR, UNCLEAR = "clear", "unclear"
 
@@ -408,12 +408,12 @@ def _by_a_plugin(command: str, readme: str) -> bool:
 
 
 def clear_error(output: list[str], command: str, above: str = "", readme: str = "",
-                own: Collection[str] = (), lead_in: str = "", ran: str = "") -> Kind | None:
+                own: Collection[str] = (), lead_in: str = "", ran: str = "", start: int = 0) -> Kind | None:
     """What went wrong, if the error of a failed command (as screen lines)
     can't be from where or how unrot ran it. `above`: the block's commands
     before it. `own`: the names of the repo's package, which can't be imported
     from inside its unbuilt source. `lead_in`: the text right above the block.
-    `ran`: the README's commands that worked before it."""
+    `ran`: the README's commands that worked before it. `start`: the README line of the block."""
     if _UNFILLED.search(command):
         return TEMPLATE
     if any(map(_FROM_PIPX.match, output[-_NEAR_END:])):
@@ -482,7 +482,8 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
         local = re.search(rf"(?<![\w-]){m[1]}(?:/|\.py\b)", readme)
         if "-" in m[1]:
             return None if elsewhere or local else NO_MODULE
-        return None if elsewhere or local or _provided(m[1], readme, own) else IMPORT
+        return None if elsewhere or local or _provided(m[1], readme, own) or _told_of_extra(
+            m[1], command, f"{ran}\n{above}", readme, own, start) else IMPORT
     if kind is NO_REPO and (_SAMPLE_OWNER.match(wants_login(near, command) or "") or _LOGS_IN.search(readme)):
         return None
     if kind in (PACKAGE, BUILD, LIBRARY, IMPORT) and (
@@ -563,6 +564,8 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
             if _provided(m[1], readme, own, command) and not _is_empty(
                     m[1], _FRAME.findall(near), readme, own):
                 return None
+            if _told_of_extra(m[1], command, f"{ran}\n{above}", readme, own, start):
+                return None
     if kind is BAD_URL and not _SPACE_IN_URL.search(command):
         return None  # a script's own curl, or an address that comes from elsewhere
     if kind in (OPTION, FLAG, WORDS, VALUE, NEEDS_OPTION, NEEDS_ARGUMENT, CUT) and re.search(
@@ -582,7 +585,7 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
         if "\nException ignored in" in f"\n{near}":
             return None  # from cleaning up after another error
         if kind is IMPORT and not (frames and _INSTALLED.search(frames[-1])) and (
-                _others_installed(lead_in, readme)):
+                _others_installed(lead_in, readme) or _set_up_in_text(readme, f"{ran}\n{above}", own)):
             return None  # "It needs `pip install -r x/requirements.txt`:"
         if frames and frames[-1] == "<string>" and not re.search(r"\s-\w*c(?=[\s'\"$])|<<", command):
             return None  # what a program tried with a Python of its own, before it said what is wrong
@@ -707,12 +710,118 @@ def _says_extra(command: str, before: str) -> bool:
     command before it installed that."""
     above = before.rstrip("\n").rpartition("\n")[2].lstrip()
     m = _NEEDS_EXTRA.search(command) or above.startswith("#") and _NEEDS_EXTRA.search(above)
-    if not m:
-        return False
+    return m is not None and m is not False and not _brings_extra(f"{before}\n{command}", m[1])
+
+
+def _brings_extra(commands: str, extra: str) -> bool:
+    """Whether one of these commands asks for an extra, or for all of them."""
     # `demo[plot]`, `demo[all]`, `uv sync --extra plot`, `poetry install -E plot`, `--all-extras`
     asked = re.compile(r"--all-extras\b|(?:\[[^\]\n]{0,200}|(?:--extras?|-E)[ =][^\n]{0,200})"
-                       rf"(?<![\w-])(?i:{re.escape(m[1])}|all|full)(?![\w-])")
-    return asked.search(re.sub(r"(?:^|\s)#.*", "", f"{before}\n{command}", flags=re.MULTILINE)) is None
+                       rf"(?<![\w-])(?i:{re.escape(extra)}|all|full)(?![\w-])")
+    return asked.search(re.sub(r"(?:^|\s)#.*", "", commands, flags=re.MULTILINE)) is not None
+
+
+# `demo[web]`, `".[web]"`, but not `[web](https://...)`; and `uv sync --extra web`, `poetry install -E web`.
+_OWN_EXTRAS = re.compile(r"(?<![\w./-])([\w.-]{1,100})['\"]?\[([\w., -]{1,100})\](?![(:\w])")
+_EXTRA_OPTION = re.compile(r"\s(?:--extras?|-E)[ =]['\"]?([\w-]{1,60})")
+# "the `web` extra", "Extras: `web`, `gpu`", and below "## Extras" or in a table with such a column.
+_SAYS_EXTRAS = re.compile(r"\bextras?\b|\boptional dependenc", re.IGNORECASE)
+_EXTRA_COLUMN = re.compile(r"(?>[ \t]*)\|?(?>[*` \t]*)extras?[*` \t]*\|", re.IGNORECASE)
+_NAMED = re.compile(r"(?<!\[)[`\[*]{1,4}([A-Za-z][\w-]{0,60})[`\]*]{1,4}(?![(:\]*`])")
+_LISTS_ONE = re.compile(r"[ \t]*(?:\||[-*+] )[ \t]*[`\[*]{1,4}([A-Za-z][\w-]{0,60})[`\]*]{1,4}")
+# Words of a command that say nothing of what it is for.
+_ANY_WORD = {"add", "app", "build", "create", "demo", "example", "examples", "file", "get", "help", "init",
+             "install", "list", "main", "new", "output", "path", "python", "python3", "run", "show", "start",
+             "test", "true", "update", "version", "with"}
+
+
+def _extras_named(lines: list[str], own: Collection[str]) -> dict[str, list[int]]:
+    """The extras of the project's own package that a README names, each with the lines (from 0) that do."""
+    names = {".", *map(_plain, own)}
+    found: dict[str, list[int]] = {}
+    listed = fenced = False
+    for at, line in enumerate(lines):
+        line = line[:2000]
+        said = [e for m in _OWN_EXTRAS.finditer(line) if (m[1] if m[1] == "." else _plain(m[1])) in names
+                for e in re.split(r"[\s,]+", m[2])] + _EXTRA_OPTION.findall(line)
+        if re.match(r"[ \t]*(?:```|~~~)", line):
+            fenced = not fenced
+        elif not fenced and re.match(r"#{1,6} ", line):
+            listed = _SAYS_EXTRAS.search(line) is not None
+        elif not fenced and _EXTRA_COLUMN.match(line):
+            listed = True
+        elif _SAYS_EXTRAS.search(line):
+            said += _NAMED.findall(line)
+        elif listed and not fenced and (m := _LISTS_ONE.match(line)):
+            said.append(m[1])
+        for extra in {e.lower() for e in said if e} - _FOR_THE_DEVELOPER.keys():
+            found.setdefault(extra, []).append(at)
+    return found
+
+
+def _extras_left(module: str, commands: str, lines: list[str], own: Collection[str]) -> dict[str, list[int]]:
+    """The extras in _extras_named() that none of these commands brought, if a module that isn't there may
+    be of one: not if its package is there and has no such part, or if it is a folder of the repo."""
+    top, _, below = module.partition(".")
+    if below and top not in _NAMESPACES or any(
+            re.search(rf"(?<![\w-]){re.escape(top)}/", line) for line in lines):
+        return {}
+    return {e: where for e, where in _extras_named(lines, own).items() if not _brings_extra(commands, e)}
+
+
+def may_lack_extra(output: list[str], commands: str, readme: str, own: Collection[str]) -> bool:
+    """Whether a module that isn't there may be of an extra that the README names and nobody installed."""
+    m = _MODULE.search("\n".join(error_lines(output)))
+    return m is not None and bool(_extras_left(m[1], commands, split_lines(readme), own))
+
+
+def _told_of_extra(module: str, command: str, ran: str, readme: str, own: Collection[str], at: int) -> bool:
+    """Whether a module that isn't there may be of an extra of the project's own that no command brought,
+    and the README tells of it where it speaks of this command: right beside it, or by a word that the two
+    share ("`demo[web]` for the web UI", then `demo web`). Some extra somewhere else is only a doubt."""
+    lines = split_lines(readme)
+    extras = _extras_left(module, f"{ran}\n{command}", lines, own)
+    if not extras:
+        return False
+    top = module.split(".")[0]
+    beside = _beside_block(lines, at, own) if at else range(0)
+    mine = {w for name in own for w in re.findall(r"[a-z]{2,}", name.lower())}
+    words = {w for w in re.findall(r"[a-z][a-z\d]+", command.lower()) if w not in mine | _ANY_WORD}
+    words |= {*re.findall(r"[a-z][a-z\d]+", f"{top} {PACKAGE_OF.get(top, '')}".lower())}
+
+    def shared(text: str) -> bool:
+        return any(a == b or min(len(a), len(b)) > 3 and (a.startswith(b) or b.startswith(a))
+                   for a in re.findall(r"[a-z][a-z\d]+", text.lower()) for b in words)
+    return any(shared(extra) or any(line in beside or shared(_around(lines, line)) for line in where)
+               for extra, where in extras.items())
+
+
+def _beside_block(lines: list[str], at: int, own: Collection[str]) -> range:
+    """The lines (from 0) that speak of the block at a README line (from 1): its section, or if that also
+    installs the package without any extra, only the text up to the next block on both sides."""
+    fenced, heads, fences = False, [0], []
+    for i, line in enumerate(lines):
+        if re.match(r"[ \t]*(?:```|~~~)", line):
+            fenced = not fenced
+            fences.append(i)
+        elif not fenced and re.match(r"#{1,6} ", line):
+            heads.append(i)
+    start, end = max(i for i in heads if i < at), min((i for i in heads if i >= at), default=len(lines))
+    if not any("[" not in line and (installs_repo(line) or any(installs(name, line) for name in own))
+               for line in lines[start:end]):
+        return range(start, end)
+    above = [i for i in fences if start <= i < at]
+    below = [i for i in fences if at <= i < end]
+    return range(above[-2] if len(above) > 1 else start, below[1] if len(below) > 1 else end)
+
+
+def _around(lines: list[str], at: int) -> str:
+    """A line, and if it is an install command alone the comment or the text right above it."""
+    line = lines[at][:2000]
+    if re.match(r"[ \t]*(?:[$>] )?(?:[\w./-]+ ){1,6}(?:-\S+ )*[\"']?[\w.-]+\[", line) is None:
+        return line
+    above = next((ln for ln in reversed(lines[max(at - 4, 0):at]) if ln.strip() and "```" not in ln), "")
+    return f"{above[:2000]}\n{line}"
 
 
 def _others_installed(lead_in: str, readme: str) -> bool:
@@ -721,6 +830,32 @@ def _others_installed(lead_in: str, readme: str) -> bool:
     by_pip = re.compile(r"`((?:python3? -m )?pip3? install -r [\w./-]+)[^`\n]*`")
     return any(not any(m[1] in block[0] for block in _FENCED.finditer(readme))
                for m in by_pip.finditer(lead_in))
+
+
+# "Install the packages from `requirements.txt`", `pip3 install -r requirements.txt`
+_LIST_IN_TEXT = re.compile(
+    r"\binstall(?:ing)?\b[^.\n]{0,60}[\s`*/(\[]requirements(?![\w-]*(?:dev|test|doc))[\w-]{0,20}\.txt\b",
+    re.IGNORECASE)
+_REPO_IN_TEXT = re.compile(
+    r"`(?:\$ )?(?:(?:python3? -m |uv )?pip3? install (?:-e )?[\"']?\./?(?:\[[\w, -]{1,80}\])?[\"']?"
+    r"|uv sync\b[^`\n]{0,80}|(?:poetry|pdm|pipenv) install\b[^`\n]{0,80})`")
+
+
+def _set_up_in_text(readme: str, ran: str, own: Collection[str]) -> bool:
+    """Whether a sentence has the reader install what the repo needs, which unrot doesn't do from prose,
+    and no command did so. Not one for contributors. If the package itself is installed, only a
+    list of requirements may bring more."""
+    if sets_up_repo(ran):
+        return False
+    ways = [_LIST_IN_TEXT] if any(installs(name, ran) for name in own) else [_LIST_IN_TEXT, _REPO_IN_TEXT]
+    team = False
+    for line in _FENCED.sub("", readme).split("\n"):
+        if line.startswith("#"):
+            team = _FOR_THE_TEAM.search(line) is not None
+        elif not team and _FOR_THE_TEAM.search(line) is None and any(
+                (m := way.search(line)) and _DONT.search(line[:m.start()]) is None for way in ways):
+            return True
+    return False
 
 
 @lru_cache(maxsize=4)  # asked for each failure
@@ -945,6 +1080,15 @@ def misnames(command: str, has: Collection[str]) -> bool:
     if any(len(has_words := set(h.split("-"))) >= 2 and has_words < words for h in names):
         return True
     return name in names or _SAME_PROGRAM.sub("", name) in {_SAME_PROGRAM.sub("", h) for h in names}
+
+
+def is_apart(command: str, readme: str, ran: str, own: Collection[str]) -> bool:
+    """Whether a command that isn't there is of a package of its own, which the README links or gets in
+    another place than those that `ran`: `pip install demo-mcp` in a sentence, in the README of `demo`.
+    Not if that is what the project itself is called."""
+    names = {command, command.replace("-", "_"), command.replace("_", "-")}
+    return _plain(command) not in map(_plain, own) and not any(installs(n, ran) for n in names) and (
+        any(installs(n, readme) for n in names) or told_to_have(command, readme))
 
 
 def misspells(command: str, has: Collection[str]) -> bool:

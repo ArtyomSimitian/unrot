@@ -1047,18 +1047,21 @@ def test_a_printed_error_excuses_no_later_failure(printed: str) -> None:
     ("", "pip install -r requirements.txt", "ModuleNotFoundError: No module named 'dotenv'",
      "installed further down"),
     ("", "pip install other", "ModuleNotFoundError: No module named 'dotenv'", "exit code"),
-    ("pip install .", "uv sync", "ModuleNotFoundError: No module named 'dotenv'", "exit code"),
-    ("pip install demo", "uv sync", "ModuleNotFoundError: No module named 'dotenv'", "exit code"),
+    ("```sh\npip install .\n```", "uv sync", "ModuleNotFoundError: No module named 'dotenv'", "exit code"),
+    # unrot doesn't run a command in a sentence, but its reader does.
+    ("Run `pip install .`.", "uv sync", "ModuleNotFoundError: No module named 'dotenv'", "unclear error"),
+    ("Run `pip install demo`.", "uv sync", "ModuleNotFoundError: No module named 'dotenv'", "exit code"),
     # It is there, but in a version that doesn't fit.
     ("", "uv sync", "ImportError: cannot import name 'x' from 'y'", "exit code"),
 ])
 def test_usage_shown_above_the_setup_of_the_repo(above: str, below: str, error: str, reason: str) -> None:
-    md = f"# Demo\n\n{above and f'Run `{above}`.'}\n\n```sh\npython main.py\n```\n\n```sh\n{below}\n```\n"
+    md = f"# Demo\n\n{above}\n\n```sh\npython main.py\n```\n\n```sh\n{below}\n```\n"
     steps = prepare_all(parse(md), md)
     at = next(i for i, s in enumerate(steps) if "main.py" in s.block.text)
     trace = f"Traceback (most recent call last):\n  File \"main.py\", line 1\n{error}\n"
     failed = BlockResult(1, trace, 1, 0.1)
-    r = report.build("README.md", steps, {steps[at].block.index: failed}, markdown=md, own={"demo"})
+    results = {s.block.index: OK for s in steps[:at] if s.script} | {steps[at].block.index: failed}
+    r = report.build("README.md", steps, results, markdown=md, own={"demo"})
     assert r.blocks[at].reason == reason
 
 
@@ -1411,6 +1414,79 @@ def test_the_environment_of_another_program() -> None:
 def test_an_extra_that_a_comment_names(above: str, command: str, clear: bool) -> None:
     error = _crash("ModuleNotFoundError: No module named 'other'", "/x/site-packages/demo/fit.py")
     assert (clear_error(error, command, above=above, own={"demo"}) is not None) is clear
+
+
+INSTALL = "# demo\n\n## Install\n\n```sh\npip install demo\n```\n\n"
+
+
+def _without(module: str, md: str, file: str = "/x/site-packages/demo/web.py") -> report.BlockReport:
+    """The last block's row, if it ended as this module isn't there and all above it worked."""
+    steps = [s for s in prepare_all(parse(md), md, own=("demo",)) if s.script is not None]
+    output = _crash(f"ModuleNotFoundError: No module named '{module}'", file)
+    failed = BlockResult(1, "\n".join(output), 1, 0.1)
+    return _build(md, *[OK] * (len(steps) - 1), failed, own={"demo"}).blocks[-1]
+
+
+@pytest.mark.parametrize("says", [
+    "## Web\n\nThe web UI needs the `web` extra: `pip install \"demo[web]\"`:\n\n```sh\ndemo serve\n```\n",
+    "## GUI\n\n```sh\ndemo serve\n```\n\nThis needs `pip install '.[web]'`.\n",
+    # Further away, but a word of the command, or of the module's package, says which one.
+    "For the web UI: `pip install \".[web]\"`\n\n## Usage\n\n```sh\ndemo web\n```\n",
+    "For the server: `pip install demo[server]`\n\n## Usage\n\n```sh\ndemo serve\n```\n",
+    "| Extra | What |\n|---|---|\n| `web` | the UI |\n\n## Usage\n\n```sh\ndemo web\n```\n",
+    "### Optional extras\n\n- `viz`: plots\n- **gpu**: fast\n\n## Usage\n\n```sh\ndemo plot\n```\n",
+    "Extras: `api` (FastAPI)\n\n## Usage\n\n```sh\ndemo up\n```\n",
+    "Or `uv sync --extra web`.\n\n## Usage\n\n```sh\npython -m demo web\n```\n"])
+def test_an_extra_that_only_the_text_names(says: str) -> None:
+    b = _without("fastapi", INSTALL + says)
+    assert (b.status, b.reason) == ("couldn't-verify", "unclear error")
+
+
+@pytest.mark.parametrize(("md", "module"), [
+    (f"{INSTALL}## Usage\n\n```sh\ndemo web\n```\n", "fastapi"),
+    (f"{INSTALL}Needs `pip install demo[dev]`:\n\n```sh\ndemo start\n```\n", "fastapi"),
+    (f"{INSTALL}Needs `pip install uvicorn[standard]`:\n\n```sh\ndemo start\n```\n", "fastapi"),
+    (f"{INSTALL}See the [web](https://demo.dev) extra.\n\n## Usage\n\n```sh\ndemo web\n```\n", "fastapi"),
+    # The package is there, but not that part of it.
+    (f"{INSTALL}The web UI needs the `web` extra:\n\n```sh\ndemo web\n```\n", "mcp.server"),
+    ("```sh\npip install 'demo[web]'\n```\n\nThe `web` extra:\n\n```sh\ndemo web\n```\n", "fastapi"),
+    ("```sh\npip install 'demo[all]'\n```\n\nThe `web` extra:\n\n```sh\ndemo web\n```\n", "fastapi")])
+def test_an_extra_that_brings_nothing_is_no_excuse(md: str, module: str) -> None:
+    b = _without(module, md)
+    assert (b.status, b.sure) == ("fail", True)
+
+
+def test_an_extra_for_something_else_is_only_a_doubt() -> None:
+    b = _without("fastapi", f"{INSTALL}For plots: `demo[viz]`\n\n## Usage\n\n```sh\ndemo serve\n```\n")
+    assert (b.status, b.sure) == ("fail", False)
+
+
+@pytest.mark.parametrize(("says", "status", "sure"), [
+    ("For AI apps, `pip install demo-mcp` brings a server:", "couldn't-verify", False),
+    ("For AI apps there is [demo-mcp](https://github.com/acme/demo-mcp):", "couldn't-verify", False),
+    ("For AI apps there is a server:", "fail", True)])
+def test_a_package_of_its_own_beside_the_projects(says: str, status: str, sure: bool) -> None:
+    gone = BlockResult(127, "bash: line 1: demo-mcp: command not found\n", 1, 0.1, own_commands=("demo",),
+                       own_packages=("demo",))
+    b = _build(f"{INSTALL}{says}\n\n```sh\ndemo-mcp\n```\n", OK, gone, own={"demo"}).blocks[1]
+    assert (b.status, b.sure) == (status, sure)
+
+
+@pytest.mark.parametrize(("says", "clear"), [
+    ("Install the packages from `requirements.txt` first.", False),
+    ("Set it up with `pip3 install -r requirements.txt`.", False),
+    ("Run `poetry install` once.", False),
+    ("You don't have to install `requirements.txt`.", True),
+    ("Install `requirements-dev.txt` for the tests.", True),
+    ("## Contributing\n\nInstall `requirements.txt`.", True),
+    ("It has no requirements.", True)])
+def test_a_repo_that_only_a_sentence_sets_up(says: str, clear: bool) -> None:
+    md = f"# demo\n\n{says}\n\n## Usage\n\n```sh\npython main.py\n```\n"
+    b = _without("requests", md, "/home/ubuntu/demo/main.py")
+    assert b.status == ("fail" if clear else "couldn't-verify")
+    # A command did it, and the module still isn't there.
+    md = md.replace("# demo\n", "# demo\n\n```sh\npip install -r requirements.txt\n```\n", 1)
+    assert _without("requests", md, "/home/ubuntu/demo/main.py").status == "fail"
 
 
 def test_a_crash_while_it_says_that_a_file_is_not_there() -> None:

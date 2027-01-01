@@ -26,7 +26,7 @@ from unrot.evidence import (AT_IMPORT, BUILD, CLEAR, COMMAND, CONFLICT, CRASH, C
                             NO_OPTION, NO_REPO, NO_TARGET, OLD_PYTHON, PACKAGE, SCRIPT, TOOL, UNCLEAR,
                             WRONG_FOLDER, WRONG_PYTHON, Kind, MissingExtra, Place, after_cd,
                             asks_extra, bad_line, beside_extras, clear_error, comes_otherwise,
-                            expects_no_extra,
+                            expects_no_extra, is_apart, may_lack_extra,
                             in_other_folder, installs_build, last_cd, last_error, left_to_reader,
                             may_be_elsewhere, may_come_from, misnames, missing_extras, misspells,
                             names_program, needs_python, no_such_extra, not_activated, not_pythons,
@@ -821,7 +821,8 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                             files=tuple((f.name, f.line) for f in files),
                             detail=f"may come from what unrot wrote: {wrote} ({b.detail})")
             elif kind is INSTALLED_IMPORT:
-                doubt = any(not f.certain for f in files)
+                doubt = any(not f.certain for f in files) or may_lack_extra(
+                    screen_lines(result.output), "\n".join([*ran, s.script or ""]), markdown, own)
             if b.status == "fail" and in_readers_folder(s, b, kind, result, markdown):
                 assert s.readers_folder is not None
                 # Not PLACEHOLDER: it was tried, and may as well fail in the reader's folder.
@@ -1929,11 +1930,12 @@ def _clear_kind(step: Step, b: BlockReport, result: BlockResult, markdown: str,
     if (for_users and (b.for_contributors or _under_dev_comment(above))
             and not any(installs(name, _A_FOLDER.sub("", command)) for name in own)):
         return None  # the published package is for users, wherever the README puts it
-    if b.missing_tool is not None and misnames(b.missing_tool, result.own_commands):
-        return COMMAND
-    if (b.missing_tool is not None and misspells(b.missing_tool, result.own_commands)
-            and not told_to_have(b.missing_tool, markdown)):
-        return MISSPELT
+    if b.missing_tool is not None and not is_apart(
+            b.missing_tool, markdown, f"{ran}\n{above}", {*own, *result.own_packages}):
+        if misnames(b.missing_tool, result.own_commands):
+            return COMMAND
+        if misspells(b.missing_tool, result.own_commands) and not told_to_have(b.missing_tool, markdown):
+            return MISSPELT
     if (b.missing_tool is not None and b.missing_tool not in result.own_commands
             and package_name(b.missing_tool) in map(package_name, result.own_packages)
             and not left_to_reader(b.missing_tool, markdown)
@@ -1946,7 +1948,8 @@ def _clear_kind(step: Step, b: BlockReport, result: BlockResult, markdown: str,
     if b.missing_tool is not None:
         return None  # one that the README doesn't say how to get: a note is enough
     lead_in = "\n".join([*b.headings[-1:], step.block.prose_before or ""])
-    kind = clear_error(screen_lines(result.output), command, above, markdown, own, lead_in, ran)
+    kind = clear_error(screen_lines(result.output), command, above, markdown, own, lead_in, ran,
+                       step.block.start_line)
     if kind in (SCRIPT, EXTRA) and is_in_named_folder(
             screen_lines(result.output), step.block.prose_before or "", "".join(b.headings[-1:]), above,
             folders or {}):

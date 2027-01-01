@@ -1456,7 +1456,8 @@ each `fail` says whether its error shows what's wrong with the README:
   old for this Python, a missing system library, a requirement that pip can't read, a dead link, a download
   address that has moved, a GitHub repository that a stranger can't clone, because it's gone
   or private (GitHub asks for a login, does so again, and serves a public one in between), an option the tool doesn't have (in Go's words only for the project's own program, as `docker` lacks some of its options here), a command that the installed package calls
-  something else (`my_demo` for `my-demo`), spells another way (`demo-live-stream` for `demo-livestream`) or doesn't have (it is installed, brings no command, and the README shows no other way to get one), a module of the
+  something else (`my_demo` for `my-demo`), spells another way (`demo-live-stream` for `demo-livestream`; neither if
+  the README gets that name as a package of its own, `pip install demo-mcp` in a sentence) or doesn't have (it is installed, brings no command, and the README shows no other way to get one), a module of the
   project's own that its installed package doesn't have, or that is only installed as a tool of its own
   (`uv tool install demo`, then `python -m demo`), a `make` target that a clone made right above doesn't have,
   an argument that the command needs, shell completions written to a folder that nobody makes, a crash that is a mistake in the project's own code (a name that isn't
@@ -1469,7 +1470,12 @@ each `fail` says whether its error shows what's wrong with the README:
   of date. Not where the README's "Requirements" list
   macOS or Windows and it never names Linux, or it says "This package can only be installed on z/OS" (or "Requires Windows",
   if that isn't about one feature), nor a build in "the virtual environment of your Demo Server", nor a missing module whose extra a comment at the command
-  names ("needs the [plot] extra"), nor a crash while the program handles that a file from the command isn't there,
+  names ("needs the [plot] extra"), nor one that an extra of the project's own may bring, if no command installed
+  that and the README speaks of it beside the command ("The web UI needs `demo[web]`") or with a word of the command or of the
+  module's package (`| web | FastAPI |`, and `demo web`). Any other extra that wasn't installed only makes the failure a "probably
+  broken" one: most READMEs name some, and few have to do with the module. Nor is a module in the repo's own code clear if a sentence
+  has the reader set the repo up (`pip install -r requirements.txt`), which unrot doesn't do from prose, and no
+  command did, nor a crash while the program handles that a file from the command isn't there,
   nor a module that the README installs with apt (`python3-bs4`), also as a part of another package, for Ubuntu's own Python, which isn't the image's
   (`couldn't-verify`, also with `--strict`, but not in a virtual environment, where a reader lacks it too),
   nor a package from apt under "Ubuntu 26.04", nor one that the
