@@ -114,6 +114,24 @@ def test_what_is_typed_until_ctrl_d_is_no_output() -> None:
     assert first.expected == () and "with input, not compared" in str(second.reason)
 
 
+@pytest.mark.parametrize(("typed", "compared"), [
+    ("$ demo\nStop it with ^D", True), ("$ cat > x.txt\nhello^D", False),
+    ("$ cat > x.txt\nhello\n  ^D ", False)])
+def test_a_program_that_speaks_of_ctrl_d(typed: str, compared: bool) -> None:
+    md = f"```console\n{typed}\n$ echo b\nb\n```\n"
+    [step] = prepare_all(parse(md), md)
+    assert [text for _, text in step.expected] == ["Stop it with ^D", "b"] * compared
+
+
+def test_a_package_with_the_name_of_an_interpreter() -> None:
+    fence = ("```console\n$ sudo apt-get install -y \\\n    sqlite3\n$ demo --count\n```\n\n"
+             "Output:\n\n```\n3\n```\n")
+    first, second = prepare_all(parse(fence), fence)
+    assert [text for _, text in first.expected] == ["3"] and second.reason == "output shown for line 2"
+    fence = fence.replace("install -y \\\n    sqlite3\n$ demo --count", "update\n$ sqlite3")
+    assert prepare_all(parse(fence), fence)[0].expected == ()
+
+
 @pytest.mark.parametrize("session", ["demo> make a", "sqlite> .quit", "root@host:/# make a"])
 def test_a_command_below_a_session_is_not_its_output(session: str) -> None:
     md = f"```\n$ python3 demo.py\n{session}\n```\n\nYou can see its files:\n\n```\n$ ls sub/\na b\n```\n"
