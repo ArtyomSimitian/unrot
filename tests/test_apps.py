@@ -77,6 +77,9 @@ def test_where_a_readme_shows_it() -> None:
     ("pip install --pre demo-x", ""), ("pip install -i https://example.com/simple demo-x", ""),
     ("pip install demo-x\nuv add 'demo-x[a,b]'", "demo-x[a,b]"), ("uv tool install demo-x", "demo-x"),
     ("uv tool install --python '>=3.10' demo-x", ""), ("pipx install demo-x", "demo-x"),
+    ("pip install demo-x\npip install '.[dev]'\npip install -e '.[mcp]'", "demo-x[mcp]"),
+    ("pip install -e '.[mcp]'", ""),
+    ("pip install 'demo-x[a]'\npip install '.[dev]'", "demo-x[a]"),
     ("pip install demo-x==1.0", ""), ("pip install -e .", ""),
     ("echo demo-x", ""), ("pip install git+https://github.com/o/demo-x", "")])
 def test_how_a_readme_installs_it(script: str, spec: str) -> None:

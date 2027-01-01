@@ -4,8 +4,12 @@ never a verdict."""
 
 from __future__ import annotations
 
+import os
+import posixpath
 import re
-from collections.abc import Collection
+from collections.abc import Callable, Collection, Iterable
+from difflib import SequenceMatcher
+from pathlib import Path
 
 from unrot.check import is_installer
 from unrot.commands import looks_like_commands
@@ -76,3 +80,75 @@ def python_or_python3(markdown: str, steps: Collection[Step]) -> list[str]:
                         "`python3` until a virtual environment is active, so it can fail there. unrot's "
                         "container has both"]
     return []
+
+
+_A_PATH = re.compile(r"(?:\./)?((?:(?!\.\./)[\w.-]+/)+[\w.-]+\.\w{1,6})(?=::|$)")
+_NOT_THERE = re.compile(r"(?:no such|not found|does(?:n't| not) exist|can(?:'t|not| not) (?:open|find|stat)"
+                        r"|could(?:n't| not) (?:open|find))", re.IGNORECASE)
+_RUNS_A_FILE = re.compile(r"python[\d.]*|bash|sh|node")
+_ELSEWHERE = re.compile(r"(?:--(?:directory|prefix|project|cwd)\b|-C$)")
+_MOST_FILES = 50_000
+
+
+def project_files(top: Path, ignored: Collection[str] = ()) -> dict[str, list[str]]:
+    """The files of a project, as paths from its top, by their names, but for what git ignores. {} if it
+    has too many."""
+    found: dict[str, list[str]] = {}
+    count = 0
+    for folder, folders, names in os.walk(top):
+        inside = Path(folder).relative_to(top)
+        folders[:] = [f for f in folders if f not in (".git", "node_modules", ".venv")
+                      and (inside / f).as_posix() not in ignored]
+        count += len(names)
+        if count > _MOST_FILES:
+            return {}
+        for name in names:
+            if (path := (inside / name).as_posix()) not in ignored:
+                found.setdefault(name, []).append(path)
+    return found
+
+
+def _alike(folder: str, other: str) -> bool:
+    """`test` and `tests`, but not `exp1` and `exp2`."""
+    return folder == other or SequenceMatcher(None, folder, other).ratio() > 0.8 and (
+        re.sub(r"\D", "", folder) == re.sub(r"\D", "", other))
+
+
+def _meant(path: str, files: dict[str, list[str]]) -> str | None:
+    """The one file of the project that a path must be about which isn't there: `tests/a.yml` for
+    `test/a.yml`, `src/demo/examples/a.py` for `examples/a.py`, `boards/a.fen` for `boards/a.board`."""
+    *folders, name = path.split("/")
+    same = files.get(name, [])
+    near = [f for f in same[:1000] if (its := f.split("/")[:-1])[-1:] == folders[-1:]
+            or len(its) == len(folders) and all(map(_alike, its, folders))]
+    if not same:
+        folder, stem = "/".join(folders), name.rpartition(".")[0]
+        near = [f"{folder}/{n}" for n, at in files.items()
+                if n.rpartition(".")[0] == stem and f"{folder}/{n}" in at]
+    return near[0] if len(near) == 1 else None
+
+
+def files_elsewhere(went_wrong: Iterable[tuple[Step, list[str] | None]],
+                    files: dict[str, list[str]], exists: Callable[[str], bool]) -> list[str]:
+    """A note for each path in these steps that the project doesn't have, if the file is in another
+    folder of it, or has another ending there. With the last lines that a step printed, one of which then
+    says that the path isn't there, or None for a step that wasn't run for want of a file: then only for a
+    script that it starts."""
+    found: dict[str, tuple[int, str]] = {}
+    for s, said in went_wrong:
+        for at, commands in commands_by_line(split_lines(s.block.text)):
+            if any(c.name in ("cd", "pushd") for c in commands):
+                break
+            for c in commands:
+                if c.name in ("mkdir", "touch") or any(map(_ELSEWHERE.match, c.args())):
+                    continue
+                args = c.args() if said is not None else c.args()[:_RUNS_A_FILE.fullmatch(c.name) is not None]
+                for m in filter(None, map(_A_PATH.match, args)):
+                    path = posixpath.normpath(m[1])
+                    if path in found or exists(path) or said is not None and not any(
+                            path in line and _NOT_THERE.search(line) for line in said):
+                        continue
+                    if there := _meant(path, files):
+                        found[path] = s.block.start_line + at, there
+    return [f"line {line}: the project has no `{path}`, only `{there}`"
+            for path, (line, there) in [*found.items()][:MOST]]

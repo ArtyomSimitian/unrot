@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import NamedTuple, NoReturn
 
 from unrot import causes
-from unrot.advice import outside_blocks, python_or_python3
+from unrot.advice import files_elsewhere, outside_blocks, project_files, python_or_python3
 from unrot.annotate import command
 from unrot.apps import AppStart, app_starts, installed_as
 from unrot.checkout import (COPY, NEW_CLONE, Checkout, CheckoutError, Copy, clone, clone_folder,
@@ -849,7 +849,8 @@ def _try_starts(r: report.RunReport, steps: list[Step], shell: ShellSession, mar
         if any(report.may_have_changed(n, steps, r.blocks) for n in {*names, start.package} - {""}):
             # What is there may be a contributor's clone. Does the reader's release fail in the same way?
             users = [s.script or "" for s in steps if not block_for_contributors(s.block)]
-            release = next((n for n in sorted(names) if any(pip_installs(n, s) for s in users)), "")
+            release = installed_as(names, users) or next(
+                (n for n in sorted(names) if any(pip_installs(n, s) for s in users)), "")
             again = load([start.program], [start.module], release) if release and left() > 0 else None
         elif shell.enter_venv_with(module=start.module.partition(".")[0]):
             # `uv add demo x`: the reader's Python is that one, and may have what the other lacks.
@@ -877,6 +878,18 @@ def _advice(target: report.Target, markdown: str, steps: list[Step], image: str 
     with contextlib.suppress(UnrotError), _judging():
         return outside_blocks(markdown, steps) + (
             python_or_python3(markdown, steps) if target.kind == "local" and image is None else [])
+    return []
+
+
+def _files_elsewhere(checkout: Checkout, r: report.RunReport, steps: list[Step]) -> list[str]:
+    """The notes on paths that the steps which didn't work name, and that are wrong."""
+    with contextlib.suppress(UnrotError, OSError), _judging():
+        wrong = [(s, report.screen_lines(b.output)[-report.TAIL_LINES:] if b.output else None)
+                 for s, b in zip(steps, r.blocks, strict=True) if b.status in ("fail", COULDNT_VERIFY)
+                 and (b.output or (b.reason or "").startswith(YOUR_FILE))]
+        if wrong and not checkout.top:  # else its paths may be from either folder
+            return files_elsewhere(wrong, project_files(checkout.path, checkout.ignored),
+                                   _repo_files(checkout.path))
     return []
 
 
@@ -1010,6 +1023,7 @@ def _run(args: argparse.Namespace, loaded: _Loaded | None = None,
                                f"this ran with Python 3.{python}")
             r.notes += [old_release] if old_release else []
             r.notes += _advice(target, markdown, steps, args.image)
+            r.notes += _files_elsewhere(checkout, r, steps)
             r.notes += ran_late
             if as_root:
                 r.notes.append(f"line{'s' * (len(as_root) > 1)} {', '.join(map(str, sorted(as_root)))} only "

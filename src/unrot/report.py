@@ -50,7 +50,7 @@ from unrot.runner import BLOCK_DIR, BlockResult, unhandled
 from unrot.planner import (BACKGROUND, BY_HAND, IN_PROSE, OTHER_WAY, RUN, SKIP, UNKNOWN_COMMENT, USAGE, Step,
                            in_a_row, notes, opens, outside_the_clone)
 from unrot.parser import Block
-from unrot.refused import Call, Refusal, calls, only_gets
+from unrot.refused import Call, Refusal, calls, may_bring_more
 from unrot.rules import (DOCKER, GPU, OTHER_OS, OTHER_SHELL, PLACEHOLDER, SECRET, YOUR_FILE,
                          brings_function, commands_by_line, is_tool)
 from unrot.script import language, prompt, split_lines, statements
@@ -1536,10 +1536,11 @@ def _not_done(report: RunReport, steps: list[Step]) -> list[tuple[int, Step, Blo
 def _left_to_install(users: list[tuple[int, Step, BlockReport]], but: Collection[str] = ()) -> bool:
     """Whether these steps were to install something, other than the project itself by one of the names in
     `but`."""
-    return any(installs_something(line := text.strip().lstrip("#!% ")) and not (but and only_gets(line, but))
+    return any((may_bring_more(line, but) if but else installs_something(line))
                for _, s, b in users if not (b.skip_reason or "").startswith((OTHER_WAY, OTHER_OS))
                and not (but and language(s.block.info) in ("yaml", "yml"))  # its own CI
-               for lines, at in [_lines_at(s, b.line or b.start_line)] for text in lines[at:])
+               for lines, at in [_lines_at(s, b.line or b.start_line)]
+               for line in (text.strip().lstrip("#!% ") for text in lines[at:]))
 
 
 def left_to_install(report: RunReport, steps: list[Step], own: Collection[str]) -> bool:
