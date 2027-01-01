@@ -90,7 +90,11 @@ indented, summary)`.
   tag such as `</details>`, `<hr>` or other text ends the comment's reach, and
   that of a `<summary>`'s text.
 - Each block keeps the `<summary>` of every `<details>` around it: it says for whom all the blocks in
-  there are, not only the first.
+  there are, not only the first. The tags may also be in a line of text (`Get the installer.</details>`).
+  Headings in a `<details>` end with it: what follows is under the heading above it, as on the page.
+- What a browser hides isn't there: below a `<div>` and `<!-- old way:`, a blank line ends the HTML for
+  Markdown, but the comment goes on up to its `-->`.
+- The `[!NOTE]` of a box isn't part of the text below it.
 - Heading text is cut at 500 characters: each block under it carries a copy.
 
 Likely source of bugs: line numbers for fences nested in list items, and

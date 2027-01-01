@@ -95,6 +95,10 @@ def test_block_is_skipped_when_the_rest_uses_what_brew_installs() -> None:
     ("<details><summary>macOS</summary>\n\nIt has a watcher.\n\nIts log is there:\n\n", True),
     ("<details><summary>macOS is supported, too</summary>\n\nIts log is there:\n\n", False),
     ("<details><summary>macOS and Linux</summary>\n\nIts log is there:\n\n", False),
+    # Folded away, with its headings.
+    ("<details><summary>Windows</summary>\n\nGet the installer.</details>\n\n", False),
+    ("<details><summary>Others</summary>\n\n### macOS\n\nGet it.\n\n</details>\n\n", False),
+    ("> [!NOTE]\n> On macOS:\n\n", False),
 ])
 def test_text_around_the_block(before: str, skipped: bool) -> None:
     [s] = _steps(f"# X\n\n{before}```bash\npip install x\n```\n")
