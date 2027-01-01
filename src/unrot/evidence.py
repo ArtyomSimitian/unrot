@@ -940,10 +940,12 @@ def _others_installed(lead_in: str, readme: str) -> bool:
                for m in by_pip.finditer(lead_in))
 
 
-# "Install the packages from `requirements.txt`", `pip3 install -r requirements.txt`
+# "Install the packages from `requirements.txt`", `pip3 install -r requirements.txt`. Not the one of a folder,
+# nor `requirements-gpu.txt`, which are for something else.
 _LIST_IN_TEXT = re.compile(
-    r"\binstall(?:ing)?\b[^.\n]{0,60}[\s`*/(\[]requirements(?![\w-]*(?:dev|test|doc))[\w-]{0,20}\.txt\b",
-    re.IGNORECASE)
+    r"\binstall(?:ing)?\b[^.\n]{0,60}[\s`*(\[](?:\./)?requirements\.txt\b", re.IGNORECASE)
+_NO_NEED = re.compile(r"\bno need\b|\bdocker(?:file)?\b|\bcontainer\b", re.IGNORECASE)
+_ISNT_SO = re.compile(r"[`*) ]*(?:is|are)(?: not\b|n['\u2019]t\b)", re.IGNORECASE)
 _REPO_IN_TEXT = re.compile(
     r"`(?:\$ )?(?:(?:python3? -m |uv )?pip3? install (?:-e )?[\"']?\./?(?:\[[\w, -]{1,80}\])?[\"']?"
     r"|uv sync\b[^`\n]{0,80}|(?:poetry|pdm|pipenv) install\b[^`\n]{0,80})`")
@@ -961,7 +963,9 @@ def _set_up_in_text(readme: str, ran: str, own: Collection[str]) -> bool:
         if line.startswith("#"):
             team = _FOR_THE_TEAM.search(line) is not None
         elif not team and _FOR_THE_TEAM.search(line) is None and any(
-                (m := way.search(line)) and _DONT.search(line[:m.start()]) is None for way in ways):
+                (m := way.search(line)) and _DONT.search(line[:m.start()]) is None
+                and _NO_NEED.search(line[:m.end()]) is None and _ISNT_SO.match(line, m.end()) is None
+                for way in ways):
             return True
     return False
 

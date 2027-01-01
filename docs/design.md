@@ -1513,7 +1513,7 @@ each `fail` says whether its error shows what's wrong with the README:
   `demo web`), or names the module's package ("FastAPI"), or the command names the extra (`--model openai`). Other words that
   both have (`uv`, `https`) say nothing. Any other extra that wasn't installed only makes the failure a "probably
   broken" one: most READMEs name some, and few have to do with the module. Nor is a module in the repo's own code clear if a sentence
-  has the reader set the repo up (`pip install -r requirements.txt`), which unrot doesn't do from prose, and no
+  has the reader set the repo up (`pip install -r requirements.txt`, but not `docs/requirements.txt`), which unrot doesn't do from prose, and no
   command did, nor a crash while the program handles that a file from the command isn't there,
   nor a module that the README installs with apt (`python3-bs4`), also as a part of another package, for Ubuntu's own Python, which isn't the image's
   (`couldn't-verify`, also with `--strict`, but not in a virtual environment, where a reader lacks it too),

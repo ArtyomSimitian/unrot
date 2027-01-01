@@ -1563,6 +1563,11 @@ def test_a_misnamed_command_that_the_text_names_as_well(says: str) -> None:
     ("Run `poetry install` once.", False),
     ("You don't have to install `requirements.txt`.", True),
     ("Install `requirements-dev.txt` for the tests.", True),
+    ("The docs need `pip install -r docs/requirements.txt`.", True),
+    ("`pip install -r requirements-gpu.txt` adds CUDA.", True),
+    ("There is no need to install `requirements.txt`.", True),
+    ("The Dockerfile will install `requirements.txt`.", True),
+    ("`pip install .` isn't supported.", True),
     ("## Contributing\n\nInstall `requirements.txt`.", True),
     ("It has no requirements.", True)])
 def test_a_repo_that_only_a_sentence_sets_up(says: str, clear: bool) -> None:
