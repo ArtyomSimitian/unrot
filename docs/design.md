@@ -552,6 +552,10 @@ How a block runs (accepted Dec 21, revised after the second audit):
    then, like a tool that the README never installs: "needs a new terminal, which the README doesn't mention". The run goes on
    with the tool. If the text between two steps says to open a new terminal, unrot reads the files before the second
    one runs (`open_terminal`), so that nothing in it runs twice. Not within one block: whoever pastes that gets the error. Changes to zsh's or fish's files do nothing.
+   The shell has no history, though a reader's has: at a terminal, `echo "#!/bin/bash" > run.sh` says `!/bin/bash: event not found`
+   and doesn't run (`script.history_expansion`). unrot looks for such a `!` in double quotes in the blocks that worked, and leaves a note;
+   with `--strict` the step fails, and the run goes on. Not in a here-document, a script's text (`#!` at the top) or a block marked `sh`, nor
+   after `set +H`. Known gaps: a `!` without quotes (`Hello!;`), `!(`, and `!!`, which prints an earlier command and goes on.
 2. Each block is written as root to `/tmp/unrot/block_<n>_<random>.sh`,
    mode 0444, in a root-owned directory, so a block can't replace a later
    block's file (a FIFO or a link to `/dev/null` would hang it or fake a

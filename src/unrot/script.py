@@ -251,6 +251,7 @@ class Scanner:
     continued: bool = False  # trailing backslash
     joined: bool = False  # after an operator or a function's name; blank and comment lines may follow
     command_position: bool = True  # whether the next word can be a command or a keyword
+    event: str = ""  # the first `!x` in double quotes, see history_expansion()
 
     def needs_more(self) -> bool:
         return bool(self.quote or self.heredocs or self.body or self.blocks or self.parens
@@ -330,6 +331,7 @@ class Scanner:
             self.command_position = not self.quote and not (self.parens and self.parens[-1].kind == "=(")
         self.continued = False
         i, n = 0, len(line)
+        goes_on = bool(self.quote)  # a text in quotes that began further up
         word_end = -1  # where a word ended, if nothing came after it: a#b is no comment
         while i < n:
             c = line[i]
@@ -354,6 +356,9 @@ class Scanner:
                 if self.quote == '"' and line.startswith("$(", i):
                     i = self._open(line, i + 1, "$(")  # a new context: quotes inside are its own
                     continue
+                if c == "!" and self.quote == '"' and not self.event and (m := _EVENT.match(line, i)):
+                    # bash looks at each line on its own: there, a ' hides what comes after it.
+                    self.event = "" if goes_on and "'" in line[:i] else m[0]
                 i += 1
                 if c == self.quote[-1]:
                     self.quote = ""
@@ -447,6 +452,27 @@ class Scanner:
             self._word(word)
         if self.heredocs and not self.continued and not self.quote:
             self.body = self.heredocs.popleft()
+
+
+# What bash at a terminal takes for an earlier command, also in double quotes: `!/bin/bash`, `!b`. Not a `!`
+# before a blank, `=` or the closing quote, `$!`, `${!x}`, `[!a]` or `\\!`. Nor `!(`, which many shells there
+# are set to leave alone, and `!!`, which always finds one: `echo "Done!!"` prints too much, but runs.
+_EVENT = re.compile(r"""(?<![\\$])(?<!\$\{)(?!(?<=\[)![^\]]{0,200}\])!(?![\s=(!"]|$)[^\s:;"&|<>()=]*""")
+_SCRIPT_FILE = re.compile(r"\s*#!")
+
+
+def history_expansion(script: str) -> tuple[int, str] | None:
+    """The first `!` in double quotes that stops a command at a terminal: its 0-based line, and what bash
+    there looks for among the earlier commands: `echo "#!/bin/bash" >run.sh` says "!/bin/bash: event not
+    found", and doesn't run. A script does run it, and so does unrot. None for what is a script's text."""
+    if "!" not in script or _SCRIPT_FILE.match(script):
+        return None
+    scanner = Scanner()
+    for i, line in enumerate(script.split("\n")):
+        scanner.feed(line)
+        if scanner.event:
+            return i, scanner.event
+    return None
 
 
 def statements(script: str) -> list[tuple[int, int]]:

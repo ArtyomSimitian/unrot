@@ -1315,6 +1315,26 @@ def fake_run(tmp_path, monkeypatch, capsys):
 OK = BlockResult(0, "fine\n", None, 0.1)
 
 
+@pytest.mark.parametrize(("lang", "before", "counts"), [
+    ("bash", "", True), ("", "", True), ("sh", "", False), ("bash", "set +H\n", False)])
+@pytest.mark.parametrize("strict", [False, True])
+def test_a_command_that_only_a_script_can_run(tmp_path, monkeypatch, capsys, lang: str, before: str,
+                                              counts: bool, strict: bool) -> None:
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    FakeShell.results, FakeShell.calls = [OK, OK], []
+    repo = _make_repo(tmp_path)
+    _write(repo, f"```{lang}\n{before}echo \"#!/bin/bash\" > run.sh\n```\n\n```bash\nbash run.sh\n```\n")
+    assert main(["run", str(repo), "--json", *["--strict"] * strict]) == int(counts and strict)
+    told = json.loads(capsys.readouterr().out)
+    assert any("line 2 has `!/bin/bash` in double quotes" in note for note in told["notes"]) is counts
+    # The next step runs all the same.
+    assert [b["status"] for b in told["blocks"]] == ["fail" if counts and strict else "pass", "pass"]
+    if counts and strict:
+        assert told["blocks"][0]["line"] == 2
+        assert told["blocks"][0]["output_tail"].endswith("bash: !/bin/bash: event not found")
+
+
 @pytest.mark.parametrize("flags, block, install", [
     ((), 600, 1800),
     (("--total-timeout", "900"), 600, 900),

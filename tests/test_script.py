@@ -7,7 +7,7 @@ import pytest
 
 from unrot.parser import parse
 from unrot.planner import prepare_all
-from unrot.script import Scanner, statements
+from unrot.script import Scanner, history_expansion, statements
 
 COMMANDS = [
     "for x in a b; do\necho $x\ndone", "for x in a b\ndo\necho $x\ndone", "for x\ndo\necho $x\ndone",
@@ -131,3 +131,26 @@ def test_a_prompt_of_another_shell_is_no_output(first: str, asked: str) -> None:
     [step] = prepare_all(parse(md), md)
     assert step.script == f"demo\n{first}\ndemo x\n"
     assert [text for _, text in step.expected] == ["hi", "shown", "Price $ 100", "100 $ x"]
+
+
+# Each tried in `bash -i`, typed and pasted.
+@pytest.mark.parametrize(("command", "event"), [
+    ('echo "#!/bin/bash" > run.sh', (0, "!/bin/bash")), ('git commit -m "feat!: x"', (0, "!")),
+    ('docker run -e "SA_PASSWORD=yourStrong(!)Password" x', (0, "!")),
+    ("""python3 -c "print('hi!')\"""", (0, "!'")), ('echo one\necho "a\\"!x"', (1, "!x")),
+    ('echo "one\ntwo!x"', (1, "!x")), ('echo "$(echo "a!b")"', (0, "!b")), ('echo "a! b!c"', (0, "!c")),
+    ('cat <<E\na\nE\necho "a!b"', (3, "!b")),
+])
+def test_what_a_terminal_takes_for_an_earlier_command(command: str, event: tuple[int, str]) -> None:
+    assert history_expansion(command) == event
+
+
+@pytest.mark.parametrize("command", [
+    'echo "Hello, world!"', 'echo "Hi! there" && echo "a!"&& echo "!" "b!"c', 'echo "a != b" "a!=b"',
+    "echo 'a!b' $'a!b'", "awk '!seen[$0]++' x", 'echo "$!" "$!x" "${!HOME}" "[!a]" "a\\!b"', 'ls "!(a|b)"',
+    'cat >run.sh <<EOF\n#!/bin/bash\necho "a!b"\nEOF', """git commit -m "$(cat <<'E'\na!b\nE\n)\"""",
+    '#!/bin/bash\necho "a!b"', 'echo hi # "a!b"', """echo "one\nit's two!x\"""", 'echo "$(echo \'a!b\')"',
+    'if [ "$x" != "y" ] && ! [ -f z ]; then echo "no!"; fi', "echo 'one\n\"two!x\"'", 'echo "Done!!"',
+])
+def test_a_mark_that_a_terminal_leaves_alone(command: str) -> None:
+    assert history_expansion(command) is None

@@ -52,7 +52,7 @@ from unrot.needs import ONLY_THE_READER, commands_in, missing_need
 from unrot.planner import COULDNT_VERIFY, Step, apt_without_update, prepare_all
 from unrot.rules import commands_by_line, paths_here, written_by
 from unrot.retry import BLOCK_TIMEOUT, UV_PIP, Budget, Ran, from_failure, run_step
-from unrot.script import split_lines
+from unrot.script import history_expansion, language, split_lines
 from unrot.second_look import (DEFAULT_LIMIT, KEY, MODEL_NAME, NO_ANSWER, NOT_ASKED, PROBLEM, AiError, Look,
                                connect, look, take_key)
 from unrot.shown import ShownFiles
@@ -900,6 +900,8 @@ def _run(args: argparse.Namespace) -> int:
         def finish(results: dict[int, BlockResult], out_of_time: int | None = None,
                    mismatches: dict[int, Mismatch] | None = None, shell: ShellSession | None = None,
                    left: Callable[[], float] = lambda: 0) -> int:
+            if (typed := _events(steps, results, markdown)) and args.strict:
+                results = {**results, **{i: as_typed for i, (_, _, as_typed) in typed.items()}}
             with _judging():
                 r = report.build(rel, steps, results, out_of_time, args.total_timeout, mismatches, markdown,
                                  own, python, args.strict, copy, lacking, ours.programs, lacks_python,
@@ -966,6 +968,8 @@ def _run(args: argparse.Namespace) -> int:
                                    f"{', '.join(map(str, made_again))} may need `mkdir -p`, as the folder "
                                    "can be there by then" if made_again else ""))
             r.notes += [*terminals, *(_venv_note(what, lines) for what, lines in in_venv.items())]
+            r.notes += [_event_note(*typed[i][:2], args.strict)
+                        for s in steps if (i := s.block.index) in typed]
             r.notes += [note for note in (
                     _shown_on_github(checkout, args.file), inside, _left_behind(checkout),
                     lacks_parts(checkout.path), _not_copied(checkout, runnable),
@@ -1414,6 +1418,30 @@ def _venv_note(what: str, lines: list[int]) -> str:
     return (f"{where}: {report.clean(what)} is only in the project's virtual environment (`.venv`), which "
             "the README doesn't say to activate. unrot ran it as if in there; the README should say so, "
             "or use `uv run`")
+
+
+def _events(steps: list[Step], results: dict[int, BlockResult],
+            markdown: str) -> dict[int, tuple[int, str, BlockResult]]:
+    """The blocks that worked only as unrot doesn't type them, see history_expansion(): the README line, what
+    a terminal looks for, and how the block ends there. Not for a block marked
+    `sh`, which may be for a shell that has no such thing, nor if the README turns it off."""
+    if "set +H" in markdown or "set +o histexpand" in markdown:
+        return {}
+    found = {}
+    for s in steps:
+        ran = results.get(s.block.index)
+        if ran is not None and ran.ok and language(s.block.info) != "sh" and (
+                event := history_expansion(s.script or "")) is not None:
+            line, what = event[0] + 1, event[1]
+            found[s.block.index] = s.readme_line(line), what, replace(
+                ran, exit_code=1, failed_line=line, output=f"{ran.output}bash: {what}: event not found\n")
+    return found
+
+
+def _event_note(line: int, event: str, strict: bool) -> str:
+    return (f"line {line} has `{report.clean(event)}` in double quotes. bash at a terminal looks for an "
+            "earlier command there, and mostly stops with \"event not found\". unrot ran it as in a script"
+            + (", where it works" if strict else "") + "; the README should put the `!` in single quotes")
 
 
 def _new_section(before: list[Step], step: Step, began: list[str], now: str, headings: list[int]) -> bool:
