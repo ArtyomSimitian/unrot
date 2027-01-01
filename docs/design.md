@@ -1651,7 +1651,8 @@ as is what goes into a file such as `settings.py`. Blocks with a line of over 2,
 Decided (Dec 25): a block that exits 0 but shows that one of its commands failed (`evidence.bad_line`)
 is `couldn't-verify: printed an error`, also with `--strict`, as the cause isn't always the README (but see below for extras). Bash only reports the last command of a pipe or a
 line, and some tools just warn. The list is short and literal: an extra of the block's own install that
-doesn't exist, output that ends in a Python traceback, `cat` or `find` on a missing
+doesn't exist, output that ends in a Python traceback (also if the message has more lines right below, the last one indented, as
+pydantic's does), `cat` or `find` on a missing
 file that the block names, git's `fatal:` after a `git clone`, a nox session skipped for want of
 its Python, curl's HTTP errors (and what Express, FastAPI and Go say of a route that isn't there, unless the README shows that, or says "404" or "not found" right above or in the block), pnpm finding no project for a `--filter`, and curl or wget finding nobody at an
 address that the block names (not on this machine, where a server may need more time, nor with `--retry` or in a loop

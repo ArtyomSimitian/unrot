@@ -2497,14 +2497,21 @@ def _dead_link(output: list[str], script: str) -> str | None:
     return None
 
 
-def _ends_in_traceback(output: list[str]) -> bool:
-    """Whether the last thing printed is a Python traceback, down to its exception."""
-    lines = [line for line in output if line.strip()]
-    if len(lines) < 3 or not _EXCEPTION.match(lines[-1]) or not lines[-2].startswith("  "):
-        return False
-    start = next((i for i in reversed(range(len(lines) - 1)) if not lines[i].startswith("  ")), 0)
-    return lines[start] == _HEADER
-
+def _last_traceback(output: list[str]) -> tuple[list[str], str] | None:
+    """If the last thing printed is a Python traceback: its lines up to the exception, and that one.
+    Its message may have more lines (pydantic's), which stand right below it, and the last one is indented:
+    what a program that goes on prints next, a blank line or not, isn't."""
+    start = next((i for i in reversed(range(len(output))) if output[i] == _HEADER), None)
+    if start is None:
+        return None
+    end = next((i for i in range(start + 1, len(output))
+                if output[i].strip() and not output[i].startswith("  ")), None)
+    if end is None or end == start + 1 or not _EXCEPTION.match(output[end]):
+        return None
+    more = "\n".join(output[end + 1:]).rstrip().split("\n")
+    if more != [""] and not (all(map(str.strip, more)) and more[-1].startswith("  ")):
+        return None
+    return output[start:end], output[end]
 
 
 class Place(NamedTuple):
@@ -2529,14 +2536,10 @@ def raised_in(output: list[str], in_repo: Callable[[str], str | None],
     screen lines) comes from: the last frame that is no library's. `in_repo` says which
     file of the repo a path is, if any, and `own` are the names of its package. None for an error
     that says no more than that the code was given something wrong."""
-    if not _ends_in_traceback(output):
+    if (last := _last_traceback(output)) is None or not _A_BUG.match(last[1]):
         return None
-    lines = [line for line in output if line.strip()]
-    if not _A_BUG.match(lines[-1]):
-        return None
-    start = max(i for i, line in enumerate(lines) if line == _HEADER)
     modules = {_plain(name) for name in own}
-    for m in reversed([m for line in lines[start:] if (m := _FRAME_AT.match(line))]):
+    for m in reversed([m for line in last[0] if (m := _FRAME_AT.match(line))]):
         path, line = m[1], int(m[2])
         if installed := re.search(r"/(?:site|dist)-packages/(([^/]+?)(?:/.+|\.py))$", path):
             if _plain(installed[2]) in modules:
@@ -2563,9 +2566,8 @@ def bad_line(output: list[str], script: str, whole: bool = True) -> str | None:
             return line.strip()
     if dead := _dead_link(output, script):
         return dead
-    if not whole or not _ends_in_traceback(output):
-        return None
-    return next(line.strip() for line in reversed(output) if line.strip())  # blank ones may be below it
+    last = _last_traceback(output) if whole else None
+    return last and last[1].strip()
 
 
 # "Error: no API key", "[ERROR] File x not found.", "2026-01-01 10:00:00 - ERROR - ...", but not

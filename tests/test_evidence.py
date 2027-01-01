@@ -851,6 +851,13 @@ CRASH = "Traceback (most recent call last):\n  File \"x.py\", line 1, in <module
     ("eval $(x --alias)", CRASH + "KeyError: 'NAME'", "KeyError: 'NAME'"),
     ("x", CRASH + "KeyError: 'NAME'\nTrying another way ... done", None),
     ("x", "KeyError: 'NAME'", None),
+    # An exception's message can have more lines, as pydantic's does.
+    ("x", CRASH + "demo.ValidationError: 1 validation error for M\na\n  Input should be a valid integer",
+     "demo.ValidationError: 1 validation error for M"),
+    ("x", CRASH + "KeyError: 'NAME'\n\nDone:\n  a.txt", None),
+    ("x", CRASH + "KeyError: 'NAME'\nDone:\n  a.txt\nall well", None),
+    # It may stand below an indented text that is no traceback.
+    ("x", "Results:\n  a: 1\nKeyError: 3 of them", None),
     ("cat in.txt | wc", "cat: in.txt: No such file or directory\n0",
      "cat: in.txt: No such file or directory"),
     ("./go.sh", "cat: /etc/x: No such file or directory\nok", None),
@@ -2708,6 +2715,8 @@ def test_an_error_from_the_projects_own_code_says_where() -> None:
         "demo_tool.py", 2, True)
     assert _raised(_traceback("AssertionError", own, HOME + "lib/python3/x.py")) == (
         "lib/python3/x.py", 2, False)
+    assert _raised([*_traceback("TypeError: bad call:", own), "a", "  expected b"]) == (
+        "demo/run.py", 1, False)
     # Of two, the one that ended it.
     chained = [*_traceback("KeyError: 'a'", own), "", "During handling of the above exception, another "
                "exception occurred:", "", *_traceback("TypeError: x", own, HOME + "b.py")]
