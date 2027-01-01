@@ -71,6 +71,12 @@ _ASKS = re.compile(
     r"|[a-z]\w{0,60}[=-][#>]|\((?:gdb|lldb|i?pdb|Pdb)\)|In \[\d+\]:|irb\([^\s()]{0,40}\)[\d:]*>)(?:\s|$)")
 
 
+# An interpreter on its own, which then takes what is typed: `node`, not `node app.js` or `node --version`.
+_SESSION = re.compile(r"\s*(?:node(?:js)?|deno(?: repl)?|bun repl|R|lua(?:jit|[\d.]+)?|ghci|php -a|swipl"
+                      r"|duckdb|sqlite3)"
+                      r"(?:\s+-(?!-?(?:v|h|V|version|help)\b)[\w-]+)*\s*(?:#.*)?")
+
+
 def asks_for_input(line: str) -> bool:
     """Whether a line of shown output is a program's own prompt."""
     return _ASKS.match(line) is not None
@@ -145,8 +151,8 @@ def from_prompts(lines: list[str], start_line: int) -> Script | None:
     Shown output lines after a command become `expected`,
     except after an installer (its output is illustrative) and lines that
     look like comments ("# ..."), which READMEs use to annotate. None of a
-    program that is shown with input, which it doesn't get here, and none
-    below a prompt of another shell."""
+    program that is shown with input, which it doesn't get here, or that is an
+    interpreter on its own (`$ node`, `> 1 + 1`), and none below a prompt of another shell."""
     script: list[str] = []
     numbers: list[int] = []
     expected: list[tuple[int, str]] = []
@@ -187,7 +193,8 @@ def from_prompts(lines: list[str], start_line: int) -> Script | None:
             scan = None
             compare = False
             continue  # a bare prompt
-        compare, since = not is_installer(command), len(expected)
+        compare = not is_installer(command) and not _SESSION.fullmatch(command)
+        since = len(expected)
         if re.search(r"\b(?:cd|pushd|popd)\b", command):
             folder = enters[1] if (enters := _ENTERS.search(command)) else ""
         scan = Scanner()
@@ -205,7 +212,8 @@ def shows_a_session(lines: list[str]) -> bool:
             found := from_prompts(with_dollars(lines), 0)) is None:
         return False
     shown = [ln for i, ln in enumerate(lines) if i not in found.line_map]
-    return any(asks_for_input(ln) or _IN_FOLDER.match(ln.lstrip())
+    return any(map(_SESSION.fullmatch, split_lines(found.text))) or any(
+        asks_for_input(ln) or _IN_FOLDER.match(ln.lstrip())
                or (m := prompt(ln)) and m["who"] and m["cmd"] for ln in shown)
 
 

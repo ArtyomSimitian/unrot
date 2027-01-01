@@ -1002,7 +1002,7 @@ what counts as shown output):
   The step runs as one script, so all shown lines of the block are checked,
   in order, against the block's whole output. Lines that look like comments
   (`# ...`) aren't compared. Nor is what a command prints that is shown with input
-  (`demo> list`, `>>> 1+1`), also not what it says before that: it gets no input here, and no terminal.
+  (`demo> list`, `>>> 1+1`, or `$ node` with anything below), also not what it says before that: it gets no input here, and no terminal.
 - **Output fence:** a fence with no language, or `text`, `txt`, `output`,
   `plaintext`, `stdout`, or `console`/`shell-session` without prompts, right after a
   runnable block with no shown output of its own. Only blank lines, or one

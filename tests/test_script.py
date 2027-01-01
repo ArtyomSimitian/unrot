@@ -154,3 +154,16 @@ def test_what_a_terminal_takes_for_an_earlier_command(command: str, event: tuple
 ])
 def test_a_mark_that_a_terminal_leaves_alone(command: str) -> None:
     assert history_expansion(command) is None
+
+
+@pytest.mark.parametrize(("command", "compared"), [
+    ("node", False), ("node --no-warnings", False), ("R --no-save  # needs R", False), ("php -a", False),
+    ("deno", False), ("lua5.4", False),
+    ("node app.js", True), ("node --version", True), ("node -v", True), ("node -p 1+1", True), ("bun", True),
+    ("npm run build", True), ("./node", True),
+])
+def test_what_is_typed_into_an_interpreter_is_no_output(command: str, compared: bool) -> None:
+    # npm shows what it runs with the same `> `.
+    md = f"```console\n$ echo a\na\n$ {command}\n> demo@1.0.0 build\n2\n$ echo b\nb\n```\n"
+    [step] = prepare_all(parse(md), md)
+    assert [text for _, text in step.expected] == ["a", *["> demo@1.0.0 build", "2"] * compared, "b"]
