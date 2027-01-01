@@ -43,7 +43,9 @@ def _steps(md: str):
     "sudo add-apt-repository ppa:x/demo\nsudo apt update",
     "autoreconf -i\n./configure --with-x\nmake\nsudo ldconfig",
     "[ $(uname -m) = x86_64 ] && curl -Lo ./kind https://x.dev/kind\nchmod +x ./kind",
-    "[[ -f x ]] || touch x", "test -f x && rm x", "pip install x\nhash -r",
+    "[[ -f x ]] || touch x", "test -f x && rm x\nmake", "pip install x\nhash -r",
+    'wget -q \\\n  "https://x.dev/v1/x_${V}.deb"\nsudo dpkg -i "./x_${V}.deb"  # or apt\ndemo run',
+    "test -f x && rm x || true", "[ -f x ] && . ./x\nmake",
 ])
 def test_commands(text: str) -> None:
     assert _looks(text, "demo")
@@ -82,6 +84,13 @@ def test_commands(text: str) -> None:
     "$ 100",
     "[ OK ] Started it", "[ OK ]", "[ 12% ] x\n[ 50% ] y", "test 1 passed", "test: a && b", "hash 3f2a9c",
     "dpkg: error processing archive", "ldconfig 2.39",
+    # A file that the reader gets somewhere else.
+    "sudo dpkg -i demo_1.0_amd64.deb", "sudo dpkg -i demo_*.deb\nsudo apt-get install -f",
+    "curl -LO https://x.dev/a.deb\nsudo dpkg -i b.deb", "make\n# get a.deb\nsudo dpkg -i a.deb",
+    "sudo dpkg -i <file>.deb\nmake", "sudo dpkg -r demo",
+    # The block ends with 1 if there is no such file, which nobody sees in a `~/.bashrc`.
+    "[ -f ~/.x.bash ] && source ~/.x.bash", 'export A="$HOME/.x"\n[ -s "$A/x.sh" ] && \\. "$A/x.sh"  # load',
+    "make\n[[ -r x ]] && . x", "make\ntest -f x && rm x\n\n# done", "make\n[ -f x ] && \\\n  rm x",
     "% a LaTeX comment",
     "POST /ocr",
     "make\ngit commit -m it's fine",  # an open quote
@@ -413,7 +422,9 @@ def test_long_lines_are_fast() -> None:
                  "[a \n" * 100_000, " " * 200_000 + "[", "a  " * 100_000, "* " * 100_000, "from a" * 100_000,
                  "1 " * 100_000, "SELECT 1;" * 50_000, "UPDATE a " * 50_000 + ";", "CREATE A " * 50_000 + ";",
                  "RUN x\\\n" * 50_000, "[\n" * 20_000, "['a'" + ", 'a'" * 50_000, "[" * 100_000 + "]",
-                 "[ a " * 50_000 + "]", "test " + "a " * 100_000, "#!/usr/bin/env " + "-S " * 100_000):
+                 "[ a " * 50_000 + "]", "test " + "a " * 100_000, "test a" + " " * 200_000 + "b || c",
+                 "dpkg -i a.deb " * 50_000, "curl a.deb\n" * 50_000 + "dpkg -i a.deb\n" * 20_000,
+                 "#!/usr/bin/env " + "-S " * 100_000):
         with cpu_limit(3, text[:9]):
             _looks(text)
             cannot_be_commands(text.split("\n"))

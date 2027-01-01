@@ -182,7 +182,7 @@ Rules run in order; the first match wins, and the match is the reason:
    command that uses
    what only a dropped one installs (`cmake ..` after `brew install cmake`)
    ends the block there, `couldn't-verify: other OS`, unless the image has it
-   (`git`, `python`, `node`, ...) or a line above puts it there another way (into a folder `bin`, from a `.deb`
+   (`git`, `python`, `node`, ...) or a line above puts it there another way (copied or downloaded into a folder `bin`, from a `.deb`
    file, `make install` of its source, or the script of its site): what follows may need what it makes.
    Nothing left but comments and such commands -> `skip: other OS`. A program or folder by its
    Windows path is for Windows too (`.venv\Scripts\python`, `.venv/Scripts/pip`, `.\run`, `C:\x\y.exe`,
@@ -227,7 +227,7 @@ Rules run in order; the first match wins, and the match is the reason:
      one is `cp .env.example .env`, that and the installs after it still run.
    - `placeholder`: `<your-...>`, `YOUR_ID`, `your-project-name`,
      `path/to/x`, `vX.Y.Z`, a version as a word in an address or where a version goes (`/v[VERSION]/`,
-     `x==VERSION`; not a file `VERSION`), `DATA_PATH`, `[options]`, `...`, or a `$VAR` the README
+     `x==VERSION`; not a file `VERSION`, nor below `VERSION=1.2` in the same block, where only the `$` is forgotten), `DATA_PATH`, `[options]`, `...`, or a `$VAR` the README
      never sets above. Also `--model MODEL`, `[RUN_ID]`, `BVxxxxx`,
      `https://x.dev/USERNAME/` (not any word in capitals: `NVIDIA` is an owner), and a file in a
      top folder Linux doesn't have (`/user/tf/example.tf`). Not in echoed text, quoted
@@ -449,7 +449,8 @@ READMEs:
   block is skipped as `other OS`; if a later line needs what a dropped one
   installs, the block stops there (3.2, rule 4).
 - **Untagged and indented blocks**, and console blocks without prompts, run
-  only if every line looks like a command.
+  only if every line looks like a command. Not if the last one is `[ -f x ] && . x`, for a `~/.bashrc`: it returns 1
+  where there is no x. Nor if it has a `dpkg -i x.deb`, unless a line above gets that file.
 - **An install command in prose** (in backticks, or the README's only one, in a quote that is all there is under "Installation": `> pip install demo`) runs only if no code block installs
   anything (a file tree, a config file or a block for another OS doesn't count), and only a plain install, not an optional extra. Nor does it run if its own sentence says that nobody is to run it, or not yet
   ("isn't on PyPI yet, so `pip install x` won't work", "Coming soon: `pip install x`", "don't `pip install x`"); "If you

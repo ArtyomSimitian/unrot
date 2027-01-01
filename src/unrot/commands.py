@@ -28,13 +28,17 @@ KNOWN = frozenset("""
     python2 python3 rm rsync ruby ruff rustup rye scoop scp screen sed set sh snap source sqlite3 ssh
     streamlit systemctl tar tee tmux torchrun touch tox tree uname unset unzip uv uvicorn uvx
     vim virtualenv wandb wget which winget xbps-install xcode-select yarn yay yum zcat zsh zypper
-    add-apt-repository autoreconf dpkg ldconfig setcap . if for while case
+    add-apt-repository autoreconf ldconfig setcap . if for while case
 """.split())
 
 # Known by what comes after them, as "[ OK ] x", "test 1 passed" and "hash 3f2a" are often output:
 # `[ -f x ] && y`, `hash -r`.
 _KNOWN_BY_THE_REST = re.compile(
     r"(?:\[ [^]\n]+ \]|\[\[ [^]\n]+ \]\]|test [^&|;\n]+)\s*(?:&&|\|\||;)|hash -r$")
+
+# `[ -f ~/.x ] && . ~/.x` returns 1 where there is no such file. As the last command of a block that is
+# its result, and looks like a failure.
+_ONLY_IF = re.compile(r"(?:\[ [^]\n]+ \]|\[\[ [^]\n]+ \]\]|test [^&|;\n]+)\s*&&(?!.*\|\|)")
 
 # What may come before the command's name.
 _ASSIGN = re.compile(r"[A-Za-z_]\w*\+?=")
@@ -62,6 +66,8 @@ _PROSE = frozenset("""
 
 # Known, but no proof on their own, unless a shell-tagged block runs them too.
 _NO_PROOF = {"deactivate", "easy_install"}
+# `sudo dpkg -i ./x.deb`
+_DEB = re.compile(r"(?:sudo )?dpkg (?:-i|--install) [\"']?(?:\./)?([^\s/\"']+\.deb)(?=[\s\"']|$)")
 # `demo --help`, `demo init -h  # all options`
 _ASKS_HELP = re.compile(r"([\w.-]+)(?: [a-z][\w-]*){0,2} (?:--help|--version|-h)(?:\s+#.*)?")
 
@@ -72,10 +78,17 @@ def looks_like_commands(lines: Iterable[str], names: Collection[str] = (),
     it starts with a KNOWN command, one of `names` (see readme_commands),
     or a path to a program. One of the repo's own `programs` counts only when
     asked for help. A block whose first command follows a `$ `
-    prompt needs no more proof: the other lines are its output."""
-    found = False
+    prompt needs no more proof: the other lines are its output. Not if the
+    last command is only for where a test says yes (_ONLY_IF). `dpkg -i x.deb`
+    counts below a line that gets x.deb: else the reader has it from elsewhere."""
+    found = only_if = False
+    files: set[str] = set()  # the last part of each word so far
     scan: Scanner | None = None
     for line in lines:
+        deb = _DEB.match(line.strip())
+        gets = deb is not None and deb[1] in files
+        if ".deb" in line and not line.lstrip().startswith("#"):
+            files.update(w.strip("\"'").rpartition("/")[2] for w in line.split())
         if scan is not None and scan.needs_more():
             scan.feed(line)
             continue
@@ -93,11 +106,12 @@ def looks_like_commands(lines: Iterable[str], names: Collection[str] = (),
         if word is None:
             continue  # only assignments, as in a .env file: no proof either way
         helps = _ASKS_HELP.fullmatch(text)
-        if not _is_command(text, names) and not (helps and helps[1] in programs):
+        if not gets and not _is_command(text, names) and not (helps and helps[1] in programs):
             return False
         found = found or word not in _NO_PROOF or word in names
+        only_if = _ONLY_IF.match(" ".join(text.split())) is not None
     # Still open at the end: an apostrophe in prose, or Python's `for x in y:`.
-    return found and not (scan is not None and scan.needs_more())
+    return found and not only_if and not (scan is not None and scan.needs_more())
 
 
 # First lines no command has. A label or YAML key ("Passed Checks: 1"), a

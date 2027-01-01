@@ -198,11 +198,28 @@ def test_placeholders(command: str) -> None:
     "curl -s https://x.dev/main/VERSION", "curl -s https://x.dev/VERSION.txt", "curl https://x.dev/X_VERSION-1/a",
     "curl https://x.dev/releases/latest/a", "VERSION=1\ncurl https://x.dev/v${VERSION}/a$VERSION",
     'cargo binstall --pkg-url "https://x.dev/v{version}/a" x', "x tag --format 'v{version}'",
+    "PY3_VERSION=3.11.4\nwget https://x.dev/$PY3_VERSION/x-$PY3_VERSION.tgz",
+    "k8s_VERSION=1\ncurl https://x.dev/v$k8s_VERSION/a",
     "go list -f '{{.Version}}' x", 'echo "https://x.dev/v{VERSION}/a"', "x a@latest", "grep VERSION a",
     "curl https://x.dev/CONVERSION/a", "git clone -b versions https://x.dev/y",
 ])
 def test_not_placeholders(command: str) -> None:
     assert _why(command, files={"f", "in.txt"}) is None
+
+
+@pytest.mark.parametrize(("name", "command", "blank"), [
+    ("VERSION", 'curl -LO "https://x.dev/{VERSION}/a"', False), ("VERSION", "pip install x==VERSION", False),
+    ("VERSION", "git clone -b vVERSION https://x.dev/y", False), ("tag", "wget https://x.dev/[tag]/a", False),
+    ("VER", "wget https://x.dev/VERSION/a", True), ("version", "wget https://x.dev/VERSION/a", True),
+    ("VERSION", "wget https://x.dev/VERSION/[tag]", True),
+])
+def test_a_version_that_is_set_above_only_lacks_its_dollar(name: str, command: str, blank: bool) -> None:
+    assert _why(f"{name}=1.2\n{command}") == ("placeholder" if blank else None)
+    assert _why(f"{command}\n{name}=1.2") == "placeholder"
+    assert _why(f"export {name}=1.2 && {command}") == ("placeholder" if blank else None)
+    # These set nothing for it.
+    assert _why(f"make {name}=1.2\n{command}") == _why(f"{name}=1.2 make\n{command}") == "placeholder"
+    assert _steps(f"```sh\n{name}=1.2\n```\n\n```sh\n{command}\n```\n")[1].unverified == "placeholder"
 
 
 @pytest.mark.parametrize(("command", "script"), [
@@ -829,6 +846,8 @@ def test_a_trailing_note_gives_the_other_systems_command() -> None:
     "# macOS (Homebrew):\nx setup", "# On Windows, run\nset A=1",
     # Words, no command.
     "# macOS: brew\nx setup", "# macOS: use brew\nx setup", "# Windows: open PowerShell as admin\nx setup",
+    "# Windows: git bash only\nx setup", "# macOS: open Terminal\nx setup", "# macOS: just use pip\nx setup",
+    "# macOS: npm needs sudo\nx setup", "# macOS: pip install x\npip install x-mac",
     "# macOS: make sure that it is there\nx setup", "# macOS, zsh: source ~/.zshrc\nx setup",
 ])
 def test_a_label_may_go_on_after_the_system(block: str) -> None:
@@ -870,6 +889,12 @@ def test_prose_about_a_system_is_no_label(prose: str, skipped: bool) -> None:
      "git clone https://x.dev/Frob.git\ncd Frob && make\nsudo make install\nfrob go\n"),
     ("brew install frob\ncurl -sS https://frob.dev/get.sh | sudo bash\nfrob go",
      "curl -sS https://frob.dev/get.sh | sudo bash\nfrob go\n"),
+    ("brew install frob\nsudo install -m 755 frob-linux /usr/local/bin/frob\nfrob go",
+     "sudo install -m 755 frob-linux /usr/local/bin/frob\nfrob go\n"),
+    ("brew install frob\ncurl https://x.dev/frob | sudo tee /usr/local/bin/frob >/dev/null\nfrob go",
+     "curl https://x.dev/frob | sudo tee /usr/local/bin/frob >/dev/null\nfrob go\n"),
+    ("brew install frob\ncurl https://x.dev/frob > ~/bin/frob\nfrob go",
+     "curl https://x.dev/frob > ~/bin/frob\nfrob go\n"),
 ])
 def test_an_install_for_another_os_is_dropped_alone(block: str, left: str | None) -> None:
     s = _one(block)
@@ -888,6 +913,13 @@ def test_an_install_for_another_os_is_dropped_alone(block: str, left: str | None
     ("brew install frob\ncp frob/a.txt .\nfrob go", "cp frob/a.txt .\n", 6),
     ("brew install frob\ncurl -O https://x.dev/frob/a.sh\nfrob go", "curl -O https://x.dev/frob/a.sh\n", 6),
     ("brew install frob\nls\nfrob go\nsudo mv frob /usr/bin", "ls\n", 6),
+    ("brew install frob\nexport FROB=/opt/homebrew/bin/frob\nfrob go",
+     "export FROB=/opt/homebrew/bin/frob\n", 6),
+    ("brew install frob\nln -s /opt/homebrew/bin/frob ~/bin/frob\nfrob go",
+     "ln -s /opt/homebrew/bin/frob ~/bin/frob\n", 6),
+    ("brew install frob\ncp /usr/local/bin/frob old\nfrob go", "cp /usr/local/bin/frob old\n", 6),
+    ("brew install frob\ncurl -O https://x.dev/bin/frob\nfrob go", "curl -O https://x.dev/bin/frob\n", 6),
+    ("brew install frob\ndpkg -s frob\nfrob go", "dpkg -s frob\n", 6),
 ])
 def test_a_block_stops_where_it_needs_a_dropped_install(block: str, left: str | None, line: int) -> None:
     # What comes after `cmake ..` can't work without it, and isn't the README's mistake.

@@ -459,10 +459,12 @@ def _labels_other_os(text: str) -> bool:
     after = re.search(r"[:,]\s", text)
     if after is None:
         return True
-    # "# Fedora: sudo dnf install x" is all there is to do there, "# macOS: use brew" isn't.
+    # "# Fedora: sudo dnf install x" is all there is to do there, "# macOS: use brew" isn't. Only a
+    # command that we don't have is surely one: "# Windows: git bash", "# macOS: open Terminal".
     said = text[after.end():].strip("` ")
+    theirs = _OTHER_OS_COMMANDS | {"py"}
     return not (_OWN_COMMAND.search(said) or after[0][0] == ":" and " " in said
-                and looks_like_commands([said], _OTHER_OS_COMMANDS | {"py"}))
+                and said.removeprefix("sudo ").split()[0] in theirs and looks_like_commands([said], theirs))
 
 
 def _is_only_for_other_os(comment: str) -> bool:
@@ -890,7 +892,9 @@ _STANDARD = {
 }
 
 
-def _is_placeholder(w: Word, command: Simple, makes: bool, flag: str) -> bool:
+def _is_placeholder(w: Word, command: Simple, makes: bool, flag: str,
+                    set_here: Collection[str] = ()) -> bool:
+    """`set_here`: the variables that the block has set by then."""
     if w.angle:
         return True
     text = w.text
@@ -913,7 +917,7 @@ def _is_placeholder(w: Word, command: Simple, makes: bool, flag: str) -> bool:
     if _DOTS.search(text) and command.name != "go" and not _WITH_WHAT_IT_NEEDS.match(
             text if text.startswith("-") else f"{flag}={text}"):
         return True
-    if _has_version_blank(w, command, flag):
+    if _has_version_blank(w, command, flag, set_here):
         return True
     if w.quoted:
         return False
@@ -933,15 +937,22 @@ def _is_placeholder(w: Word, command: Simple, makes: bool, flag: str) -> bool:
     return bool(_BRACKETS.match(text) or _CURLY.search(text) or _CAPS.match(text))
 
 
-def _has_version_blank(w: Word, command: Simple, flag: str) -> bool:
-    """Whether the reader is to put a version in: `curl -LO https://x.dev/v[VERSION]/demo.zip`."""
+def _has_version_blank(w: Word, command: Simple, flag: str, set_here: Collection[str]) -> bool:
+    """Whether the reader is to put a version in: `curl -LO https://x.dev/v[VERSION]/demo.zip`. Not below
+    `VERSION=1.2`: there the README has forgotten the `$`, and nobody fills that in."""
+    def blank(m: re.Match[str] | None) -> bool:
+        return m is not None and not any(
+            name in set_here for word in re.findall(r"\w+", m[0]) for name in (word, word[1:]))
+
     if command.name == "git" and (flag in ("-b", "--branch") or w.text.startswith("--branch=")) and (
-            _A_BRANCH.fullmatch(w.text)):
+            blank(_A_BRANCH.fullmatch(w.text))):
         return True
     # `cargo binstall --pkg-url "https://x.dev/v{version}/x"`: the tool puts it in.
     if w.quoted and command.name not in ("curl", "wget") and "{" in w.text:
         return False
-    return (_VERSION_IN_URL.search(w.text.partition("://")[2]) or _VERSION_OF.search(w.text)) is not None
+    text = _VARIABLE.sub("$", w.text)  # $PY3_VERSION has its value
+    return blank(_VERSION_OF.search(text)) or any(
+        map(blank, _VERSION_IN_URL.finditer(text.partition("://")[2])))
 
 
 def is_blank(text: str) -> bool:
@@ -1173,6 +1184,7 @@ class Rules:
         self._wrote: set[str] = set()
         self._env_lines: set[int] = set()  # of what is in the `.env` by now
         self._went = False  # to another folder, in this block
+        self._set_here: set[str] = set()  # variables, in this block
         self.files: dict[str, ShownFile] = {}
         """What the block that `check` looked at last needs written first."""
         self.readers_folder: tuple[int, str, str] | None = None
@@ -1231,6 +1243,8 @@ class Rules:
                     (group.difference_update if added else group.update)(names)
                 self._yours = yours
                 return reason
+            if not c.words or c.name == "export":
+                self._set_here.update(name for name, _ in c.assigns)
             self._moved(c)
             self._left(c)
         if any(c.subshell for c in commands):
@@ -1257,7 +1271,7 @@ class Rules:
         makes = any(w in _MAKES for w in [c.name, *c.args()[:2]])
         flag = ""
         for w in [*(w for _, w in c.assigns), *c.words]:
-            if w.text.rstrip("/") not in self._made and _is_placeholder(w, c, makes, flag):
+            if w.text.rstrip("/") not in self._made and _is_placeholder(w, c, makes, flag, self._set_here):
                 return PLACEHOLDER
             flag = w.text
         if any(re.match(r"/path/(?:to|of)/", path) for path in c.writes):
@@ -1620,6 +1634,7 @@ class Rules:
         stop: tuple[int, str] | None = None
         needs_key = copied = False
         self._went, self.files, self.readers_folder = False, {}, None
+        self._set_here = set()
         needs: int | None = None  # the line that what the folder is for ends at
         spans = list(_spans(lines))
         for n, (first, last) in enumerate(spans):
@@ -1774,13 +1789,24 @@ _NAME_OF_FILE = re.compile(
 _BIN = re.compile(r"(?:^|/)s?bin(?:/|$)")
 
 
+def _fills_bin(c: Simple) -> bool:
+    """Whether a command puts a program into a folder `bin`, or installs a `.deb` file. Not if it only
+    names one, as `export X=/opt/homebrew/bin/x` does."""
+    args = c.args()
+    if c.name == "dpkg":
+        return not {"-i", "--install"}.isdisjoint(args)
+    into = args[-1:] if c.name in ("cp", "mv", "install") else (
+        [a for a in args if "://" not in a] if c.name in ("curl", "wget", "tar", "unzip", "tee") else [])
+    return any(map(_BIN.search, [*into, *c.writes]))
+
+
 def _programs_put(commands: list[Simple], sources: set[str]) -> set[str]:
     """The programs that a line puts there without a package manager: into a folder `bin`, from a `.deb`
     file, with the script of its site (`curl https://x.dev/demo/install.sh | sh`), or from its `sources`
     with `make install`. To those it adds what the line gets."""
     words = [a.lower() for c in commands for a in [*c.args(), *c.writes]]
     named = {m[0] for w in words if (m := _NAME_OF_FILE.match(posixpath.basename(w.rstrip("/"))))}
-    found = set(named) if any(c.name == "dpkg" for c in commands) or any(map(_BIN.search, words)) else set()
+    found = set(named) if any(map(_fills_bin, commands)) else set()
     for c, into in pairwise(commands):
         if c.piped and c.name in ("curl", "wget") and into.name in ("sh", "bash"):
             found |= {part for w in words if "://" in w for part in re.split(r"[/.]", w)}
