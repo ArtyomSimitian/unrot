@@ -1385,6 +1385,9 @@ _ONLY_PASSES_ON = re.compile(r"\W*fatal: (?:the remote end hung up|early EOF|(?:
                              r"|(?:\S*\.)?CalledProcessError: |raise \w|Traceback \(most recent")
 
 
+_NOT_LINKED = re.compile(r"\bundefined reference to |^collect2: ")
+
+
 def _build_got_no_answer(lines: list[str]) -> bool:
     """Whether a package didn't build because something that it downloads didn't come. Nobody wrote that
     address in the README, so it may be any host's, unlike in _no_network()."""
@@ -1395,6 +1398,8 @@ def _build_got_no_answer(lines: list[str]) -> bool:
             continue
         if _GOT_NO_ANSWER.search(line):
             return True
+        if _NOT_LINKED.search(line):
+            return False
         if _LATER_ERROR.search(line) and not _SAME_ERROR.search(line):
             return False
     return False

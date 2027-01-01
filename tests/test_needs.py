@@ -1562,7 +1562,8 @@ def test_a_build_whose_download_got_no_answer(said: str) -> None:
 @pytest.mark.parametrize("said", [
     "urllib.error.HTTPError: HTTP Error 404: Not Found", "urllib.error.HTTPError: HTTP Error 403: Forbidden",
     "subprocess.TimeoutExpired: Command 'make' timed out after 60 seconds", "x.c:503: error: expected ';'",
-    "warning: spurious network error (3 tries remaining): [28] Timeout was reached\nx.c:3: error: no ;"])
+    "warning: spurious network error (3 tries remaining): [28] Timeout was reached\nx.c:3: error: no ;",
+    "Connection reset by peer, once more\nx.o: undefined reference to `demo'\nmake: *** [demo] Error 1"])
 def test_a_build_that_fails_for_something_else(said: str) -> None:
     assert _need(_NOT_BUILT.format(said)) != "no network"
 
