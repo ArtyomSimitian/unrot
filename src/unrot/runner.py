@@ -1262,6 +1262,8 @@ class ShellSession:
             "readonly __unrot_trap",
             # Aliases work as in a terminal; non-interactive bash turns them off.
             "shopt -s expand_aliases",
+            # Those that Ubuntu's ~/.bashrc gives every terminal (`ll`), and nothing else of it.
+            r"""eval "$(grep -sE "^alias (ll|la|l)='ls -[A-Za-z]+'$" ~/.bashrc)" """,
             f"mkdir -p {BG_DIR}",
             *self._hooks,
             *more,
@@ -2990,6 +2992,10 @@ _NEW_SHELL = re.compile(
     r"((?:[ \t]+(?:-l|-i|-il|-li|--login))*))" + _ENDS, re.MULTILINE)
 
 
+# `stty -ixon`, which wants a terminal on its input. Of a new one it takes its settings just as well.
+_STTY = re.compile(_STARTS + r"(stty(?:[ \t]+-?[\w^?]+)+)" + _ENDS, re.MULTILINE)
+
+
 def _activates(venv: str) -> str:
     """What `source VENV/bin/activate` does, but for the prompt and `deactivate`."""
     quoted = shlex.quote(venv)
@@ -3003,9 +3009,11 @@ def _as_in_a_terminal(script: str) -> tuple[str, list[tuple[str, str]]]:
      - `exec $SHELL`, `exec bash -l`: it would read a new shell's commands from nowhere and end.
        What the reader wants of it is that bash reads its startup files again.
      - `source ~/.bashrc`: that its last line is a `[ -d x ] && ...` which isn't so is no failure to
-       anyone who types this. Nor does the reader's shell end at an unset variable."""
+       anyone who types this. Nor does the reader's shell end at an unset variable.
+     - `stty -ixon`: it gets a terminal of its own, so that only a wrong setting is an error."""
     found = [(m, _sourced(m[2])[:-2] + f" {{ [[ -r {m[2]} ]]; }} 2>/dev/null; }}")
              for m in _SOURCES.finditer(script)]
+    found += [(m, f"{m[1]} </dev/ptmx") for m in _STTY.finditer(script)]
     for m in _NEW_SHELL.finditer(script):
         files = ["bash_profile", "bash_login", "profile"] if "l" in m[2] + m[3] else ["bashrc"]
         either = "; el".join(f"if [[ -r ~/.{file} ]]; then {_sourced(f'~/.{file}')}" for file in files)
@@ -3437,10 +3445,10 @@ _KILLS = re.compile(r"\b(?:p?kill|killall|fuser)\b")
 
 
 def _is_notice(script: str, n: int, message: bytes) -> bool:
-    """Whether bash's message is a warning, or tells that a job ended by the
-    script's own `kill`: "67 Killed   python3 -m x". Without one, a command
+    """Whether bash's message is a warning (`bind` has one without a terminal), or tells that a
+    job ended by the script's own `kill`: "67 Killed   python3 -m x". Without one, a command
     crashed or ran out of memory, or see _ended_by_another."""
-    return (message.startswith(b"warning:") and _never_ends(script, message) is None
+    return (message.startswith((b"warning:", b"bind: warning:")) and _never_ends(script, message) is None
             or bool(_ENDED.match(message) and _KILLS.search(script))
             or (own := _READONLY.fullmatch(message)) is not None and _runs_anyway(script, n, own[1].decode()))
 

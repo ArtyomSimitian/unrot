@@ -1444,6 +1444,15 @@ def test_jobs_as_in_a_terminal(shell: ShellSession) -> None:
     assert shell.run("echo next\n").output == "next\n"
 
 
+def test_what_only_a_terminal_has(shell: ShellSession) -> None:
+    r = shell.run("touch a\nll\nla\nbind '\"\\C-g\": \"ls\\n\"'\nstty -ixon && echo next\n")
+    assert r.ok and " a\n" in r.output and "\na\n" in r.output and r.output.endswith("next\n"), r
+    r = shell.run("echo a\nstty -ixonn\n")
+    assert r.failed_line == 2 and "invalid argument" in r.output, r
+    r = shell.run("bind nope(\n")
+    assert r.exit_code == 2, r
+
+
 @pytest.mark.parametrize("end", ["\\", "\\\n"])
 def test_a_server_whose_last_line_goes_on(shell: ShellSession, end: str) -> None:
     r = shell.run_server(f"echo a\npython3 -m http.server \\\n  --bind 127.0.0.1 \\\n  8131 {end}", 1,
