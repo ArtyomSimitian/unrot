@@ -353,12 +353,15 @@ def test_details_that_open_within_a_line() -> None:
 
 def test_the_headings_in_closed_details_cover_nothing_below() -> None:
     fence = "\n\n```sh\na\n```\n\n"
-    md = (f"# X\n\n## Install\n\n### pip\n\n<details><summary>Others</summary>\n\n### Windows{fence}<details>"
-          f"\n\n## macOS{fence}</details>{fence}</details>{fence}Use `a b`.\n\n#### More{fence}")
+    md = (f"# X\n\n## Install\n\n<details><summary>Others</summary>\n\n### Windows{fence}<details>"
+          f"\n\n#### More{fence}</details>{fence}</details>{fence}Use `a b`.\n\n### pip{fence}")
     paths = [b.headings for b in parse(md)]
-    assert paths == [("X", "Install", "Windows"), ("X", "macOS"), ("X", "Install", "Windows"),
-                     ("X", "Install", "pip"), ("X", "Install", "pip", "More")]
-    assert inline_code(md)[0].headings == ("X", "Install", "pip")
+    assert paths == [("X", "Install", "Windows"), ("X", "Install", "Windows", "More"),
+                     ("X", "Install", "Windows"), ("X", "Install"), ("X", "Install", "pip")]
+    assert inline_code(md)[0].headings == ("X", "Install")
+    # One in there may end the section above, which then is not for what comes below, either.
+    md = f"# X\n\n### Windows\n\n<details>\n\n### 1. Use it{fence}</details>{fence}"
+    assert [b.headings for b in parse(md)] == [("X", "1. Use it"), ("X",)]
     # A stray one closes nothing.
     assert parse(f"# X\n\n## Windows\n\n</details>{fence}")[0].headings == ("X", "Windows")
 

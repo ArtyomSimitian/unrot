@@ -306,12 +306,13 @@ class _Details:
     """A <details> that is open."""
 
     above: list[tuple[int, str]]
-    """The heading path where it opens, which goes on below it: its own headings are folded away with it."""
+    """The heading path where it opens. What is left of that goes on below it: its own headings are
+    folded away with it, and a section that one of them ended isn't taken up again."""
     summary: str = ""
 
 
 def _enter_details(html: str, inside: list[_Details], headings: list[tuple[int, str]]) -> None:
-    """Note which <details> some HTML opens and closes, and go back to the headings above a closed one."""
+    """Note which <details> some HTML opens and closes, and drop the headings in a closed one."""
     text: list[str] | None = None
     for kind, value, closing, _ in _tags(html):
         if kind == "text":
@@ -320,7 +321,7 @@ def _enter_details(html: str, inside: list[_Details], headings: list[tuple[int, 
         elif value == "details" and closing:
             text = None
             if inside:
-                headings[:] = inside.pop().above
+                headings[:] = [h for h, was in zip(headings, inside.pop().above, strict=False) if h is was]
         elif value == "details":
             inside.append(_Details([*headings]))
         elif value == "summary":

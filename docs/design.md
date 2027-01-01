@@ -92,7 +92,8 @@ indented, summary)`.
   (`<!--- unrot: skip --->`), and a note names a comment that no block gets.
 - Each block keeps the `<summary>` of every `<details>` around it: it says for whom all the blocks in
   there are, not only the first. The tags may also be in a line of text (`Get the installer.</details>`).
-  Headings in a `<details>` end with it: what follows is under the heading above it, as on the page.
+  Headings in a `<details>` end with it, as on the page. One that it has on the same level as the heading
+  above it ends that section, too: what follows both is seldom still about "Windows".
 - What a browser hides isn't there: below a `<div>` and `<!-- old way:`, a blank line ends the HTML for
   Markdown, but the comment goes on up to its `-->`.
 - The `[!NOTE]` of a box isn't part of the text below it.
