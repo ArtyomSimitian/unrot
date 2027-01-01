@@ -1315,6 +1315,43 @@ def fake_run(tmp_path, monkeypatch, capsys):
 OK = BlockResult(0, "fine\n", None, 0.1)
 
 
+@pytest.mark.parametrize(("lang", "before", "counts"), [
+    ("bash", "", True), ("", "", True), ("sh", "", False), ("bash", "set +H\n", False)])
+@pytest.mark.parametrize("strict", [False, True])
+def test_a_command_that_only_a_script_can_run(tmp_path, monkeypatch, capsys, lang: str, before: str,
+                                              counts: bool, strict: bool) -> None:
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    FakeShell.results, FakeShell.calls = [OK, OK], []
+    repo = _make_repo(tmp_path)
+    _write(repo, f"```{lang}\n{before}echo \"#!/bin/bash\" > run.sh\n```\n\n```bash\nbash run.sh\n```\n")
+    assert main(["run", str(repo), "--json", *["--strict"] * strict]) == int(counts and strict)
+    told = json.loads(capsys.readouterr().out)
+    assert any("line 2 has `!/bin/bash` in double quotes" in note for note in told["notes"]) is counts
+    # The next step runs all the same.
+    assert [b["status"] for b in told["blocks"]] == ["fail" if counts and strict else "pass", "pass"]
+    if counts and strict:
+        assert told["blocks"][0]["line"] == 2
+        assert told["blocks"][0]["output_tail"].endswith("bash: !/bin/bash: event not found")
+
+
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("shown", [False, True])
+def test_a_manual_page_that_the_container_lacks(tmp_path, monkeypatch, capsys, shown: bool,
+                                                strict: bool) -> None:
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    said = "This system has been minimized by removing packages and content that are"
+    FakeShell.results, FakeShell.calls = [BlockResult(0, f"{said}\nnot required on x.\n", None, 0.1), OK], []
+    repo = _make_repo(tmp_path)
+    _write(repo, "```console\n$ man demo\n" + "DEMO(1)\n" * shown + "```\n\n```bash\nls\n```\n")
+    assert main(["run", str(repo), "--json", *["--strict"] * strict]) == EXIT_PASS
+    told = json.loads(capsys.readouterr().out)
+    assert [b["status"] for b in told["blocks"]] == ["couldn't-verify", "pass"]
+    assert told["blocks"][0]["bad_line"] == said
+    assert any("has no manual pages" in note for note in told["notes"])
+
+
 @pytest.mark.parametrize("flags, block, install", [
     ((), 600, 1800),
     (("--total-timeout", "900"), 600, 900),
@@ -1903,6 +1940,21 @@ def test_a_copy_that_fails_in_the_container_says_why(tmp_path) -> None:
     shell = _session(tmp_path / "docker", "exec sleep 60")
     with pytest.raises(SessionError, match="did not finish within 0s"):
         shell._copy_in(tmp_path / "repo", "/x", timeout=0.3)
+
+
+def test_a_hard_link_to_a_file_that_is_not_copied(tmp_path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for name in ("0.txt", "a.txt", "b.txt"):  # one file, whose first name git ignores
+        (repo / name).hardlink_to(repo / "0.txt") if name != "0.txt" else (repo / name).write_text("one\n")
+    (repo / "c.txt").symlink_to("a.txt")
+    shell = _session(tmp_path / "docker", f"cat >'{tmp_path}/copy.tar'")
+    shell._copy_in(repo, "/x", wanted=lambda name: name != "0.txt")
+    (tmp_path / "there").mkdir()
+    subprocess.run(["tar", "-xf", tmp_path / "copy.tar", "-C", tmp_path / "there"], check=True)
+    assert {p.name: p.read_text() for p in (tmp_path / "there").iterdir()} == {
+        "a.txt": "one\n", "b.txt": "one\n", "c.txt": "one\n"}
+    assert (tmp_path / "there" / "c.txt").is_symlink()
 
 
 def test_a_copy_that_cannot_be_read_says_why(tmp_path, monkeypatch) -> None:

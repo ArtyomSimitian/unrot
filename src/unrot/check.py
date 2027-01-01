@@ -60,6 +60,9 @@ _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|
 # Shown lines that stand for "something here": skipped, which the in-order
 # rule already allows.
 _WILDCARD = re.compile(r"^(?:\.\.\.|…|\[\.\.\.\]|\[…\])$")
+# And within a line, where the README left the rest out: "Loaded a.txt, b.txt, ...", `{"a": 1, ...}`,
+# "Once upon a time ...". Not "Loading...", which is what programs print.
+_LEFT_OUT = re.compile(r"(?<=,)\s?(?:\.\.\.|…)(?!\.)|(?<=\w\s)(?:\.\.\.|…)$")
 # A progress bar or download meter as a terminal draws it. With no
 # terminal (unrot's case) tools print none or a different one, so such a
 # shown line is never required. Narrow on purpose: a table cell ("| 95% |")
@@ -70,6 +73,10 @@ _PROGRESS = re.compile(
     r"|\[(?=[ -]*[=#>])[=#>\- ]{5,}\]"  # [====>    ]
     r"|\b(?i:eta)\s*(?:[:=]\s*)?(?:[\d-]+:[\d-]|\d+\s?[smh]\b)"  # eta 0:00:12, eta -:--:--, ETA: 3s
     r"|^\s*\d+%\s*$"
+    # git's: "remote: Counting objects: 7, done.", "Resolving deltas: 100% (2/2), done."
+    r"|^\s*(?:remote: )?(?:(?:Enumerating|Counting|Compressing|Receiving|Unpacking|Writing) objects"
+    r"|Resolving deltas|Updating files|Checking out files): +\d"
+    r"|^\s*(?:remote: )?Total \d+ \(delta \d+\)"
 )
 
 # Commands whose shown output is illustrative: what gets downloaded, how
@@ -119,6 +126,15 @@ def _screen(output: str) -> list[str]:
     return lines
 
 
+# What Ubuntu's image has for `man`, whatever it is asked for. It exits with 0.
+_NO_MANUAL = "This system has been minimized by removing packages and content"
+
+
+def no_manual(output: str) -> str | None:
+    """The line with which `man` says that the image has no manual pages."""
+    return next((line.strip() for line in _screen(output) if line.startswith(_NO_MANUAL)), None)
+
+
 @dataclass(frozen=True)
 class Mismatch:
     readme_line: int
@@ -156,7 +172,10 @@ def compare(shown: tuple[tuple[int, str], ...] | list[tuple[int, str]], output: 
     lines may have scrolled off with the rest. The first kept line that is
     also a shown line says where in the shown output the kept part starts:
     shown lines before it are skipped, the ones after it must follow. With
-    no such line there is nothing to go by, and nothing is reported."""
+    no such line there is nothing to go by, and nothing is reported. Nor is
+    it if `man` had nothing to show here (no_manual)."""
+    if no_manual(output) is not None:
+        return None
     screen = _screen(output)
     if truncated:
         screen = screen[2:]  # the runner's marker, and a line cut off at the front
@@ -229,7 +248,7 @@ def fails_as_shown(shown: list[tuple[int, str]], above: list[tuple[int, str]], o
 
 
 _HELP = re.compile(r"\s--help(?=\s|$)|\s-h$|^\S+ help(?: [\w-]+)*$")
-_USAGE = re.compile(r"\s*usage:", re.IGNORECASE)
+_USAGE = re.compile(r"\s*usage(?::|\s*$)", re.IGNORECASE)  # without the colon: of many Node.js tools
 _NAMES = re.compile(r"\s{1,8}(?:(-{1,2}[A-Za-z].*)|([a-z][\w-]*)\s{2,}\S.*)$")
 _OPTION = re.compile(r"(?<![\w-])--?[A-Za-z][\w-]*")
 # What a help text names itself, and not in a sentence: "  add   Adds one",
@@ -253,7 +272,7 @@ def compare_help(shown: tuple[tuple[int, str], ...], output: str) -> Mismatch | 
     alone: how a help text is wrapped, sorted and worded changes with the
     version and the terminal, and nobody has to do anything about it. An
     option counts as there under any of the names on its line. If either has
-    no "usage:", this may be no help text (`df -h`), and every line counts."""
+    no "usage:" or line "Usage", this may be no help text (`df -h`), and every line counts."""
     there: set[str] = set()
     usage = False
     for line in _screen(output):
@@ -291,6 +310,32 @@ def _names(text: str) -> list[list[str]]:
     return [_options(text) if m[1] else [m[2]]]
 
 
+def _found(want: str, real: list[str], pos: int) -> int:
+    """Where `want` is in `real` from `pos` on, or ValueError. What stands for the part that the README left
+    out is anything but the word of an error."""
+    parts = _LEFT_OUT.split(want)
+    if len(parts) == 1:
+        return real.index(want, pos)
+    for i in range(pos, len(real)):
+        if real[i] == want or _has_parts(parts, real[i]):
+            return i
+    raise ValueError
+
+
+def _has_parts(parts: list[str], line: str) -> bool:
+    """Whether the line is these parts with anything between them."""
+    first, *between, last = parts
+    if not line.startswith(first) or len(line) < len(first) + len(last) or not line.endswith(last):
+        return False
+    at, end, rest = len(first), len(line) - len(last), ""
+    for part in between:
+        if (then := line.find(part, at, end)) < 0:
+            return False
+        rest += line[at:then] + " "
+        at = then + len(part)
+    return not says_wrong(rest + line[at:end])
+
+
 def _required(text: str) -> bool:
     want = normalize(text)
     return bool(want) and not _WILDCARD.match(want) and not _PROGRESS.search(text)
@@ -300,7 +345,7 @@ def _find(wanted: list[tuple[int, str, str]], real: list[str], real_raw: list[st
     pos = 0
     for line_no, text, want in wanted:
         try:
-            pos = real.index(want, pos) + 1
+            pos = _found(want, real, pos) + 1
         except ValueError:
             return Mismatch(line_no, text.strip(), tuple(real_raw[pos : pos + NEAR_LINES]))
     return None

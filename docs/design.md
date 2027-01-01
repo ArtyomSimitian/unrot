@@ -552,7 +552,8 @@ How a block runs (accepted Dec 21, revised after the second audit):
    The shell stands for a reader's terminal, so it has a `TERM` and a `SHELL`, and it alone gets past the lines
    with which Debian's and Ubuntu's `~/.bashrc` sends other shells away (only if they are exactly the usual ones): `source
    ~/.bashrc` and `~/.profile` then set what an installer has put there, and whatever their last line returns,
-   the step doesn't fail for it. `exec $SHELL` and `exec bash`, which would end the shell, read these files again
+   the step doesn't fail for it. Of Ubuntu's own file it has `ll`, `la` and `l` from the start. `stty -ixon` gets a terminal of its own to set, and
+   the warning of `bind` that there is none doesn't count. `exec $SHELL` and `exec bash`, which would end the shell, read these files again
    instead (`_as_in_a_terminal`). Known gap: variables that aren't exported, functions and aliases survive that.
    An installer often changes `~/.bashrc` and says that a new terminal is needed; the README may not. So if a step
    fails for want of a tool, an earlier step has changed `~/.bashrc` or what bash reads after a login, and a new shell has
@@ -562,6 +563,10 @@ How a block runs (accepted Dec 21, revised after the second audit):
    then, like a tool that the README never installs: "needs a new terminal, which the README doesn't mention". The run goes on
    with the tool. If the text between two steps says to open a new terminal, unrot reads the files before the second
    one runs (`open_terminal`), so that nothing in it runs twice. Not within one block: whoever pastes that gets the error. Changes to zsh's or fish's files do nothing.
+   The shell has no history, though a reader's has: at a terminal, `echo "#!/bin/bash" > run.sh` says `!/bin/bash: event not found`
+   and doesn't run (`script.history_expansion`). unrot looks for such a `!` in double quotes in the blocks that worked, and leaves a note;
+   with `--strict` the step fails, and the run goes on. Not in a here-document, a script's text (`#!` at the top) or a block marked `sh`, nor
+   after `set +H`. Known gaps: a `!` without quotes (`Hello!;`), `!(`, and `!!`, which prints an earlier command and goes on.
 2. Each block is written as root to `/tmp/unrot/block_<n>_<random>.sh`,
    mode 0444, in a root-owned directory, so a block can't replace a later
    block's file (a FIFO or a link to `/dev/null` would hang it or fake a
@@ -570,7 +575,11 @@ How a block runs (accepted Dec 21, revised after the second audit):
    container's disk on gVisor, which otherwise puts an empty `/tmp` in memory.
 3. The shell checks it with `"$BASH" -O extglob -n`, then runs
    `\builtin source FILE </dev/null`. `source`, not `bash FILE`, is what
-   keeps state. stdin from `/dev/null` stops `pip` or `apt` from reading
+   keeps state. Job control is on while a block runs (`set -m`), as in a terminal: each command has a process group of its
+   own, so a script with `trap "kill 0" EXIT` ends its own jobs and not this shell, and `fg` and `kill -INT $!` work. What bash
+   then says of a stopped job (`[1]+  Terminated  ./server`) is taken out of the output. What the README puts in `PROMPT_COMMAND`
+   runs before each block, without its output, as direnv's hook sets there what a folder's `.envrc` says. Within a block it doesn't run
+   between the lines, as it would for whoever types them. stdin from `/dev/null` stops `pip` or `apt` from reading
    our control channel and makes prompts get EOF instead of hanging. Our
    plumbing calls builtins as `\builtin x` (aliases can't replace it), the
    saved options are restored the same way, a README function named
@@ -588,7 +597,9 @@ How a block runs (accepted Dec 21, revised after the second audit):
    (top-level commands only, the same rules as `set -e`, so `cmd || true`
    and `if cmd` don't count) recorded a failing line, or if bash printed an
    error for one of its lines (`FILE: line N: ...`, warnings and the notice
-   about a job that the block's own `kill` ended aside),
+   about a job that the block's own `kill` ended aside; but the warning about a here-document that never
+   ends, as its `EOF` is indented or has a space behind it, is an error at the line where it begins: it has taken in
+   all that is below),
    unless that line handles failure itself (it has `||`, or starts with
    `if`, `while`, `until` or `!`; decided Dec 21 after the third audit), as
    in `cd build || mkdir build`. A block's `set -e` makes the block stop,
@@ -1002,7 +1013,9 @@ what counts as shown output):
   The step runs as one script, so all shown lines of the block are checked,
   in order, against the block's whole output. Lines that look like comments
   (`# ...`) aren't compared. Nor is what a command prints that is shown with input
-  (`demo> list`, `>>> 1+1`), also not what it says before that: it gets no input here, and no terminal.
+  (`demo> list`, `>>> 1+1`, or `$ node` with anything below), also not what it says before that: it gets no input here, and no terminal.
+  A `^D` shows that what stands above it was typed (`$ cat > x.txt`). The file is then empty here, so nothing below
+  is compared either.
 - **Output fence:** a fence with no language, or `text`, `txt`, `output`,
   `plaintext`, `stdout`, or `console`/`shell-session` without prompts, right after a
   runnable block with no shown output of its own. Only blank lines, or one
@@ -1030,17 +1043,23 @@ tests (how many pass changes all the time). After `pip install demo`, `demo run`
   dates and times (ISO, `Dec 21`, `27 December 2026`, `12:30:05`, a weekday only beside a date), a year (2010 to
   2039) after `year`, `date`, `copyright` or ©, durations (`0.12s`, `3 ms`,
   `1m2s`), sizes (`62 kB`), versions (`1.2.3`, `v1.2`, `1.2.3rc1`) and hex ids
-  (7+ characters with a digit and a letter). Plain numbers are compared.
+  (7+ characters with a digit and a letter). Whole numbers are compared. `0.95` isn't: it may be a version
+  (`demo 1.4`), and of the READMEs that show such a number most show a time, a speed or a score that changes from
+  run to run.
 - **Skipped shown lines:** `...`, `…`, `[...]`, and progress bars or meters
-  (`━━━`, `40%|###   | 4/10`, `[===>  ]`, `eta 0:12`), which a run without a
-  terminal never prints.
+  (`━━━`, `40%|###   | 4/10`, `[===>  ]`, `eta 0:12`, git's `Receiving objects: 100% (7/7), done.`), which a
+  run without a terminal never prints.
+- **A part that the README left out** (`a.txt, b.txt, ...`, `{"a": 1, ...}`, `Once upon a time ...`) matches anything
+  but the word of an error. Only behind a comma, or behind a space at the end: `Loading...` is what a program prints.
 - **Help texts** (a block that only runs `demo --help` or `demo x -h`, with a
-  "usage:" on both sides) are compared by the options and commands they list,
+  "usage:", or a line "Usage", on both sides) are compared by the options and commands they list,
   each under any of its names. They only count where a help text lists them (or, for options, in
   its usage), not as a word of a sentence.
   Order, wrapping and wording change with the version, the terminal and the
   library, and a reader loses nothing by it. An option that is gone still
   counts.
+- **`man`**: Ubuntu's image has no manual pages, and a program in its place that says so and exits 0, whatever it is
+  asked for. Such a block is `couldn't-verify`, and nothing in it is compared.
 - **Truncated output** (the runner keeps the last 64 KB per block): shown
   lines may have scrolled off. The first kept line that is also a shown line
   says where in the shown output the kept part starts; shown lines before it

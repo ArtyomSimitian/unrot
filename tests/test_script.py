@@ -7,7 +7,7 @@ import pytest
 
 from unrot.parser import parse
 from unrot.planner import prepare_all
-from unrot.script import Scanner, statements
+from unrot.script import Scanner, history_expansion, statements
 
 COMMANDS = [
     "for x in a b; do\necho $x\ndone", "for x in a b\ndo\necho $x\ndone", "for x\ndo\necho $x\ndone",
@@ -104,6 +104,16 @@ def test_a_fence_with_what_is_typed_into_a_program() -> None:
     assert second.reason == "output shown for line 2 (with input, not compared)"
 
 
+def test_what_is_typed_until_ctrl_d_is_no_output() -> None:
+    md = "```console\n$ echo a\na\n$ cat > x.txt\nhello\n^D\n$ cat x.txt\nhello\n```\n"
+    [step] = prepare_all(parse(md), md)
+    assert step.script == "echo a\ncat > x.txt\ncat x.txt\n"
+    assert [text for _, text in step.expected] == ["a"]
+    fence = "```bash\ncat > x.txt\n```\n\nOutput:\n\n```\nhello\n^D\n```\n"
+    first, second = prepare_all(parse(fence), fence)
+    assert first.expected == () and "with input, not compared" in str(second.reason)
+
+
 @pytest.mark.parametrize("session", ["demo> make a", "sqlite> .quit", "root@host:/# make a"])
 def test_a_command_below_a_session_is_not_its_output(session: str) -> None:
     md = f"```\n$ python3 demo.py\n{session}\n```\n\nYou can see its files:\n\n```\n$ ls sub/\na b\n```\n"
@@ -131,3 +141,39 @@ def test_a_prompt_of_another_shell_is_no_output(first: str, asked: str) -> None:
     [step] = prepare_all(parse(md), md)
     assert step.script == f"demo\n{first}\ndemo x\n"
     assert [text for _, text in step.expected] == ["hi", "shown", "Price $ 100", "100 $ x"]
+
+
+# Each tried in `bash -i`, typed and pasted.
+@pytest.mark.parametrize(("command", "event"), [
+    ('echo "#!/bin/bash" > run.sh', (0, "!/bin/bash")), ('git commit -m "feat!: x"', (0, "!")),
+    ('docker run -e "SA_PASSWORD=yourStrong(!)Password" x', (0, "!")),
+    ("""python3 -c "print('hi!')\"""", (0, "!'")), ('echo one\necho "a\\"!x"', (1, "!x")),
+    ('echo "one\ntwo!x"', (1, "!x")), ('echo "$(echo "a!b")"', (0, "!b")), ('echo "a! b!c"', (0, "!c")),
+    ('cat <<E\na\nE\necho "a!b"', (3, "!b")),
+])
+def test_what_a_terminal_takes_for_an_earlier_command(command: str, event: tuple[int, str]) -> None:
+    assert history_expansion(command) == event
+
+
+@pytest.mark.parametrize("command", [
+    'echo "Hello, world!"', 'echo "Hi! there" && echo "a!"&& echo "!" "b!"c', 'echo "a != b" "a!=b"',
+    "echo 'a!b' $'a!b'", "awk '!seen[$0]++' x", 'echo "$!" "$!x" "${!HOME}" "[!a]" "a\\!b"', 'ls "!(a|b)"',
+    'cat >run.sh <<EOF\n#!/bin/bash\necho "a!b"\nEOF', """git commit -m "$(cat <<'E'\na!b\nE\n)\"""",
+    '#!/bin/bash\necho "a!b"', 'echo hi # "a!b"', """echo "one\nit's two!x\"""", 'echo "$(echo \'a!b\')"',
+    'if [ "$x" != "y" ] && ! [ -f z ]; then echo "no!"; fi', "echo 'one\n\"two!x\"'", 'echo "Done!!"',
+])
+def test_a_mark_that_a_terminal_leaves_alone(command: str) -> None:
+    assert history_expansion(command) is None
+
+
+@pytest.mark.parametrize(("command", "compared"), [
+    ("node", False), ("node --no-warnings", False), ("R --no-save  # needs R", False), ("php -a", False),
+    ("deno", False), ("lua5.4", False),
+    ("node app.js", True), ("node --version", True), ("node -v", True), ("node -p 1+1", True), ("bun", True),
+    ("npm run build", True), ("./node", True),
+])
+def test_what_is_typed_into_an_interpreter_is_no_output(command: str, compared: bool) -> None:
+    # npm shows what it runs with the same `> `.
+    md = f"```console\n$ echo a\na\n$ {command}\n> demo@1.0.0 build\n2\n$ echo b\nb\n```\n"
+    [step] = prepare_all(parse(md), md)
+    assert [text for _, text in step.expected] == ["a", *["> demo@1.0.0 build", "2"] * compared, "b"]

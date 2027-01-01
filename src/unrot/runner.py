@@ -94,14 +94,11 @@ _MAX_NEEDS = 50  # paths of one block that enter_clone() looks for
 _SERVER_LOG_LINES = 20
 _RUN_GRACE = 10.0  # seconds an interrupted `docker run -d` gets to name its container
 # Put in front of a server's command, on the same line: note the ports
-# already listening and the processes already there, and turn job control on, so that the server gets a
-# process group of its own and can be stopped with all its children (unlike
-# `setsid`, this keeps the shell's functions and variables). _RUN_BLOCK
-# turns it off again with the block's other options.
+# already listening and the processes already there.
 _BEFORE_SERVER = (
     r"{ __unrot_before=$(\builtin command cat /proc/net/tcp /proc/net/tcp6; \builtin echo /proc/[0-9]*) || "
     rf"\builtin :; \builtin command mkdir -p {BG_DIR}; "
-    r"\builtin export -n __unrot_before; \builtin set -m; } 2>/dev/null; "
+    r"\builtin export -n __unrot_before; } 2>/dev/null; "
 )
 # The file that `nohup app > app.log 2>&1 &` writes to, by a name that needs no shell to read.
 _WRITES_TO = re.compile(r"(?<![\d&>])1?(?:&>|>)>?\s*([\w./-]+)(?=[\s&]|$)")
@@ -430,6 +427,11 @@ _ENVIRONMENTS = ("VIRTUAL_ENV", "CONDA_PREFIX")
 # `shopt` options (extglob, nullglob, ...) carry over, as in one terminal.
 # No pipefail: a new user's terminal doesn't have it either. {options} is for
 # the one exception, a block that only pipes a download into a shell.
+# Job control is on, as in a terminal (-m): each command gets a process group of its own. So a script that
+# ends its group (`trap "kill 0" EXIT`) doesn't end this shell, `fg` and `kill -INT $!` work, and a server
+# can be stopped with all its children. What bash then says of a stopped job is taken out (_without_notices).
+# There is no prompt, but what the README has bash run before each one (PROMPT_COMMAND) runs before each
+# block: direnv sets there what the folder's .envrc says. A DEBUG trap of its own would see unrot's commands.
 # bash remembers where it found each program, as every terminal does until the
 # next one is opened. `hash -r` makes it look again, so that a program which a
 # block installs is used from the next block on, also if an earlier one of
@@ -443,7 +445,9 @@ _RUN_BLOCK = (
     r"__unrot_opts=$(\builtin set +o; \builtin shopt -p extdebug); "
     r"__unrot_opts=\\builtin\ ${{__unrot_opts//$'\n'/$'\n'\\builtin }}; "
     r'if __unrot_syntax=$("$__unrot_bash" -O extglob -n {path} 2>&1); then '
-    r'  \builtin hash -r 2>/dev/null; \builtin set -E {options}; \builtin trap -- "$__unrot_trap" ERR; '
+    r'  if [[ -n ${{PROMPT_COMMAND[*]-}} ]]; then {{ for __unrot_x in "${{PROMPT_COMMAND[@]}}"; do '
+    r'\builtin eval "$__unrot_x"; done; \builtin trap - DEBUG; }} </dev/null >/dev/null 2>&1; fi; '
+    r'  \builtin hash -r 2>/dev/null; \builtin set -Em {options}; \builtin trap -- "$__unrot_trap" ERR; '
     rf"  \builtin source {{path}} </dev/null >&{OUT_FD} 2>&1; "
     r"  {{ __unrot_rc=$?; \unset -f builtin; \builtin set +xv; }} 2>/dev/null; "
     r'  \builtin trap - ERR DEBUG RETURN; \builtin unset BASH_XTRACEFD; \builtin eval "$__unrot_opts"; '
@@ -1258,6 +1262,8 @@ class ShellSession:
             "readonly __unrot_trap",
             # Aliases work as in a terminal; non-interactive bash turns them off.
             "shopt -s expand_aliases",
+            # Those that Ubuntu's ~/.bashrc gives every terminal (`ll`), and nothing else of it.
+            r"""eval "$(grep -sE "^alias (ll|la|l)='ls -[A-Za-z]+'$" ~/.bashrc)" """,
             f"mkdir -p {BG_DIR}",
             *self._hooks,
             *more,
@@ -1493,10 +1499,13 @@ class ShellSession:
         """Copy a folder's contents to `dest` in the container, as root's,
         but for the files and folders that aren't `wanted`, by their path in it.
         Not with `docker cp`: it writes to the container's files from the
-        outside, and gVisor keeps those inside the sandbox."""
+        outside, and gVisor keeps those inside the sandbox.
+        Of files that are hard links to each other each is a file of its own, as in
+        a clone: the first one may not be wanted, and the others would point to nothing."""
         assert self.container_id is not None
 
         def chosen(entry: tarfile.TarInfo) -> tarfile.TarInfo | None:
+            tar.inodes.clear()  # type: ignore[attr-defined]  # by which tarfile knows the second one
             return _as_root(entry) if wanted(entry.name.removeprefix("./")) else None
 
         with tempfile.TemporaryFile() as stderr:  # not a pipe, which could fill up while we write
@@ -2048,7 +2057,7 @@ class ShellSession:
         out = _NOTE.sub(b"", out)
         for command, instead in replaced:
             out = out.replace(instead.encode(), command.encode())
-        out = _on_own_lines(path, out)
+        out = _on_own_lines(path, _without_notices(out))
         output = _tail(out, truncated)
         truncated = truncated or len(out) > MAX_OUTPUT
         with self._cond:
@@ -2523,6 +2532,8 @@ class ShellSession:
         # start a service of its own.
         settles = guessed or _LISTENS_FIRST.search("\n".join(lines[server_line:])) is not None
         lines[server_line] = _BEFORE_SERVER + "{ " + lines[server_line]
+        if re.search(r"(?<!\\)(?:\\\\)*\\$", lines[-1]):
+            lines.append("")  # or the backslash would join what comes next to the command
         # A group, so the whole command (continuation lines included) goes
         # to the background; its fds are the log and /dev/null only, so it
         # can't hold the control shell's pipe open or read its input.
@@ -2984,6 +2995,10 @@ _NEW_SHELL = re.compile(
     r"((?:[ \t]+(?:-l|-i|-il|-li|--login))*))" + _ENDS, re.MULTILINE)
 
 
+# `stty -ixon`, which wants a terminal on its input. Of a new one it takes its settings just as well.
+_STTY = re.compile(_STARTS + r"(stty(?:[ \t]+-?[\w^?]+)+)" + _ENDS, re.MULTILINE)
+
+
 def _activates(venv: str) -> str:
     """What `source VENV/bin/activate` does, but for the prompt and `deactivate`."""
     quoted = shlex.quote(venv)
@@ -2997,9 +3012,11 @@ def _as_in_a_terminal(script: str) -> tuple[str, list[tuple[str, str]]]:
      - `exec $SHELL`, `exec bash -l`: it would read a new shell's commands from nowhere and end.
        What the reader wants of it is that bash reads its startup files again.
      - `source ~/.bashrc`: that its last line is a `[ -d x ] && ...` which isn't so is no failure to
-       anyone who types this. Nor does the reader's shell end at an unset variable."""
+       anyone who types this. Nor does the reader's shell end at an unset variable.
+     - `stty -ixon`: it gets a terminal of its own, so that only a wrong setting is an error."""
     found = [(m, _sourced(m[2])[:-2] + f" {{ [[ -r {m[2]} ]]; }} 2>/dev/null; }}")
              for m in _SOURCES.finditer(script)]
+    found += [(m, f"{m[1]} </dev/ptmx") for m in _STTY.finditer(script)]
     for m in _NEW_SHELL.finditer(script):
         files = ["bash_profile", "bash_login", "profile"] if "l" in m[2] + m[3] else ["bashrc"]
         either = "; el".join(f"if [[ -r ~/.{file} ]]; then {_sourced(f'~/.{file}')}" for file in files)
@@ -3294,6 +3311,9 @@ def _real_errors(script: str, errors: list[tuple[int, bytes]]) -> list[int]:
     commands = statements(script) if errors else []
     real = {}
     for n, msg in {*errors}:  # a loop may print one thousands of times
+        if (never_ends := _never_ends(script, msg)) is not None:
+            real[n, msg] = never_ends
+            continue
         at = _lines_of(lines, commands, n, msg)
         if not _is_notice(script, n, msg) and not any(_handled(lines, i) for i in at) and not (
                 _handled_by_callers(lines, commands, at[0], msg)):
@@ -3373,8 +3393,7 @@ def _result(rc: str, script: str, errors: list[tuple[int, bytes]], output: str,
     lines = script.split("\n")
     real = _real_errors(script, errors)
     if line == "syntax":
-        found = [n for n, _ in errors]
-        return BlockResult(2, output, found[0] if found else None, duration)
+        return BlockResult(2, output, _syntax_line(errors), duration)
     try:
         failed: int | None = int(line) if line else None
     except ValueError:
@@ -3393,16 +3412,48 @@ def _result(rc: str, script: str, errors: list[tuple[int, bytes]], output: str,
                        earlier_error=next((n for n in real if n <= start), None))
 
 
+_NO_END = re.compile(rb"warning: here-document at line (\d+) delimited by end-of-file ")
+
+
+def _never_ends(script: str, message: bytes) -> int | None:
+    """The line of a here-document that takes in all the rest of the script, as the line that is to end it is
+    indented or has a space behind it. For bash that is a warning, but nothing below has run, and somebody
+    at a terminal waits at a `> `. Not in `x=$(cat <<EOF`, which bash ends at `EOF)` with the same warning."""
+    if (m := _NO_END.match(message)) is None or not _ends_in_heredoc(script):
+        return None
+    return int(m[1])
+
+
+@lru_cache(maxsize=32)
+def _ends_in_heredoc(script: str) -> bool:
+    scanner = Scanner()
+    for line in script.removesuffix("\n").split("\n"):
+        scanner.feed(line)
+    return bool(scanner.body or scanner.heredocs) and not scanner.parens
+
+
+def _syntax_line(errors: list[tuple[int, bytes]]) -> int | None:
+    """The line to blame for what `bash -n` says. If the script ends too soon, a here-document without an
+    end has taken in the rest."""
+    first = next(((n, msg) for n, msg in errors if not msg.startswith(b"warning:")), None)
+    if first is None or b"unexpected end of file" in first[1] or b"unexpected EOF" in first[1]:
+        for _, msg in errors:
+            if (m := _NO_END.match(msg)) is not None:
+                return int(m[1])
+    return first[0] if first else None
+
+
 _ENDED = re.compile(rb"\s*\d+ (?:Killed|Terminated|Hangup|Quit)\b *([^\n]*)")
 _KILLS = re.compile(r"\b(?:p?kill|killall|fuser)\b")
 
 
 def _is_notice(script: str, n: int, message: bytes) -> bool:
-    """Whether bash's message is a warning, or tells that a job ended by the
-    script's own `kill`: "67 Killed   python3 -m x". Without one, a command
+    """Whether bash's message is a warning (`bind` has one without a terminal), or tells that a
+    job ended by the script's own `kill`: "67 Killed   python3 -m x". Without one, a command
     crashed or ran out of memory, or see _ended_by_another."""
-    return message.startswith(b"warning:") or bool(_ENDED.match(message) and _KILLS.search(script)) or (
-        (own := _READONLY.fullmatch(message)) is not None and _runs_anyway(script, n, own[1].decode()))
+    return (message.startswith((b"warning:", b"bind: warning:")) and _never_ends(script, message) is None
+            or bool(_ENDED.match(message) and _KILLS.search(script))
+            or (own := _READONLY.fullmatch(message)) is not None and _runs_anyway(script, n, own[1].decode()))
 
 
 _READONLY = re.compile(rb"(\w+): readonly variable\s*")
@@ -3438,6 +3489,7 @@ _QUOTED = re.compile(r"'[^']*(?:'|$)|\"(?:[^\"\\]|\\.)*(?:\"|$|\\$)")
 _COMMENT = re.compile(r"(?:^|(?<=\s))#.*")
 _CONTINUES = re.compile(r"(\\|\|\||&&|\|)\s*$")
 _HANDLING = re.compile(r"\|\||^\s*(?:if|elif|while|until|!)\s")
+_FEEDS_LOOP = re.compile(r"\s*(?:while|until)\s.*\bdone\s*(<\s*<\(.*)", re.DOTALL)
 
 
 def _handled(lines: list[str], n: int) -> bool:
@@ -3451,11 +3503,19 @@ def _handled(lines: list[str], n: int) -> bool:
 
 def unhandled(script: str) -> tuple[str, bool]:
     """The script without the commands that handle their own failure (`cat x || touch x`),
-    and whether that is all of it."""
+    and whether that is all of it. `while` and `until` only handle what stands behind them, not
+    the command that the loop reads from: `done < <(cat x | sort)`."""
     lines = script.split("\n")
-    all_of_it = statements(script)
-    left = [(first, end) for first, end in all_of_it if not _handled(lines, first + 1)]
-    return "\n".join("\n".join(lines[first:end]) for first, end in left), left == all_of_it
+    left, whole = [], True
+    for first, end in statements(script):
+        text = "\n".join(lines[first:end])
+        if _handled(lines, first + 1):
+            whole = False
+            if (fed := _FEEDS_LOOP.fullmatch(text)) is None or _HANDLING.search(_without_text(fed[1])):
+                continue
+            text = fed[1]
+        left.append(text)
+    return "\n".join(left), whole
 
 
 def _without_text(line: str) -> str:
@@ -3491,6 +3551,36 @@ def _before_it(raw: bytes, m: re.Match[bytes]) -> bytes | None:
 def _on_own_lines(path: str, raw: bytes) -> bytes:
     """The output with each message of bash's on a line of its own, where all that reads them looks."""
     return _error_pattern(path).sub(lambda m: (b"\n" if _before_it(raw, m) else b"") + m[0], raw)
+
+
+# What bash says of a job in the background that one of these signals ended, and only with job control.
+_JOB_NOTICE = re.compile(
+    rb"\[\d+\][ +-]  (?:Terminated {14}|Interrupt {15}|Broken pipe {13})([^\n]*)(?:\n|$)")
+_MOVED = re.compile(rb"\(wd now: [^\n]*\)\n")  # if the shell has gone to another folder since
+_NOTICE_LINES = 100
+
+
+def _without_notices(raw: bytes) -> bytes:
+    """The output without what bash says of jobs that were stopped: `[1]+  Terminated    sleep 9`. It writes
+    a loop over several lines."""
+    kept, at = [], 0
+    for m in _JOB_NOTICE.finditer(raw):
+        if m.start() < at:
+            continue
+        kept.append(raw[at:m.start()])
+        at = end = m.end()
+        scanner = Scanner()
+        scanner.feed(_decode(m[1]))
+        for _ in range(_NOTICE_LINES):
+            if not scanner.needs_more() or end >= len(raw):
+                break
+            start, end = end, (raw.find(b"\n", end) + 1 or len(raw))
+            scanner.feed(_decode(raw[start:end]).rstrip("\n"))
+        if not scanner.needs_more():
+            at = end
+        if (moved := _MOVED.match(raw, at)) is not None:
+            at = moved.end()
+    return b"".join([*kept, raw[at:]]) if at else raw
 
 
 _READ_PORTS = "{ cat /proc/net/tcp /proc/net/tcp6 2>/dev/null || :; }"

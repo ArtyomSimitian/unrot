@@ -71,9 +71,20 @@ _ASKS = re.compile(
     r"|[a-z]\w{0,60}[=-][#>]|\((?:gdb|lldb|i?pdb|Pdb)\)|In \[\d+\]:|irb\([^\s()]{0,40}\)[\d:]*>)(?:\s|$)")
 
 
+# An interpreter on its own, which then takes what is typed: `node`, not `node app.js` or `node --version`.
+_SESSION = re.compile(r"\s*(?:node(?:js)?|deno(?: repl)?|bun repl|R|lua(?:jit|[\d.]+)?|ghci|php -a|swipl"
+                      r"|duckdb|sqlite3)"
+                      r"(?:\s+-(?!-?(?:v|h|V|version|help)\b)[\w-]+)*\s*(?:#.*)?")
+
+
 def asks_for_input(line: str) -> bool:
-    """Whether a line of shown output is a program's own prompt."""
-    return _ASKS.match(line) is not None
+    """Whether a line of shown output is a program's own prompt, or the end of what the reader types."""
+    return _ASKS.match(line) is not None or ends_input(line)
+
+
+def ends_input(line: str) -> bool:
+    """Whether a line shows Ctrl+D: what stands above it was typed, as below `$ cat > hello.txt`."""
+    return line.rstrip().endswith("^D")
 
 
 class Script(NamedTuple):
@@ -145,12 +156,14 @@ def from_prompts(lines: list[str], start_line: int) -> Script | None:
     Shown output lines after a command become `expected`,
     except after an installer (its output is illustrative) and lines that
     look like comments ("# ..."), which READMEs use to annotate. None of a
-    program that is shown with input, which it doesn't get here, and none
-    below a prompt of another shell."""
+    program that is shown with input, which it doesn't get here, or that is an
+    interpreter on its own (`$ node`, `> 1 + 1`), and none below a prompt of another shell.
+    Nor any below a `^D`: the file that was typed above it is empty here."""
     script: list[str] = []
     numbers: list[int] = []
     expected: list[tuple[int, str]] = []
     compare = False  # whether output lines here belong to a compared command
+    typed = False  # whether a command above got input that it doesn't get here
     prompts = [m for m in map(prompt, lines) if m and (m.group("cmd") or "").strip()]
     if not prompts:
         return None
@@ -178,6 +191,7 @@ def from_prompts(lines: list[str], start_line: int) -> Script | None:
             if compare and asks_for_input(line):
                 del expected[since:]
                 compare = False
+                typed = typed or ends_input(line)
             compare = compare and not other and not (m and m["who"] and m["cmd"])
             if compare and not _COMMENT.match(line):
                 expected.append((readme_line, line))
@@ -187,7 +201,8 @@ def from_prompts(lines: list[str], start_line: int) -> Script | None:
             scan = None
             compare = False
             continue  # a bare prompt
-        compare, since = not is_installer(command), len(expected)
+        compare = not (typed or is_installer(command) or _SESSION.fullmatch(command))
+        since = len(expected)
         if re.search(r"\b(?:cd|pushd|popd)\b", command):
             folder = enters[1] if (enters := _ENTERS.search(command)) else ""
         scan = Scanner()
@@ -205,7 +220,8 @@ def shows_a_session(lines: list[str]) -> bool:
             found := from_prompts(with_dollars(lines), 0)) is None:
         return False
     shown = [ln for i, ln in enumerate(lines) if i not in found.line_map]
-    return any(asks_for_input(ln) or _IN_FOLDER.match(ln.lstrip())
+    return any(map(_SESSION.fullmatch, split_lines(found.text))) or any(
+        asks_for_input(ln) or _IN_FOLDER.match(ln.lstrip())
                or (m := prompt(ln)) and m["who"] and m["cmd"] for ln in shown)
 
 
@@ -251,6 +267,7 @@ class Scanner:
     continued: bool = False  # trailing backslash
     joined: bool = False  # after an operator or a function's name; blank and comment lines may follow
     command_position: bool = True  # whether the next word can be a command or a keyword
+    event: str = ""  # the first `!x` in double quotes, see history_expansion()
 
     def needs_more(self) -> bool:
         return bool(self.quote or self.heredocs or self.body or self.blocks or self.parens
@@ -330,6 +347,7 @@ class Scanner:
             self.command_position = not self.quote and not (self.parens and self.parens[-1].kind == "=(")
         self.continued = False
         i, n = 0, len(line)
+        goes_on = bool(self.quote)  # a text in quotes that began further up
         word_end = -1  # where a word ended, if nothing came after it: a#b is no comment
         while i < n:
             c = line[i]
@@ -354,6 +372,9 @@ class Scanner:
                 if self.quote == '"' and line.startswith("$(", i):
                     i = self._open(line, i + 1, "$(")  # a new context: quotes inside are its own
                     continue
+                if c == "!" and self.quote == '"' and not self.event and (m := _EVENT.match(line, i)):
+                    # bash looks at each line on its own: there, a ' hides what comes after it.
+                    self.event = "" if goes_on and "'" in line[:i] else m[0]
                 i += 1
                 if c == self.quote[-1]:
                     self.quote = ""
@@ -447,6 +468,27 @@ class Scanner:
             self._word(word)
         if self.heredocs and not self.continued and not self.quote:
             self.body = self.heredocs.popleft()
+
+
+# What bash at a terminal takes for an earlier command, also in double quotes: `!/bin/bash`, `!b`. Not a `!`
+# before a blank, `=` or the closing quote, `$!`, `${!x}`, `[!a]` or `\\!`. Nor `!(`, which many shells there
+# are set to leave alone, and `!!`, which always finds one: `echo "Done!!"` prints too much, but runs.
+_EVENT = re.compile(r"""(?<![\\$])(?<!\$\{)(?!(?<=\[)![^\]]{0,200}\])!(?![\s=(!"]|$)[^\s:;"&|<>()=]*""")
+_SCRIPT_FILE = re.compile(r"\s*#!")
+
+
+def history_expansion(script: str) -> tuple[int, str] | None:
+    """The first `!` in double quotes that stops a command at a terminal: its 0-based line, and what bash
+    there looks for among the earlier commands: `echo "#!/bin/bash" >run.sh` says "!/bin/bash: event not
+    found", and doesn't run. A script does run it, and so does unrot. None for what is a script's text."""
+    if "!" not in script or _SCRIPT_FILE.match(script):
+        return None
+    scanner = Scanner()
+    for i, line in enumerate(script.split("\n")):
+        scanner.feed(line)
+        if scanner.event:
+            return i, scanner.event
+    return None
 
 
 def statements(script: str) -> list[tuple[int, int]]:

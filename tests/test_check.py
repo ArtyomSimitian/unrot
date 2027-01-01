@@ -92,6 +92,32 @@ def test_wildcards_and_comments_skip() -> None:
     assert compare(_shown("start", "...", "…", "[...]", "end"), "start\nlots\nend\n") is None
 
 
+@pytest.mark.parametrize(("shown", "real", "same"), [
+    ("Loaded 3 files: a.txt, b.txt, ...", "Loaded 3 files: a.txt, b.txt, c.txt", True),
+    ('{"name": "demo", ...}', '{"name": "demo", "size": 3}', True),
+    ('{"a": 1, …, "z": 2}', '{"a": 1, "b": 5, "c": 6, "z": 2}', True),
+    ("[1, ..., 5, ..., 9]", "[1, 2, 5, 6, 9]", True),
+    ("Once upon a time ...", "Once upon a time there was a file", True),
+    ("Loading files ...", "Loading files ...", True),
+    ("Loaded 3 files: a.txt, b.txt, ...", "Loaded 2 files: a.txt, c.txt", False),
+    ('{"name": "demo", ...}', '{"name": "demo", "size": 3', False),
+    ("[1, ..., 5, ..., 9]", "[1, 2, 6, 9]", False),
+    ('{"a": 1, ...}', '{"a": 1}', False),
+    ("a, ..., b, c", "a, b, c", False),
+    ("Loading files ...", "Loading files failed: no such folder", False),
+    # A program's own, not the README's.
+    ("Loading...", "Loading it in the end", False),
+    ("collecting ... 3 items", "collecting all 3 items", False),
+])
+def test_what_a_shown_line_leaves_out(shown: str, real: str, same: bool) -> None:
+    assert (compare(_shown("first", shown, "last"), f"first\nmore\n{real}\nlast\n") is None) is same
+
+
+def test_a_long_line_with_parts_left_out_is_quick() -> None:
+    with cpu_limit(2):
+        compare(_shown("a, ...," * 2_000 + "b"), ("a, " * 20_000 + "\n") * 5)
+
+
 def test_progress_bars_are_not_required() -> None:
     shown = _shown(
         "Downloading requests-2.31.0-py3-none-any.whl (62 kB)",
@@ -123,6 +149,9 @@ def test_escape_after_a_carriage_return_keeps_the_line() -> None:
     "eta: 0.3",
     "[     ]",
     "[-----]",
+    "Counting objects in the room",
+    "remote: Create a pull request",
+    "Total 7 files",
 ])
 def test_table_cells_and_words_are_not_progress(line: str) -> None:
     m = compare(_shown(line), "something else\n")
@@ -139,9 +168,22 @@ def test_table_cells_and_words_are_not_progress(line: str) -> None:
     "0.0 kB ? eta -:--:--",
     "ETA: 00:12",
     "45%",
+    "remote: Counting objects: 7, done.",
+    "remote: Compressing objects: 100% (5/5), done.",
+    "remote: Total 7 (delta 0), reused 0 (delta 0), pack-reused 7",
+    "Receiving objects: 100% (7/7), 1.5 KiB | 1.5 MiB/s, done.",
+    "Resolving deltas:  42% (8/19)",
+    "Updating files: 100% (1200/1200), done.",
 ])
 def test_progress_forms_are_not_required(line: str) -> None:
     assert compare(_shown(line), "something else\n") is None
+
+
+def test_what_man_says_without_its_pages_is_not_compared() -> None:
+    out = ("This system has been minimized by removing packages and content that are\n"
+           "not required on a system that users do not log into.\n")
+    assert compare(_shown("LS(1)   User Commands   LS(1)"), f"a\n{out}") is None
+    assert compare(_shown("LS(1)   User Commands   LS(1)"), "No manual entry for ls\n") is not None
 
 
 # -- truncated output: only the end of it was kept -------------------------
@@ -490,6 +532,16 @@ def test_the_commands_in_a_help_text() -> None:
     assert compare_help(((1, "  size  used"),), "  size  free\n") is not None
     # Not under another case.
     assert compare_help(((1, "usage: demo [-V]"),), "usage: demo [-v]\n") is not None
+
+
+def test_a_help_text_whose_usage_has_no_colon() -> None:
+    shown = tuple(_shown("  Usage", "    $ demo [<name> ...]", "", "  Options", "    --force, -f  Force it"))
+    real = "Demo 2\n\n  Usage\n    $ demo [<name>]\n\n  Options\n    {}   Force all of them\n"
+    assert compare_help(shown, real.format("--force -f")) is None
+    found = compare_help(shown, real.format("--all -a"))
+    assert found and found.shown == "--force, -f  Force it"
+    # A word at the start of a sentence is none.
+    assert compare_help(((1, "Usage of memory"), (2, "  -f  3 MB")), "Usage of memory\n  -f  4\n") is not None
 
 
 def test_what_only_asks_for_help() -> None:
