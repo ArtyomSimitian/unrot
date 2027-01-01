@@ -248,7 +248,7 @@ def fails_as_shown(shown: list[tuple[int, str]], above: list[tuple[int, str]], o
 
 
 _HELP = re.compile(r"\s--help(?=\s|$)|\s-h$|^\S+ help(?: [\w-]+)*$")
-_USAGE = re.compile(r"\s*usage:", re.IGNORECASE)
+_USAGE = re.compile(r"\s*usage(?::|\s*$)", re.IGNORECASE)  # without the colon: of many Node.js tools
 _NAMES = re.compile(r"\s{1,8}(?:(-{1,2}[A-Za-z].*)|([a-z][\w-]*)\s{2,}\S.*)$")
 _OPTION = re.compile(r"(?<![\w-])--?[A-Za-z][\w-]*")
 # What a help text names itself, and not in a sentence: "  add   Adds one",
@@ -272,7 +272,7 @@ def compare_help(shown: tuple[tuple[int, str], ...], output: str) -> Mismatch | 
     alone: how a help text is wrapped, sorted and worded changes with the
     version and the terminal, and nobody has to do anything about it. An
     option counts as there under any of the names on its line. If either has
-    no "usage:", this may be no help text (`df -h`), and every line counts."""
+    no "usage:" or line "Usage", this may be no help text (`df -h`), and every line counts."""
     there: set[str] = set()
     usage = False
     for line in _screen(output):

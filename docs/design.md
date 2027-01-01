@@ -1038,7 +1038,7 @@ tests (how many pass changes all the time). After `pip install demo`, `demo run`
 - **A part that the README left out** (`a.txt, b.txt, ...`, `{"a": 1, ...}`, `Once upon a time ...`) matches anything
   but the word of an error. Only behind a comma, or behind a space at the end: `Loading...` is what a program prints.
 - **Help texts** (a block that only runs `demo --help` or `demo x -h`, with a
-  "usage:" on both sides) are compared by the options and commands they list,
+  "usage:", or a line "Usage", on both sides) are compared by the options and commands they list,
   each under any of its names. They only count where a help text lists them (or, for options, in
   its usage), not as a word of a sentence.
   Order, wrapping and wording change with the version, the terminal and the

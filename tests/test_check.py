@@ -534,6 +534,16 @@ def test_the_commands_in_a_help_text() -> None:
     assert compare_help(((1, "usage: demo [-V]"),), "usage: demo [-v]\n") is not None
 
 
+def test_a_help_text_whose_usage_has_no_colon() -> None:
+    shown = tuple(_shown("  Usage", "    $ demo [<name> ...]", "", "  Options", "    --force, -f  Force it"))
+    real = "Demo 2\n\n  Usage\n    $ demo [<name>]\n\n  Options\n    {}   Force all of them\n"
+    assert compare_help(shown, real.format("--force -f")) is None
+    found = compare_help(shown, real.format("--all -a"))
+    assert found and found.shown == "--force, -f  Force it"
+    # A word at the start of a sentence is none.
+    assert compare_help(((1, "Usage of memory"), (2, "  -f  3 MB")), "Usage of memory\n  -f  4\n") is not None
+
+
 def test_what_only_asks_for_help() -> None:
     assert all(map(only_asks_help, ("pip install demo\ncd app\ndemo --help  # all of it\n", "demo run -h",
                                     "demo help run")))
