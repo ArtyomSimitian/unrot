@@ -571,6 +571,7 @@ How a block runs (accepted Dec 21, revised after the second audit):
    and doesn't run (`script.history_expansion`). unrot looks for such a `!` in double quotes in the blocks that worked, and leaves a note;
    with `--strict` the step fails, and the run goes on. Not in a here-document, a script's text (`#!` at the top) or a block marked `sh`, nor
    after `set +H`. Known gaps: a `!` without quotes (`Hello!;`), `!(`, and `!!`, which prints an earlier command and goes on.
+   `!$`, `!*`, `!^` and `!1` put in words of one: for these the note says so, not "event not found".
 2. Each block is written as root to `/tmp/unrot/block_<n>_<random>.sh`,
    mode 0444, in a root-owned directory, so a block can't replace a later
    block's file (a FIFO or a link to `/dev/null` would hang it or fake a

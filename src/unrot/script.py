@@ -478,7 +478,10 @@ class Scanner:
 # What bash at a terminal takes for an earlier command, also in double quotes: `!/bin/bash`, `!b`. Not a `!`
 # before a blank, `=` or the closing quote, `$!`, `${!x}`, `[!a]` or `\\!`. Nor `!(`, which many shells there
 # are set to leave alone, and `!!`, which always finds one: `echo "Done!!"` prints too much, but runs.
-_EVENT = re.compile(r"""(?<![\\$])(?<!\$\{)(?!(?<=\[)![^\]]{0,200}\])!(?![\s=(!"]|$)[^\s:;"&|<>()=]*""")
+_EVENT = re.compile(r"""(?<!(?<!!)!)(?<![\\$])(?<!\$\{)(?!(?<=\[)![^\]]{0,200}\])"""
+                    r"""!(?![\s=(!"]|$)[^\s:;"&|<>()=]*""")
+# The words of an earlier command, or the command with a number: these it finds.
+PUTS_WORDS = re.compile(r"![$*^%#]|!-?\d")
 _SCRIPT_FILE = re.compile(r"\s*#!")
 
 

@@ -1428,6 +1428,18 @@ def test_what_is_shown_above_a_manual_page_is_compared(tmp_path, monkeypatch, ca
     assert block["status"] == status and (status != "fail" or block["line"] == 3)
 
 
+@pytest.mark.parametrize("strict", [False, True])
+def test_words_of_an_earlier_command(tmp_path, monkeypatch, capsys, strict: bool) -> None:
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    FakeShell.results, FakeShell.calls = [OK], []
+    repo = _make_repo(tmp_path)
+    _write(repo, '```bash\necho "!*.md" >>.gitignore\n```\n')
+    assert main(["run", str(repo), "--json", *["--strict"] * strict]) == int(strict)
+    out = capsys.readouterr().out
+    assert "puts in words of it" in out and "event not found" not in out
+
+
 @pytest.mark.parametrize("flags, block, install", [
     ((), 600, 1800),
     (("--total-timeout", "900"), 600, 900),

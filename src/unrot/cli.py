@@ -52,7 +52,7 @@ from unrot.needs import ONLY_THE_READER, commands_in, missing_need
 from unrot.planner import COULDNT_VERIFY, Step, apt_without_update, prepare_all
 from unrot.rules import commands_by_line, paths_here, written_by
 from unrot.retry import BLOCK_TIMEOUT, UV_PIP, Budget, Ran, from_failure, run_step
-from unrot.script import history_expansion, language, split_lines
+from unrot.script import PUTS_WORDS, history_expansion, language, split_lines
 from unrot.second_look import (DEFAULT_LIMIT, KEY, MODEL_NAME, NO_ANSWER, NOT_ASKED, PROBLEM, AiError, Look,
                                connect, look, take_key)
 from unrot.shown import ShownFiles
@@ -1451,14 +1451,18 @@ def _events(steps: list[Step], results: dict[int, BlockResult],
         if ran is not None and ran.ok and language(s.block.info) != "sh" and (
                 event := history_expansion(s.script or "")) is not None:
             line, what = event[0] + 1, event[1]
+            says = (f"At a terminal, {what} stands for words of an earlier command." if PUTS_WORDS.match(what)
+                    else f"bash: {what}: event not found")
             found[s.block.index] = s.readme_line(line), what, replace(
-                ran, exit_code=1, failed_line=line, output=f"{ran.output}bash: {what}: event not found\n")
+                ran, exit_code=1, failed_line=line, output=f"{ran.output}{says}\n")
     return found
 
 
 def _event_note(line: int, event: str, strict: bool) -> str:
     return (f"line {line} has `{report.clean(event)}` in double quotes. bash at a terminal looks for an "
-            "earlier command there, and mostly stops with \"event not found\". unrot ran it as in a script"
+            "earlier command there, and "
+            + ("puts in words of it" if PUTS_WORDS.match(event) else 'mostly stops with "event not found"')
+            + ". unrot ran it as in a script"
             + (", where it works" if strict else "") + "; the README should put the `!` in single quotes")
 
 

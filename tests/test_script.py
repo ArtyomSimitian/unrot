@@ -167,7 +167,7 @@ def test_a_prompt_of_another_shell_is_no_output(first: str, asked: str) -> None:
     ('docker run -e "SA_PASSWORD=yourStrong(!)Password" x', (0, "!")),
     ("""python3 -c "print('hi!')\"""", (0, "!'")), ('echo one\necho "a\\"!x"', (1, "!x")),
     ('echo "one\ntwo!x"', (1, "!x")), ('echo "$(echo "a!b")"', (0, "!b")), ('echo "a! b!c"', (0, "!c")),
-    ('cat <<E\na\nE\necho "a!b"', (3, "!b")),
+    ('cat <<E\na\nE\necho "a!b"', (3, "!b")), ('echo "a!!!b"', (0, "!b")),
 ])
 def test_what_a_terminal_takes_for_an_earlier_command(command: str, event: tuple[int, str]) -> None:
     assert history_expansion(command) == event
@@ -179,6 +179,7 @@ def test_what_a_terminal_takes_for_an_earlier_command(command: str, event: tuple
     'cat >run.sh <<EOF\n#!/bin/bash\necho "a!b"\nEOF', """git commit -m "$(cat <<'E'\na!b\nE\n)\"""",
     '#!/bin/bash\necho "a!b"', 'echo hi # "a!b"', """echo "one\nit's two!x\"""", 'echo "$(echo \'a!b\')"',
     'if [ "$x" != "y" ] && ! [ -f z ]; then echo "no!"; fi', "echo 'one\n\"two!x\"'", 'echo "Done!!"',
+    'echo "Done!!x"',
 ])
 def test_a_mark_that_a_terminal_leaves_alone(command: str) -> None:
     assert history_expansion(command) is None
