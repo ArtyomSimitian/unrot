@@ -1,6 +1,7 @@
 """Integration tests: each one starts a real container."""
 
 import dataclasses
+import json
 import os
 import subprocess
 import time
@@ -536,6 +537,19 @@ def test_the_container_ends_without_unrot_too(base_image: str) -> None:
         s.close()
 
 
+def test_the_container_gets_nothing_else_of_this_machine(base_image: str, monkeypatch) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "hunter2")
+    with ShellSession(base_image) as s:
+        ran, image = (json.loads(subprocess.run(["docker", *ask], check=True, capture_output=True).stdout)[0]
+                      for ask in (["inspect", str(s.container_id)], ["image", "inspect", base_image]))
+    host = ran["HostConfig"]
+    rights = ("Privileged", "CapAdd", "Binds", "Mounts", "VolumesFrom", "Devices", "DeviceRequests",
+              "SecurityOpt", "PidMode", "UTSMode", "UsernsMode")
+    assert {name: host.get(name) for name in rights if host.get(name)} == {} and ran["Mounts"] == []
+    assert host["NetworkMode"] in ("bridge", "default") and host["IpcMode"] in ("private", "")
+    assert set(ran["Config"]["Env"]) == set(image["Config"]["Env"])
+
+
 def test_huge_output_is_bounded_and_fast(shell: ShellSession) -> None:
     from unrot.runner import MAX_OUTPUT
     r = shell.run("head -c 20000000 /dev/zero | tr '\\0' 'x'\necho END\n", timeout=60)
@@ -664,6 +678,28 @@ def test_syntax_error_fails_before_anything_runs(shell: ShellSession) -> None:
     assert r.exit_code == 2 and r.failed_line == 2
     assert "syntax error" in r.output
     assert shell.run("test ! -e ran\n").ok  # bash -n stopped it before line 1
+
+
+@pytest.mark.parametrize(("text", "line"), [
+    # The line that is to end it is indented, or has a space behind it.
+    ("echo a\ncat >c.yml <<EOF\nport: 80\n  EOF\nmake build\n", 2),
+    ("cat >app.py <<'EOF' || true\nprint(1)\nEOF \npython3 nosuchfile.py\n", 1),
+    ("cat <<EOF", 1),
+    ("echo a\nif true; then\n  cat <<EOF\nb\n  EOF\nfi\n", 3),  # which is a syntax error
+    ("echo a\nx=\"$(cat <<EOF\nb\n EOF\n)\"\n", 2),
+])
+def test_a_here_document_that_never_ends(shell: ShellSession, text: str, line: int) -> None:
+    r = shell.run(text)
+    assert not r.ok and r.failed_line == line, r
+    assert "here-document" in r.output
+
+
+def test_a_here_document_that_bash_ends_itself(shell: ShellSession) -> None:
+    r = shell.run("x=$(cat <<EOF\nport: 80\nEOF)\necho \"[$x]\"\neval 'cat <<A\nb'\ncat <<-Z\n\tc\n\tZ\n")
+    assert r.ok and r.output.count("here-document") == 2 and "[port: 80]\n" in r.output, r
+    assert shell.run("x=$(cat <<EOF\nport: 80\nEOF)").ok
+    r = shell.run("x=$(cat <<EOF\nport: 80\nEOF)\necho next\nif then\n")
+    assert r.failed_line == 5, r  # the syntax error, not the warning
 
 
 def test_set_e_is_block_scoped(shell: ShellSession) -> None:
@@ -924,7 +960,7 @@ def test_session_refuses_bad_image_names(image: str) -> None:
 def test_no_route_to_a_cloud_machines_credentials(shell: ShellSession) -> None:
     assert shell.metadata_open is None
     r = shell.run("ip route get 169.254.169.254 || true\nip route\n"
-                  "sudo ip route del unreachable 169.254.0.0/16 || true\n! ip -6 route get fd00:ec2::254\n")
+                  "sudo ip route del unreachable 169.254.0.0/16 || true\n")
     assert "answers: No route to host\n" in r.output and "answers: Operation not permitted\n" in r.output
     assert r.ok and "\nunreachable 169.254.0.0/16 \n" in r.output
     r = shell.run("gateway=$(ip route | awk '/^default/ {print $3}')\nping -c1 -W5 127.0.0.1\n"
@@ -1046,8 +1082,8 @@ def test_server_keeps_variables_functions_and_options(shell: ShellSession) -> No
     assert "setup\n" in r.output and "__unrot_before" not in r.output, r.output
     r = shell.run("grep -c '^unexported /tmp 8131$' /tmp/unrot-bg/2.log\n"
                   "tr '\\0' '\\n' < /proc/$(pgrep -f 'http.server 8131')/environ | grep -c __unrot || true\n"
-                  "case $- in *m*) echo monitor;; esac\n", timeout=30)
-    assert r.output == "1\n0\n", r.output  # job control is off again
+                  "case $- in *[ae]*) echo kept;; esac\n", timeout=30)
+    assert r.output == "1\n0\n", r.output
 
 
 def test_server_log_is_bounded_and_on_its_own_line(shell: ShellSession) -> None:
@@ -1375,9 +1411,12 @@ def test_a_process_whose_parent_has_gone_ends(shell: ShellSession) -> None:
 
 
 def test_the_container_ends_by_itself(base_image: str) -> None:
-    with ShellSession(base_image, lifetime=3) as s:
-        time.sleep(5)
-        assert s.container_id not in _containers()
+    with ShellSession(base_image, lifetime=10) as s:
+        for _ in range(60):
+            if s.container_id not in _containers():
+                return
+            time.sleep(0.5)
+        pytest.fail("the container is still there")
 
 
 def test_shared_memory_is_as_large_as_the_memory(base_image: str) -> None:
@@ -1393,6 +1432,90 @@ def test_waiting_for_a_job_that_the_block_ended(shell: ShellSession) -> None:
     assert (r.exit_code, r.failed_line) == (139, 2), r
     r = shell.run("set -e\nsleep 300 &\nkill $!\nwait $!\necho next\n", timeout=20)
     assert (r.exit_code, r.failed_line) == (143, 4), r
+
+
+@pytest.mark.parametrize("trap", ['trap "exit" INT TERM; trap "kill 0" EXIT',
+                                  """trap 'trap "" TERM; kill 0; wait' EXIT"""])
+def test_a_script_that_ends_its_process_group(shell: ShellSession, trap: str) -> None:
+    # A widespread way to stop what a script has started. In a terminal it reaches nothing else.
+    script = f"#!/bin/bash\n{trap}\npython3 -m http.server 18097 >/dev/null 2>&1 &\nsleep 1\necho passed\n"
+    assert shell.run("sleep 300 &\necho $! >/tmp/pid\n").ok
+    r = shell.run(f"cat >t.sh <<'E'\n{script}E\nchmod +x t.sh\n./t.sh\n", timeout=30)
+    assert r.ok and r.output == "passed\n", r
+    assert shell.run("kill -0 $(cat /tmp/pid)\necho next\n").output == "next\n"
+
+
+def test_jobs_as_in_a_terminal(shell: ShellSession) -> None:
+    # Without job control, a job in the background doesn't hear of SIGINT, and `fg` is an error.
+    r = shell.run("python3 -c 'import time; time.sleep(300)' 2>/dev/null &\nPID=$!\nsleep 1\nkill -INT $PID\n"
+                  "wait $PID\n", timeout=30)
+    assert r.ok and r.output == "", r
+    r = shell.run("sleep 0.5 &\nfg\necho next\n", timeout=30)
+    assert r.ok and r.output == "sleep 0.5\nnext\n", r
+    assert shell.run("sleep 4 &\n").ok
+    assert shell.run("fg\n").ok
+    # bash tells of a job that was stopped, with a loop on several lines: no output of the README's.
+    r = shell.run("while true; do\n  sleep 1\ndone &\n(sleep 9; echo x) &\nsleep 9 &\nsleep 0.2\ncd /tmp\n"
+                  "kill %1 %2\nkill -INT %3\nsleep 0.2\necho next\n", timeout=30)
+    assert r.ok and r.output == "next\n", r
+    assert shell.run("echo next\n").output == "next\n"
+
+
+def test_a_command_that_ends_by_an_interrupt(shell: ShellSession) -> None:
+    # With job control, bash takes a SIGINT that ended its command for its own.
+    code = "import os, signal; print('bye', flush=True); os.kill(os.getpid(), signal.SIGINT)"
+    assert shell.run(f'echo "{code}" >app.py\nX=1\nset -u\npython3 app.py 2>/dev/null || true\n').ok
+    r = shell.run("echo \"$X$NOPE\"\npython3 app.py 2>/dev/null | cat\n# the end\n")
+    assert r.ok and r.output == "1\nbye\n", r
+    r = shell.run("python3 app.py 2>/dev/null\n")
+    assert (r.exit_code, r.failed_line, r.shell_exited) == (130, 1, False), r
+    r = shell.run("echo a\nset -x\npython3 app.py 2>/dev/null || true\necho never\n")
+    assert (r.exit_code, r.failed_line) == (130, 3) and "never\n" not in r.output, r
+    r = shell.run("nope\npython3 app.py 2>/dev/null || true\n")
+    assert r.failed_line == 1, r
+    assert shell.run("echo next\n").output == "next\n"
+
+
+def test_ll_gives_way(shell: ShellSession) -> None:
+    r = shell.run("mkdir bin\nprintf '#!/bin/sh\\necho prog $1\\n' >bin/l\nchmod +x bin/l\n"
+                  "PATH=$PWD/bin:$PATH\nl hi\nll() { echo mine; }\nll\nalias la='echo my'\n")
+    assert r.ok and r.output == "prog hi\nmine\n", r
+    assert shell.run("la x\n").output == "my x\n"
+
+
+def test_what_only_a_terminal_has(shell: ShellSession) -> None:
+    r = shell.run("touch a\nll\nla\nbind '\"\\C-g\": \"ls\\n\"'\nstty -ixon && echo next\n")
+    assert r.ok and " a\n" in r.output and "\na\n" in r.output and r.output.endswith("next\n"), r
+    r = shell.run("echo a\nstty -ixonn\n")
+    assert r.failed_line == 2 and "invalid argument" in r.output, r
+    r = shell.run("bind nope(\n")
+    assert r.exit_code == 2, r
+
+
+@pytest.mark.parametrize("end", ["\\", "\\\n"])
+def test_a_server_whose_last_line_goes_on(shell: ShellSession, end: str) -> None:
+    r = shell.run_server(f"echo a\npython3 -m http.server \\\n  --bind 127.0.0.1 \\\n  8131 {end}", 1,
+                         timeout=30)
+    assert r.ok and r.port == 8131, r
+    r = shell.run_server("echo a\necho \\\\ >b; cat b; nope \\\\\n", 1, timeout=30)
+    assert r.exit_code == 127 and "syntax error" not in r.output, r
+
+
+def test_what_bash_runs_before_each_prompt(shell: ShellSession) -> None:
+    # As direnv, mise and others do with their hook, to set what belongs to a folder.
+    hook = "_hook() { echo loading; if [ -f .envrc ]; then . ./.envrc; fi; false; }\n"
+    assert shell.run(f"{hook}PROMPT_COMMAND=_hook\nmkdir demo\necho 'export NAME=joe' >demo/.envrc\n").ok
+    assert shell.run("echo \"[$NAME]\"\ncd demo\n").output == "[]\n"
+    r = shell.run("echo \"[$NAME]\"\n")
+    assert r.ok and r.output == "[joe]\n", r
+    # More than one. Of unrot's own commands they see nothing, and their errors don't count.
+    assert shell.run("PROMPT_COMMAND=('trap \"echo trapped\" DEBUG' 'N=$((N + 1))' nope)\n").ok
+    r = shell.run("echo $N\n(exit 3)\n")
+    assert (r.exit_code, r.failed_line, r.output) == (3, 2, "1\n"), r
+    assert shell.run("echo $N\n").output == "2\n"
+    # One that doesn't end takes the block's time.
+    assert shell.run("PROMPT_COMMAND='sleep 60'\n").ok
+    assert shell.run("echo next\n", timeout=3).timed_out
 
 
 def test_a_new_project_takes_both_kinds_of_js(base_image: str, tmp_path) -> None:

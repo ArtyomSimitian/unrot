@@ -71,9 +71,9 @@ If the README is right, put <!-- unrot: skip "why" --> on a line of its own abov
 |---|---|
 | `pass` | Its commands worked. If the README shows their output, that appeared too (versions, dates, paths and extra lines may differ; [some isn't compared](#what-it-cant-check)). Or a command failed with just the error that the README shows for it. |
 | `fail` | It went wrong, or a line that didn't run can't work for anyone, such as an option that your program doesn't have. unrot stops at a step that goes wrong, as a new user would, so fix it and run again to see what comes next. |
-| `couldn't-verify` | It needs something the container doesn't have, such as an API key, or its error doesn't show whose mistake it is. The next blocks still run. |
+| `couldn't-verify` | It needs something the container doesn't have, such as an API key, or its error doesn't show whose mistake it is. The next blocks still run, unless it took all the time or ended the shell. |
 | `skipped` | Not a shell command, only for another system, a second way to do the same, an uninstall that would get in the way, or left out by [a comment](#when-unrot-guesses-wrong). |
-| `not reached` | An earlier block failed. |
+| `not reached` | An earlier block failed, or ended the run. |
 
 | The README is | What it means | Exit code |
 |---|---|---|
@@ -88,7 +88,8 @@ Exit code 2 means that unrot couldn't do its job, for example because Docker isn
 unrot presses Enter when a program such as an installer asks something, and keeps a
 web server running for the steps after it. If the README uses a tool such as uv or Poetry without
 saying how to get it or that it is needed, unrot installs the tool, goes on and leaves a note
-(with `--strict`, that is a failure). The same goes for a tool that is only there in a new terminal, if the README
+(with `--strict`, that is a failure). The same goes for a `!` in double quotes, which only a script can run (`echo "#!/bin/bash"`
+says "event not found" at a terminal), for a tool that is only there in a new terminal, if the README
 doesn't say to open one, for a virtual environment that uv needs and the README doesn't mention, and for a step that begins in another folder than where the last one ended, as if a `cd ..` was
 forgotten (with `--strict`, a failure unless a heading stands in between). `--json` prints everything for a script to read, and `unrot run --help`
 lists the limits: 10 minutes for a block (longer while it still installs
@@ -139,7 +140,8 @@ Read it before you use it: running isn't proof that it's what you meant.
 - **A repo that isn't public yet**, except your own: if the README clones the repo that is the folder's
   `origin`, it gets your copy, with what you haven't pushed. A `git pull` leaves that as it is. A clone with
   `sudo` or of another branch comes from GitHub, and so does `git+https://...` with uv. A note then says so.
-- **Output that the README shows** for a block that installs something, in a comment, or as JSON.
+- **Output that the README shows** for a block that installs something, in a comment, or as JSON. Nor
+  a decimal number in any output, which could be a version: `0.95` passes for `0.10`.
 - **Code that isn't a shell command**, such as a Python example, and commands inside a sentence,
   except an install command if no code block has one. It only reads the rest, and a note says
   what it finds: a function that your installed package doesn't have, or a package that isn't on PyPI or npm.
@@ -252,8 +254,8 @@ it would run a stranger's commands next to your secrets.
 
 ## When unrot guesses wrong
 
-Put one of these comments right above the code block. It doesn't show on the
-rendered page:
+Put one of these comments right above the code block, with no text or heading in between. It doesn't
+show on the rendered page:
 
 ```markdown
 <!-- unrot: skip "needs a running Postgres" -->
@@ -266,7 +268,7 @@ Otherwise it ends the list or the quote, and later blocks may be read as somethi
 
 `run` runs a shell block that unrot would leave out. `background` is for a server that
 the next blocks talk to. A comment that unrot doesn't know leaves the block out, and the
-report says so. If unrot blames a README that is fine, please
+report says so. It also names a comment that no block gets. If unrot blames a README that is fine, please
 [open an issue](https://github.com/ArtyomSimitian/unrot/issues).
 
 ## More

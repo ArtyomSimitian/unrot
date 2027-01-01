@@ -1157,7 +1157,7 @@ def has_remote(path: Path) -> bool:
 
 def _git(path: Path, *args: str) -> str | None:
     out = _git_bytes(path, *args)
-    return None if out is None else out.decode(errors="replace").strip()
+    return None if out is None else os.fsdecode(out).removesuffix("\n")  # a folder may end in a space
 
 
 def _git_bytes(path: Path, *args: str) -> bytes | None:

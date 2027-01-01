@@ -30,11 +30,13 @@ from itertools import dropwhile, pairwise
 from urllib.parse import unquote
 
 from unrot.check import CONDAS, not_installs, package_name as _plain
-from unrot.needs import error_lines
+from unrot.commands import KNOWN, looks_like_commands
+from unrot.needs import commands_in, error_lines
+from unrot.parser import parse
 from unrot.rules import Simple, commands_by_line, names_ours
-from unrot.script import split_lines
+from unrot.script import SHELL_LANGS, language, split_lines
 from unrot.runner import BLOCK_DIR
-from unrot.verdict import COMMON_TOOLS, installs
+from unrot.verdict import COMMON_TOOLS, installs, installs_repo, sets_up_repo, uses_repo
 
 CLEAR, UNCLEAR = "clear", "unclear"
 
@@ -121,6 +123,7 @@ APART = _kind("installed only as a tool of its own, where Python doesn't find it
               _FOLDER, _SETUP)
 NO_TARGET = _kind("the project that it clones has no such make target")
 NO_FOLDER = _kind("it writes into a folder that nobody has made")
+GO_GET = _kind("`go get` doesn't install programs any more, `go install` does, with a version", _TOOL)
 CUT = _kind("a line break cuts the command in two")
 DASH = _kind("a long dash stands where an option needs `-` or `--`")
 NOTE = _kind("npm takes the note after `//` for a folder to install")
@@ -408,12 +411,12 @@ def _by_a_plugin(command: str, readme: str) -> bool:
 
 
 def clear_error(output: list[str], command: str, above: str = "", readme: str = "",
-                own: Collection[str] = (), lead_in: str = "", ran: str = "") -> Kind | None:
+                own: Collection[str] = (), lead_in: str = "", ran: str = "", start: int = 0) -> Kind | None:
     """What went wrong, if the error of a failed command (as screen lines)
     can't be from where or how unrot ran it. `above`: the block's commands
     before it. `own`: the names of the repo's package, which can't be imported
     from inside its unbuilt source. `lead_in`: the text right above the block.
-    `ran`: the README's commands that worked before it."""
+    `ran`: the README's commands that worked before it. `start`: the README line of the block."""
     if _UNFILLED.search(command):
         return TEMPLATE
     if any(map(_FROM_PIPX.match, output[-_NEAR_END:])):
@@ -430,6 +433,8 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
         return None
     if dashes:
         return DASH
+    if _NO_GO_GET.search(text) and gets_program(command, readme):
+        return GO_GET
     if _TESTS.search(not_installs(command)) and not (kind is SCRIPT and "npm" in command):
         return None  # a test that fails says something about the code
     if _CLONE.search(above) and _NOT_THERE.search("\n".join(output[-3:] if not text else [text])):
@@ -482,7 +487,8 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
         local = re.search(rf"(?<![\w-]){m[1]}(?:/|\.py\b)", readme)
         if "-" in m[1]:
             return None if elsewhere or local else NO_MODULE
-        return None if elsewhere or local or _provided(m[1], readme, own) else IMPORT
+        return None if elsewhere or local or _provided(m[1], readme, own) or _told_of_extra(
+            m[1], command, f"{ran}\n{above}", readme, own, start) else IMPORT
     if kind is NO_REPO and (_SAMPLE_OWNER.match(wants_login(near, command) or "") or _LOGS_IN.search(readme)):
         return None
     if kind in (PACKAGE, BUILD, LIBRARY, IMPORT) and (
@@ -502,6 +508,12 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
     if kind is PACKAGE and (_APT.search(text) and _newer_release(lead_in)
                             or _UNPUBLISHED.search(f"{lead_in}\n{above}\n{command}")):
         return None
+    if kind is PACKAGE and _APT.search(text) and _other_apt_repo(lead_in, f"{ran}\n{above}\n{command}"):
+        return None
+    if kind is PACKAGE and any(
+            is_readers_package(name) and name in command and _plain(name) not in map(_plain, own)
+            for names in _PACKAGE_ASKED.findall(text) for name in names):
+        return None  # `pip install myplugin`, for those who will have one
     if kind is PACKAGE and (m := _PIP_FINDS_NONE.search(text)) and _shown_as_yours(
             re.split(r"[^\w.-]", text[m.end():], maxsplit=1)[0], readme, own):
         return None
@@ -520,6 +532,10 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
         return None
     if kind is OPTION and _SAMPLE_COMMAND.search(text):
         return None  # `demo COMMAND --help`
+    if kind is OPTION and any(map(_NO_FLASK_APP.match, output)) and not (
+            uses_repo(f"{ran}\n{above}") and not installs_repo(readme) and not any(
+                installs(name, readme) for name in own)):
+        return None  # the command is one of the reader's app, unless the project is the app
     if kind is LIBRARY and _PLAYS_SOUND.search(text) and _HAS_SOUND.search(readme):
         return None  # "Requirements: Linux with PipeWire": such a desktop has it, unlike this machine
     if kind is UVX_PROGRAM and (
@@ -563,6 +579,8 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
             if _provided(m[1], readme, own, command) and not _is_empty(
                     m[1], _FRAME.findall(near), readme, own):
                 return None
+            if _told_of_extra(m[1], command, f"{ran}\n{above}", readme, own, start):
+                return None
     if kind is BAD_URL and not _SPACE_IN_URL.search(command):
         return None  # a script's own curl, or an address that comes from elsewhere
     if kind in (OPTION, FLAG, WORDS, VALUE, NEEDS_OPTION, NEEDS_ARGUMENT, CUT) and re.search(
@@ -582,7 +600,7 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
         if "\nException ignored in" in f"\n{near}":
             return None  # from cleaning up after another error
         if kind is IMPORT and not (frames and _INSTALLED.search(frames[-1])) and (
-                _others_installed(lead_in, readme)):
+                _others_installed(lead_in, readme) or _set_up_in_text(readme, f"{ran}\n{above}", own)):
             return None  # "It needs `pip install -r x/requirements.txt`:"
         if frames and frames[-1] == "<string>" and not re.search(r"\s-\w*c(?=[\s'\"$])|<<", command):
             return None  # what a program tried with a Python of its own, before it said what is wrong
@@ -661,8 +679,10 @@ _CONDA_FINDS_NONE = re.compile(r"^PackagesNotFound", re.MULTILINE)
 _NOT_FOUND = re.compile(r"^  - (?!https?://)(\S+)", re.MULTILINE)
 _FOR_LINUX = re.compile(r"^Platform: linux-64$", re.MULTILINE)  # there are fewer for ARM
 _SAMPLE_COMMAND = re.compile(r"\bNo such command '(?:SUB)?(?:COMMAND|CMD)'")
+_NO_GO_GET = re.compile(r"^\W*'?go get'? is no longer supported outside a module\b", re.MULTILINE)
 _NO_SUCH_PATH = re.compile(r"^Hint: It looks like a path\. File '\.\.?/[\w./-]*' does not exist\.$",
                            re.MULTILINE)
+_NO_FLASK_APP = re.compile(r"(?:Error: )?Could not locate a Flask application\.")
 _FROM_CHECKOUT = re.compile(r"^ImportError: cannot import name '\w+' from '([\w-]+)\.[\w.]+' "
                             r"\((?![^\n]*/(?:site|dist)-packages/)", re.MULTILINE)
 _TOML = re.compile(r"^[ \t]*```toml\b[^\n]*\n(.*?)^[ \t]*```", re.MULTILINE | re.DOTALL)
@@ -675,11 +695,75 @@ def _long_dashes(command: str) -> set[str]:
                      for w in c.words[1:] if (m := _LONG_DASH.match(w.text)) and m[0] in bare}
 
 
+_A_LIBRARY = re.compile(r"\b(?:library|package|module|sdk|api|dependency|import|embed\w*)\b", re.IGNORECASE)
+_READY_MADE = re.compile(r"/releases\b|\breleases? page\b|\bbinar(?:y|ies)\b", re.IGNORECASE)
+
+
+@lru_cache(maxsize=32)
+def gets_program(command: str, readme: str) -> bool:
+    """Whether a `go get x/demo` is to install a program, as it did up to Go 1.17: the README runs `demo`
+    below it, doesn't speak of a library there, and shows no other way to get the program. For a library it
+    needs only the reader's own project, and many a project is both."""
+    paths = {re.sub(r"@\S*$", "", a) for c in commands_in(command)
+             if c.name == "go" and c.args()[:1] == ["get"] for a in c.args()[1:]}
+    return any((m := re.fullmatch(r"[\w.-]+\.\w+/(?:[\w.~-]+/)*?([\w.-]*\w)(?:/v\d+)?", path)) is not None
+               and m[1] not in KNOWN and _only_by_go_get(m[1], path, readme) for path in paths)
+
+
+def _only_by_go_get(program: str, path: str, readme: str) -> bool:
+    blocks = parse(readme)
+    gets = re.compile(rf"\bgo get\b[^\n]*{re.escape(path)}")
+    at = next((i for i, b in enumerate(blocks) if gets.search(b.text)), None)
+    if at is None or _A_LIBRARY.search("\n".join([*blocks[at].headings[-1:], blocks[at].prose_before or ""])):
+        return False
+    others = "\n".join(line for line in split_lines(readme) if not re.search(r"\bgo get\b", line))
+    if f'"{path}' in others or _READY_MADE.search(others) or installs(program, others) or (
+            re.search(rf"\bgit clone\b[^\n]*/{re.escape(program)}\b", others)):
+        return False
+    return any(c.name == program for b in blocks[at:] if language(b.info) in SHELL_LANGS or not b.info and (
+        looks_like_commands(split_lines(b.text), (program,)))
+        for c in commands_in(re.sub(r"(?m)^[ \t]*[$%>] ", "", b.text)))
+
+
 def _newer_release(lead_in: str) -> bool:
     """Whether the text above a command says it is for a newer Ubuntu than
     the image's, or for a Debian that isn't out: "- Ubuntu 26.04 LTS:"."""
     releases = list(_RELEASE.finditer(lead_in))
     return bool(releases) and all(m[1] is None or (int(m[1]), int(m[2])) > _IMAGE_RELEASE for m in releases)
+
+
+# "Follow its repository setup instructions before running:", "Add our PPA, then:"
+# Not "Setting up the repository", which is git's, nor "has been added to the official repositories".
+_ITS_REPO = (r"(?:\bPPA\b|\bapt sources?\b|\b(?:apt|package|third-party|universe)`? repositor(?:y|ies)\b"
+             r"|\b(?:its|their|our) (?:[\w-]+ ){0,2}repositor(?:y|ies)\b"
+             r"|\[[^\]\n]{0,60}\brepositor(?:y|ies)\b[^\]\n]{0,60}\]\()")
+_SETS_UP_APT = re.compile(
+    r"\b(?:set(?:ting)? up|add(?:ing|ed)?|enabl(?:e|ed|ing)|configur(?:e|ed|ing))\b"
+    rf"(?:(?! to )[^.\n]){{0,60}}?{_ITS_REPO}"
+    rf"|{_ITS_REPO}[^.\n]{{0,20}}\b(?:set-?up|instructions?)\b", re.IGNORECASE)
+_ADDS_APT = re.compile(r"\badd-apt-repository\b|\bapt-add-repository\b|/etc/apt/sources\.list|\bextrepo\b")
+
+
+def _other_apt_repo(lead_in: str, commands: str) -> bool:
+    """Whether the text right above `apt install x` has the reader set up another source for apt first,
+    which no command did."""
+    return _ADDS_APT.search(commands) is None and any(
+        _DONT.search(lead_in[lead_in.rfind("\n", 0, m.start()) + 1:m.start()]) is None
+        for m in _SETS_UP_APT.finditer(lead_in))
+
+
+# What pip, npm and uv say they looked for: "'myplugin@*' is not in this registry"
+_PACKAGE_ASKED = re.compile(
+    r"^ERROR: No matching distribution found for ([\w.-]+)|^npm (?:ERR!|error) 404 +'(@?[\w./-]+)@"
+    r"|\bBecause ([\w.-]+) was not found in the package registry\b", re.MULTILINE)
+_READERS_PACKAGE = re.compile(
+    r"@?(?:[\w.-]+[-_./])?(?:my|your)[-_.]?(?:package|plug-?in|module|lib(?:rary)?|project|tool|extension|app)",
+    re.IGNORECASE)
+
+
+def is_readers_package(name: str) -> bool:
+    """Whether a name only stands for a package that the reader may write: `myplugin`, `demo-my-tool`."""
+    return _READERS_PACKAGE.fullmatch(name) is not None
 
 
 def _shown_as_yours(package: str, readme: str, own: Collection[str]) -> bool:
@@ -707,12 +791,145 @@ def _says_extra(command: str, before: str) -> bool:
     command before it installed that."""
     above = before.rstrip("\n").rpartition("\n")[2].lstrip()
     m = _NEEDS_EXTRA.search(command) or above.startswith("#") and _NEEDS_EXTRA.search(above)
-    if not m:
-        return False
+    return m is not None and m is not False and not _brings_extra(f"{before}\n{command}", m[1])
+
+
+def _brings_extra(commands: str, extra: str) -> bool:
+    """Whether one of these commands asks for an extra, or for all of them."""
     # `demo[plot]`, `demo[all]`, `uv sync --extra plot`, `poetry install -E plot`, `--all-extras`
     asked = re.compile(r"--all-extras\b|(?:\[[^\]\n]{0,200}|(?:--extras?|-E)[ =][^\n]{0,200})"
-                       rf"(?<![\w-])(?i:{re.escape(m[1])}|all|full)(?![\w-])")
-    return asked.search(re.sub(r"(?:^|\s)#.*", "", f"{before}\n{command}", flags=re.MULTILINE)) is None
+                       rf"(?<![\w-])(?i:{re.escape(extra)}|all|full)(?![\w-])")
+    return asked.search(re.sub(r"(?:^|\s)#.*", "", commands, flags=re.MULTILINE)) is not None
+
+
+# `demo[web]`, `pip install ".[web]"`, but not `[web](https://...)` nor jq's `.[0]`; and
+# `uv sync --extra web`, `poetry install -E web`, but not `grep -E web`.
+_OWN_EXTRAS = re.compile(
+    r"(?:(?<![\w./-])([\w-][\w.-]{0,99})|(?:\binstall|\s-e|\s--editable) ['\"]?\.)['\"]?"
+    r"\[([A-Za-z][\w., -]{0,99})\](?![(:\w])")
+_EXTRA_OPTION = re.compile(
+    r"(?:(?<=[\s`])--extras?|\bpoetry [^\n`]{0,200}?-E)[ =]['\"]?([A-Za-z][\w-]{0,60})")
+# "the `web` extra", "the `web` and `gpu` extras", "install the extra for your model: `openai`, `groq`",
+# "Extras: `web`, `gpu`", "optional dependencies (`web`)". Not "it prints no extra output, so use `jq`".
+_MARKED = r"[`\[*]{1,4}[A-Za-z][\w-]{0,60}[`\]*]{1,4}"
+_SAYS_EXTRAS = re.compile(
+    rf"(?:{_MARKED}(?:,? (?:and|or) |, ?| ?/ ?)){{0,20}}{_MARKED} (?:optional )?extras?\b"
+    rf"|\b(?:the|an|optional) extra {_MARKED}|\binstall(?:ing)? (?:the|an) extra\b[^.;\n]*"
+    r"|\b(?:extras|optional dependenc(?:y|ies))(?: available| are| include| table| list)?[*]{0,2}"
+    r"(?:: ?| \(| (?=[`*]))[^.;\n]*", re.IGNORECASE)
+_EXTRAS_TITLE = re.compile(r"\bextras\b|\boptional dependenc", re.IGNORECASE)
+_EXTRA_COLUMN = re.compile(r"(?>[ \t]*)\|?(?>[*` \t]*)extras?[*` \t]*\|", re.IGNORECASE)
+_NAMED = re.compile(r"(?<!\[)[`\[*]{1,4}([A-Za-z][\w-]{0,60})[`\]*]{1,4}(?![(:\]*`])")
+_LISTS_ONE = re.compile(r"[ \t]*(?:\||[-*+] )[ \t]*[`\[*]{1,4}([A-Za-z][\w-]{0,60})[`\]*]{1,4}")
+# Subcommands that say nothing of what the program then does.
+_ANY_WORD = {"add", "app", "build", "create", "example", "file", "get", "help", "init", "install", "list",
+             "main", "make", "new", "run", "show", "start", "test", "update", "version"}
+
+
+def _extras_named(lines: list[str], own: Collection[str]) -> dict[str, list[int]]:
+    """The extras of the project's own package that a README names, each with the lines (from 0) that do."""
+    names = {*map(_plain, own)}
+    found: dict[str, list[int]] = {}
+    listed = fenced = False
+    for at, line in enumerate(lines):
+        line = line[:2000]
+        said = [e for m in _OWN_EXTRAS.finditer(line) if m[1] is None or _plain(m[1]) in names
+                for e in re.split(r"[\s,]+", m[2])] + _EXTRA_OPTION.findall(line)
+        if re.match(r"[ \t]*(?:```|~~~)", line):
+            fenced = not fenced
+        elif not fenced and re.match(r"#{1,6} ", line):
+            listed = _EXTRAS_TITLE.search(line) is not None
+        elif not fenced and _EXTRA_COLUMN.match(line):
+            listed = True
+        elif names_them := [name for m in _SAYS_EXTRAS.finditer(line) for name in _NAMED.findall(m[0])]:
+            said += names_them
+        elif listed and not fenced and (m := _LISTS_ONE.match(line)):
+            said.append(m[1])
+        for extra in {e.lower() for e in said if e} - _FOR_THE_DEVELOPER.keys():
+            found.setdefault(extra, []).append(at)
+    return found
+
+
+def _extras_left(module: str, commands: str, lines: list[str], own: Collection[str]) -> dict[str, list[int]]:
+    """The extras in _extras_named() that none of these commands brought, if a module that isn't there may
+    be of one: not if its package is there and has no such part, or if it is a folder of the repo."""
+    top, _, below = module.partition(".")
+    if below and top not in _NAMESPACES or any(
+            re.search(rf"(?<![\w-]){re.escape(top)}/", line) for line in lines):
+        return {}
+    return {e: where for e, where in _extras_named(lines, own).items() if not _brings_extra(commands, e)}
+
+
+def may_lack_extra(output: list[str], commands: str, readme: str, own: Collection[str]) -> bool:
+    """Whether a module that isn't there may be of an extra that the README names and nobody installed."""
+    m = _MODULE.search("\n".join(error_lines(output)))
+    return m is not None and bool(_extras_left(m[1], commands, split_lines(readme), own))
+
+
+def _told_of_extra(module: str, command: str, ran: str, readme: str, own: Collection[str], at: int) -> bool:
+    """Whether a module that isn't there may be of an extra of the project's own that no command brought,
+    and the README tells of it where it speaks of this command: right beside it, by its subcommand
+    ("`demo[web]` for the web UI", then `demo web`), or by the name of the module's package ("FastAPI"); or if
+    the command has the extra's own name in it (`--model openai`). An extra elsewhere is only a doubt."""
+    lines = split_lines(readme)
+    extras = _extras_left(module, f"{ran}\n{command}", lines, own)
+    if not extras:
+        return False
+    top = module.split(".")[0]
+    beside = _beside_block(lines, at, own) if at else range(0)
+    does = _subcommands(command, own) - _ANY_WORD
+    given = {a.lstrip("-") for c in commands_in(command) for a in c.args()} - _ANY_WORD - {"all", "full"}
+    package = re.compile(
+        rf"(?<![\w-])(?:{re.escape(top)}|{re.escape(PACKAGE_OF.get(top, top))})(?![\w-])", re.IGNORECASE)
+
+    def shared(text: str) -> bool:
+        return any(a == b or min(len(a), len(b)) > 3 and (a.startswith(b) or b.startswith(a))
+                   for a in re.findall(r"[a-z][a-z\d]+", text.lower()) for b in does) or any(
+            # "requests" and "rich" are words, too.
+            m[0] != m[0].lower() or text[:m.start()].endswith(("`", "*", "["))
+            for m in package.finditer(text))
+    return any(extra in given or shared(extra) or any(
+        line in beside or shared(_around(lines, line)) for line in where) for extra, where in extras.items())
+
+
+def _subcommands(command: str, own: Collection[str]) -> set[str]:
+    """What the project's own program is asked to do: `web`, for `uv run demo web --port 80`."""
+    names = {n for name in own for n in (_plain(name), _plain(name).replace("-", "_"))}
+    found = set()
+    for c in commands_in(command):
+        words = [w.text for w in c.words]
+        at = next((i for i, w in enumerate(words) if _plain(w) in names), None)
+        if at is not None and (after := next((w for w in words[at + 1:] if not w.startswith("-")), None)):
+            found |= {*re.findall(r"[a-z][a-z\d]+", after)} if re.fullmatch(r"[a-z][\w-]*", after) else set()
+    return found
+
+
+def _beside_block(lines: list[str], at: int, own: Collection[str]) -> range:
+    """The lines (from 0) that speak of the block at a README line (from 1): its section, or if that also
+    installs the package without any extra, only the text up to the next block on both sides."""
+    fenced, heads, fences = False, [0], []
+    for i, line in enumerate(lines):
+        if re.match(r"[ \t]*(?:```|~~~)", line):
+            fenced = not fenced
+            fences.append(i)
+        elif not fenced and re.match(r"#{1,6} ", line):
+            heads.append(i)
+    start, end = max(i for i in heads if i < at), min((i for i in heads if i >= at), default=len(lines))
+    if not any("[" not in line and (installs_repo(line) or any(installs(name, line) for name in own))
+               for line in lines[start:end]):
+        return range(start, end)
+    above = [i for i in fences if start <= i < at]
+    below = [i for i in fences if at <= i < end]
+    return range(above[-2] if len(above) > 1 else start, below[1] if len(below) > 1 else end)
+
+
+def _around(lines: list[str], at: int) -> str:
+    """A line, and if it is an install command alone the comment or the text right above it."""
+    line = lines[at][:2000]
+    if re.match(r"[ \t]*(?:[$>] )?(?:[\w./-]+ ){1,6}(?:-\S+ )*[\"']?[\w.-]+\[", line) is None:
+        return line
+    above = next((ln for ln in reversed(lines[max(at - 4, 0):at]) if ln.strip() and "```" not in ln), "")
+    return f"{above[:2000]}\n{line}"
 
 
 def _others_installed(lead_in: str, readme: str) -> bool:
@@ -721,6 +938,36 @@ def _others_installed(lead_in: str, readme: str) -> bool:
     by_pip = re.compile(r"`((?:python3? -m )?pip3? install -r [\w./-]+)[^`\n]*`")
     return any(not any(m[1] in block[0] for block in _FENCED.finditer(readme))
                for m in by_pip.finditer(lead_in))
+
+
+# "Install the packages from `requirements.txt`", `pip3 install -r requirements.txt`. Not the one of a folder,
+# nor `requirements-gpu.txt`, which are for something else.
+_LIST_IN_TEXT = re.compile(
+    r"\binstall(?:ing)?\b[^.\n]{0,60}[\s`*(\[](?:\./)?requirements\.txt\b", re.IGNORECASE)
+_NO_NEED = re.compile(r"\bno need\b|\bdocker(?:file)?\b|\bcontainer\b", re.IGNORECASE)
+_ISNT_SO = re.compile(r"[`*) ]*(?:is|are)(?: not\b|n['\u2019]t\b)", re.IGNORECASE)
+_REPO_IN_TEXT = re.compile(
+    r"`(?:\$ )?(?:(?:python3? -m |uv )?pip3? install (?:-e )?[\"']?\./?(?:\[[\w, -]{1,80}\])?[\"']?"
+    r"|uv sync\b[^`\n]{0,80}|(?:poetry|pdm|pipenv) install\b[^`\n]{0,80})`")
+
+
+def _set_up_in_text(readme: str, ran: str, own: Collection[str]) -> bool:
+    """Whether a sentence has the reader install what the repo needs, which unrot doesn't do from prose,
+    and no command did so. Not one for contributors. If the package itself is installed, only a
+    list of requirements may bring more."""
+    if sets_up_repo(ran):
+        return False
+    ways = [_LIST_IN_TEXT] if any(installs(name, ran) for name in own) else [_LIST_IN_TEXT, _REPO_IN_TEXT]
+    team = False
+    for line in _FENCED.sub("", readme).split("\n"):
+        if line.startswith("#"):
+            team = _FOR_THE_TEAM.search(line) is not None
+        elif not team and _FOR_THE_TEAM.search(line) is None and any(
+                (m := way.search(line)) and _DONT.search(line[:m.start()]) is None
+                and _NO_NEED.search(line[:m.end()]) is None and _ISNT_SO.match(line, m.end()) is None
+                for way in ways):
+            return True
+    return False
 
 
 @lru_cache(maxsize=4)  # asked for each failure
@@ -947,6 +1194,16 @@ def misnames(command: str, has: Collection[str]) -> bool:
     return name in names or _SAME_PROGRAM.sub("", name) in {_SAME_PROGRAM.sub("", h) for h in names}
 
 
+def is_apart(command: str, readme: str, ran: str, own: Collection[str]) -> bool:
+    """Whether a command that isn't there is of a package of its own, which the README links or gets in
+    another place than those that `ran`: `pip install demo-mcp` in a sentence, in the README of `demo`.
+    `own`: what the project and its commands are called, which it isn't if only a `-` is a `_` there."""
+    names = {command, command.replace("-", "_"), command.replace("_", "-")}
+    return _plain(command) not in map(_plain, own) and not any(installs(n, ran) for n in names) and (
+        any(installs(n, readme) for n in names)
+        or re.search(rf"\[[`*]*{re.escape(command)}[`*]*\]\(https?:", readme) is not None)
+
+
 def misspells(command: str, has: Collection[str]) -> bool:
     """Whether they differ only in where the words end: `demo-live-stream`, for `demo-livestream`."""
     return _plain(command).replace("-", "") in {
@@ -979,7 +1236,8 @@ _LOGS_IN = re.compile(
 # What a build looked for and didn't find: a program, or one's settings ("gdal-config").
 _BUILD_LACKS = re.compile(
     r"No such file or directory: '(?P<run>[A-Za-z][\w+-]*?)(?:-config)?'"
-    r"|^[ \t]*(?:/bin/)?sh: (?:line )?\d+: (?P<sh>[A-Za-z][\w.+-]*?)(?:-config)?: not found", re.MULTILINE)
+    r"|^[ \t]*[\w./-]*sh: (?:line )?\d+: (?P<sh>[A-Za-z][\w.+-]*?)(?:-config)?: (?:command )?not found",
+    re.MULTILINE)
 
 
 _NEEDS_WORD = re.compile(
@@ -1025,6 +1283,32 @@ _NO_LIBRARY = re.compile(
     r"\bCould (?:not|NOT) find ([A-Za-z]\w{2,40}?)_(?:INCLUDE_DIRS?|LIBRAR(?:Y|IES)|LIB_DIR)\b")
 
 
+# The same in the words of those who look for one thing themselves, and what a README calls that.
+_ASKS_FOR_PROGRAM: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = tuple(
+    (re.compile(says), names) for says, names in (
+        (r"\bpg_config executable not found\b",
+         ("pg_config", "PostgreSQL", "Postgres", "libpq", "libpq-dev")),
+        (r"\bcan't find Rust compiler\b|\bCargo, the Rust package manager, is not installed\b",
+         ("Rust", "rustc", "cargo", "rustup")),
+        (r"\bCan not find valid pkg-config name\b|\bmysql_config(?:: | )not found\b",  # mysqlclient's
+         ("MySQL", "MariaDB", "mysqlclient", "libmysqlclient", "libmysqlclient-dev",
+          "default-libmysqlclient-dev")),
+        (r"\bCMake must be installed to build\b", ("cmake", "CMake")),
+        (r"\bJAVA_HOME (?:is )?not set\b|\bUnable to find any JVMs\b", ("Java", "JDK", "OpenJDK")),
+        (r"\bUnknown compiler\(s\): \[\['gfortran'", ("gfortran", "Fortran"))))
+_NOT_RUN = re.compile(r"^[ \t]*error: command '([\w+-]+)' failed: No such file or directory$", re.MULTILINE)
+# Meson's, pkg-config's, Pillow's, the linker's and CMake's words for a library. Not "-- Could NOT find x",
+# after which CMake goes on.
+_LACKS_LIBRARY = re.compile(
+    r"\bERROR: Dependency \"([\w.+-]{2,40})\" not found\b"
+    r"|\bPackage '?([\w.+-]{2,40}?)'?,? (?:was )?not found in the pkg-config search path\b"
+    r"|\bfiles could not be found for (\w{2,40})\b|/ld: cannot find -l([\w.+-]{2,40})\b"
+    r"|\bconfiguration file provided by \"(\w{2,40})\""
+    r"|(?<!-- )\bCould NOT find ([A-Za-z]\w{2,40})(?=[ ,]|$)", re.MULTILINE)
+# lxml's
+_LACKS_TWO = re.compile(r"\bmake sure the (lib\w+) and (lib\w+) development packages are installed\b")
+
+
 def _all_ignored(lines: list[str]) -> bool:
     """Whether pip found no version at all for this Python, but for another one."""
     errors = [line.rstrip() for line in lines if line.startswith("ERROR: ")][-3:]
@@ -1034,6 +1318,15 @@ def _all_ignored(lines: list[str]) -> bool:
     wants = errors[2].rpartition(" for ")[2]
     pin = re.search(r"==([\w.]+)$", wants)
     return not re.search(r"[<>=~!]", wants) or pin is not None and f" {pin[1]} Requires-Python" in errors[0]
+
+
+# "No Rust toolchain is required", "You don't need Rust", "If you want to use PostgreSQL, ..."
+_NEEDS_NO = re.compile(
+    r"(?:\b(?:no|zero)|(?:n['\u2019]t|\bnot|\bnever) (?:\w+ )?(?:need|require)"
+    r"|\bif you (?:want to )?use|(?:^|\. )to use)"
+    r" (?:[\w+-]+ )?[*`\[]*$", re.IGNORECASE)
+# "PostgreSQL isn't needed", "PostgreSQL is optional", "PostgreSQL (optional)"
+_NOT_NEEDED = re.compile(r"[*`]*(?: (?:is|are))?(?: not\b|n['\u2019]t\b| \(?optional\b)", re.IGNORECASE)
 
 
 def _named_as_needed(output: str, readme: str) -> bool:
@@ -1048,12 +1341,20 @@ def _named_as_needed(output: str, readme: str) -> bool:
     libraries = {part.lower() for found in _NO_HEADER.findall(output) for header in found
                  for part in re.split(r"[/.]", header)[:-1] if len(part) > 3} - {"python"}
     libraries |= {name.lower() for name in _NO_LIBRARY.findall(output)}
-    if not lacks and not libraries:
+    libraries |= {name.lower().removeprefix("lib") for found in (_LACKS_LIBRARY, _LACKS_TWO)
+                  for names in found.findall(output) for name in names
+                  if name and not re.match(r"(?i)python|pybind|threads$", name)}
+    lacks |= {*_NOT_RUN.findall(output)}
+    asked = {name for says, names in _ASKS_FOR_PROGRAM if says.search(output) for name in names}
+    if not lacks and not libraries and not asked:
         return False
     # R is a program, "r" is not; GDAL is gdal.
     forms = {form for name in lacks for form in (name, name.upper(), name.title())}
     names = [re.compile(rf"(?<![\w.+-]){re.escape(form)}(?![\w+-])")
              for form in (forms | {"CMake"} if "cmake" in lacks else forms)]
+    # Not "- PostgreSQL: `psycopg2`": that is the package for it.
+    names += [re.compile(rf"(?<![\w.+-]){re.escape(name)}(?![\w+-])(?!\**:\** *`[a-z][a-z\d_-]+`\s*$)")
+              for name in sorted(asked)]
     # G2C is the end of NCEPLIBS-g2c.
     names += [re.compile(rf"(?<!\w)(?:lib)?{re.escape(name)}(?:-dev|-devel)?(?![\w-])", re.IGNORECASE)
               for name in sorted(libraries)[:20]]
@@ -1064,7 +1365,9 @@ def _named_as_needed(output: str, readme: str) -> bool:
             listed = needs
         elif needs or listed:
             listed = listed or line.rstrip().endswith(":")
-            if any(name.search(line) for name in names):
+            if any(_NEEDS_NO.search(line[max(m.start() - 80, 0):m.start()]) is None
+                   and _NOT_NEEDED.match(line, m.end()) is None
+                   for name in names for m in name.finditer(line)):
                 return True
     return False
 
@@ -1309,9 +1612,21 @@ def _from_another_index(text: str, command: str, readme: str, ran: str) -> bool:
 
 
 _GETS_HEADERS = re.compile(r"\bapt(?:-get)? (?:-\S+ ){0,3}install [^\n;&|`]{0,300}-dev\b")
+_ISNT = r"(?:\bnot|n['\u2019]t)"
+_ON_PYPI = r"(?:on|to|from) (?:the )?(?:public )?PyPI\b"
+# Not "the Docker image", nor "published on conda-forge".
+_IT = r"(?:\b(?:it|this|(?:the|this) (?:package|project|library|tool|cli))|`[\w.-]+`)"
 _UNPUBLISHED = re.compile(
-    r"\bnot (?:yet )?(?:published|(?:available )?on (?:the )?(?:public )?PyPI)\b|\bnot yet released\b"
-    r"|\bcoming soon\b|\bonce (?:it's |it is |the package is )?(?:published|released)\b", re.IGNORECASE)
+    rf"{_ISNT} (?:(?:yet|been|currently) )*(?:(?:available|published|released) )?{_ON_PYPI}"
+    r"|\bnot (?:yet )?published\b"
+    rf"|{_IT} (?:is|has|was)(?: ?{_ISNT}) (?:(?:yet|been|currently) )*(?:published|released)"
+    r"(?! (?:yet )?(?:on|to|for|as|in|with)\b)"
+    r"|\bnot yet released\b|\bunreleased\b(?! [a-z])|\bcoming soon\b"
+    r"|\bonce (?:it['\u2019]s |it is |the package is )?(?:published|released)\b"
+    rf"|\b(?:once|when) (?:it['\u2019]s|it is|the package is) (?:available )?{_ON_PYPI}"
+    rf"|\bwill be (?:published|released|available) {_ON_PYPI}"
+    rf"|\bafter (?:the|its|our) (?:first|initial) (?:public |stable )?release(?: {_ON_PYPI})?"
+    r"(?=\s*(?:[:.,(]|$))", re.IGNORECASE | re.MULTILINE)
 
 
 # "Or `pip install` inside a venv": of what the line is about.
@@ -1478,6 +1793,7 @@ def _told_to_install(name: str, plain: str, text: str) -> bool:
     return False
 
 
+@lru_cache(maxsize=32)  # asked for each block
 def told_to_have(tool: str, readme: str) -> bool:
     """left_to_reader(), for any program but Python's own: one that has a common word for its
     name counts only if the README's text marks it as code or links it, and so does one that few
@@ -2126,7 +2442,8 @@ _A_PLACE = re.compile(r"\.|\S*/|\$(?:\w+|\{\w+\})$|\S+\.(?:whl|zip|tar\.gz)$")
 # `Collecting typer[all] (from demo==1.0)`, not `(from -r requirements.txt (line 1))`
 _BY_ANOTHER = re.compile(
     r"\s*(?:Collecting|Requirement already satisfied:) ([\w.-]+)\[([\w., -]+)\].* \(from (?!-[rc] )")
-_NO_FILE = re.compile(r"(?:cat|find): ['\u2018]?(.+?)['\u2019]?: No such file or directory$")
+_NO_FILE = re.compile(r"(?:cat:|find:|sort: cannot read:|(?:head|tail): cannot open) "
+                      r"['\u2018]?(.+?)['\u2019]?(?: for reading)?: No such file or directory$")
 _FATAL = re.compile(r"fatal: ")
 # What Express, FastAPI and Go's net/http say by themselves of a route that isn't there.
 NO_ROUTE = re.compile(r"<pre>Cannot (?:GET|POST|PUT|PATCH|DELETE) /[^<]*</pre>$"
@@ -2275,14 +2592,25 @@ def _dead_link(output: list[str], script: str) -> str | None:
     return None
 
 
-def _ends_in_traceback(output: list[str]) -> bool:
-    """Whether the last thing printed is a Python traceback, down to its exception."""
-    lines = [line for line in output if line.strip()]
-    if len(lines) < 3 or not _EXCEPTION.match(lines[-1]) or not lines[-2].startswith("  "):
-        return False
-    start = next((i for i in reversed(range(len(lines) - 1)) if not lines[i].startswith("  ")), 0)
-    return lines[start] == _HEADER
+_GOES_ON = re.compile(r":\s*$|: \d+ validation errors? for ")
 
+
+def _last_traceback(output: list[str]) -> tuple[list[str], str] | None:
+    """If the last thing printed is a Python traceback: its lines up to the exception, and that one.
+    Its message may have more lines, if the first one says so ("1 validation error for M", "bad call:"), which
+    stand right below it, and the last one is indented. Anything else is of a program that goes on."""
+    start = next((i for i in reversed(range(len(output))) if output[i] == _HEADER), None)
+    if start is None:
+        return None
+    end = next((i for i in range(start + 1, len(output))
+                if output[i].strip() and not output[i].startswith("  ")), None)
+    if end is None or end == start + 1 or not _EXCEPTION.match(output[end]):
+        return None
+    more = "\n".join(output[end + 1:]).rstrip().split("\n")
+    if more != [""] and not (_GOES_ON.search(output[end]) and all(map(str.strip, more))
+                             and more[-1].startswith("  ")):
+        return None
+    return output[start:end], output[end]
 
 
 class Place(NamedTuple):
@@ -2307,14 +2635,10 @@ def raised_in(output: list[str], in_repo: Callable[[str], str | None],
     screen lines) comes from: the last frame that is no library's. `in_repo` says which
     file of the repo a path is, if any, and `own` are the names of its package. None for an error
     that says no more than that the code was given something wrong."""
-    if not _ends_in_traceback(output):
+    if (last := _last_traceback(output)) is None or not _A_BUG.match(last[1]):
         return None
-    lines = [line for line in output if line.strip()]
-    if not _A_BUG.match(lines[-1]):
-        return None
-    start = max(i for i, line in enumerate(lines) if line == _HEADER)
     modules = {_plain(name) for name in own}
-    for m in reversed([m for line in lines[start:] if (m := _FRAME_AT.match(line))]):
+    for m in reversed([m for line in last[0] if (m := _FRAME_AT.match(line))]):
         path, line = m[1], int(m[2])
         if installed := re.search(r"/(?:site|dist)-packages/(([^/]+?)(?:/.+|\.py))$", path):
             if _plain(installed[2]) in modules:
@@ -2341,9 +2665,8 @@ def bad_line(output: list[str], script: str, whole: bool = True) -> str | None:
             return line.strip()
     if dead := _dead_link(output, script):
         return dead
-    if not whole or not _ends_in_traceback(output):
-        return None
-    return next(line.strip() for line in reversed(output) if line.strip())  # blank ones may be below it
+    last = _last_traceback(output) if whole else None
+    return last and last[1].strip()
 
 
 # "Error: no API key", "[ERROR] File x not found.", "2026-01-01 10:00:00 - ERROR - ...", but not

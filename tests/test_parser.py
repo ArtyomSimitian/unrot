@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from tests.timing import cpu_limit
-from unrot.parser import first_heading, inline_code, parse
+from unrot.parser import first_heading, heading_lines, inline_code, parse
 
 FIXTURES = Path(__file__).parent / "fixtures"
 CASES = sorted(p.name for p in FIXTURES.iterdir() if p.is_dir())
@@ -27,7 +27,7 @@ def test_fixture(case: str) -> None:
     got = [asdict(b) | {"headings": list(b.headings), "heading_levels": list(b.heading_levels)}
            for b in parse(source)]
     for b in got:
-        del b["summary"]  # see test_the_summaries_around_a_block
+        del b["summary"], b["lost"]  # these have tests of their own, below
 
     assert got == expected
 
@@ -147,6 +147,20 @@ def test_opening_tag_keeps_prose() -> None:
         ("<!-- UNROT: Skip -->", "Skip"),
         ("<!--unrot:skip: needs db-->", "skip: needs db"),
         ("<!-- just a note -->", None),
+        ('<!-- unrot skip "needs db" -->', 'skip "needs db"'),
+        ("<!-- unrot No-Run -->", "No-Run"),
+        ("<!-- unrot run -->", "run"),
+        ("<!-- unrot  background -->", "background"),
+        ("<!--- unrot: skip --->", "skip"),
+        ("<!-- unrot: skip --->", "skip"),
+        ("<!-- unrot: skipp -->", "skipp"),
+        # Words about it, no orders.
+        ("<!-- unrot runs this README -->", None),
+        ("<!-- unrot run by CI -->", None),
+        ("<!-- unrot skips this -->", None),
+        ("<!-- unrot skip-output -->", None),
+        ("<!-- unrot badge -->", None),
+        ("<!-- see unrot: skip -->", None),
     ],
 )
 def test_directive_comments(comment: str, directive: str | None) -> None:
@@ -312,3 +326,90 @@ def test_the_summaries_around_a_block() -> None:
     assert [b.summary for b in parse(md)] == [
         (), ("One x",), ("One x",), ("Two", "One x"), ("One x",), (), ()]
     assert parse("<details><summary>x</summary>\n\n" * 9 + fence)[0].summary == ("x",) * 5
+
+
+@pytest.mark.parametrize("end", [
+    "Get the [installer](https://x.dev/x.msi).</details>", "- Get the installer.</details>",
+    "Get `it`.<br/></details>", "Get it <!-- or not -->\nhere.</details>", "Get it.\n\n</details>",
+])
+def test_details_that_end_within_a_line(end: str) -> None:
+    b = parse(f"## X\n\n<details><summary>Windows</summary>\n\n### A\n\n{end}\n\n```sh\na\n```\n")[-1]
+    assert (b.summary, b.headings, b.prose_before) == ((), ("X",), None)
+
+
+@pytest.mark.parametrize("text", [
+    "It ends with `</details>`.", "It ends with \\</details>.", "Or not.<!-- </details> -->",
+    "A <details><summary>smaller</summary> one</details>.",
+])
+def test_details_that_a_line_does_not_end(text: str) -> None:
+    b = parse(f"<details><summary>Windows</summary>\n\n{text}\n\n```sh\na\n```\n")[-1]
+    assert b.summary == ("Windows",)
+
+
+def test_details_that_open_within_a_line() -> None:
+    [b] = parse("For <b>some</b>: <details><summary>On <b>Windows</b></summary>\n\n```sh\na\n```\n")
+    assert b.summary == ("On Windows",)
+
+
+def test_the_headings_in_closed_details_cover_nothing_below() -> None:
+    fence = "\n\n```sh\na\n```\n\n"
+    md = (f"# X\n\n## Install\n\n<details><summary>Others</summary>\n\n### Windows{fence}<details>"
+          f"\n\n#### More{fence}</details>{fence}</details>{fence}Use `a b`.\n\n### pip{fence}")
+    paths = [b.headings for b in parse(md)]
+    assert paths == [("X", "Install", "Windows"), ("X", "Install", "Windows", "More"),
+                     ("X", "Install", "Windows"), ("X", "Install"), ("X", "Install", "pip")]
+    assert inline_code(md)[0].headings == ("X", "Install")
+    # One in there may end the section above, which then is not for what comes below, either.
+    md = f"# X\n\n### Windows\n\n<details>\n\n### 1. Use it{fence}</details>{fence}"
+    assert [b.headings for b in parse(md)] == [("X", "1. Use it"), ("X",)]
+    # A stray one closes nothing.
+    assert parse(f"# X\n\n## Windows\n\n</details>{fence}")[0].headings == ("X", "Windows")
+
+
+@pytest.mark.parametrize("end", ["-->\n</div>", "--> </div>", "</div>\n-->", "</div> -->", "Old. -->"])
+def test_what_a_comment_hides_that_began_below_a_tag(end: str) -> None:
+    hidden = "```sh\nold\n```\n\n## Old\n\nUse `old x`.\n\n```mermaid\na --> b\n```\n\n    old\n\n"
+    md = f"## X\n\n<div>\n<!-- old way:\n\n{hidden}{end}\n\n```sh\nnew\n```\n"
+    [b] = parse(md)
+    assert (b.text, b.headings, b.start_line) == ("new\n", ("X",), md.split("\n").index("new") + 1)
+    assert inline_code(md) == [] and heading_lines(md) == [1]
+
+
+def test_a_comment_that_ends_with_its_html_or_never_hides_nothing() -> None:
+    for above in ("<div>\n<!-- a -->", "<div>\n<!-- a\nb --></div>", "<div>\n<!-- a", "<div><!---->",
+                  "<div><!-->"):
+        assert [b.text for b in parse(f"{above}\n\n```sh\na --> b\n```\n")] == ["a --> b\n"]
+    md = ("<div><!-- a\n\n</div>--><pre lang=\"sh\">b</pre>\n\n"
+          "<div><!-- c\n\n```sh\nc\n```\n\n--></div>\n\n    d\n")
+    assert [(b.text, b.start_line) for b in parse(md)] == [("b\n", 3), ("d\n", 13)]
+
+
+def test_many_open_comments_and_details_are_fast() -> None:
+    with cpu_limit(10):
+        for piece in ("<div><!-- a\n\n", "<div><!-- a\n\n--> b\n\n", "a <details>\n\n## b\n\n",
+                      "a</details>\n\n"):
+            parse(piece * 10_000)
+
+
+@pytest.mark.parametrize(("text", "prose"), [
+    ("> [!NOTE]\n> On macOS:\n>\n", "On macOS:"), ("> [!WARNING]  \n> On macOS:\n", "On macOS:"),
+    ("> [!NOTE] On macOS:\n", "[!NOTE] On macOS:"), ("> [!x]\n> On macOS:\n", "[!x]\nOn macOS:"),
+])
+def test_the_title_of_an_alert_is_not_its_text(text: str, prose: str) -> None:
+    assert _one(f"{text}> ```sh\n> a\n> ```\n").prose_before == prose
+
+
+@pytest.mark.parametrize(("md", "lost"), [
+    ("<!-- unrot: skip -->\n{}", [()]),
+    ("<!-- unrot: skip -->\nFirst:\n\n{}", [(1,)]),
+    ("a\n\n<!-- x -->\n<!-- unrot run -->\n\n## X\n\n{}{}", [(4,), ()]),
+    ("<!-- unrot: skip -->\n\n<!-- unrot: run -->\n{}", [(1,)]),
+    ("Run\nit: <!-- unrot: skip -->\n\n{}", [(2,)]),
+    ("Write `<!-- unrot: skip -->`:\n\n{}", [()]),
+    ("- <!-- unrot: skip -->\n\n{}", [(1,)]),
+    ("{}\nEnd.\n\n<div>\n<!-- unrot: skip -->\n</div>\n", [(8,)]),
+    ("<!-- unrot: skip -->\n<pre lang='sh'>a</pre>\n\n{}", [(), ()]),
+    ("<!-- unrot is on -->\nFirst:\n\n{}", [()]),
+])
+def test_a_comment_that_no_block_gets(md: str, lost: list[tuple[int, ...]]) -> None:
+    assert [b.lost for b in parse(md.replace("{}", "```sh\na\n```\n"))] == lost

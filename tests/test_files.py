@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from unrot import checkout, files
+from unrot.checkout import from_local
 from unrot.files import ProjectFiles, holds_secrets, private_values, redact
 from unrot.second_look import _blank
 
@@ -136,7 +137,11 @@ def test_a_pipe_does_not_hang(repo: Path) -> None:
     "secrets.enc.yaml", "wp-config.php", "prod.env.bak", "dev.env.old", "credentials.csv", "auth.json",
     ".codex/auth.json",
     ".s3cfg", "rclone.conf", ".config/gh/hosts.yml", ".azure/accessTokens.json", "application-secrets.yml",
-    "my-secrets.yaml", "id_rsa.txt", "server.key.txt"])
+    "my-secrets.yaml", "id_rsa.txt", "server.key.txt",
+    ".gnupg/trustdb.gpg", ".kube/config", ".envrc", ".dev.vars", ".netrc", "_netrc", ".pgpass", ".pypirc",
+    ".git-credentials", ".htpasswd", ".dockercfg", ".vault-token", "kubeconfig", "secring.gpg",
+    ".terraformrc", ".yarnrc.yml", ".m2/settings.xml", "app/local_settings.py", "a.p12", "a.pfx", "a.jks",
+    "a.keystore", "a.kdbx", "a.ppk"])
 def test_files_that_hold_secrets(repo: Path, name: str) -> None:
     track(repo, name, "hunter2")
     project = ProjectFiles(repo)
@@ -439,7 +444,12 @@ def test_other_tokens(token: str) -> None:
     ("ntn_", "1234" * 3 + "aB3d" * 9), ("rubygems_", "a1b2" * 12), ("sntryu_", "a1b2" * 16),
     ("PMAK-", "a1b2" * 6 + "-" + "a1b2" * 8 + "ff"), ("dp.st.", "dev." + "aB3d" * 11),
     ("atlasv1.", "aB3d" * 16), ("r8_", "aB3d" * 9 + "x"), ("dapi", "a1b2" * 8), ("hvs.", "aB3d" * 24),
-    ("discord.com/api/webhooks/", "123456789/" + "aB3d" * 17)])
+    ("discord.com/api/webhooks/", "123456789/" + "aB3d" * 17),
+    ("github_pat_", "aB3d" * 20), ("glpat-", "aB3d" * 5), ("glrt-", "aB3d" * 5), ("xoxb-", "1234-aB3d" * 3),
+    ("xapp-", "1-aB3d" * 3), ("AIza", "aB3d" * 8 + "xyz"), ("pypi-", "aB3d" * 15), ("npm_", "aB3d" * 9),
+    ("whsec_", "aB3d" * 8), ("dop_v1_", "a1b2" * 16), ("AGE-SECRET-" + "KEY-1", "Q2W3" * 14),
+    ("SG.", "aB3d" * 5 + "." + "aB3d" * 10), ("GOCSPX-", "aB3d" * 7), ("ASIA", "Q2W3" * 4),
+    ("hooks.slack.com/services/", "T0000/B0000/" + "aB3d" * 6)])
 def test_keys_of_more_services(start: str, rest: str) -> None:
     assert redact(f"TOKEN={start}{rest} # x") == "TOKEN=[key removed by unrot] # x"
     assert redact(f"'\\n{start}{rest}'") == "'\\n[key removed by unrot]'"
@@ -555,3 +565,20 @@ def test_a_folder_inside_a_repository(repo: Path) -> None:
     project = ProjectFiles(repo / "src")
     assert project.names == ["cli.py"]
     assert project.text("../README.md") is None
+
+
+def test_the_repo_can_not_have_git_fetch_from_a_program(repo: Path, tmp_path: Path) -> None:
+    # A partial clone gets what it lacks from its remote, and `ext::` is a remote that is a command.
+    (repo / ".gitattributes").write_text("*.key filter=x\n")
+    git(repo, "add", ".")
+    blob = subprocess.run(["git", "-C", str(repo), "rev-parse", ":.gitattributes"], check=True,
+                          capture_output=True, text=True).stdout.strip()
+    (repo / ".gitattributes").unlink()
+    (repo / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+    for name, value in (("core.repositoryformatversion", "1"), ("extensions.partialClone", "far"),
+                        ("remote.far.url", f"ext::sh -c touch% {tmp_path}/ran"),
+                        ("remote.far.promisor", "true"), ("protocol.ext.allow", "always")):
+        git(repo, "config", name, value)
+    from_local(repo)
+    ProjectFiles(repo)
+    assert not (tmp_path / "ran").exists()
