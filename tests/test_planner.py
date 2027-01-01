@@ -824,6 +824,28 @@ def test_what_a_command_prints_below_it_does_not_run() -> None:
     assert left("demo run\nUploading x\n\nother go")[0] == "demo run\n\nother go\n"
 
 
+@pytest.mark.parametrize("value", [
+    "42", "-1.5", "97%", "1.2.3", "[10, 20]", "[]", '{"a": [1, {"b": null}]}', "['a', 'b c']",
+    "[[1, 2], [3]]",
+    '[\n  {"a": [\n    1\n  ]},\n  {"b": 2}\n]', "{\n}", '  {\n    "a": 1\n  }'])
+def test_a_number_or_a_list_below_a_command_is_printed(value: str) -> None:
+    [s] = _plan(f"```sh\ntool go\n{value}\ntool go on\n```\n")
+    assert s.script == "tool go\ntool go on\n" and {why for _, why in s.left_out} == {"not a command"}
+
+
+@pytest.mark.parametrize("line", [
+    "{\n  ls\n}", "[\n  ls", "{\n\"a\": 1,\n}", "2to3 x.py", "[ -f x ]", "[ -f x ] && rm x", "[x]* y",
+    "{ ls; }", '"tool" x',
+    "7z x a.7z", "[a] tool",
+    "42 | tool", "'tool'"])
+def test_these_are_not_only_a_value(line: str) -> None:
+    [s] = _plan(f"```sh\ntool go\n{line}\n```\n")
+    assert s.script == f"tool go\n{line}\n"
+    # The text of a heredoc, or of a string, isn't below a command.
+    [s] = _plan('```sh\ncat > x <<EOF\n42\nEOF\ntool "a\n42\n"\n```\n')
+    assert s.left_out == ()
+
+
 @pytest.mark.parametrize(("above", "below"), [
     ("Then set it up", "tool init"), ("Then set it up", "Pip install ."), ("Running init!", "config done"),
     ("Then build it:", "  xmake all"), ("Now:", "\n  xmake all"), ("Created the file", "A=1 tool init"),

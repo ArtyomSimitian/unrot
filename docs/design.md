@@ -140,13 +140,14 @@ Rules run in order; the first match wins, and the match is the reason:
    (`Passed checks: 1`), a list of options, a file tree (also one drawn by indents alone, below `~/.config/demo/`), a line with no
    letters, a citation, or an image name with its registry or owner on its own
    (`ghcr.io/me/app:1.0`), a URL or JSON, a line for a `requirements.txt` (`x==1.0`, `x @ https://...`), or
-   a value that bash sets (`"$OSTYPE"`) -> `tagged bash, not commands`. So is a block of
+   a value that bash sets (`"$OSTYPE"`) -> `tagged bash, not commands`. So is one whose first line says that it is
+   for something else than a shell (`#!/usr/bin/env bats`), a block of
    nothing but table rows (three or more, with the same columns and wide gaps: `commands.is_table`), and one
    without a well-known command, one of the README's or a call (`java -jar x.jar`) below a text that only says "Output:", or
    that ends in "should look like:" if a line can't be a command (`├─ x`, `[-] x`). It is also skipped
    if from its first command on it only shows
    syntax -> `usage syntax`: a bracketed word that isn't an option (`tool
-   [options] FILE`, `tool [+I x ...]`), a choice (`<s | m | l>`, `--size s|m|l`), or a blank for the command
+   [options] FILE`, `tool [+I x ...]`), a choice (`<s | m | l>`, `--size s|m|l`, `--in [folder]|[file]`), or a blank for the command
    itself (`<command> | tool`), or a menu: every line starts with the same program (not one that
    everyone has, such as `make`) and has a
    description without `#` in a column that most lines share (`demo add NAME   Add one to the list`;
@@ -160,7 +161,7 @@ Rules run in order; the first match wins, and the match is the reason:
    What a command prints, below it in a shell-tagged fence without prompts, is left out
    (`not a command`), each line of it, up to what may be a command, a comment or a blank line: it
    starts with a symbol (`┏━━`, `✅`), a label (`Options:`, `Query: x`), `[INFO]`, a rule of dashes or a table's
-   titles above one, or
+   titles above one, is nothing but a number or JSON (`42`, `[10, 20]`), or
    is a sentence (`Running init!`, `Then set it up`, but not `Rscript run.R`). What could be a command
    runs, also right below such a line: `config done`, `Task default`, `Pip install x`, and whatever starts
    with a program of the repo. If it isn't one, the block doesn't pass. The output isn't compared with
