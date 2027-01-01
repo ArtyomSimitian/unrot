@@ -1,4 +1,4 @@
-"""The script in action.yml, run by bash with a stand-in for uv."""
+"""The script in action.yml, run by bash with stand-ins for uv and for the unrot it installs."""
 
 import os
 import signal
@@ -9,17 +9,24 @@ from pathlib import Path
 import pytest
 
 ACTION = Path(__file__).parent.parent / "action.yml"
-UV = """#!/bin/bash
-echo "uv $1, cache=${UV_CACHE_DIR-unset}, PYTHONPATH=${PYTHONPATH-unset}, last=${*: -1}"
+KEYS = "key=${ANTHROPIC_API_KEY-unset}/${UNROT_AI_KEY-unset}"
+UV = f"""#!/bin/bash
+echo "uv $*, cache=${{UV_CACHE_DIR-unset}}, PYTHONPATH=${{PYTHONPATH-unset}}, {KEYS}"
+"""
+UNROT = f"""#!/bin/bash
+echo "unrot $*"
+echo "PYTHONPATH=${{PYTHONPATH-unset}}, {KEYS}"
 """
 
 
-def start_action(tmp_path: Path, path: str, uv: str = UV, **env: str) -> subprocess.Popen[str]:
+def start_action(tmp_path: Path, path: str, uv: str = UV, unrot: str = UNROT,
+                 **env: str) -> subprocess.Popen[str]:
     script = ACTION.read_text().split("      run: |\n")[1]
     fake = tmp_path / "bin" / "uv"
-    fake.parent.mkdir(exist_ok=True)
-    fake.write_text(uv)
-    fake.chmod(0o755)
+    for program, text in ((fake, uv), (tmp_path / "unrot-venv" / "bin" / "unrot", unrot)):
+        program.parent.mkdir(parents=True, exist_ok=True)
+        program.write_text(text)
+        program.chmod(0o755)
     inputs = {"UNROT_TARGET": path, "UNROT_FILE": "", "UNROT_BLOCK_TIMEOUT": "", "UNROT_TOTAL_TIMEOUT": "",
               "UNROT_STRICT": "", "UNROT_AI": "", "UNROT_AI_KEY": "", "UNROT_AI_LIMIT": "",
               "RUNNER_OS": "Linux", "GITHUB_WORKSPACE": str(tmp_path / "work"),
@@ -30,8 +37,9 @@ def start_action(tmp_path: Path, path: str, uv: str = UV, **env: str) -> subproc
                                 **os.environ, **inputs, **env, "PATH": f"{fake.parent}:{os.environ['PATH']}"})
 
 
-def run_action(tmp_path: Path, path: str, uv: str = UV, **env: str) -> tuple[int, str, str]:
-    with start_action(tmp_path, path, uv, **env) as step:
+def run_action(tmp_path: Path, path: str, uv: str = UV, unrot: str = UNROT,
+               **env: str) -> tuple[int, str, str]:
+    with start_action(tmp_path, path, uv, unrot, **env) as step:
         printed, _ = step.communicate(timeout=30)
     return step.returncode, printed, (tmp_path / "output").read_text()
 
@@ -47,7 +55,7 @@ def work(tmp_path: Path) -> Path:
 def test_a_folder_is_run(tmp_path: Path, work: Path, path: str) -> None:
     code, printed, output = run_action(tmp_path, path)
     assert (code, output) == (0, "exit-code=0\n")
-    assert f"PYTHONPATH=unset, last={path}\n" in printed
+    assert f"unrot run --annotations -- {path}\n" in printed
 
 
 def test_a_full_path_is_run(tmp_path: Path, work: Path) -> None:
@@ -77,8 +85,8 @@ def test_a_link_is_refused(tmp_path: Path, work: Path, target: str, path: str) -
 def test_the_tested_repos_python_modules_are_not_used(tmp_path: Path, work: Path) -> None:
     code, printed, _ = run_action(tmp_path, ".", PYTHONPATH="src", PYTHONHOME="src", UV_CACHE_DIR="cache")
     assert code == 0
-    assert "uv sync, cache=unset, PYTHONPATH=unset" in printed
-    assert "uv run, cache=unset, PYTHONPATH=unset" in printed
+    assert "cache=unset, PYTHONPATH=unset" in printed
+    assert "\nPYTHONPATH=unset" in printed
 
 
 def test_the_jobs_settings_dont_leave_unrot_out(tmp_path: Path, work: Path) -> None:
@@ -87,20 +95,20 @@ def test_the_jobs_settings_dont_leave_unrot_out(tmp_path: Path, work: Path) -> N
              "UV_NO_BUILD_ISOLATION"]
     uv = f"#!/bin/bash\necho \"{' '.join(f'${{{name}-unset}}' for name in names)}\"\n"
     code, printed, _ = run_action(tmp_path, ".", uv, **dict.fromkeys(names, "1"))
-    assert (code, printed) == (0, "unset unset unset unset\n" * 2)
+    assert code == 0
+    assert printed.startswith("unset unset unset unset\nunrot run")
 
 
 @pytest.mark.parametrize("code", [1, 2, 137])
 def test_the_exit_code_is_unrots(tmp_path: Path, work: Path, code: int) -> None:
-    done, _, output = run_action(tmp_path, ".", f"#!/bin/bash\n[[ $1 != run ]] || exit {code}\n")
+    done, _, output = run_action(tmp_path, ".", unrot=f"#!/bin/bash\nexit {code}\n")
     assert (done, output) == (code, f"exit-code={code}\n")
 
 
 @pytest.mark.parametrize(("value", "passed_on"), [
     ("", False), ("false", False), ("False", False), ("true", True), ("TRUE", True)])
 def test_strict_is_only_on_if_asked_for(tmp_path: Path, work: Path, value: str, passed_on: bool) -> None:
-    uv = '#!/bin/bash\necho "uv $*"\n'
-    code, printed, _ = run_action(tmp_path, ".", uv, UNROT_STRICT=value)
+    code, printed, _ = run_action(tmp_path, ".", UNROT_STRICT=value)
     assert code == 0
     assert f"unrot run --annotations{' --strict' * passed_on} -- .\n" in printed
 
@@ -112,14 +120,52 @@ def test_a_mistyped_strict_stops_the_job(tmp_path: Path, work: Path) -> None:
     assert "`strict` must be true or false" in printed and "uv " not in printed
 
 
+def test_the_inputs_reach_unrot(tmp_path: Path, work: Path) -> None:
+    code, printed, _ = run_action(tmp_path, ".", UNROT_FILE="docs/a b.md", UNROT_BLOCK_TIMEOUT="7",
+                                  UNROT_TOTAL_TIMEOUT="8")
+    assert code == 0
+    assert ("unrot run --annotations --file=docs/a b.md --block-timeout=7 --total-timeout=8 -- .\n"
+            in printed)
+
+
+def test_the_key_reaches_only_unrot(tmp_path: Path, work: Path) -> None:
+    code, printed, _ = run_action(tmp_path, ".", UNROT_AI="true", UNROT_AI_KEY=" k3y\n",
+                                  UNROT_AI_LIMIT="0.25", ANTHROPIC_API_KEY="of the job")
+    installed, started, settings = printed.splitlines()
+    assert code == 0
+    assert "--locked --extra ai," in installed and installed.endswith("key=unset/unset")
+    assert started == "unrot run --annotations --ai --ai-limit=0.25 -- ."
+    assert settings.endswith("key=k3y/unset")
+
+
+@pytest.mark.parametrize(("env", "said"), [
+    ({"UNROT_AI": "false", "UNROT_AI_KEY": "k3y"}, ""),
+    ({"UNROT_AI": "true"}, "::notice title=unrot::AI check skipped: no key"),
+    ({"UNROT_AI": "true", "UNROT_AI_KEY": "k\u00e9y"}, "isn't an API key"),
+    ({"UNROT_AI": "true", "UNROT_AI_KEY": "k3y", "UNROT_AI_LIMIT": "0.00"}, "`ai-limit` must be dollars"),
+    ({"UNROT_AI": "yes", "UNROT_AI_KEY": "k3y"}, "`ai` must be true or false")])
+def test_without_a_right_ai_setup_the_rest_still_runs(
+        tmp_path: Path, work: Path, env: dict[str, str], said: str) -> None:
+    code, printed, _ = run_action(tmp_path, ".", **env)
+    assert code == 0 and said in printed and "--extra" not in printed
+    assert "unrot run --annotations -- .\n" in printed and printed.endswith("key=/unset\n")
+
+
+@pytest.mark.parametrize("code", [1, 2])
+def test_a_failed_install_is_not_a_broken_readme(tmp_path: Path, work: Path, code: int) -> None:
+    done, printed, output = run_action(tmp_path, ".", f"#!/bin/bash\nexit {code}\n")
+    assert (done, output) == (2, "exit-code=2\n")
+    assert "unrot could not be installed" in printed and "unrot run" not in printed
+
+
 @pytest.mark.parametrize("stop", [signal.SIGINT, signal.SIGTERM])
 def test_a_cancelled_job_lets_unrot_clean_up(tmp_path: Path, work: Path, stop: signal.Signals) -> None:
     # GitHub's runner sends the signal to the step's bash only.
-    uv = ("#!/bin/bash\n[[ $1 == run ]] || exit 0\ntrap 'sleep 0.5; echo cleaned up; exit 2' TERM\n"
-          "touch started; for i in {1..300}; do sleep 0.1; done\n")  # not for ever, if the test fails
+    unrot = ("#!/bin/bash\ntrap 'sleep 0.5; echo cleaned up; exit 2' TERM\n"
+             "touch started; for i in {1..300}; do sleep 0.1; done\n")  # not for ever, if the test fails
     before = signal.signal(signal.SIGINT, signal.SIG_DFL)  # ignored if pytest itself is in the background
     try:
-        step = start_action(tmp_path, ".", uv)
+        step = start_action(tmp_path, ".", unrot=unrot)
     finally:
         signal.signal(signal.SIGINT, before)
     with step:

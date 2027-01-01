@@ -184,7 +184,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false  # keep the token out of the container
-      - uses: ArtyomSimitian/unrot@v0.1.1
+      - uses: ArtyomSimitian/unrot@v0.1.2
         # continue-on-error: true  # at first, if a failure shouldn't turn the job red
         # with:
         #   path: .             # the folder that a reader starts in
