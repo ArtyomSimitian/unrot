@@ -4,8 +4,12 @@ never a verdict."""
 
 from __future__ import annotations
 
+import os
+import posixpath
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
+from difflib import SequenceMatcher
+from pathlib import Path
 
 from unrot.check import is_installer
 from unrot.commands import looks_like_commands
@@ -76,3 +80,58 @@ def python_or_python3(markdown: str, steps: Collection[Step]) -> list[str]:
                         "`python3` until a virtual environment is active, so it can fail there. unrot's "
                         "container has both"]
     return []
+
+
+_A_PATH = re.compile(r"(?:\./)?((?:[\w.-]+/)+[\w.-]+\.\w{1,6})(?=::|$)")
+_MOST_FILES = 50_000
+
+
+def project_files(top: Path) -> dict[str, list[str]]:
+    """The files of a project, as paths from its top, by their names. {} if it has too many."""
+    found: dict[str, list[str]] = {}
+    count = 0
+    for folder, folders, names in os.walk(top):
+        folders[:] = [f for f in folders if f not in (".git", "node_modules", ".venv")]
+        count += len(names)
+        if count > _MOST_FILES:
+            return {}
+        for name in names:
+            found.setdefault(name, []).append(Path(folder, name).relative_to(top).as_posix())
+    return found
+
+
+def _meant(path: str, files: dict[str, list[str]]) -> str | None:
+    """The one file of the project that a path must be about which isn't there: `tests/a.yml` for
+    `test/a.yml`, `src/demo/examples/a.py` for `examples/a.py`, `boards/a.fen` for `boards/a.board`."""
+    folder, name = posixpath.split(path)
+    same = files.get(name, [])
+    near = [f for f in same if f.endswith(f"/{path}")
+            or posixpath.basename(posixpath.dirname(f)) == posixpath.basename(folder)
+            or SequenceMatcher(None, f, path).ratio() > 0.9]
+    if not same:
+        stem = name.rpartition(".")[0]
+        near = [f"{folder}/{n}" for n, at in files.items()
+                if n.rpartition(".")[0] == stem and f"{folder}/{n}" in at]
+    return near[0] if len(near) == 1 else None
+
+
+def files_elsewhere(went_wrong: Iterable[tuple[Step, list[str] | None]],
+                    files: dict[str, list[str]]) -> list[str]:
+    """A note for each path in these steps that the project doesn't have, if the file is in another
+    folder of it, or has another ending there. With the last lines that a step printed, which then name the
+    path, or None for one that wasn't run for want of that file."""
+    found: dict[str, tuple[int, str]] = {}
+    for s, said in went_wrong:
+        for at, commands in commands_by_line(split_lines(s.block.text)):
+            if any(c.name in ("cd", "pushd") for c in commands):
+                break
+            for c in commands:
+                for m in filter(None, map(_A_PATH.match, c.args())):
+                    path = posixpath.normpath(m[1])
+                    if (path in found or path in files.get(posixpath.basename(path), [])
+                            or said is not None and not any(path in line for line in said)):
+                        continue
+                    if there := _meant(path, files):
+                        found[path] = s.block.start_line + at, there
+    return [f"line {line}: the project has no `{path}`, only `{there}`"
+            for path, (line, there) in [*found.items()][:MOST]]

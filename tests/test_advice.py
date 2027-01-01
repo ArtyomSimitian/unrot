@@ -1,9 +1,11 @@
 """Notes for the README's owner that no step can show (advice.py)."""
 
+from pathlib import Path
+
 import pytest
 
 from unrot import cli, report
-from unrot.advice import outside_blocks, python_or_python3
+from unrot.advice import files_elsewhere, outside_blocks, project_files, python_or_python3
 from unrot.checkout import Checkout
 from unrot.parser import parse
 from unrot.planner import prepare_all
@@ -122,3 +124,23 @@ def test_which_file_of_the_repo_a_path_in_the_container_is(tmp_path) -> None:
     part = cli._in_repo(app, steps)
     assert part("/home/ubuntu/Demo/core/lib.py") == "core/lib.py"
     assert part("/home/ubuntu/Demo/app/run.py") == "app/run.py"
+
+
+@pytest.mark.parametrize(("command", "there"), [
+    ("demo test/a.yml", "tests/a.yml"), ("python examples/run.py --fast", "src/demo/examples/run.py"),
+    ("demo --board ./boards/plain.board", "boards/plain.fen"), ("pytest check/unit/test_x.py::test_a",
+                                                                "tests/unit/test_x.py"),
+    ("demo tests/a.yml", None), ("demo app/models.py", None), ("demo a.yml", None),
+    ("demo output/index.html", None), ("cd web\ndemo test/a.yml", None), ("demo /x/test/a.yml", None)])
+def test_a_path_that_is_elsewhere_in_the_project(tmp_path: Path, command: str, there: str | None) -> None:
+    for name in ("tests/a.yml", "src/demo/examples/run.py", "boards/plain.fen", "tests/unit/test_x.py",
+                 "src/x/models.py", "src/y/models.py", "docs/index.html", ".git/test/a.yml"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).touch()
+    md = f"# demo\n\n```sh\n{command}\n```\n"
+    step, files = prepare_all(parse(md), md)[0], project_files(tmp_path)
+    notes = files_elsewhere([(step, None)], files)
+    assert len(notes) == (there is not None) and all(f", only `{there}`" in n for n in notes)
+    path = command.split()[-1 if "board" in command else 1].split("::")[0].removeprefix("./")
+    assert files_elsewhere([(step, [f"No such file: {path}"])], files) == notes
+    assert files_elsewhere([(step, ["Error: it went wrong"])], files) == []

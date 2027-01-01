@@ -1848,10 +1848,33 @@ def test_a_module_that_only_windows_has() -> None:
 
 def test_an_option_that_the_command_needs() -> None:
     for error in ("demo lock: error: the following arguments are required: --password",
-                  "Error: Missing option '--timeout' / '-t'."):
+                  "Error: Missing option '--timeout' / '-t'.",
+                  "error: --content or --content-file is required; it needs a title"):
         assert (found := clear_error([error], "demo lock")) and "option" in found.what
         assert clear_error([error], "demo lock [--force]") is None
     assert clear_error(["demo: error: the following arguments are required: file"], "demo") is None
+    for error in ("Error: --service is required in non-interactive mode.",
+                  "Aborted: --blid is required (or set the DEMO_BLID env var)."):
+        assert clear_error([error], "demo lock") is None
+    assert clear_error(["error: --key is required"], "demo lock", readme="Get a `--key` first.") is None
+
+
+def test_an_option_that_cyclopts_does_not_know() -> None:
+    found = clear_error(["│ Unknown option: --no-x. Did you mean --x?      │"], "demo sync --no-x")
+    assert found is not None and found.what == "no such option or command"
+
+
+def test_other_ways_to_get_the_project_do_not_mend_it() -> None:
+    error = "ModuleNotFoundError: No module named 'gone'"
+    crash = clear_error(_crash(error, "/x/site-packages/demo/a.py"), "demo")
+    assert crash is not None
+    for other in ("pip install --extra-index-url https://<host>/simple demo",
+                  "pip install -i https://x.dev demo", "../env/env_<Name>.hcl",
+                  "git clone <repo_url>.git\ncd <local_repo_folder>\npip install -e ."):
+        assert not may_come_from(crash, [other], "demo", {"demo"}, "pip install demo"), other
+    for other in ("git clone <repo_url>.git\ncd <folder>\npip install -e .",
+                  "pip install -i https://x.dev gone"):
+        assert may_come_from(crash, [other], "demo", {"demo"}, "pip install demo"), other
 
 
 def test_a_package_that_was_published_without_its_code() -> None:

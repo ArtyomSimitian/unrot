@@ -9,8 +9,8 @@ import pytest
 
 from tests.timing import cpu_limit
 from unrot.parser import inline_code, parse
-from unrot.refused import (Call, Refusal, ask_command, calls, inline_calls, may_know_better, not_there,
-                           only_gets, read_refusals, shorthand)
+from unrot.refused import (Call, Refusal, ask_command, calls, inline_calls, may_bring_more, may_know_better,
+                           not_there, only_gets, read_refusals, shorthand)
 
 # argparse is Python's own. Of click, only what is asked here, in the same words.
 _CLICK = '''
@@ -241,9 +241,22 @@ def test_a_paragraph_with_many_commands_is_read_fast() -> None:
 @pytest.mark.parametrize(("line", "only"), [
     ("pip install demo-x==VERSION", True), ("pip install git+https://github.com/o/Demo_X.git@<tag>", True),
     ("uv pip install -e '.[dev]'", True), ("uv sync", True), ("pip install demo-x demo-x-more", False),
-    ("pip install -r x.txt", False), ("npm install demo-x", False)])
+    ("pip install -r x.txt", False), ("npm install demo-x", False),
+    ("uv tool upgrade demo-x  # or pipx upgrade demo-x", True),
+    ("pipx install --python python3.13 demo-x", True),
+    ("pip install --extra-index-url https://<host>/simple demo-x", True), ("pip install -U pip uv", True),
+    ("pip install demo-x --with more", False), ("uv tool install demo-x --with demo-more", False)])
 def test_what_installs_only_the_project_itself(line: str, only: bool) -> None:
     assert only_gets(line, {"demo-x"}) is only
+
+
+@pytest.mark.parametrize(("line", "may"), [
+    ("npm ci", False), ("sudo apt-get install -y jq", False), ("which uv || brew install uv", False),
+    ("git clone https://github.com/o/demo-x && pip install -U ./demo-x", False), ("demo-x run", False),
+    ("pip install demo-x && pip install demo-x-more", True), ("pip install torch", True),
+    ("conda env create -f environment.yml", True), ("uv add demo-more", True), ("make install", True)])
+def test_what_may_bring_commands_to_the_project(line: str, may: bool) -> None:
+    assert may_bring_more(line, {"demo-x"}) is may
 
 
 @pytest.mark.parametrize(("text", "words"), [

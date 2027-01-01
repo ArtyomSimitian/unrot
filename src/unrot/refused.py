@@ -20,7 +20,7 @@ from unrot.check import package_name
 from unrot.parser import Block, InlineCode
 from unrot.rules import commands_by_line
 from unrot.script import language, split_lines
-from unrot.usage import NOT_NOW, for_another_version
+from unrot.usage import NOT_NOW, for_another_version, installs
 
 TIMEOUT = 60  # for all of them
 MARK = "unrot-refused"
@@ -81,16 +81,35 @@ _PLANS = re.compile(r"\b(?:road ?map|planned|milestones?|upcoming|coming soon)\b
 _IN_A_LIST = re.compile(r"\s|[-*+] |\d+[.)] |\||$")
 
 
+# The Python or the address to install with. Not `-e`, `--with` or `-r`, which bring more.
+_TAKES_A_VALUE = re.compile(
+    r"(?<!\S)(?:--(?:python|(?:extra-)?index-url|index|find-links)|-[pif])(?:[ =]\S+|$)")
+_INSTALLERS = {"pip", "setuptools", "wheel", "uv", "poetry", "pipx", "hatch"}
+# They get libraries and tools, but nothing that a program in Python asks for commands.
+_NOT_FOR_PYTHON = re.compile(
+    r"(?:sudo (?:-\S+ )*)?(?:\w+=\S* )*(?:npm|yarn|pnpm|bun|vlt|apt|apt-get|brew|cargo|go|gem"
+    r"|composer|bundle|dnf|yum|apk|pacman|choco|winget)\b")
+
+
+def may_bring_more(line: str, own: Collection[str]) -> bool:
+    """Whether a line that wasn't run may install something that adds commands to a program of the project,
+    which is in Python and installed: a plugin, say."""
+    return any(installs(part) and not _NOT_FOR_PYTHON.match(part) and not only_gets(part, own)
+               for part in map(str.strip, re.split(r"&&|\|\||[;|]", line)))
+
+
 def only_gets(line: str, own: Collection[str]) -> bool:
-    """Whether a line installs the project itself and nothing else, by one of these names, its address or from
-    its folder."""
+    """Whether a command installs the project itself and nothing else, by one of these names, its address or
+    from its folder, or only what installs other things."""
     if re.match(r"(?:uv sync|(?:poetry|pdm) install)\b", line):
         return True
-    m = re.match(r"(?:python[\d.]* -m |uv )?(?:pip[\d.]*|pipx|tool) install ([^;&|#]+)", line)
-    words = [w.strip("'\"") for w in m[1].split() if not w.startswith("-")] if m else []
+    m = re.match(r"(?:python[\d.]* -m |uv )?(?:pip[\d.]*|pipx|tool) (?:install|upgrade|reinstall) ([^;&|#]+)",
+                 line)
+    words = [w.strip("'\"") for w in _TAKES_A_VALUE.sub(" ", m[1] if m else "").split()
+             if not w.startswith("-")]
     names = [re.sub(r"\[.*|[=<>~!@].*|(?:\.git)?(?:[@#].*)?$", "", w.split("://", 1)[-1].rpartition("/")[2])
              for w in words]
-    ours = {*map(package_name, own)}
+    ours = {*map(package_name, own), *_INSTALLERS}
     return bool(names) and all(re.fullmatch(r"\./?(?:\[.*\])?", w) or package_name(n) in ours
                                for w, n in zip(words, names, strict=True))
 

@@ -212,6 +212,7 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".j
         r"^error: too many arguments\. Expected \d+ arguments? but got \d+",
         r"^ERROR: unknown command \"",  # pip's
         r"^error: unknown (?:option|command) '",  # commander's, for Node
+        r"^(?:Error: |\u2502 )Unknown option: \"?-",  # cyclopts'
     )),
     (WORDS, (r"^(?:click\.exceptions\.)?UsageError: Got unexpected extra argument",)),  # not caught
     (FLAG, (r"^(?:Error: |Incorrect Usage: )?(?:unknown flag: -|flag provided but not defined: )-[A-Za-z]",)),
@@ -225,6 +226,8 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".j
     (NEEDS_OPTION, (
         r"^[\w. -]+: error: the following arguments are required: --?[A-Za-z]",
         r"^(?:Error: |\u2502 )Missing option '-",
+        # Said by its own code. Not "--key is required if DEMO_KEY isn't set".
+        r"^(?:[\w. -]+: )?[Ee]rror: --[A-Za-z][\w-]*(?: or --[\w-]+)* is required(?:$|[.;])",
     )),
     (NEEDS_ARGUMENT, (
         r"^[\w. -]+: error: the following arguments are required: [A-Za-z<]",
@@ -1112,6 +1115,7 @@ def _tool_install_of(name: str) -> re.Pattern[str]:
 _NO_SUCH_OPTION = re.compile(
     r"^[\w. -]+: error: unrecognized arguments: |^(?:Error: |\u2502 )?[Nn]o such option\b"
     r"|^error: [^\n]+: too many arguments, expected \d|^error: unknown option '"
+    r"|^(?:Error: |\u2502 )Unknown option: \"?-"
     r"|^(?:Error: |\u2502 )Got unexpected extra argument|^error: unexpected argument '"
     r"|^(?:Error: |Incorrect Usage: )?(?:unknown flag: --|flag provided but not defined: -)", re.MULTILINE)
 _PIP_FINDS_NONE = re.compile(r"^ERROR: No matching distribution found for ", re.MULTILINE)
@@ -1127,7 +1131,8 @@ _RAISED_IMPORT = re.compile(
 # Up to the next `curl`, which is looked at in its turn: a line can have thousands.
 _SPACE_IN_URL = re.compile(r"""(?:^|[\s;&|(])curl\s(?:(?![\s;&|(]curl\s)[^\n|;])*"""
                            r"""(?:"https?://[^"\s$`]*[ ][^"\n]*"|'https?://[^'\s]*[ ][^'\n]*')""")
-_NEEDED_OPTION = re.compile(r"(?:arguments are required: |Missing option )([^\n]*)")
+_NEEDED_OPTION = re.compile(
+    r"(?:arguments are required: |Missing option |rror: (?=--[^\n]* is required))([^\n]*)")
 _MAIN_OF = re.compile(r": No module named ([\w.]+)\.__main__;")
 _IN_MODULE = re.compile(r'^\s+File "([^"\n]+)", line \d+, in <module>$', re.MULTILINE)
 _FRAME = re.compile(r'^\s+File "([^"\n]+)", line \d+', re.MULTILINE)
@@ -2074,8 +2079,14 @@ def _other_version(arg: str) -> bool:
 _P_PYTHON = r"\s-p ?(?:\S*python)?[23]\.\d"  # `virtualenv -p python3.8 x`, `uv venv -p 3.9`
 
 
+# `../config/env_<name>.hcl` alone on a line, in a list of files.
+_A_FILE = re.compile(r"/[^/]+\.(?:hcl|tf|json|ya?ml|toml|ini|cfg|md|txt|csv)$")
+
+
 def _effects(c: Simple) -> set[str]:
     name, args = c.name.rsplit("/", 1)[-1], c.args()
+    if _A_FILE.search(c.name):
+        return set()
     if name in ("python", "python3") and args[:1] == ["-m"]:
         name, args = (args[1] if len(args) > 1 else ""), args[2:]
         if name in ("venv", "virtualenv"):
@@ -2239,6 +2250,7 @@ _FOR_THE_DEVELOPER = {"dev": "dev", "devel": "dev", "develop": "dev", "developme
                       "linting": "lint"}
 _DEV_LIST = re.compile(r"(?=.*\.(?:txt|in)\Z)(?:.*[/_.-])?(dev|develop|development|tests?|docs?)"
                        r"(?:[_.-].*)?\.(?:txt|in)", re.IGNORECASE)
+_FROM_WHERE = ("--extra-index-url", "--index-url", "-i", "--index")  # a mirror, for the same package
 _CHANGE_NOTHING = {"-e", "--editable", "-U", "--upgrade", "-q", "--quiet", "-y", "--user", "--force",
                    "--force-reinstall", "--no-cache-dir"}
 _BUILT = re.compile(r"(?:\./)?dist/([\w.]+)-\d[^/\s]*\.whl")  # by the line above it
@@ -2275,8 +2287,10 @@ def _again(c: Simple, own: Collection[str], dev: Collection[str]) -> tuple[set[s
                     listed == "-c" and name not in CONDAS):
                 return None
             listed = ""
+        elif arg in _FROM_WHERE:
+            listed = arg
         elif arg.startswith("-"):
-            if arg not in _CHANGE_NOTHING and not arg.startswith("-C"):
+            if arg not in _CHANGE_NOTHING and not arg.startswith(("-C", *(f"{o}=" for o in _FROM_WHERE))):
                 return None
         elif (m := _ONE_PACKAGE.fullmatch(arg)) and (m["name"].startswith(".") or _plain(m["name"]) in names):
             found.add("." if m["name"].startswith(".") else _plain(m["name"]))
@@ -2308,6 +2322,8 @@ def _leaves(cd: Simple, own: Collection[str]) -> bool:
     """Whether a `cd` goes to a folder that may be of another package: to
     `web` or `demo/server`, but not to `demo` or `demo/python`."""
     names, to = {_plain(o) for o in own}, [_plain(p) for p in "".join(cd.args()[:1]).rstrip("/").split("/")]
+    if re.fullmatch(r"<[^<>]*(?:repo|project)[^<>]*>", "".join(cd.args()[:1]), re.IGNORECASE):
+        return False  # `cd <repo-folder>`
     return names.isdisjoint(to) or to[-1] not in names | {"python", "py", "src"}
 
 

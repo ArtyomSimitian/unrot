@@ -205,7 +205,7 @@ class Start:
 
 
 # Run like _SCRIPT: does what the program's own command does before it calls its `main`, and the imports that
-# its `main` starts with, and no more.
+# its `main` makes in any case, and no more.
 _START_SCRIPT = r'''
 import ast, importlib, inspect, json, os, re, runpy, select, shutil, signal, sys, textwrap, threading
 from importlib import metadata
@@ -256,12 +256,16 @@ def lacking(error):
     if len(found) != 1 or same([*found][0]) in own: return top, ""
     return top, [*found][0] + " " + metadata.version([*found][0])
 def begin(e):
+    global later
+    later = False
     main = e.load()
+    main = getattr(main, "callback", None) or main  # of click
     try: body = ast.parse(textwrap.dedent(inspect.getsource(main))).body[0].body
     except Exception: return
-    # What it imports before it does anything else.
     for node in body[1:] if ast.get_docstring(ast.Module(body, [])) else body:
-        if not isinstance(node, (ast.Import, ast.ImportFrom)): break
+        if not isinstance(node, (ast.Import, ast.ImportFrom)):
+            later = True  # what comes before may set something up, or end with what the reader lacks
+            continue
         exec(compile(ast.Module([node], []), "main", "exec"), {**inspect.unwrap(main).__globals__})
 def tell(kind, *said):
     sys.stdout.flush()
@@ -275,7 +279,7 @@ def attempt(program, module, load):
         # The README may be ahead of the release, or wrong: that is for the examples' own check.
         if not program and (module + ".").startswith((getattr(error, "name", "") or "-") + "."): return
         top, package = lacking(error)
-        if not package and elsewhere: return
+        if not package and (elsewhere or later): return
         said = type(error).__name__ + ": " + (str(error).strip().splitlines() or [""])[0]
         tell("unrot-start", program, module, top, package, said)
 def serve(load, args, env):  # as the app does, up to the answer to its first question
@@ -301,7 +305,7 @@ def serve(load, args, env):  # as the app does, up to the answer to its first qu
     os.environ.update(env)
     signal.alarm(20)
     load()
-tops, elsewhere = set(), False
+tops, elsewhere, later = set(), False, False
 for name in sys.argv[1].split(","):
     try: found = metadata.distribution(name)
     except metadata.PackageNotFoundError: continue
@@ -313,6 +317,7 @@ for name in sys.argv[1].split(","):
     for e in found.entry_points:
         if e.group == "console_scripts" and same(e.name) in programs:
             attempt(programs[same(e.name)], e.value.split(":")[0].strip(), lambda: begin(e))
+later = False
 try: tops |= {top for top, of in metadata.packages_distributions().items() if own & {*map(same, of)}}
 except Exception: pass
 for module in modules:
