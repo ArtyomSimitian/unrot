@@ -177,11 +177,13 @@ Rules run in order; the first match wins, and the match is the reason:
 4. Other OS: `brew`, `choco`, `winget`, `dnf`, `pacman`, PowerShell and the
    like, or a comment such as `# Windows`, drop the command. A label right
    before the block ("On macOS:", "For Python 3.13 on Windows, ..."), the `<summary>` of the `<details>` it
-   is in, or the innermost heading that names an OS drops the block, but not "Apple Silicon / CPU". The first
+   is in, or the innermost heading that names an OS drops the block, but not "Apple Silicon / CPU", nor a heading
+   if the block itself begins with nothing but `# macOS and Linux` or the like. The first
    command that uses
    what only a dropped one installs (`cmake ..` after `brew install cmake`)
    ends the block there, `couldn't-verify: other OS`, unless the image has it
-   (`git`, `python`, `node`, ...): what follows may need what it makes.
+   (`git`, `python`, `node`, ...) or a line above puts it there another way (into a folder `bin`, from a `.deb`
+   file, `make install` of its source, or the script of its site): what follows may need what it makes.
    Nothing left but comments and such commands -> `skip: other OS`. A program or folder by its
    Windows path is for Windows too (`.venv\Scripts\python`, `.venv/Scripts/pip`, `.\run`, `C:\x\y.exe`,
    `cd a\b`, `python a\b.py`; an unquoted backslash before a letter, which bash would drop), and so
@@ -190,7 +192,7 @@ Rules run in order; the first match wins, and the match is the reason:
    a comment says it is for Windows or the block also has the `/bin/` way. If a comment beside such a program
    gives the path of the same program in the same venv for macOS or Linux (`.venv\Scripts\python x.py  #
    macOS: .venv/bin/python`), unrot uses that, for the whole venv and README, and a note says so. These drop nothing: a comment that gives the
-   other system's own command (`# On Windows: .venv\Scripts\activate`), a
+   other system's own command (`# On Windows: .venv\Scripts\activate`, `# Fedora: sudo dnf install x`), a
    comment after a command with text after a colon (`x  # Windows: y`), and a
    sentence about a system ("Windows is not supported.", or "Windows: download
    it from x.org", which is all there is to do there). Text that also

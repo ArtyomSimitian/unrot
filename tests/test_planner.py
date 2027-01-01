@@ -945,3 +945,17 @@ def test_uvx_with_many_options_is_fast() -> None:
     md = f"```bash\nuvx {'-uvx ' * 100_000}\nuvx -q --from x demo init\ndemo run\n```\n"
     with cpu_limit(3):
         assert _calls_what_uvx_runs([prepare(b) for b in parse(md)])
+
+
+def test_the_reason_when_only_the_way_for_windows_is_left() -> None:
+    script = "curl -LsSf https://x.dev/my-demo/install.sh | sh"
+    linux = f"# On macOS and Linux.\n{script}"
+    windows = '# On Windows.\npowershell -c "irm https://x.dev/i.ps1 | iex"'
+
+    def reason(block: str) -> str:
+        md = ("# My-demo\n\n## Installation\n\n```sh\npip install my-demo\n```\n\n"
+              f"Or:\n\n```sh\n{block}\n```\n")
+        return str(_plan(md)[1].reason)
+
+    assert reason(f"{linux}\n\n{windows}") == reason(linux) == "alternative to line 6"
+    assert reason(windows) == reason(f"# On macOS\nbrew install my-demo\n\n{windows}") == "other OS"

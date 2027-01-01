@@ -464,10 +464,14 @@ def _runs_next(names: Collection[str], commands: Iterable[Simple], tools: Collec
 def _leave_out(step: Step, left: list[LeftOut]) -> Step:
     assert step.script is not None
     script, line_map = without(step.script, step.line_map, left)
+    # A `brew install x` is no way to install x here, whatever comes later.
+    here = for_this_os(split_lines(step.script))
     if all(not ln.strip() or ln.lstrip().startswith("#") for ln in script.split("\n")):
-        # A `brew install x` is no way to install x here, whatever comes later.
-        here = for_this_os(split_lines(step.script))
         return Step(step.block, None, (), f"{OTHER_WAY}{left[0].instead}" if here else OTHER_OS)
+    if split_by_os(split_lines(script)) == ([], None) and (
+            first := next((p for p in left if p.first in here), None)):
+        # Its way for Linux is left out, and only the one for Windows is still there.
+        return Step(step.block, None, (), f"{OTHER_WAY}{first.instead}")
     gone = {i for p in left for i in range(p.first, p.last + 1)}
     rest = _only(step, [i for i in range(len(step.line_map)) if i not in gone])
     out = replace(rest, script=script, line_map=line_map, left_out=step.left_out + tuple(

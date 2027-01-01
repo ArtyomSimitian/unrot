@@ -99,10 +99,27 @@ def test_block_is_skipped_when_the_rest_uses_what_brew_installs() -> None:
     ("<details><summary>Windows</summary>\n\nGet the installer.</details>\n\n", False),
     ("<details><summary>Others</summary>\n\n### macOS\n\nGet it.\n\n</details>\n\n", False),
     ("> [!NOTE]\n> On macOS:\n\n", False),
+    ("## Windows, or by hand\n\n", True),
 ])
 def test_text_around_the_block(before: str, skipped: bool) -> None:
     [s] = _steps(f"# X\n\n{before}```bash\npip install x\n```\n")
     assert (s.skip_reason == "other OS") is skipped
+
+
+@pytest.mark.parametrize(("comment", "skipped"), [
+    ("# macOS and Linux", False), ("\n# Linux/Mac:", False), ("# On Ubuntu or WSL", False),
+    ("#Linux (bash)", False),
+    # Nothing about Linux, or more than its name.
+    ("# macOS", True), ("# WSL", True), ("# Install Linux", True), ("# Linux is next", True),
+    ("make\n# Linux", True),
+    ("# in the shell", True),
+])
+def test_a_block_that_says_it_is_for_linux_beats_the_heading(comment: str, skipped: bool) -> None:
+    [s] = _steps(f"# X\n\n## Windows, or by hand\n\n```bash\n{comment}\nmake x\n```\n")
+    assert (s.skip_reason == "other OS") is skipped
+    # The text right above it says more than a heading.
+    [s] = _steps(f"# X\n\nOn Windows:\n\n```bash\n{comment}\nmake x\n```\n")
+    assert s.skip_reason == "other OS"
 
 
 def test_a_step_after_one_for_macos_in_the_same_list_item_is_for_all() -> None:
@@ -793,6 +810,8 @@ def test_the_title_is_not_a_heading_for_another_shell(title: str) -> None:
 @pytest.mark.parametrize("note", [
     r"# On Windows: .venv\Scripts\activate", r"# On Windows, run .venv\Scripts\activate",
     "# Windows: .venv/Scripts/activate.bat", "# macOS: brew install python",
+    "# Fedora: sudo dnf install python3", "# Windows: py -m venv .venv", "# macOS: xcode-select --install",
+    "# Arch: `sudo pacman -S python`",
 ])
 def test_a_note_with_the_other_systems_command_is_no_label(note: str) -> None:
     lines = "python3 -m venv .venv\n{}source .venv/bin/activate{}\npip install x"
@@ -808,6 +827,9 @@ def test_a_trailing_note_gives_the_other_systems_command() -> None:
 @pytest.mark.parametrize("block", [
     "# Windows: use PowerShell\nset A=1", "# macOS, Apple silicon\npip install x-mac",
     "# macOS (Homebrew):\nx setup", "# On Windows, run\nset A=1",
+    # Words, no command.
+    "# macOS: brew\nx setup", "# macOS: use brew\nx setup", "# Windows: open PowerShell as admin\nx setup",
+    "# macOS: make sure that it is there\nx setup", "# macOS, zsh: source ~/.zshrc\nx setup",
 ])
 def test_a_label_may_go_on_after_the_system(block: str) -> None:
     assert _one(block).reason == "other OS"
@@ -837,6 +859,17 @@ def test_prose_about_a_system_is_no_label(prose: str, skipped: bool) -> None:
     ("# macOS\npip install x\n\n# Linux\npip install x", "\n# Linux\npip install x\n"),
     ("brew install git node\ngit init a\nnode -v\nno-such", "git init a\nnode -v\nno-such\n"),
     ("brew install frob\n# Then\nfrob go", None),
+    # Linux has it another way.
+    ("brew install frob\nsudo curl -fsSLo /usr/local/bin/frob https://x.dev/frob-linux\nfrob go",
+     "sudo curl -fsSLo /usr/local/bin/frob https://x.dev/frob-linux\nfrob go\n"),
+    ("brew install frob\nwget https://x.dev/frob_1.0_amd64.deb\nsudo dpkg -i frob_1.0_amd64.deb\nfrob go",
+     "wget https://x.dev/frob_1.0_amd64.deb\nsudo dpkg -i frob_1.0_amd64.deb\nfrob go\n"),
+    ("brew install frob\ntar xzf frob-v1.0.tgz\nsudo mv frob-v1.0/frob /usr/local/bin/\nfrob go",
+     "tar xzf frob-v1.0.tgz\nsudo mv frob-v1.0/frob /usr/local/bin/\nfrob go\n"),
+    ("brew install frob\ngit clone https://x.dev/Frob.git\ncd Frob && make\nsudo make install\nfrob go",
+     "git clone https://x.dev/Frob.git\ncd Frob && make\nsudo make install\nfrob go\n"),
+    ("brew install frob\ncurl -sS https://frob.dev/get.sh | sudo bash\nfrob go",
+     "curl -sS https://frob.dev/get.sh | sudo bash\nfrob go\n"),
 ])
 def test_an_install_for_another_os_is_dropped_alone(block: str, left: str | None) -> None:
     s = _one(block)
@@ -848,6 +881,13 @@ def test_an_install_for_another_os_is_dropped_alone(block: str, left: str | None
     ("brew install frob\nmkdir b && cd b\nfrob ..\nmake", "mkdir b && cd b\n", 6),
     ("brew install frob\npip install x\nfrob go && ls\nfrob x || true\nmake", "pip install x\n", 6),
     ("brew install frob\npip install frobnicate\nfrob go", "pip install frobnicate\n", 6),
+    # These only name it, or come too late.
+    ("brew install frob\ngit clone https://x.dev/frob\nfrob go", "git clone https://x.dev/frob\n", 6),
+    ("brew install frob\ngit clone https://x.dev/frob-demo\nmake install\nfrob go",
+     "git clone https://x.dev/frob-demo\nmake install\n", 7),
+    ("brew install frob\ncp frob/a.txt .\nfrob go", "cp frob/a.txt .\n", 6),
+    ("brew install frob\ncurl -O https://x.dev/frob/a.sh\nfrob go", "curl -O https://x.dev/frob/a.sh\n", 6),
+    ("brew install frob\nls\nfrob go\nsudo mv frob /usr/bin", "ls\n", 6),
 ])
 def test_a_block_stops_where_it_needs_a_dropped_install(block: str, left: str | None, line: int) -> None:
     # What comes after `cmake ..` can't work without it, and isn't the README's mistake.

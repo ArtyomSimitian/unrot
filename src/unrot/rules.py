@@ -21,6 +21,7 @@ from itertools import pairwise
 
 from unrot.check import is_installer
 from unrot.checkout import COPY
+from unrot.commands import looks_like_commands
 from unrot.parser import Block
 from unrot.script import NO_ARGUMENTS, SHELL_LANGS, Scanner, language, split_lines
 from unrot.shown import ShownFile, ShownFiles
@@ -456,7 +457,12 @@ def _labels_other_os(text: str) -> bool:
     if m is None or not _LABEL_END.match(text, m.end()) or names_ours(text):
         return False
     after = re.search(r"[:,]\s", text)
-    return after is None or not _OWN_COMMAND.search(text, after.end())
+    if after is None:
+        return True
+    # "# Fedora: sudo dnf install x" is all there is to do there, "# macOS: use brew" isn't.
+    said = text[after.end():].strip("` ")
+    return not (_OWN_COMMAND.search(said) or after[0][0] == ":" and " " in said
+                and looks_like_commands([said], _OTHER_OS_COMMANDS | {"py"}))
 
 
 def _is_only_for_other_os(comment: str) -> bool:
@@ -551,9 +557,23 @@ def _part_for_other_os(text: str) -> bool:
         len(text) <= 60 or text.endswith((":", "：")) or _LABEL_END.match(text, m.end()) is not None)
 
 
+# "# macOS and Linux", "# Linux/Mac:", and nothing else.
+_SYSTEMS = {"linux", "ubuntu", "debian", "unix", "posix"}
+_BESIDE_SYSTEMS = {"on", "for", "in", "the", "mac", "macos", "os", "x", "osx", "wsl", "bash", "zsh", "shell",
+                   "terminal", "and", "or", "other", "others", "user", "users"}
+
+
+def _begins_with_ours(block: Block) -> bool:
+    """Whether the first line of a block is a comment that only says it is for Linux, too."""
+    first = next(filter(str.strip, block.text.split("\n", 5)[:5]), "")[:200].strip()
+    words = {*re.findall(r"[^\W\d_]+", first.lower())}
+    return first.startswith("#") and bool(words & _SYSTEMS) and words <= _SYSTEMS | _BESIDE_SYSTEMS
+
+
 def for_other_os(block: Block) -> bool:
     """Whether the text around a block says so: the paragraph before it, the <details> that it is
-    in, or the innermost heading that names any OS ("Windows" > "Option 2: WSL" is ours)."""
+    in, or the innermost heading that names any OS ("Windows" > "Option 2: WSL" is ours). The
+    block's own "# macOS and Linux" beats a heading ("Windows, or by hand")."""
     prose = (block.prose_before or "").strip()
     if names_ours(prose):
         return False
@@ -576,7 +596,7 @@ def for_other_os(block: Block) -> bool:
     if any(not names_ours(text) and _part_for_other_os(text) for text in block.summary[:1]):
         return True
     for h in reversed(block.headings[1:] or block.headings):
-        if names_ours(h):
+        if names_ours(h) or _begins_with_ours(block):
             return False
         if _LABEL.match(h) or _IN_HEADING.search(h):
             return True
@@ -1684,6 +1704,8 @@ def split_by_os(lines: list[str]) -> tuple[list[int], int | None]:
     first command that is only for Windows and that the rest needs (`_goes_on`).
     None if there is no such command, or if nothing but the dropped ones is left."""
     kept: list[tuple[int, int, set[str]]] = []  # first and end line, and the commands it can't do without
+    brings: list[set[str]] = []  # the programs that each of those puts there without `x install`
+    sources: set[str] = set()  # what they got the source of, up to there
     dropped: set[str] = set()  # what the dropped commands install
     installed: set[str] = set()  # words of the kept installs
     label = False  # under a "# Windows" comment, up to a blank line or the next comment
@@ -1695,6 +1717,7 @@ def split_by_os(lines: list[str]) -> tuple[list[int], int | None]:
             label = _labels_other_os(lines[first].strip())
             if not label:
                 kept.append((first, first + 1, set()))
+                brings.append(set())
             continue
         commands, comment = simple_commands("\n".join(lines[first:last]))
         # With an `if`, a function or a `||`, it may handle both systems, but
@@ -1716,6 +1739,7 @@ def split_by_os(lines: list[str]) -> tuple[list[int], int | None]:
                     dropped.update(args)
             continue
         kept.append((first, last, set() if either else {c.name for c in commands}))
+        brings.append(_programs_put(commands, sources))
         installed.update(w for c in commands if "install" in c.args() for w in c.args())
     # What only the dropped commands install isn't there for the others.
     # php8.3-cli has php.
@@ -1723,7 +1747,10 @@ def split_by_os(lines: list[str]) -> tuple[list[int], int | None]:
                        for word in (token, *re.split("[-_]", token))
                        for part in (word, word.rstrip("0123456789"))}
     missing = dropped - _IN_IMAGE - names_installed - {"."}  # `pip install .` isn't what `. x/activate` needs
-    uses = [bool(names & missing) for _, _, names in kept]
+    uses = []
+    for (_, _, needed), put in zip(kept, brings, strict=True):
+        uses.append(bool(needed & missing))
+        missing -= put
 
     def commands_in(spans: list[tuple[int, int, set[str]]]) -> bool:
         return any(lines[i].strip() and not lines[i].lstrip().startswith("#")
@@ -1739,6 +1766,29 @@ def split_by_os(lines: list[str]) -> tuple[list[int], int | None]:
         kept = kept[:uses.index(True)]
     keep = [i for first, end, _ in kept for i in range(first, end)]
     return (keep if len(keep) == len(lines) or commands_in(kept) else []), stop
+
+
+# demo of demo-1.6.tgz, demo_1.0_amd64.deb, demo-linux-amd64, demo.git
+_NAME_OF_FILE = re.compile(
+    r"[a-z][\w+-]*?(?=$|\.|[-_]v?\d|[-_](?:linux|amd64|x86|arm|aarch64|static)(?![a-z]))")
+_BIN = re.compile(r"(?:^|/)s?bin(?:/|$)")
+
+
+def _programs_put(commands: list[Simple], sources: set[str]) -> set[str]:
+    """The programs that a line puts there without a package manager: into a folder `bin`, from a `.deb`
+    file, with the script of its site (`curl https://x.dev/demo/install.sh | sh`), or from its `sources`
+    with `make install`. To those it adds what the line gets."""
+    words = [a.lower() for c in commands for a in [*c.args(), *c.writes]]
+    named = {m[0] for w in words if (m := _NAME_OF_FILE.match(posixpath.basename(w.rstrip("/"))))}
+    found = set(named) if any(c.name == "dpkg" for c in commands) or any(map(_BIN.search, words)) else set()
+    for c, into in pairwise(commands):
+        if c.piped and c.name in ("curl", "wget") and into.name in ("sh", "bash"):
+            found |= {part for w in words if "://" in w for part in re.split(r"[/.]", w)}
+    if any(c.name in ("git", "curl", "wget", "tar", "unzip") for c in commands):
+        sources |= named
+    if any(c.name in ("make", "ninja", "cmake") and {"install", "--install"} & {*c.args()} for c in commands):
+        found |= sources
+    return found
 
 
 _COMPOUND = re.compile(r"\s*(?:(?:if|for|while|until|select|case|function)(?!\S)|[\w-]+[ \t]*\([ \t]*\))")
