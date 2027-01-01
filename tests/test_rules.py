@@ -404,6 +404,9 @@ def test_logins_and_deploys_need_an_account(command: str) -> None:
 
 @pytest.mark.parametrize("command", [
     "make deploy", "npm run deploy", "tool deploy --help", "uvx tool run", "tool build deploy",
+    # Only the name of a folder or a word.
+    "cd deploy", "ls deploy", "mkdir deploy && cd deploy", "rm -r deploy", "mkdir login", "grep login a.sh",
+    "cat login", "uv run ls deploy",
 ])
 def test_other_deploys_run(command: str) -> None:
     assert _why(command) is None

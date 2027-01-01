@@ -932,10 +932,18 @@ def is_blank(text: str) -> bool:
 _LOCAL = re.compile(r"(?:^|//|=)(?:localhost|127\.0\.0\.1)(?![\w.])")
 
 
-def _deploys(args: list[str]) -> bool:
+# `cd deploy`, `mkdir login`, `grep login x`: a name there, no order.
+_ON_FILES = {".", "cat", "cd", "chmod", "cp", "echo", "find", "grep", "head", "less", "ln", "ls", "man",
+             "mkdir", "more", "mv", "printf", "pushd", "rg", "rm", "rmdir", "source", "tail", "touch", "tree",
+             "wc", "which"}
+
+
+def _deploys(c: Simple) -> bool:
     """Whether it puts something on somebody's cloud, and not only on this
     machine, or as a trial: `demo deploy --dry-run`."""
-    if args[:1] != ["deploy"] or args[1:2] in (["init"], ["doctor"], ["status"], ["list"]):
+    args = c.args()
+    if c.name in _ON_FILES or args[:1] != ["deploy"] or (
+            args[1:2] in (["init"], ["doctor"], ["status"], ["list"])):
         return False
     return not any(a in ("--help", "--dry-run", "--mock", "--local") or _LOCAL.search(a) for a in args)
 
@@ -1247,7 +1255,7 @@ class Rules:
                 _GPU_WORD.search(w.text) or (name == "CUDA_VISIBLE_DEVICES" and w.text not in ("", "-1"))
                 for name, w in c.assigns):
             return GPU
-        if c.name not in _BUILDS and _deploys(c.args()):
+        if c.name not in _BUILDS and _deploys(c):
             return SECRET
         if any(self._is_yours(name, line) and not self._write(name, line) for name in _files(c)) or any(
                 self._not_there(name) and not self._write(name, line) for name in self._inputs(c, into)):
@@ -1331,12 +1339,12 @@ class Rules:
                 del words[0]
             inner = Simple(words=words)
             if inner.words and inner.name not in _RUN_A_TOOL and (
-                    _deploys(inner.args()) or self._secret(inner, line)):
+                    _deploys(inner) or self._secret(inner, line)):
                 return True
         if args and args[0] in _LOGINS.get(c.name, ()):
             return "--dry-run" not in args and "--help" not in args
         login = args[1:2] if args[:1] in (["auth"], ["account"], ["user"], ["cloud"]) else args[:1]
-        if login == ["login"] and c.name not in _SAYS:
+        if login == ["login"] and c.name not in _ON_FILES:
             return "--help" not in args
         # `demo serve --token mysecret`: the reader makes it up, for a server of their own.
         own = bool(c.words) and c.name != "export" and not any(
