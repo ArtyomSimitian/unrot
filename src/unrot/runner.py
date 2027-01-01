@@ -3486,6 +3486,7 @@ _QUOTED = re.compile(r"'[^']*(?:'|$)|\"(?:[^\"\\]|\\.)*(?:\"|$|\\$)")
 _COMMENT = re.compile(r"(?:^|(?<=\s))#.*")
 _CONTINUES = re.compile(r"(\\|\|\||&&|\|)\s*$")
 _HANDLING = re.compile(r"\|\||^\s*(?:if|elif|while|until|!)\s")
+_FEEDS_LOOP = re.compile(r"\s*(?:while|until)\s.*\bdone\s*(<\s*<\(.*)", re.DOTALL)
 
 
 def _handled(lines: list[str], n: int) -> bool:
@@ -3499,11 +3500,19 @@ def _handled(lines: list[str], n: int) -> bool:
 
 def unhandled(script: str) -> tuple[str, bool]:
     """The script without the commands that handle their own failure (`cat x || touch x`),
-    and whether that is all of it."""
+    and whether that is all of it. `while` and `until` only handle what stands behind them, not
+    the command that the loop reads from: `done < <(cat x | sort)`."""
     lines = script.split("\n")
-    all_of_it = statements(script)
-    left = [(first, end) for first, end in all_of_it if not _handled(lines, first + 1)]
-    return "\n".join("\n".join(lines[first:end]) for first, end in left), left == all_of_it
+    left, whole = [], True
+    for first, end in statements(script):
+        text = "\n".join(lines[first:end])
+        if _handled(lines, first + 1):
+            whole = False
+            if (fed := _FEEDS_LOOP.fullmatch(text)) is None or _HANDLING.search(_without_text(fed[1])):
+                continue
+            text = fed[1]
+        left.append(text)
+    return "\n".join(left), whole
 
 
 def _without_text(line: str) -> str:

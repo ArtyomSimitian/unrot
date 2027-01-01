@@ -15,7 +15,7 @@ from tests.timing import cpu_limit
 from unrot.runner import (_BUFFER_LIMIT, _CHANGES_SHELL, _KEPT_ERRORS, _KEPT_MESSAGE, ShellSession,
                           _bash_errors, _error_pattern, _holders, _installs_now, _last_command, _matches,
                           _merge_errors, _NOTE, _note_each, _on_own_lines, _pipes_download, _real_errors,
-                          _without_notices)
+                          _without_notices, unhandled)
 
 PATH = "/tmp/unrot/block_1_ab.sh"
 
@@ -360,6 +360,18 @@ def test_what_bash_gives_up_at_in_a_function_is_not_handled_by_its_callers() -> 
         shown = subprocess.run(["bash", "-c", script], check=False, capture_output=True, text=True)
         assert said in shown.stderr and shown.stdout == "on\n"
         assert _real_errors(script, [(2, said.encode())]) == [2]
+
+
+@pytest.mark.parametrize(("script", "left"), [
+    ("while read -r x; do\n  y+=($x)\ndone < <(cat a.txt | sort)", "< <(cat a.txt | sort)"),
+    ("until ! read -r x; do :; done < <(cat a.txt)\nls", "< <(cat a.txt)\nls"),
+    ("while read -r x; do\n  ls\ndone < <(cat a.txt || echo b)\nls", "ls"),
+    ("while ! cat a.txt; do sleep 1; done\nls", "ls"), ("while read -r x; do cat $x; done < a.txt", ""),
+    ("if x; then\n  while read -r y; do :; done < <(cat a.txt)\nfi", ""), ("cat a.txt || ls", ""),
+])
+def test_which_commands_handle_no_failure(script: str, left: str) -> None:
+    assert unhandled(script) == (left, False)
+    assert unhandled("cat a.txt\nls") == ("cat a.txt\nls", True)
 
 
 def test_a_thousand_errors_in_a_long_script_are_looked_up_quickly() -> None:
