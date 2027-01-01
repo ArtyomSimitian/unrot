@@ -69,6 +69,10 @@ def command_at(lines: list[str], n: int | None) -> tuple[int, str]:
     return first, " ".join(re.sub(r"\\$", "", line) for line in lines[first:last + 1])
 
 
+# `ssh://git@github.com:demo/demo` has a port after the colon, and "demo" is none: no key helps.
+_NO_SSH_HOST = re.compile(r"^\s*ssh: Could not resolve hostname [\w.-]+:(?![A-Z_]+: )[A-Za-z]", re.MULTILINE)
+
+
 def ssh_key_missing(command: str, output: str) -> bool:
     """Whether a failed command failed for want of an SSH key: it runs git
     against a remote, and ssh's error is in the output. The command alone
@@ -76,6 +80,8 @@ def ssh_key_missing(command: str, output: str) -> bool:
     `git clone --bad-flag git@...` is the README's mistake. So do `pip
     install git+ssh://...` and the like, which run git themselves; the URL
     may be in a requirements file."""
+    if _NO_SSH_HOST.search(output):
+        return False
     if _SSH_REFUSED.search(output):
         if is_installer(command):
             return True

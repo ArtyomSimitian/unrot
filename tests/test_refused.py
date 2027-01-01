@@ -9,8 +9,8 @@ import pytest
 
 from tests.timing import cpu_limit
 from unrot.parser import inline_code, parse
-from unrot.refused import (Call, Refusal, ask_command, calls, inline_calls, may_bring_more, may_know_better,
-                           not_there, only_gets, read_refusals, shorthand)
+from unrot.refused import (Call, Refusal, ask_command, calls, has_module, inline_calls, may_bring_more,
+                           may_know_better, not_there, only_gets, read_refusals, shorthand)
 
 # argparse is Python's own. Of click, only what is asked here, in the same words.
 _CLICK = '''
@@ -324,3 +324,84 @@ def test_a_path_or_an_address_is_no_word_for_several_commands() -> None:
     for word in ("src/app.py", "./go/infra", "/go/infra", "go/", "https://x.dev/go/infra", "Jane/go", "go",
                  "command/task"):
         assert shorthand(f"app {word}", f"Error: No such command '{word}'.", 1) == []
+
+
+def test_modules_that_are_started_by_python() -> None:
+    def found(line: str) -> list[Call]:
+        return calls(parse(f"```sh\n{line}\n```\n")[0], {"demo"}, own={"demo-x"})
+    for line in ("docker compose exec web python -m demo_x.srv", "cd src && python -m demo_x.srv",
+                 "export PYTHONPATH=.\npython -m demo_x.srv"):
+        assert found(line) == [], line
+    assert found("KEY=x python3 -m demo_x.srv --fast") == [
+        Call(2, "python -m demo_x.srv", ())]
+    assert found("uv run python -m demo_x --fast") == [Call(2, "python -m demo_x", ("--fast",))]
+    assert found("python -m http.server") == []
+
+
+@pytest.mark.parametrize(("line", "said"), [
+    ("python -m demo_y.gone", [("module", "demo_y.gone")]), ("python -m demo_y.gone.more", [
+        ("module", "demo_y.gone.more")]),
+    ("python -m demo_y.srv --fast", [("option", "--fast")]), ("python -m demo_y.srv --key 1", []),
+    ("python -m demo_y.odd --fast", []), ("python -m demo_y", []),  # the folder has it
+    ("python -m demo_y.mine", []), ("python -m demo_z.gone", []),
+])
+def test_a_module_that_is_started(tmp_path: Path, line: str, said: list[tuple[str, str]]) -> None:
+    package = tmp_path / "site-packages" / "demo_y"
+    package.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    (package / "odd.py").write_text("import no_such\n")
+    (package / "srv.py").write_text(
+        "import argparse\nif __name__ == '__main__':\n    parser = argparse.ArgumentParser()\n"
+        "    parser.add_argument('--key')\n    parser.parse_args()\n    open('ran', 'w').close()\n")
+    here = tmp_path / "here"
+    (here / "demo_y").mkdir(parents=True)
+    (here / "demo_y" / "mine.py").touch()
+    bin = tmp_path / "bin"
+    bin.mkdir()
+    (bin / "python").symlink_to(sys.executable)
+    found = calls(parse(f"```sh\n{line}\n```\n")[0], set(), own={"demo-y", "demo-z"})
+    out = subprocess.run(
+        ["bash", "-c", ask_command(found)], cwd=here, check=False, capture_output=True, text=True,
+        env={**os.environ, "PATH": f"{bin}:{os.environ['PATH']}", "PYTHONPATH": str(package.parent)}).stdout
+    assert [(r.kind, r.word) for r in read_refusals(out, found)] == said
+    assert not [*tmp_path.rglob("ran")]
+
+
+def test_what_a_refusal_says() -> None:
+    call = Call(3, "demo", ("go", "x", "y"))
+    assert Refusal(call, "command", "x", "").says() == "`demo go` has no command `x`"
+    assert Refusal(Call(3, "python -m demo.x", ()), "module", "demo.x", "").says() == (
+        "the installed package has no module `demo.x` to run")
+
+
+@pytest.mark.parametrize(("readme", "knows"), [
+    ("`python -m demo.srv`, `demo/other/srv/README.md`", False), ("`demo-srv` comes with it", True),
+    ("See `demo.srv`.", True), ("Your own `srv.py`", True), ("my-demo-srv", False)])
+def test_a_module_that_the_reader_may_have(readme: str, knows: bool) -> None:
+    refusal = Refusal(Call(9, "python -m demo.srv", ()), "module", "demo.srv", "")
+    assert may_know_better(refusal, readme, [], {"demo"}, []) is knows
+
+
+def test_a_package_that_lacks_something_or_lies_elsewhere(tmp_path: Path) -> None:
+    for at, name in ((tmp_path / "site-packages", "demo_a"), (tmp_path / "src", "demo_b")):
+        (at / name).mkdir(parents=True)
+        (at / name / "__init__.py").write_text("import no_such\n" if name == "demo_a" else "")
+    bin = tmp_path / "bin"
+    bin.mkdir()
+    (bin / "python").symlink_to(sys.executable)
+    (tmp_path / "here").mkdir()
+    asked = [Call(1, "python -m demo_a.gone", ()), Call(2, "python -m demo_b.gone", ())]
+    out = subprocess.run(
+        ["bash", "-c", ask_command(asked)], cwd=tmp_path / "here", check=False, capture_output=True,
+        text=True, env={**os.environ, "PATH": f"{bin}:{os.environ['PATH']}",
+             "PYTHONPATH": f"{tmp_path / 'site-packages'}:{tmp_path / 'src'}"}).stdout
+    assert read_refusals(out, asked) == []
+
+
+def test_a_module_that_only_the_project_has(tmp_path: Path) -> None:
+    (tmp_path / "backend" / "demo" / "jobs").mkdir(parents=True)
+    (tmp_path / "backend" / "demo" / "seed.py").touch()
+    (tmp_path / "demo" / "more" / "gone").mkdir(parents=True)
+    for module, there in (("demo.seed", True), ("demo.jobs", True), ("demo.gone", False),
+                          ("demo.see", False)):
+        assert has_module(tmp_path, Call(3, f"python -m {module}", ())) is there, module
