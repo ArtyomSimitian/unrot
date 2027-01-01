@@ -270,7 +270,7 @@ def _parser() -> _Parser:
     for command_parser in (run, fix):
         command_parser.add_argument(
             "--strict", action="store_true",
-            help="for your own README: any step that goes wrong counts as a failure, also when its "
+            help="for your own README: most steps that go wrong count as failures, also when the "
                  "error doesn't show whether the README or unrot is at fault")
     run.add_argument(report.SHOW_OUTPUT, action="store_true",
                      help=f"also print the last {report.TAIL_LINES} lines that each passing step printed "

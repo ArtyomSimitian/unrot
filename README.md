@@ -35,7 +35,7 @@ the real thing. In your project's folder:
 unrot run --strict .
 ```
 
-`--strict` is for your own README: any step that goes wrong counts as a failure. unrot
+`--strict` is for your own README: most steps that go wrong count as failures then. unrot
 prints a line for each code block, then what the failing one said:
 
 ```text
@@ -97,7 +97,7 @@ something), 30 minutes in total and 8 GB of memory. A step that is cut off by th
 
 ## Finding a line that works
 
-When a step fails, `unrot fix` looks for a line that repairs it:
+When a step fails, `unrot fix` looks for a line that repairs it (new: it comes with the release after 0.1.2):
 
 <!-- unrot: skip "needs Docker" -->
 ```sh
@@ -235,7 +235,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false  # keep the token out of the container
-      - uses: ArtyomSimitian/unrot@v0.1.1
+      - uses: ArtyomSimitian/unrot@v0.1.2
         # continue-on-error: true  # at first, if a failure shouldn't turn the job red
         # with:
         #   path: .             # the folder that a reader starts in
