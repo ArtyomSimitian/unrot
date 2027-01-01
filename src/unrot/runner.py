@@ -432,6 +432,9 @@ _ENVIRONMENTS = ("VIRTUAL_ENV", "CONDA_PREFIX")
 # can be stopped with all its children. What bash then says of a stopped job is taken out (_without_notices).
 # There is no prompt, but what the README has bash run before each one (PROMPT_COMMAND) runs before each
 # block: direnv sets there what the folder's .envrc says. A DEBUG trap of its own would see unrot's commands.
+# If the command in front ends by SIGINT, as a Python program does that sends it to itself, bash drops all
+# that it has begun: the rest of the block, and of unrot's own line. So what is put back is on a second line.
+# Without a trap for INT (_setup_shell) bash would end.
 # bash remembers where it found each program, as every terminal does until the
 # next one is opened. `hash -r` makes it look again, so that a program which a
 # block installs is used from the next block on, also if an earlier one of
@@ -441,7 +444,7 @@ _ENVIRONMENTS = ("VIRTUAL_ENV", "CONDA_PREFIX")
 # README's `set` or `shopt` function can't intercept the restore.
 _RUN_BLOCK = (
     r"\builtin unset -f builtin 2>/dev/null; "
-    "__unrot_line= __unrot_e= __unrot_pipe=; __unrot_block={path}; "
+    "__unrot_line= __unrot_e= __unrot_pipe= __unrot_rc=interrupted; __unrot_block={path}; "
     r"__unrot_opts=$(\builtin set +o; \builtin shopt -p extdebug); "
     r"__unrot_opts=\\builtin\ ${{__unrot_opts//$'\n'/$'\n'\\builtin }}; "
     r'if __unrot_syntax=$("$__unrot_bash" -O extglob -n {path} 2>&1); then '
@@ -450,10 +453,11 @@ _RUN_BLOCK = (
     r'  \builtin hash -r 2>/dev/null; \builtin set -Em {options}; \builtin trap -- "$__unrot_trap" ERR; '
     rf"  \builtin source {{path}} </dev/null >&{OUT_FD} 2>&1; "
     r"  {{ __unrot_rc=$?; \unset -f builtin; \builtin set +xv; }} 2>/dev/null; "
-    r'  \builtin trap - ERR DEBUG RETURN; \builtin unset BASH_XTRACEFD; \builtin eval "$__unrot_opts"; '
     "else "
     rf"""  __unrot_rc=2; __unrot_line=syntax; \builtin printf '%s\n' "$__unrot_syntax" >&{OUT_FD}; """
-    "fi; "
+    "fi\n"
+    r"{{ \unset -f builtin; \builtin set +xv; }} 2>/dev/null; "
+    r'\builtin trap - ERR DEBUG RETURN; \builtin unset BASH_XTRACEFD; \builtin eval "$__unrot_opts"; '
     r"\builtin export -n __unrot_rc __unrot_x __unrot_line __unrot_e __unrot_pipe __unrot_block __unrot_opts "
     "__unrot_syntax"
 )
@@ -1260,6 +1264,8 @@ class ShellSession:
             f"__unrot_trap={shlex.quote(_TRAP)}",
             'declare -r __unrot_bash="$BASH"',
             "readonly __unrot_trap",
+            # Or the shell ends with a command that SIGINT ends, see _RUN_BLOCK. No other process inherits it.
+            r"trap '\builtin :' INT",
             # Aliases work as in a terminal; non-interactive bash turns them off.
             "shopt -s expand_aliases",
             # Those that Ubuntu's ~/.bashrc gives every terminal (`ll`), and nothing else of it.
@@ -2095,6 +2101,8 @@ class ShellSession:
                                full_screen=screen, no_screen=self._draws,
                                asks_again=self._asks_again)
         rc, _, pipe = rc.partition("/")
+        if rc.startswith("interrupted "):
+            rc = _interrupted(text, rc.partition(" ")[2] or str(self._line_now(at_now) or ""))
         if downloader and pipe in _STOPPED_READING[downloader]:
             rc = "0 "  # the script had what it needed before its end
         if rc == "0 " and (dead := _dead_download(text, out)) is not None:
@@ -3410,6 +3418,18 @@ def _result(rc: str, script: str, errors: list[tuple[int, bytes]], output: str,
     start = _command_lines(lines, at)[0]
     return BlockResult(code or 1, output, failed, duration,
                        earlier_error=next((n for n in real if n <= start), None))
+
+
+def _interrupted(script: str, line: str) -> str:
+    """The exit code and failing line of a block whose command on that line was ended by SIGINT. The lines
+    below it didn't run. With none there, it is no failure if the command handles it, or is piped into another
+    one."""
+    lines = script.split("\n")
+    first, end = _command_lines(lines, int(line)) if line.isdecimal() else (0, 0)
+    below = any(ln.strip() and not ln.lstrip().startswith("#") for ln in lines[end:])
+    if not below and (_handled(lines, end) or any("|" in _without_text(ln) for ln in lines[first:end])):
+        return "0 "
+    return f"130 {line}"
 
 
 _NO_END = re.compile(rb"warning: here-document at line (\d+) delimited by end-of-file ")

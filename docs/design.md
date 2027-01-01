@@ -579,7 +579,10 @@ How a block runs (accepted Dec 21, revised after the second audit):
 3. The shell checks it with `"$BASH" -O extglob -n`, then runs
    `\builtin source FILE </dev/null`. `source`, not `bash FILE`, is what
    keeps state. Job control is on while a block runs (`set -m`), as in a terminal: each command has a process group of its
-   own, so a script with `trap "kill 0" EXIT` ends its own jobs and not this shell, and `fg` and `kill -INT $!` work. What bash
+   own, so a script with `trap "kill 0" EXIT` ends its own jobs and not this shell, and `fg` and `kill -INT $!` work. If a
+   command ends by SIGINT (a Python program that sends it to itself), bash drops the rest of the block: the step fails at that
+   line with 130, and the shell goes on for the next one. It is no failure on the last line if that has `|| true` or a pipe. Known gap: a reader who types the
+   lines one by one goes on with the next line. What bash
    then says of a stopped job (`[1]+  Terminated  ./server`) is taken out of the output. What the README puts in `PROMPT_COMMAND`
    runs before each block, without its output, as direnv's hook sets there what a folder's `.envrc` says. Within a block it doesn't run
    between the lines, as it would for whoever types them. stdin from `/dev/null` stops `pip` or `apt` from reading

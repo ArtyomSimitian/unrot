@@ -1461,6 +1461,21 @@ def test_jobs_as_in_a_terminal(shell: ShellSession) -> None:
     assert shell.run("echo next\n").output == "next\n"
 
 
+def test_a_command_that_ends_by_an_interrupt(shell: ShellSession) -> None:
+    # With job control, bash takes a SIGINT that ended its command for its own.
+    code = "import os, signal; print('bye', flush=True); os.kill(os.getpid(), signal.SIGINT)"
+    assert shell.run(f'echo "{code}" >app.py\nX=1\nset -u\npython3 app.py 2>/dev/null || true\n').ok
+    r = shell.run("echo \"$X$NOPE\"\npython3 app.py 2>/dev/null | cat\n# the end\n")
+    assert r.ok and r.output == "1\nbye\n", r
+    r = shell.run("python3 app.py 2>/dev/null\n")
+    assert (r.exit_code, r.failed_line, r.shell_exited) == (130, 1, False), r
+    r = shell.run("echo a\nset -x\npython3 app.py 2>/dev/null || true\necho never\n")
+    assert (r.exit_code, r.failed_line) == (130, 3) and "never\n" not in r.output, r
+    r = shell.run("nope\npython3 app.py 2>/dev/null || true\n")
+    assert r.failed_line == 1, r
+    assert shell.run("echo next\n").output == "next\n"
+
+
 def test_what_only_a_terminal_has(shell: ShellSession) -> None:
     r = shell.run("touch a\nll\nla\nbind '\"\\C-g\": \"ls\\n\"'\nstty -ixon && echo next\n")
     assert r.ok and " a\n" in r.output and "\na\n" in r.output and r.output.endswith("next\n"), r
