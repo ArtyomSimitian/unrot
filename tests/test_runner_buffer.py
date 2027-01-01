@@ -14,7 +14,8 @@ import pytest
 from tests.timing import cpu_limit
 from unrot.runner import (_BUFFER_LIMIT, _CHANGES_SHELL, _KEPT_ERRORS, _KEPT_MESSAGE, ShellSession,
                           _bash_errors, _error_pattern, _holders, _installs_now, _last_command, _matches,
-                          _merge_errors, _NOTE, _note_each, _on_own_lines, _pipes_download, _real_errors)
+                          _merge_errors, _NOTE, _note_each, _on_own_lines, _pipes_download, _real_errors,
+                          _without_notices)
 
 PATH = "/tmp/unrot/block_1_ab.sh"
 
@@ -65,6 +66,21 @@ def test_an_error_after_an_unfinished_line() -> None:
     # A line without an end, as long as it gets.
     assert _feed([b"." * _BUFFER_LIMIT, error, b"1\n" * _BUFFER_LIMIT])._dropped_errors == [
         (2, b"nope: command not found")]
+
+
+@pytest.mark.parametrize(("raw", "left"), [
+    ("a\n[1]+  Terminated              sleep 9\nb\n", "a\nb\n"),
+    ("Building... [12]-  Interrupt               ./demo\nb\n", "Building... b\n"),
+    ("[2]   Terminated              while true; do\n    sleep 1;\ndone  (wd: ~)\n(wd now: /tmp)\nb\n", "b\n"),
+    # Cut off, or not what bash has written: no more than its own line.
+    ("[2]   Terminated              while true; do\nb\n", "b\n"),
+    ("[1]+  Terminated              sleep 9", ""),
+    # `jobs`, and what other programs say.
+    ("[1]+  Running                 sleep 9 &\n", "[1]+  Running                 sleep 9 &\n"),
+    ("[1]+  Terminated by user\n", "[1]+  Terminated by user\n"),
+])
+def test_what_bash_says_of_a_stopped_job(raw: str, left: str) -> None:
+    assert _without_notices(raw.encode()) == left.encode()
 
 
 def test_a_flood_after_the_sentinel_does_not_drop_it() -> None:

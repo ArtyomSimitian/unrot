@@ -560,7 +560,9 @@ How a block runs (accepted Dec 21, revised after the second audit):
    container's disk on gVisor, which otherwise puts an empty `/tmp` in memory.
 3. The shell checks it with `"$BASH" -O extglob -n`, then runs
    `\builtin source FILE </dev/null`. `source`, not `bash FILE`, is what
-   keeps state. stdin from `/dev/null` stops `pip` or `apt` from reading
+   keeps state. Job control is on while a block runs (`set -m`), as in a terminal: each command has a process group of its
+   own, so a script with `trap "kill 0" EXIT` ends its own jobs and not this shell, and `fg` and `kill -INT $!` work. What bash
+   then says of a stopped job (`[1]+  Terminated  ./server`) is taken out of the output. stdin from `/dev/null` stops `pip` or `apt` from reading
    our control channel and makes prompts get EOF instead of hanging. Our
    plumbing calls builtins as `\builtin x` (aliases can't replace it), the
    saved options are restored the same way, a README function named

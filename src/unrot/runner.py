@@ -94,14 +94,11 @@ _MAX_NEEDS = 50  # paths of one block that enter_clone() looks for
 _SERVER_LOG_LINES = 20
 _RUN_GRACE = 10.0  # seconds an interrupted `docker run -d` gets to name its container
 # Put in front of a server's command, on the same line: note the ports
-# already listening and the processes already there, and turn job control on, so that the server gets a
-# process group of its own and can be stopped with all its children (unlike
-# `setsid`, this keeps the shell's functions and variables). _RUN_BLOCK
-# turns it off again with the block's other options.
+# already listening and the processes already there.
 _BEFORE_SERVER = (
     r"{ __unrot_before=$(\builtin command cat /proc/net/tcp /proc/net/tcp6; \builtin echo /proc/[0-9]*) || "
     rf"\builtin :; \builtin command mkdir -p {BG_DIR}; "
-    r"\builtin export -n __unrot_before; \builtin set -m; } 2>/dev/null; "
+    r"\builtin export -n __unrot_before; } 2>/dev/null; "
 )
 # The file that `nohup app > app.log 2>&1 &` writes to, by a name that needs no shell to read.
 _WRITES_TO = re.compile(r"(?<![\d&>])1?(?:&>|>)>?\s*([\w./-]+)(?=[\s&]|$)")
@@ -430,6 +427,9 @@ _ENVIRONMENTS = ("VIRTUAL_ENV", "CONDA_PREFIX")
 # `shopt` options (extglob, nullglob, ...) carry over, as in one terminal.
 # No pipefail: a new user's terminal doesn't have it either. {options} is for
 # the one exception, a block that only pipes a download into a shell.
+# Job control is on, as in a terminal (-m): each command gets a process group of its own. So a script that
+# ends its group (`trap "kill 0" EXIT`) doesn't end this shell, `fg` and `kill -INT $!` work, and a server
+# can be stopped with all its children. What bash then says of a stopped job is taken out (_without_notices).
 # bash remembers where it found each program, as every terminal does until the
 # next one is opened. `hash -r` makes it look again, so that a program which a
 # block installs is used from the next block on, also if an earlier one of
@@ -443,7 +443,7 @@ _RUN_BLOCK = (
     r"__unrot_opts=$(\builtin set +o; \builtin shopt -p extdebug); "
     r"__unrot_opts=\\builtin\ ${{__unrot_opts//$'\n'/$'\n'\\builtin }}; "
     r'if __unrot_syntax=$("$__unrot_bash" -O extglob -n {path} 2>&1); then '
-    r'  \builtin hash -r 2>/dev/null; \builtin set -E {options}; \builtin trap -- "$__unrot_trap" ERR; '
+    r'  \builtin hash -r 2>/dev/null; \builtin set -Em {options}; \builtin trap -- "$__unrot_trap" ERR; '
     rf"  \builtin source {{path}} </dev/null >&{OUT_FD} 2>&1; "
     r"  {{ __unrot_rc=$?; \unset -f builtin; \builtin set +xv; }} 2>/dev/null; "
     r'  \builtin trap - ERR DEBUG RETURN; \builtin unset BASH_XTRACEFD; \builtin eval "$__unrot_opts"; '
@@ -2048,7 +2048,7 @@ class ShellSession:
         out = _NOTE.sub(b"", out)
         for command, instead in replaced:
             out = out.replace(instead.encode(), command.encode())
-        out = _on_own_lines(path, out)
+        out = _on_own_lines(path, _without_notices(out))
         output = _tail(out, truncated)
         truncated = truncated or len(out) > MAX_OUTPUT
         with self._cond:
@@ -3400,8 +3400,8 @@ _NO_END = re.compile(rb"warning: here-document at line (\d+) delimited by end-of
 
 def _never_ends(script: str, message: bytes) -> int | None:
     """The line of a here-document that takes in all the rest of the script, as the line that is to end it is
-    indented or has a space behind it. For bash that is a warning, but nothing below has run, and somebody at a
-    terminal waits at a `> `. Not in `x=$(cat <<EOF`, which bash ends at `EOF)` with the same warning."""
+    indented or has a space behind it. For bash that is a warning, but nothing below has run, and somebody
+    at a terminal waits at a `> `. Not in `x=$(cat <<EOF`, which bash ends at `EOF)` with the same warning."""
     if (m := _NO_END.match(message)) is None or not _ends_in_heredoc(script):
         return None
     return int(m[1])
@@ -3525,6 +3525,36 @@ def _before_it(raw: bytes, m: re.Match[bytes]) -> bytes | None:
 def _on_own_lines(path: str, raw: bytes) -> bytes:
     """The output with each message of bash's on a line of its own, where all that reads them looks."""
     return _error_pattern(path).sub(lambda m: (b"\n" if _before_it(raw, m) else b"") + m[0], raw)
+
+
+# What bash says of a job in the background that one of these signals ended, and only with job control.
+_JOB_NOTICE = re.compile(
+    rb"\[\d+\][ +-]  (?:Terminated {14}|Interrupt {15}|Broken pipe {13})([^\n]*)(?:\n|$)")
+_MOVED = re.compile(rb"\(wd now: [^\n]*\)\n")  # if the shell has gone to another folder since
+_NOTICE_LINES = 100
+
+
+def _without_notices(raw: bytes) -> bytes:
+    """The output without what bash says of jobs that were stopped: `[1]+  Terminated    sleep 9`. It writes
+    a loop over several lines."""
+    kept, at = [], 0
+    for m in _JOB_NOTICE.finditer(raw):
+        if m.start() < at:
+            continue
+        kept.append(raw[at:m.start()])
+        at = end = m.end()
+        scanner = Scanner()
+        scanner.feed(_decode(m[1]))
+        for _ in range(_NOTICE_LINES):
+            if not scanner.needs_more() or end >= len(raw):
+                break
+            start, end = end, (raw.find(b"\n", end) + 1 or len(raw))
+            scanner.feed(_decode(raw[start:end]).rstrip("\n"))
+        if not scanner.needs_more():
+            at = end
+        if (moved := _MOVED.match(raw, at)) is not None:
+            at = moved.end()
+    return b"".join([*kept, raw[at:]]) if at else raw
 
 
 _READ_PORTS = "{ cat /proc/net/tcp /proc/net/tcp6 2>/dev/null || :; }"

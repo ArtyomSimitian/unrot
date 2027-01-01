@@ -1068,8 +1068,8 @@ def test_server_keeps_variables_functions_and_options(shell: ShellSession) -> No
     assert "setup\n" in r.output and "__unrot_before" not in r.output, r.output
     r = shell.run("grep -c '^unexported /tmp 8131$' /tmp/unrot-bg/2.log\n"
                   "tr '\\0' '\\n' < /proc/$(pgrep -f 'http.server 8131')/environ | grep -c __unrot || true\n"
-                  "case $- in *m*) echo monitor;; esac\n", timeout=30)
-    assert r.output == "1\n0\n", r.output  # job control is off again
+                  "case $- in *[ae]*) echo kept;; esac\n", timeout=30)
+    assert r.output == "1\n0\n", r.output
 
 
 def test_server_log_is_bounded_and_on_its_own_line(shell: ShellSession) -> None:
@@ -1415,6 +1415,33 @@ def test_waiting_for_a_job_that_the_block_ended(shell: ShellSession) -> None:
     assert (r.exit_code, r.failed_line) == (139, 2), r
     r = shell.run("set -e\nsleep 300 &\nkill $!\nwait $!\necho next\n", timeout=20)
     assert (r.exit_code, r.failed_line) == (143, 4), r
+
+
+@pytest.mark.parametrize("trap", ['trap "exit" INT TERM; trap "kill 0" EXIT',
+                                  """trap 'trap "" TERM; kill 0; wait' EXIT"""])
+def test_a_script_that_ends_its_process_group(shell: ShellSession, trap: str) -> None:
+    # A widespread way to stop what a script has started. In a terminal it reaches nothing else.
+    script = f"#!/bin/bash\n{trap}\npython3 -m http.server 18097 >/dev/null 2>&1 &\nsleep 1\necho passed\n"
+    assert shell.run("sleep 300 &\necho $! >/tmp/pid\n").ok
+    r = shell.run(f"cat >t.sh <<'E'\n{script}E\nchmod +x t.sh\n./t.sh\n", timeout=30)
+    assert r.ok and r.output == "passed\n", r
+    assert shell.run("kill -0 $(cat /tmp/pid)\necho next\n").output == "next\n"
+
+
+def test_jobs_as_in_a_terminal(shell: ShellSession) -> None:
+    # Without job control, a job in the background doesn't hear of SIGINT, and `fg` is an error.
+    r = shell.run("python3 -c 'import time; time.sleep(300)' 2>/dev/null &\nPID=$!\nsleep 1\nkill -INT $PID\n"
+                  "wait $PID\n", timeout=30)
+    assert r.ok and r.output == "", r
+    r = shell.run("sleep 0.5 &\nfg\necho next\n", timeout=30)
+    assert r.ok and r.output == "sleep 0.5\nnext\n", r
+    assert shell.run("sleep 4 &\n").ok
+    assert shell.run("fg\n").ok
+    # bash tells of a job that was stopped, with a loop on several lines: no output of the README's.
+    r = shell.run("while true; do\n  sleep 1\ndone &\n(sleep 9; echo x) &\nsleep 9 &\nsleep 0.2\ncd /tmp\n"
+                  "kill %1 %2\nkill -INT %3\nsleep 0.2\necho next\n", timeout=30)
+    assert r.ok and r.output == "next\n", r
+    assert shell.run("echo next\n").output == "next\n"
 
 
 def test_a_new_project_takes_both_kinds_of_js(base_image: str, tmp_path) -> None:
