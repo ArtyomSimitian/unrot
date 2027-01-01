@@ -1506,7 +1506,8 @@ each `fail` says whether its error shows what's wrong with the README:
   of date. Not where the README's "Requirements" list
   macOS or Windows and it never names Linux, or it says "This package can only be installed on z/OS" (or "Requires Windows",
   if that isn't about one feature), nor a build in "the virtual environment of your Demo Server", nor a `flask` command that isn't
-  there, if Flask found no app: an extension adds such a command to the reader's own one, nor a missing module whose extra a comment at the command
+  there, if Flask found no app: an extension adds such a command to the reader's own one (but that is a failure if the README has the
+  reader clone the app itself and not install it), nor a missing module whose extra a comment at the command
   names ("needs the [plot] extra"), nor one that an extra of the project's own may bring, if no command installed
   that and the README speaks of it beside the command ("The web UI needs `demo[web]`") or with the command's subcommand (`| web | The UI |`, and
   `demo web`), or names the module's package ("FastAPI"), or the command names the extra (`--model openai`). Other words that

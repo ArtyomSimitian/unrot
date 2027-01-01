@@ -36,7 +36,7 @@ from unrot.parser import parse
 from unrot.rules import Simple, commands_by_line, names_ours
 from unrot.script import SHELL_LANGS, language, split_lines
 from unrot.runner import BLOCK_DIR
-from unrot.verdict import COMMON_TOOLS, installs, installs_repo, sets_up_repo
+from unrot.verdict import COMMON_TOOLS, installs, installs_repo, sets_up_repo, uses_repo
 
 CLEAR, UNCLEAR = "clear", "unclear"
 
@@ -532,8 +532,10 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
         return None
     if kind is OPTION and _SAMPLE_COMMAND.search(text):
         return None  # `demo COMMAND --help`
-    if kind is OPTION and any(map(_NO_FLASK_APP.match, output)):
-        return None  # the command is one of the reader's app, which an extension added it to
+    if kind is OPTION and any(map(_NO_FLASK_APP.match, output)) and not (
+            uses_repo(f"{ran}\n{above}") and not installs_repo(readme) and not any(
+                installs(name, readme) for name in own)):
+        return None  # the command is one of the reader's app, unless the project is the app
     if kind is LIBRARY and _PLAYS_SOUND.search(text) and _HAS_SOUND.search(readme):
         return None  # "Requirements: Linux with PipeWire": such a desktop has it, unlike this machine
     if kind is UVX_PROGRAM and (

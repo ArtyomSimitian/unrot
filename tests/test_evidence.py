@@ -2519,6 +2519,12 @@ def test_a_flask_command_without_an_app() -> None:
     no_app = ["Error: Could not locate a Flask application. Use the 'flask --app' option, 'FLASK_APP' "
               "environment variable, or a 'wsgi.py' or 'app.py' file in the current directory.", ""]
     assert clear_error([*no_app, *unknown], "flask db init") is None
+    # The project is the app, and its README doesn't say where that is.
+    clone = "git clone https://github.com/acme/demo\ncd demo\npip install -r requirements.txt"
+    assert clear_error([*no_app, *unknown], "flask db init", readme=clone, ran=clone, own={"demo"})
+    for installed in ("pip install demo", "pip install ."):
+        assert clear_error([*no_app, *unknown], "flask db init", readme=f"{clone}\n{installed}", ran=clone,
+                           own={"demo"}) is None
     assert clear_error(unknown, "flask db init") is not None
 
 
