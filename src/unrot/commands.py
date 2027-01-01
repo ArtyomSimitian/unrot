@@ -36,6 +36,10 @@ KNOWN = frozenset("""
 _KNOWN_BY_THE_REST = re.compile(
     r"(?:\[ [^]\n]+ \]|\[\[ [^]\n]+ \]\]|test [^&|;\n]+)\s*(?:&&|\|\||;)|hash -r$")
 
+# `[ -f ~/.x ] && . ~/.x` returns 1 where there is no such file. As the last command of a block that is
+# its result, and looks like a failure.
+_ONLY_IF = re.compile(r"(?:\[ [^]\n]+ \]|\[\[ [^]\n]+ \]\]|test [^&|;\n]+)\s*&&(?!.*\|\|)")
+
 # What may come before the command's name.
 _ASSIGN = re.compile(r"[A-Za-z_]\w*\+?=")
 _WRAPPERS = {"sudo", "time", "env", "nohup", "exec", "command"}
@@ -72,8 +76,9 @@ def looks_like_commands(lines: Iterable[str], names: Collection[str] = (),
     it starts with a KNOWN command, one of `names` (see readme_commands),
     or a path to a program. One of the repo's own `programs` counts only when
     asked for help. A block whose first command follows a `$ `
-    prompt needs no more proof: the other lines are its output."""
-    found = False
+    prompt needs no more proof: the other lines are its output. Not if the
+    last command is only for where a test says yes (_ONLY_IF)."""
+    found = only_if = False
     scan: Scanner | None = None
     for line in lines:
         if scan is not None and scan.needs_more():
@@ -96,8 +101,9 @@ def looks_like_commands(lines: Iterable[str], names: Collection[str] = (),
         if not _is_command(text, names) and not (helps and helps[1] in programs):
             return False
         found = found or word not in _NO_PROOF or word in names
+        only_if = _ONLY_IF.match(" ".join(text.split())) is not None
     # Still open at the end: an apostrophe in prose, or Python's `for x in y:`.
-    return found and not (scan is not None and scan.needs_more())
+    return found and not only_if and not (scan is not None and scan.needs_more())
 
 
 # First lines no command has. A label or YAML key ("Passed Checks: 1"), a
