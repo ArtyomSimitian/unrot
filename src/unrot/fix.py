@@ -74,6 +74,7 @@ class Proposal:
     """What to add at the command's end."""
     guess: bool = False
     """It comes from a similar name, or from one of several places: "did you mean"."""
+    by_ai: bool = False
 
 
 class Corrected(NamedTuple):
@@ -83,6 +84,21 @@ class Corrected(NamedTuple):
     end: int
     removed: tuple[str, ...]
     added: tuple[str, ...]
+    start: int
+    """The first README line that isn't the same."""
+    was: int
+    """How many lines make place there."""
+    now: int
+    """How many there are instead."""
+
+    def before(self, line: int) -> int:
+        """The README's number for a line of the copy."""
+        return line - self.now + self.was if line >= self.start + self.now else (
+            min(line, self.start + max(self.was, 1) - 1))
+
+    def after(self, line: int) -> int:
+        """The copy's number for a line of the README that is still there."""
+        return line + self.now - self.was if line >= self.start + self.was else line
 
 
 # -- which step, and how a proposal changes the README ---------------------------------------------
@@ -220,7 +236,8 @@ def correct(markdown: str, failed: Failure, proposal: Proposal) -> Corrected | N
     same = [a == b for a, b in zip(old, new[count:], strict=True)]
     return Corrected("\n".join(lines), failed.line + count, failed.end + count,
                      tuple(a for a, keep in zip(old, same, strict=True) if not keep),
-                     (*new[:count], *(b for b, keep in zip(new[count:], same, strict=True) if not keep)))
+                     (*new[:count], *(b for b, keep in zip(new[count:], same, strict=True) if not keep)),
+                     failed.line, 0, count)
 
 
 def _added(line: str, more: str, failed: Failure) -> str:
@@ -228,7 +245,7 @@ def _added(line: str, more: str, failed: Failure) -> str:
     if failed.block.in_prose and "`" in line:
         return line.replace("`", f" {more}`", 1)
     at = len(line)
-    for m in _QUOTED.finditer(line):
+    for m in QUOTED.finditer(line):
         if m[1] is not None:  # a comment, or the end of <code>
             at = m.start()
             break
@@ -236,7 +253,7 @@ def _added(line: str, more: str, failed: Failure) -> str:
 
 
 # What is in quotes, or what comes after a command in its line.
-_QUOTED = re.compile(r"""\\.|"(?:[^"\\]|\\.)*"|'[^']*'|((?<=\s)#|</(?:code|pre)\b)""")
+QUOTED = re.compile(r"""\\.|"(?:[^"\\]|\\.)*"|'[^']*'|((?<=\s)#|</(?:code|pre)\b)""")
 
 
 def same_script(a: str, b: str) -> bool:
@@ -275,15 +292,16 @@ def outcome(before: RunReport, after: RunReport, failed: Failure, corrected: Cor
     """How the step did with the correction in it, None if that didn't help. Something above it that went
     well before and doesn't now is no help either."""
     was = {b.start_line: b for b in before.blocks}
-    here = next((b for b in after.blocks if b.index == failed.block.index), None)
-    if here is None or here.start_line not in was:
+    # In the order in which they ran: a command in a sentence has the highest index.
+    at, here = next(((i, b) for i, b in enumerate(after.blocks) if b.index == failed.block.index), (0, None))
+    if here is None or corrected.before(here.start_line) not in was:
         return None
-    if any(_wrong(b) and not _wrong(was.get(b.start_line, b)) for b in after.blocks if b.index < here.index):
+    if any(_wrong(b) and not _wrong(was.get(corrected.before(b.start_line), b))
+           for b in after.blocks[:at]):
         return None
-    later = next((b for b in after.blocks if b.index > here.index and _wrong(b)), None)
-    added = corrected.line - failed.line
+    later = next((b for b in after.blocks[at + 1:] if _wrong(b)), None)
     if later is not None and later.limit != TOTAL_LIMIT and (
-            old := was.get(later.start_line - added)) and old.status == "pass":
+            old := was.get(corrected.before(later.start_line))) and old.status == "pass":
         return None  # it only works because of the mistake, or the correction is one
     if here.status == "pass":
         return Outcome(True, later)
@@ -410,6 +428,10 @@ _OPPOSITES = frozenset(frozenset(pair.split("/")) for pair in (
 
 def _words_of(text: str) -> set[str]:
     return set(re.split(r"[^a-z]+", re.sub(r"([a-z])([A-Z])", r"\1 \2", text).lower())) - {""}
+
+
+def grave(text: str) -> bool:
+    return not _GRAVE.isdisjoint(_words_of(text))
 
 
 def _against(old: str, new: str) -> bool:

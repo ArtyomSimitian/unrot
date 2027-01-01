@@ -2827,14 +2827,16 @@ def print_table(report: RunReport, show_output: bool = False) -> None:
             print(line)
 
 
+def cost_of(cost: float, lost: float) -> str:
+    text = "under $0.01" if 0 < cost < 0.01 else f"${cost:.2f}"
+    return text + (f", and up to ${lost:.2f} more for replies that got lost" if lost >= 0.005 else "")
+
+
 def ai_lines(ai: Look, rel: str) -> list[str]:
     """What the AI check adds. `rel` is the README, cleaned."""
     if ai.status == NOT_ASKED:
         return [f"AI check: not needed, {ai.note}. Nothing was sent, and it cost nothing."]
-    cost = "under $0.01" if 0 < ai.cost < 0.01 else f"${ai.cost:.2f}"
-    if ai.lost >= 0.005:
-        cost += f", and up to ${ai.lost:.2f} more for replies that got lost"
-    by = f"AI check ({MODEL_NAME}, {cost}): "
+    by = f"AI check ({MODEL_NAME}, {cost_of(ai.cost, ai.lost)}): "
     if ai.status == NO_ANSWER:
         return [f"{by}no answer: {short(ai.note, 500)}"]
     unseen = [] if ai.saw_files else [

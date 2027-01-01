@@ -20,7 +20,7 @@ from unrot.parser import parse
 from unrot.planner import Step, prepare_all
 from unrot.report import RunReport, build
 from unrot.runner import BlockResult
-from unrot.suggest import BrokeOff, Search, Try, _with_help, as_json, search, text
+from unrot.suggest import BrokeOff, Search, Try, with_help, as_json, search, text
 from unrot.usage import Extras
 
 OK = BlockResult(0, "fine\n", None, 0.1)
@@ -572,7 +572,7 @@ def test_the_corrected_line_keeps_what_is_around_it() -> None:
     in_list = "1. Do\n\n   ```console\n   $ demo a  # now\n   fine\n   ```\n"
     done = _correct(in_list, Proposal("", above=("cd x",), more="--b"))
     assert done == Corrected(in_list.replace("   $ demo a  #", "   $ cd x\n   $ demo a --b  #"), 5, 5,
-                             ("   $ demo a  # now",), ("   $ cd x", "   $ demo a --b  # now"))
+                             ("   $ demo a  # now",), ("   $ cd x", "   $ demo a --b  # now"), 4, 0, 1)
     quote = "> ```sh\n> demo a\n> ```\n"
     done = _correct(quote, Proposal("", above=("cd x",)))
     assert done is not None and done.markdown == "> ```sh\n> cd x\n> demo a\n> ```\n"
@@ -954,7 +954,7 @@ Read it before you use it: running isn't proof that it's what you meant."""
 def test_no_text_of_the_readme_is_a_command_to_github_or_the_terminal() -> None:
     markdown = "```sh\n::error::x \x1b[31m\n```\n"
     failed, before = _failed(markdown, "::error::y\n")
-    corrected = Corrected(markdown, 2, 2, ("::error::x \x1b[31m",), ("::error::z",))
+    corrected = Corrected(markdown, 2, 2, ("::error::x \x1b[31m",), ("::error::z",), 2, 0, 0)
     result = Search([Try(Proposal("::error::why"), corrected, Outcome(True, None))])
     before.readme = "::error::x.md"
     said = "\n".join(text(before, failed, result))
@@ -1006,7 +1006,8 @@ def test_fix_with_json(fix) -> None:
     assert said["fix"]["line"] == 4 and said["fix"]["not_tried"] == 0
     assert said["fix"]["tries"] == [{
         "line": 4, "remove": ["demo --nmae x"], "add": ["demo --name x"],
-        "why": "an option that the program has", "guess": True, "result": "still fails", "then": None}]
+        "why": "an option that the program has", "guess": True, "by_ai": False, "notes": [],
+        "result": "still fails", "then": None}]
 
 
 def test_fix_has_nothing_to_do(fix) -> None:
@@ -1035,7 +1036,7 @@ def test_fix_says_how_unrot_helped(fix, tmp_path) -> None:
     before = build(Path("README.md"), [], {})
     after = build(Path("README.md"), [], {})
     after.notes += ["line 3 only works as root: unrot put `sudo` in front", "line 9 only works as root: x"]
-    assert _with_help(before, after, Corrected("", 3, 3, ("a",), ("b",))) == (after.notes[0],)
+    assert with_help(before, after, Corrected("", 3, 3, ("a",), ("b",), 3, 0, 0)) == (after.notes[0],)
 
 
 def test_fix_moves_the_lines_to_skip(fix) -> None:

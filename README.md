@@ -122,7 +122,8 @@ Line 12 now works.
 Read it before you use it: running isn't proof that it's what you meant.
 ```
 
-- **It never changes your README**, and no AI is involved. Only you know what the line should say.
+- **It never changes your README**, and no AI is involved unless you add `--ai`. Only you know what the line
+  should say.
 - **"Did you mean"** stands above a line that is only a guess, from a similar name for example. unrot
   then lists every guess that ran.
 - **"Gets past the error"** means that the command now stops at something else that unrot doesn't have, such as a
@@ -132,6 +133,19 @@ Read it before you use it: running isn't proof that it's what you meant.
   the version that was the newest when yours came out. Better put that limit into your project's dependencies.
 - **Mostly it finds nothing.** On 49 broken READMEs that its rules had never seen, it found the right line for 4 and
   a wrong one for 2. Some of the others can't be repaired by any line of the README.
+
+**With `--ai`, Claude looks for a line when unrot's own rules have none.** It reads the README, the output and your
+project's files, and what it proposes runs in a copy of the README like any other line. The report marks it as
+Claude's. It needs an API key, and what is sent and what it costs is as [below](#a-second-look-by-ai-optional):
+
+<!-- unrot: skip "needs an API key" -->
+```sh
+unrot fix --ai .
+```
+
+It can only propose plain commands. unrot doesn't try a line that hides an error, drops the command, deletes something or
+downloads from an address that your project doesn't name, and it warns about a package that your project
+doesn't mention. Still, read the line: that it runs doesn't prove that it's right.
 
 ## What it can't check
 
