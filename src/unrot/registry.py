@@ -11,7 +11,7 @@ from itertools import pairwise
 from functools import lru_cache
 
 from unrot.check import package_name
-from unrot.evidence import CLEAR, OPTION, clear_error, expects_no_extra
+from unrot.evidence import CLEAR, OPTION, clear_error, expects_no_extra, is_readers_package
 from unrot.installs import NPM, PYPI, asked_for, block_for_contributors, without_prefix, told_to_users
 from unrot.parser import InlineCode
 from unrot.planner import OTHER_WAY, Step
@@ -76,7 +76,7 @@ def packages(words: tuple[str, ...]) -> Iterator[tuple[Package, bool]]:
         for name in names:
             m = (_NODE_NAME if index == NPM else _PYTHON_NAME).match(name)
             if (m is None or not re.search(r"[A-Za-z]", m[1]) or _A_FILE.search(m[1]) or _SAMPLE.match(m[1])
-                    or is_blank(name) or name.isupper() or m[1] == "python"):
+                    or is_readers_package(m[1]) or is_blank(name) or name.isupper() or m[1] == "python"):
                 continue
             extras = [e.strip() for e in (m[2] or "").split(",")] if index == PYPI else []
             pinned = re.search(r"[<>=~!]", name)  # another release may have other ones

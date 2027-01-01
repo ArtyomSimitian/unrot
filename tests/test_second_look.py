@@ -513,6 +513,7 @@ def test_the_package_s_own_settings_do_not_count(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setenv("ANTHROPIC_LOG", "debug")
     client = connect("sk-test")
     assert client.base_url == "https://api.anthropic.com"
+    assert client.max_retries == 0  # unrot counts what each request may cost
     assert "Bearer x" not in str(client.default_headers) and "ANTHROPIC_LOG" not in os.environ
 
 

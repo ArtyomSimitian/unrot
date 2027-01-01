@@ -46,13 +46,13 @@ from unrot.refused import TIMEOUT as REFUSED_TIMEOUT, Call, inline_calls, may_kn
 from unrot.runner import (DEFAULT_LIFETIME, DEFAULT_MEMORY, DEFAULT_PIDS, BlockResult, Limits, SessionError,
                           ShellSession)
 from unrot import report, summary
-from unrot.check import Mismatch, compare, compare_help, only_asks_help, package_name
+from unrot.check import ASKS_MANUAL, Mismatch, compare, compare_help, no_manual, only_asks_help, package_name
 from unrot.evidence import LINK, NO_REPO, PACKAGE, allows, pip_installs, python_for
 from unrot.needs import ONLY_THE_READER, commands_in, missing_need
 from unrot.planner import COULDNT_VERIFY, Step, apt_without_update, prepare_all
 from unrot.rules import commands_by_line, paths_here, written_by
 from unrot.retry import BLOCK_TIMEOUT, UV_PIP, Budget, Ran, from_failure, run_step
-from unrot.script import split_lines
+from unrot.script import PUTS_WORDS, history_expansion, language, split_lines
 from unrot.second_look import (DEFAULT_LIMIT, KEY, MODEL_NAME, NO_ANSWER, NOT_ASKED, PROBLEM, AiError, Look,
                                connect, look, take_key)
 from unrot.shown import ShownFiles
@@ -108,6 +108,9 @@ def main(argv: list[str] | None = None) -> int:
         return code
     except BrokenPipeError:  # `unrot plan . | head`: nobody reads the rest
         _close_output()
+        if args.json:  # it was the other stream
+            report.print_json(report.error_json("nobody reads what it prints", EXIT_ERROR))
+            _close_output()
         return EXIT_ERROR
     except (UnrotError, CheckoutError, SessionError, ImageError, AiError) as e:
         error = str(e)
@@ -128,8 +131,11 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _say_error(error: str, as_json: bool, annotations: bool) -> int:
+    try:  # of its own: the JSON comes also if nobody can read stderr
+        print(f"unrot: {_clean(error, one_line=False)}", file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        _close_output()
     try:
-        print(f"unrot: {_clean(error, one_line=False)}", file=sys.stderr)
         if as_json:
             report.print_json(report.error_json(error, EXIT_ERROR))
         if annotations:
@@ -246,7 +252,7 @@ def _parser() -> _Parser:
                           "error doesn't show whether the README or unrot is at fault")
     run.add_argument(report.SHOW_OUTPUT, action="store_true",
                      help=f"also print the last {report.TAIL_LINES} lines that each passing step printed "
-                          "(--json always has them)")
+                          f"(--json has up to {report.JSON_TAIL_LINES})")
     for command_parser in (run, plan):
         command_parser.add_argument("target", help="a folder (. is this one), owner/repo, or a GitHub URL")
         command_parser.add_argument("--file",
@@ -533,7 +539,8 @@ def _load(args: argparse.Namespace, tmp: str) -> _Loaded:
             steps = _with_main_files(steps, checkout, markdown)
         except ValueError as e:
             raise UnrotError(f"{_clean(str(rel))}: {e}") from None
-    cloned = checkout.path.is_relative_to(tmp)  # else a local folder, which may have a slug too
+    # Else a local folder, which may have a slug too. On a Mac, `tmp` is behind a link.
+    cloned = checkout.path.is_relative_to(Path(tmp).resolve())
     # A folder is run as it is, so the commit it is on would say too little.
     yours = "in your copy of" if checkout.top else "your copy of"
     what = (f"{where} @ {checkout.sha[:12]}" if cloned and checkout.sha
@@ -899,7 +906,13 @@ def _run(args: argparse.Namespace) -> int:
 
         def finish(results: dict[int, BlockResult], out_of_time: int | None = None,
                    mismatches: dict[int, Mismatch] | None = None, shell: ShellSession | None = None,
-                   left: Callable[[], float] = lambda: 0) -> int:
+                   left: Callable[[], float] = lambda: 0) -> report.RunReport:
+            if (typed := _events(steps, results, markdown)) and args.strict:
+                results = {**results, **{i: as_typed for i, (_, _, as_typed) in typed.items()}}
+            no_man = {i: line for i, ran in results.items() if ran.ok and (line := no_manual(ran.output))}
+            # It exits with 0, but nobody can say whether there is such a page.
+            results = {**results, **{i: replace(results[i], extra_line=results[i].extra_line or line)
+                                     for i, line in no_man.items()}}
             with _judging():
                 r = report.build(rel, steps, results, out_of_time, args.total_timeout, mismatches, markdown,
                                  own, python, args.strict, copy, lacking, ours.programs, lacks_python,
@@ -966,6 +979,10 @@ def _run(args: argparse.Namespace) -> int:
                                    f"{', '.join(map(str, made_again))} may need `mkdir -p`, as the folder "
                                    "can be there by then" if made_again else ""))
             r.notes += [*terminals, *(_venv_note(what, lines) for what, lines in in_venv.items())]
+            r.notes += [_event_note(*typed[i][:2], args.strict)
+                        for s in steps if (i := s.block.index) in typed]
+            if no_man:
+                r.notes.append("what `man` shows isn't checked: unrot's container has no manual pages")
             r.notes += [note for note in (
                     _shown_on_github(checkout, args.file), inside, _left_behind(checkout),
                     lacks_parts(checkout.path), _not_copied(checkout, runnable),
@@ -1005,18 +1022,21 @@ def _run(args: argparse.Namespace) -> int:
             elif claude is not None:
                 r.ai = Look(NOT_ASKED, note=_NOT_ASKED.get(r.verdict, "unrot's own rules had an answer"))
             r.target, r.duration = target, time.monotonic() - started
-            if args.json:
-                report.print_json(report.to_json(r))
-            else:
+            return r
+
+        def show(r: report.RunReport) -> int:
+            if not args.json:
                 report.print_table(r, args.show_output)
             if args.annotations:
                 for line in _github_annotations(annotated, r):
                     print(line, file=sys.stderr if args.json else sys.stdout)
                 summary.write(annotated, r)
+            if args.json:  # last: what goes wrong before it prints an object of its own
+                report.print_json(report.to_json(r))
             return EXIT_FAIL if r.failed else EXIT_PASS
 
         if not runnable:
-            return finish({})
+            return show(finish({}))
 
         image = ensure_image(args.image)
         mismatches: dict[int, Mismatch] = {}
@@ -1245,7 +1265,9 @@ def _run(args: argparse.Namespace) -> int:
                     if not run_late(tool, step, first, _why_late(tool, step, runnable, bool(lacking))):
                         break
 
-            return finish(results, out_of_time, mismatches, shell, budget.left)
+            done = finish(results, out_of_time, mismatches, shell, budget.left)
+        # Not before the container is gone: an interrupt until then is an error, with an output of its own.
+        return show(done)
 
 
 _UNPACKS = re.compile(r"\b(?:tar\s+-?-?\w*x|unzip\s|git submodule\b)")  # the source of something else, maybe
@@ -1416,6 +1438,34 @@ def _venv_note(what: str, lines: list[int]) -> str:
             "or use `uv run`")
 
 
+def _events(steps: list[Step], results: dict[int, BlockResult],
+            markdown: str) -> dict[int, tuple[int, str, BlockResult]]:
+    """The blocks that worked only as unrot doesn't type them, see history_expansion(): the README line, what
+    a terminal looks for, and how the block ends there. Not for a block marked
+    `sh`, which may be for a shell that has no such thing, nor if the README turns it off."""
+    if "set +H" in markdown or "set +o histexpand" in markdown:
+        return {}
+    found = {}
+    for s in steps:
+        ran = results.get(s.block.index)
+        if ran is not None and ran.ok and language(s.block.info) != "sh" and (
+                event := history_expansion(s.script or "")) is not None:
+            line, what = event[0] + 1, event[1]
+            says = (f"At a terminal, {what} stands for words of an earlier command." if PUTS_WORDS.match(what)
+                    else f"bash: {what}: event not found")
+            found[s.block.index] = s.readme_line(line), what, replace(
+                ran, exit_code=1, failed_line=line, output=f"{ran.output}{says}\n")
+    return found
+
+
+def _event_note(line: int, event: str, strict: bool) -> str:
+    return (f"line {line} has `{report.clean(event)}` in double quotes. bash at a terminal looks for an "
+            "earlier command there, and "
+            + ("puts in words of it" if PUTS_WORDS.match(event) else 'mostly stops with "event not found"')
+            + ". unrot ran it as in a script"
+            + (", where it works" if strict else "") + "; the README should put the `!` in single quotes")
+
+
 def _new_section(before: list[Step], step: Step, began: list[str], now: str, headings: list[int]) -> bool:
     """Whether a heading stands between this step and the one before it that left the shell where it is."""
     left_here = next((s.block.end_line for s, at in zip(reversed(before), reversed(began), strict=True)
@@ -1458,6 +1508,10 @@ def _differs(step: Step, ran: Ran) -> Mismatch | None:
         is_server = True  # and nothing ran next to it
     if not result.ok or not expected or is_server or result.answered:
         return None
+    if no_manual(result.output) is not None:  # only what stands above the first command that asks for one
+        until = next((step.readme_line(i) for i, text in enumerate((step.script or "").split("\n"), 1)
+                      if ASKS_MANUAL.search(text)), 0)
+        expected = tuple(shown for shown in expected if shown[0] < until)
     mismatch = compare(expected, result.output, result.truncated)
     if mismatch is not None and not result.truncated and only_asks_help(step.script or ""):
         return compare_help(expected, result.output)
@@ -2025,7 +2079,7 @@ def _repo_files(root: Path, ignored: Collection[str] = ()) -> Callable[[str], bo
         except (OSError, RuntimeError, ValueError):  # a link loop, a NUL byte, a name too long
             return False
 
-    return exists
+    return lru_cache(maxsize=None)(exists)  # each step asks about every file that the README has shown
 
 
 def _go_programs(root: Path) -> Callable[[str], bool]:

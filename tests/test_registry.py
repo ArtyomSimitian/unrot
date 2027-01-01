@@ -25,6 +25,10 @@ FIRST = "# Demo\n\n```sh\npip install demo\n```\n\n"
     ("uv add --dev demo --group lint", ["pypi:demo"]),
     ("uvx --from demo-x demo run", ["pypi:demo-x"]),
     ("uv tool run --with rich demo list", ["pypi:demo"]),
+    ("uv tool install dm --from demo-x", ["pypi:demo-x"]),
+    ("uv tool install demo --from git+https://github.com/a/demo", []),
+    ("uv tool install --from=git+https://github.com/a/demo --python 3.12 demo", []),
+    ("uv tool install demo --python 3.12 --with rich", ["pypi:demo"]),
     ("easy_install --upgrade 'demo==1.0'", ["pypi:demo"]),
     ("npm i -D typescript @types/node@20", ["npm:typescript", "npm:@types/node"]),
     ("demo check --stdio 'npx -y @demo/server /tmp'", ["npm:@demo/server"]),
@@ -40,6 +44,7 @@ FIRST = "# Demo\n\n```sh\npip install demo\n```\n\n"
     ("npm install ./demo a/demo", []),
     # Not a name.
     ("pip install '<name>' your-package my-plugin PACKAGE $NAME example", []),
+    ("pip install demo-my-tool yourproject", []),
     ("npx -y @example/server", []),
     ("uvx --with demo python", []),
     ("npm install -g", []),
@@ -286,3 +291,12 @@ def test_what_the_real_registries_say() -> None:
                                      "npm:@types/node", "pypi+:tabulate"])
     assert told.split("\n")[:-1] == ["gone pypi:tabulate-no-such-thing-xyz",
                                      "gone npm:@types/no-such-thing-xyz", "has pypi+:tabulate widechars"]
+
+
+def test_a_long_block_takes_little_time() -> None:
+    md = "```sh\npip install demo\n" + "".join(f"demo run part{i} --fast\n" for i in range(3000)) + "```\n"
+    steps = prepare_all(parse(md), md)
+    ran = {s.block.index: BlockResult(0, "", None, 0.1) for s in steps}
+    r = report.build("README.md", steps, ran, markdown=md)
+    with cpu_limit(2):
+        to_ask(r, steps, inline_code(md), md, Published(), {"demo"})

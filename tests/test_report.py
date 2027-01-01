@@ -365,6 +365,13 @@ def test_running_out_of_the_readme_budget_is_not_a_block_timeout() -> None:
     assert (b["status"], b["reason"], b["timed_out"]) == ("fail", "README timeout", False)
 
 
+def test_the_reason_of_a_step_that_never_had_its_time() -> None:
+    steps = "```sh\ntrue\n```\n\n```sh\ndemo\n```\n"
+    for strict, status in ((True, "fail"), (False, "couldn't-verify")):
+        b = _judged(steps, GOOD, strict=strict, out_of_time=1, total_timeout=60).blocks[1]
+        assert (b.status, b.reason, b.timed_out) == (status, "README timeout", False)
+
+
 @pytest.mark.parametrize("strict", [True, False])
 def test_a_step_that_the_readme_budget_cut_off_is_not_to_blame(
         strict: bool, capsys: pytest.CaptureFixture[str]) -> None:
@@ -656,11 +663,26 @@ def test_a_command_of_the_projects_own_names_the_step_that_should_install_it(ins
     assert (first.line, first.waits_for) == (2, 7)
     assert first.detail == "installed further down: demo, by line 7, which needs systemd (exit 127 at line 2)"
     assert second.reason == "systemd"
-    # Where the install works, or was never tried, there is no step to name.
+    # Where the install works, or was never tried, no step went wrong, but it is there.
+    line = 6 + install.count("\n")
     for later in ([BlockResult(0, "", None, 0.1)], []):
-        b = _with_builds(md, NOT_THERE, *later)[0]
-        assert (b.reason, b.waits_for) == ("unclear error", None)
-        assert b.detail.startswith(("assumes a tool", "uses a tool that the README installs only further"))
+        for strict in (True, False):
+            b = _build(md, NOT_THERE, *later, strict=strict, builds=lambda *_: True)[0]
+            assert (b.status, b.reason) == (("fail", "assumes a tool") if strict else (
+                "couldn't-verify", "unclear error"))
+            assert b.waits_for is None
+            assert b.detail.startswith(
+                f"uses a tool that the README installs only further down: demo, at line {line}")
+
+
+@pytest.mark.parametrize(("below", "more"), [
+    ("make build", {}), ("make -C other install", {}),
+    # cli.py says from where on it may be another clone's.
+    ("git clone https://x.dev/other\ncd other\nmake install", {"other": 6}),
+    ("make install", {"tools": ()}), ("# macOS\n./install.sh", {})])
+def test_an_install_below_that_is_of_something_else(below: str, more: dict[str, Any]) -> None:
+    b = _with_builds(f"{SHOWN}```sh\n{below}\n```\n", NOT_THERE, **more)[0]
+    assert b.detail.startswith("assumes a tool the README doesn't install: demo (")
 
 
 def test_a_command_of_the_python_package_names_the_step_that_should_install_it() -> None:
@@ -2829,6 +2851,11 @@ def test_what_a_row_quotes_stays_as_it_was(capsys: pytest.CaptureFixture[str]) -
     assert "(the README shows this in full)" in out and "GUIDE.md shows" not in out and said in out
     assert report.about_row("GUIDE.md", "assumes a tool the README doesn't install: x") == (
         "assumes a tool GUIDE.md doesn't install: x")
+    for row in ("uses a tool that {} installs only further down: x, at line 8", "exit 1, as {} shows",
+                "runs until stopped: {}'s own `timeout` ended it at line 10",
+                "placeholder: ABC, which {} names (exit 1 at line 2)"):
+        assert report.about_row("docs/GUIDE.md", row.format("the README")) == row.format("GUIDE.md")
+        assert report.about_row("README.md", row.format("the README")) == row.format("the README")
 
 
 def test_a_function_that_only_fish_can_load() -> None:

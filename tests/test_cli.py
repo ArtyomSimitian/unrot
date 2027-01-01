@@ -7,6 +7,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 from collections.abc import Collection
@@ -21,14 +22,16 @@ from tests.test_checkout import _make_repo
 from tests.timing import cpu_limit
 from unrot import cli, report, runner
 from unrot.apps import AppStart
-from unrot.checkout import Checkout, Copy, from_local, top_folder
+from unrot.checkout import Checkout, CheckoutError, Copy, from_local, top_folder
 from unrot.cli import EXIT_ERROR, EXIT_FAIL, EXIT_PASS, _why_late, main
+from unrot.image import ImageError
 from unrot.parser import parse
 from unrot.planner import prepare_all
 from unrot.refused import Call, Refusal
 from unrot.usage import Example, Import, OldRelease, Release, Start, read_starts, start_command
 from unrot.retry import UV_PIP
 from unrot.runner import BlockResult, SessionError, ShellSession
+from unrot.second_look import DEFAULT_LIMIT, AiError
 from unrot.shown import ShownFile
 
 
@@ -257,6 +260,62 @@ def test_exit_1_is_never_about_stderr(target, tmp_path) -> None:
         r = subprocess.run([sys.executable, "-m", "unrot.cli", "run", target], cwd=tmp_path, stderr=full,
                            stdout=subprocess.DEVNULL, check=False)
     assert r.returncode == EXIT_ERROR
+
+
+@pytest.mark.parametrize("stderr", ["full", "a closed pipe"])
+@pytest.mark.parametrize("target", [".", "nothing-here"])
+def test_json_comes_also_if_stderr_cannot_be_written(target: str, stderr: str, tmp_path) -> None:
+    (tmp_path / "README.md").write_text("```python\nx\n```\n")
+    if stderr == "full":
+        to = os.open("/dev/full", os.O_WRONLY)
+    else:
+        read, to = os.pipe()
+        os.close(read)
+    try:
+        r = subprocess.run([sys.executable, "-m", "unrot.cli", "run", "--json", target], cwd=tmp_path,
+                           stderr=to, stdout=subprocess.PIPE, check=False)
+    finally:
+        os.close(to)
+    assert r.returncode == EXIT_ERROR and json.loads(r.stdout)["exit_code"] == EXIT_ERROR
+
+
+def test_an_interrupt_during_the_cleanup_gives_one_json_object(tmp_path, monkeypatch, capsys) -> None:
+    class Slow(FakeShell):
+        def __exit__(self, *exc) -> None:
+            assert capsys.readouterr().out == ""
+            raise KeyboardInterrupt
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", Slow)
+    FakeShell.results, FakeShell.calls = [OK], []
+    repo = _make_repo(tmp_path)
+    _write(repo, "```sh\nls\n```\n")
+    assert main(["run", "--json", str(repo)]) == EXIT_ERROR
+    assert json.loads(capsys.readouterr().out)["error"] == "interrupted"
+
+
+@pytest.mark.parametrize("error", [
+    SessionError("x"), ImageError("x"), CheckoutError("x"), AiError("x"), KeyboardInterrupt()])
+def test_what_stops_unrot_is_no_broken_readme(error: BaseException, monkeypatch, tmp_path) -> None:
+    def stops(args: object) -> int:
+        raise error
+    monkeypatch.setattr(cli, "_run", stops)
+    assert main(["run", str(tmp_path)]) == EXIT_ERROR
+
+
+def test_a_clone_is_told_from_a_folder_behind_a_link(tmp_path, monkeypatch, capsys) -> None:
+    # A Mac's folder for temporary files is /var/folders/..., and /var is a link.
+    (tmp_path / "real").mkdir()
+    (tmp_path / "link").symlink_to("real")
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "link"))
+
+    def clone(url: str, dest: Path, ref: str | None = None) -> Checkout:
+        repo = _make_repo(Path(dest).parent, Path(dest).name)
+        _write(repo, "```sh\nls\n```\n")
+        return Checkout(path=repo.resolve(), name="demo", slug="o/demo", sha="a" * 40)
+    monkeypatch.setattr(cli, "clone", clone)
+    assert main(["plan", "--json", "o/demo"]) == EXIT_PASS
+    target = json.loads(capsys.readouterr().out)["target"]
+    assert target["kind"] == "github" and target["path"] is None
 
 
 def test_a_usage_error_in_a_locale_without_the_character(tmp_path) -> None:
@@ -1315,6 +1374,72 @@ def fake_run(tmp_path, monkeypatch, capsys):
 OK = BlockResult(0, "fine\n", None, 0.1)
 
 
+@pytest.mark.parametrize(("lang", "before", "counts"), [
+    ("bash", "", True), ("", "", True), ("sh", "", False), ("bash", "set +H\n", False)])
+@pytest.mark.parametrize("strict", [False, True])
+def test_a_command_that_only_a_script_can_run(tmp_path, monkeypatch, capsys, lang: str, before: str,
+                                              counts: bool, strict: bool) -> None:
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    FakeShell.results, FakeShell.calls = [OK, OK], []
+    repo = _make_repo(tmp_path)
+    _write(repo, f"```{lang}\n{before}echo \"#!/bin/bash\" > run.sh\n```\n\n```bash\nbash run.sh\n```\n")
+    assert main(["run", str(repo), "--json", *["--strict"] * strict]) == int(counts and strict)
+    told = json.loads(capsys.readouterr().out)
+    assert any("line 2 has `!/bin/bash` in double quotes" in note for note in told["notes"]) is counts
+    # The next step runs all the same.
+    assert [b["status"] for b in told["blocks"]] == ["fail" if counts and strict else "pass", "pass"]
+    if counts and strict:
+        assert told["blocks"][0]["line"] == 2
+        assert told["blocks"][0]["output_tail"].endswith("bash: !/bin/bash: event not found")
+
+
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("shown", [False, True])
+def test_a_manual_page_that_the_container_lacks(tmp_path, monkeypatch, capsys, shown: bool,
+                                                strict: bool) -> None:
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    said = "This system has been minimized by removing packages and content that are"
+    FakeShell.results, FakeShell.calls = [BlockResult(0, f"{said}\nnot required on x.\n", None, 0.1), OK], []
+    repo = _make_repo(tmp_path)
+    _write(repo, "```console\n$ man demo\n" + "DEMO(1)\n" * shown + "```\n\n```bash\nls\n```\n")
+    assert main(["run", str(repo), "--json", *["--strict"] * strict]) == EXIT_PASS
+    told = json.loads(capsys.readouterr().out)
+    assert [b["status"] for b in told["blocks"]] == ["couldn't-verify", "pass"]
+    assert told["blocks"][0]["bad_line"] == said
+    assert "has no manual pages" in told["blocks"][0]["detail"]
+    assert any("has no manual pages" in note for note in told["notes"])
+
+
+@pytest.mark.parametrize(("command", "above", "status"), [
+    ("man demo", "3", "couldn't-verify"), ("man demo", "4", "fail"), ("git help demo", "4", "fail"),
+    ("./docs.sh", "4", "couldn't-verify")])
+def test_what_is_shown_above_a_manual_page_is_compared(tmp_path, monkeypatch, capsys, command: str,
+                                                       above: str, status: str) -> None:
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    said = "3\nThis system has been minimized by removing packages and content that are\n"
+    FakeShell.results, FakeShell.calls = [BlockResult(0, said, None, 0.1)], []
+    repo = _make_repo(tmp_path)
+    _write(repo, f"```console\n$ demo 1 2\n{above}\n$ {command}\nDEMO(1)\n$ ls\nx\n```\n")
+    assert main(["run", str(repo), "--json", "--strict"]) == int(status == "fail")
+    [block] = json.loads(capsys.readouterr().out)["blocks"]
+    assert block["status"] == status and (status != "fail" or block["line"] == 3)
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_words_of_an_earlier_command(tmp_path, monkeypatch, capsys, strict: bool) -> None:
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    FakeShell.results, FakeShell.calls = [OK], []
+    repo = _make_repo(tmp_path)
+    _write(repo, '```bash\necho "!*.md" >>.gitignore\n```\n')
+    assert main(["run", str(repo), "--json", *["--strict"] * strict]) == int(strict)
+    out = capsys.readouterr().out
+    assert "puts in words of it" in out and "event not found" not in out
+
+
 @pytest.mark.parametrize("flags, block, install", [
     ((), 600, 1800),
     (("--total-timeout", "900"), 600, 900),
@@ -1903,6 +2028,21 @@ def test_a_copy_that_fails_in_the_container_says_why(tmp_path) -> None:
     shell = _session(tmp_path / "docker", "exec sleep 60")
     with pytest.raises(SessionError, match="did not finish within 0s"):
         shell._copy_in(tmp_path / "repo", "/x", timeout=0.3)
+
+
+def test_a_hard_link_to_a_file_that_is_not_copied(tmp_path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for name in ("0.txt", "a.txt", "b.txt"):  # one file, whose first name git ignores
+        (repo / name).hardlink_to(repo / "0.txt") if name != "0.txt" else (repo / name).write_text("one\n")
+    (repo / "c.txt").symlink_to("a.txt")
+    shell = _session(tmp_path / "docker", f"cat >'{tmp_path}/copy.tar'")
+    shell._copy_in(repo, "/x", wanted=lambda name: name != "0.txt")
+    (tmp_path / "there").mkdir()
+    subprocess.run(["tar", "-xf", tmp_path / "copy.tar", "-C", tmp_path / "there"], check=True)
+    assert {p.name: p.read_text() for p in (tmp_path / "there").iterdir()} == {
+        "a.txt": "one\n", "b.txt": "one\n", "c.txt": "one\n"}
+    assert (tmp_path / "there" / "c.txt").is_symlink()
 
 
 def test_a_copy_that_cannot_be_read_says_why(tmp_path, monkeypatch) -> None:
@@ -3270,6 +3410,8 @@ def test_the_home_folder_is_not_copied(tmp_path, monkeypatch, capsys) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
     assert main(["run", str(tmp_path)]) == EXIT_ERROR
     assert "your home folder" in capsys.readouterr().err
+    assert main(["run", "/"]) == EXIT_ERROR
+    assert "the whole disk" in capsys.readouterr().err
     assert main(["plan", str(tmp_path)]) == EXIT_PASS  # copies nothing
     (tmp_path / "project").mkdir()
     (tmp_path / "project" / "README.md").write_text("```python\nx\n```\n")
@@ -3667,3 +3809,53 @@ def test_an_option_after_two_dashes(args: list[str], capsys) -> None:
     assert "nothing after `--` is read as an option: put --json in front of the `--`" in err
     assert main(["run", "--nope", "--", "x"]) == EXIT_ERROR
     assert "there is no option --nope" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("given", "limit"), [((), DEFAULT_LIMIT), (("--ai-limit", "0.05"), 0.05)])
+def test_the_spending_limit_is_passed_on(tmp_path, monkeypatch, given: tuple[str, ...], limit: float) -> None:
+    limits = []
+
+    def look(client: object, most: float, *args, **kwargs):
+        limits.append(most)
+        raise cli.UnrotError("stop here")
+    monkeypatch.setattr(cli, "take_key", lambda wanted: "key")
+    monkeypatch.setattr(cli, "connect", lambda key: object())
+    monkeypatch.setattr(cli, "look", look)
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    FakeShell.results, FakeShell.calls = [BlockResult(1, "odd\n", 1, 0.1)], []
+    repo = _make_repo(tmp_path)
+    _write(repo, "```sh\ndemo\n```\n")
+    assert main(["run", "--ai", *given, str(repo)]) == EXIT_ERROR
+    assert limits == [limit]
+
+
+def test_a_spending_limit_without_ai(tmp_path, capsys) -> None:
+    (tmp_path / "README.md").write_text("```python\nx\n```\n")
+    assert main(["run", "--ai-limit", "5", str(tmp_path)]) == EXIT_ERROR
+    assert "needs --ai" in capsys.readouterr().err
+
+
+def test_notes_on_what_the_container_did_not_get_or_hide(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    monkeypatch.setattr(FakeShell, "metadata_open", "no iptables")
+    FakeShell.results, FakeShell.calls = [OK], []
+    repo = _make_repo(tmp_path)
+    (repo / ".gitignore").write_text("local.cfg\n*.log\n")
+    (repo / "local.cfg").write_text("x\n")
+    (repo / "debug.log").write_text("x\n")
+    _write(repo, "```sh\nls\n```\n")
+    assert main(["run", str(repo)]) == EXIT_PASS
+    out = " ".join(capsys.readouterr().out.split())
+    assert "left out what git ignores in your folder, as a new user doesn't have it: local.cfg" in out
+    assert "debug.log" not in out
+    assert "could ask for its credentials (169.254.169.254): no iptables" in out
+
+
+def test_a_plan_with_many_shown_files_takes_little_time(tmp_path) -> None:
+    (tmp_path / "README.md").write_text("".join(
+        f"Create `conf{i}.yaml`:\n\n```yaml\na: {i}\n```\n\n```sh\ndemo -c conf{i}.yaml\n```\n\n"
+        for i in range(200)))
+    with cpu_limit(3):
+        assert main(["plan", str(tmp_path)]) == EXIT_PASS
