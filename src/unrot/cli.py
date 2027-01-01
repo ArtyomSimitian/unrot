@@ -784,6 +784,7 @@ def _ask_parsers(r: report.RunReport, steps: list[Step], shell: ShellSession, ma
     which commands of a sentence or a table they don't have."""
     lines: list[Call] = []
     beside: list[Call] = []
+    wanted: dict[str, int] = {}
     held = any(b.status == COULDNT_VERIFY and not b.for_contributors for b in r.blocks)
     codes = [c for tables in (False, True) for c in inline_code(markdown, tables=tables)
              if " " in c.text and not for_contributors(c.headings)]
@@ -792,6 +793,12 @@ def _ask_parsers(r: report.RunReport, steps: list[Step], shell: ShellSession, ma
         lines = report.lines_not_tried(r, steps, has, names) if held else []
         beside = [] if report.left_to_install(r, steps, names) else [
             c for c in inline_calls(codes, has) if c not in lines]
+        wanted = report.programs_to_find(r, steps, markdown, names) if held else {}
+    if wanted and left() > 0 and shell.packages_of(names):
+        lacking = shell.lacks(wanted)
+        r.notes += [f"line {at}: there is no command `{program}` after the README's installs"
+                    + (f", only {', '.join(f'`{p}`' for p in has[:5])}" if has else "")
+                    for program, at in wanted.items() if program in lacking][:3]
     if not lines and not beside:
         return
     print("unrot: asking its programs' parsers about the commands that didn't run ...", file=sys.stderr)

@@ -275,6 +275,9 @@ def test_effects(script, found) -> None:
     ("It can be installed in an existing Python 3.10 environment or newer.", False),
     ("It can be installed in an existing Python 3.11 conda environment; Python 3.12\nis recommended.", False),
     ("Do not install it in a Python 3.8 environment.", False),
+    ("* Install Python version 3.14 on your computer.", True), ("1. Install `Python 3.13` first", True),
+    ("Install Python 3.11", False), ("To use the editor, install Python 3.14", False),
+    ("- Install Python 3.14 or 3.12", False),
 ])
 def test_wants_other_python(text, other) -> None:
     assert wants_other_python(text, 12) is other
@@ -1612,6 +1615,13 @@ def test_a_package_of_a_newer_release() -> None:
                            ("Debian and Ubuntu", True), ("Ubuntu 22.04", True)):
         assert (_kind_of(gone, "sudo apt install python3-demo", lead_in) is not None) is clear, lead_in
     assert _kind_of("ERROR: No matching distribution found for x", lead_in="Ubuntu 26.04:")
+    for readme, clear in (("These steps install demo on Debian 12 (bookworm, Python 3.11).", False),
+                          ("The following commands are for Ubuntu 22.04 only.", False),
+                          ("These steps work on Ubuntu 24.04.", True),
+                          ("These steps are for Debian 12. On Ubuntu, leave out the first.", True),
+                          ("These steps are for Ubuntu 22.04, and do on Ubuntu 24.04.", True),
+                          ("Tested on Ubuntu 22.04.", True)):
+        assert (_kind_of(gone, "sudo apt install python3-demo", readme=readme) is not None) is clear, readme
 
 
 def test_a_package_that_the_reader_is_to_make() -> None:
@@ -3257,6 +3267,32 @@ def test_commands_with_a_letter_too_few(command: str, has: tuple[str, ...], wron
 def test_the_command_that_it_has_does_not_bring_the_misspelt_one() -> None:
     assert not may_come_from(MISSPELT, ["demo-tool -f x.log"], "demot -f x.log", {"demo-tool"})
     assert may_come_from(MISSPELT, ["pip install demot"], "demot -f x.log", {"demo-tool"})
+
+
+def test_an_argument_that_no_earlier_step_gives() -> None:
+    lacks = clear_error(["Error: Missing argument 'AGENT'."], "demo show", own={"demo"})
+    assert lacks is not None
+    for undone, may in (("demo doctor --live\n\n# Newest version\ndemo update", False), ("demo init", False),
+                        ("source <your-env-file>", True), ("pip install demo==<version>", True)):
+        assert may_come_from(lacks, [undone], "demo show", {"demo"}, "pip install demo") is may, undone
+
+
+def test_an_update_of_the_readers_data_brings_no_command() -> None:
+    gone = clear_error(["Error: No such command 'add-tag'."], "demo add-tag 1 x", own={"demo"})
+    assert gone is not None
+    for undone, may in (("demo update repeat <task_id> 'every month'", False), ("demo update", True),
+                        ("demo update plugins <name>", True), ("demo update <name>", True)):
+        assert may_come_from(gone, [undone], "demo add-tag 1 x", {"demo"}, "pip install demo") is may, undone
+
+
+def test_an_unknown_keyword_argument_without_a_traceback() -> None:
+    says = ["Error decoding: Demo.verify() got an unexpected ", "keyword argument 'key_provider'"]
+    for command, clear in (("python -m demo.cli decode", True), ("demo decode", True),
+                           ("demo decode --key-provider x", False), ("python run.py", False),
+                           ("other decode", False)):
+        found = clear_error(says, command, own={"demo-ai"})
+        assert (found is not None and found.what == "its own code has a mistake") is clear, command
+    assert clear_error([*says, "Trying the old way"], "demo decode", own={"demo-ai"}) is None
 
 
 def test_an_option_that_settings_may_stand_in_for() -> None:

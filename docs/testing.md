@@ -105,7 +105,7 @@ says `couldn't-verify` or leaves a note where it used to say `broken`. So the la
 - After round 13, its 5 wrong failures were repaired, and unrot learned about ten more kinds of errors that are wrong for everyone, such as a program that stops and asks for a package
   that the README never names. Only one of them came up in the next 300 projects, and was right.
 
-The last test measured unrot after all of these. Its 4 wrong failures haven't been repaired yet.
+The last test measured unrot after all of these. Since then, its 4 wrong failures were repaired, and some of what it missed is found now. What that brings in new projects hasn't been measured yet.
 
 ## What unrot still can't do
 

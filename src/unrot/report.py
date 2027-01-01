@@ -21,6 +21,7 @@ from typing import Any, NamedTuple
 from unrot.annotate import shorten
 from unrot.check import Mismatch, is_installer, no_manual, normalize, package_name, says_wrong
 from unrot.checkout import COPY, NEW_CLONE, Copy, blames_copy, clone_folder, github_slug, wants_branch
+from unrot.commands import KNOWN
 from unrot.evidence import (AT_IMPORT, BUILD, CLEAR, COMMAND, CONFLICT, CRASH, CUT, EXTRA, FLAG,
                             IMPORT, INSTALLED_CLASH, INSTALLED_IMPORT, LINK, MISSPELT, NEEDS_ARGUMENT,
                             NEEDS_OPTION, NEVER_STARTS, NOT_ACTIVATED, NOT_IN_PACKAGE, NOT_ON_PYPI,
@@ -32,8 +33,8 @@ from unrot.evidence import (AT_IMPORT, BUILD, CLEAR, COMMAND, CONFLICT, CRASH, C
                             may_be_elsewhere, may_come_from, misnames, missing_extras, misspells,
                             names_program, needs_python, no_such_extra, not_activated, not_pythons,
                             only_apts_python_has, only_tells, pip_does_it_too, pip_installs, pip_works,
-                            raised_in, runs_only, told_to_have, unknown_option, wants_login,
-                            wants_other_python,
+                            raised_in, runs_only, told_to_have, unknown_option,
+                            wants_login, wants_other_python,
                             NO_ROUTE, PACKAGE_OF, is_in_named_folder, repo_of_link)
 from unrot.installs import block_for_contributors, gets_only_others, parse_install, puts_beside
 from unrot.needs import (DISPLAY, GIT_REPO, NETWORK, NO_BUILD, ONLY_THE_READER, PRODUCT, PROMPT,
@@ -1562,6 +1563,33 @@ def lines_not_tried(report: RunReport, steps: list[Step], programs: Collection[s
         for c in calls(s.block, programs, place_in(s, b.line or b.start_line), own)
         if c.line not in dict(s.left_out) and not (b.port and b.line in (None, c.line))  # it runs
         and not unknown_option(shown_below(s, c.line))]  # the README shows that it is refused
+
+
+def programs_to_find(report: RunReport, steps: list[Step], readme: str,
+                     own: Collection[str]) -> dict[str, int]:
+    """The programs that start a line which wasn't run for its blanks (`demo-build --input YOUR_FILE`), and
+    that the README doesn't say anything about, with the first line of each. Whoever fills the blanks in
+    needs them, too. None if an install wasn't run, which may be what brings them."""
+    found: dict[str, int] = {}
+    for _, s, b in [] if left_to_install(report, steps, own) else _not_done(report, steps):
+        if b.status != COULDNT_VERIFY or b.reason != PLACEHOLDER or b.line is None:
+            continue
+        lines, at = _lines_at(s, b.line)
+        typed = any(map(prompt, lines))
+        lines = [(m["cmd"] or "" if (m := prompt(text)) else "") if typed else text for text in lines]
+        for first, commands in commands_by_line(lines):
+            for c in commands[:1] if first == at else ():
+                if _PLAIN_NAME.fullmatch(c.name) and not c.assigns:
+                    found.setdefault(c.name, b.line)
+    return {name: line for name, line in found.items() if name not in KNOWN and name not in COMMON_TOOLS
+            and not installs(name, readme) and not told_to_have(name, readme)
+            and not is_apart(name, readme, "", own) and not comes_otherwise(name, readme)
+            and not re.search(rf"^[ \t]*[\"']?{re.escape(name)}[\"']?\s*[=:]", readme, re.MULTILINE)}
+
+
+# Not "my-agent" or "yourapp", which the reader has, nor the AI apps that so many READMEs are for.
+_PLAIN_NAME = re.compile(r"(?!(?:my|your|some|example)[-_a-z]|(?:claude|codex|cursor|gemini|opencode|lsof)$)"
+                         r"[a-z][a-z0-9]{2,}(?:[-_][a-z0-9]+)*")
 
 
 @lru_cache(maxsize=4)  # asked for each command of a block

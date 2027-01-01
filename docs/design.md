@@ -157,6 +157,9 @@ Rules run in order; the first match wins, and the match is the reason:
    assistant (`/plugin install x`, `/seo:audit`: a first word with one slash,
    at its start) are left out, or the block is skipped if it has nothing
    else -> `typed in an AI assistant`.
+   So is what the reader types in a program that a command above it in the block starts, as its prompt shows
+   (`demo> list` and `demo:/home> cd x` below `demo shell`), up to the block's end -> `typed in the program above`.
+   Not `demo> out.txt`, which writes a file.
    A note between commands that lacks its `#` (`OR`, `or from a clone:`, `// with pip`) is made a comment.
    What a command prints, below it in a shell-tagged fence without prompts, is left out
    (`not a command`), each line of it, up to what may be a command, a comment or a blank line: it
@@ -1626,7 +1629,8 @@ Each kind names what an earlier step could have done about it (made a
 folder, installed something, set a variable). Only a step like that makes
 "may depend" of a clear failure. What `apt`, `brew` or `cargo` would have installed is nothing that Python
 imports, and `uvx` runs a program apart from the rest. An option that the project's own program doesn't have is not
-excused by anything but another version of it, and a command that it doesn't have not by a system package. Its own
+excused by anything but another version of it, an argument that it asks for not by itself (`demo init`), and a command that it doesn't have not by a system package.
+`demo update task 3` is about the reader's data, and no update of `demo`. Its own
 programs are also those that the repo's files name (`x-run`, of the package `demo`); an error that only this says it can't
 be excused is no more than "probably broken". One that can't even be imported when it starts isn't excused by a step
 with the same program (`demo setup`), nor two packages that don't fit together by settings that unrot wrote. A package that isn't found is excused only by what changes where
@@ -1722,6 +1726,10 @@ say; if the line sets a variable (`DEMO_BETA=1 demo x`); if the text right above
 or a mistake on purpose. A value that isn't among an option's choices, or an argument too many, says nothing: too often a file, a model or a server decides that.
 
 The same counts for a program that unrot starts as an AI app would: if it ends at once and says that it knows no such option or command, and the app's settings in the README give it that one, the line is a `fail`. One that lacks a required option isn't, as a variable may stand in for it.
+
+If the first line of a step that waits for the reader (`build-index --out YOUR_FOLDER`) starts a program that isn't there after the README's installs,
+and that the README says nothing else about, that is a note ("there is no command `build-index` after the README's installs, only `demo`"): whoever fills the
+blank in needs the program, too. None if the project's package didn't get installed, or a step was to install something else and didn't.
 
 The same question about the commands that a sentence or a table names (`` `demo pull x` ``) only gives a note, as code in a sentence can be
 about anything. There is none if the text, its headings or what stands above its list or table speaks of a version, a plan, a plugin or what is gone or wrong, or if a step was to install something else and didn't.

@@ -363,6 +363,21 @@ def _is_printed(text: str, names: Collection[str], below: bool, after: str) -> b
     return below and (prose[0] or sum(prose) > 1)
 
 
+# "demo> list" and "demo:/home> cd x", but not "demo> out.txt", which writes a file.
+_ITS_PROMPT = re.compile(r"(?P<name>[A-Za-z][\w.-]*)(?:[:@/(\[][^>\n]{0,80})?> (?![\w./-]*\.\w+\s*$)\S")
+
+
+def typed_lines(lines: list[str]) -> range:
+    """The lines of a shell-tagged block that are typed in a program which a command above them starts, as
+    its prompt shows: below `demo shell`, from "demo> list" to the end, as those without it may be, too."""
+    names: set[str] = set()
+    for i, line in enumerate(lines):
+        if (m := _ITS_PROMPT.match(line.strip())) and m["name"] in names:
+            return range(i, len(lines))
+        names.add(next(iter(line.split()), ""))
+    return range(0)
+
+
 def printed_lines(lines: list[str], names: Collection[str] = ()) -> set[int]:
     """The lines of a shell-tagged block without prompts that are what a command above them
     prints: from one that no command looks like, up to what may be a command, a comment or a
