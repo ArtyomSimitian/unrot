@@ -2465,6 +2465,15 @@ def test_a_flag_that_a_go_program_does_not_know(out: str, command: str, clear: b
     assert (_what(out, command) == "no such option or command") is clear
 
 
+def test_a_flask_command_without_an_app() -> None:
+    unknown = ["Usage: flask [OPTIONS] COMMAND [ARGS]...", "Try 'flask --help' for help.", "",
+               "Error: No such command 'db'."]
+    no_app = ["Error: Could not locate a Flask application. Use the 'flask --app' option, 'FLASK_APP' "
+              "environment variable, or a 'wsgi.py' or 'app.py' file in the current directory.", ""]
+    assert clear_error([*no_app, *unknown], "flask db init") is None
+    assert clear_error(unknown, "flask db init") is not None
+
+
 def test_only_another_version_would_know_the_flag() -> None:
     assert runs_only("./dm add --x", {"dm"}) and not runs_only("./other add --x", {"dm"})
     kind = clear_error(["Error: unknown flag: --x"], "dm add --x")

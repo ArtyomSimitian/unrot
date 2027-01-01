@@ -527,6 +527,8 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
         return None
     if kind is OPTION and _SAMPLE_COMMAND.search(text):
         return None  # `demo COMMAND --help`
+    if kind is OPTION and any(map(_NO_FLASK_APP.match, output)):
+        return None  # the command is one of the reader's app, which an extension added it to
     if kind is LIBRARY and _PLAYS_SOUND.search(text) and _HAS_SOUND.search(readme):
         return None  # "Requirements: Linux with PipeWire": such a desktop has it, unlike this machine
     if kind is UVX_PROGRAM and (
@@ -672,6 +674,7 @@ _FOR_LINUX = re.compile(r"^Platform: linux-64$", re.MULTILINE)  # there are fewe
 _SAMPLE_COMMAND = re.compile(r"\bNo such command '(?:SUB)?(?:COMMAND|CMD)'")
 _NO_SUCH_PATH = re.compile(r"^Hint: It looks like a path\. File '\.\.?/[\w./-]*' does not exist\.$",
                            re.MULTILINE)
+_NO_FLASK_APP = re.compile(r"(?:Error: )?Could not locate a Flask application\.")
 _FROM_CHECKOUT = re.compile(r"^ImportError: cannot import name '\w+' from '([\w-]+)\.[\w.]+' "
                             r"\((?![^\n]*/(?:site|dist)-packages/)", re.MULTILINE)
 _TOML = re.compile(r"^[ \t]*```toml\b[^\n]*\n(.*?)^[ \t]*```", re.MULTILINE | re.DOTALL)
