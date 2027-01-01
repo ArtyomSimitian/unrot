@@ -589,6 +589,54 @@ def test_a_quoted_install_that_a_reader_may_not_run(above: str) -> None:
     assert [s.script for s in prepare_all(parse(md), md, own={"demo"})] == ["demo run\n"]
 
 
+@pytest.mark.parametrize("says", [
+    "Demo isn't on PyPI yet, so {} won't work: clone the repo.", "{} doesn\u2019t work yet.",
+    "Do not run {}, which would be somebody else's project.", "Please don't use {}.", "{} (coming soon)",
+    "Coming soon: {}.", "{} will be available once 1.0 is out.", "Get it with {} after publication.",
+    "Once it's published, you can install it with {}.", "After the first release: {}", "Once it is: {}",
+    "{} gives you another project.", "{} installs an unrelated package.", "~~{}~~", "{} no longer works.",
+    "Clone it, *not* {}.", "Not on PyPI yet (later: {}).", "There is no package: you don't need to run {}.",
+    "{} (not published yet)", "{} will work once it is on PyPI.", "We do not recommend {}.",
+])
+def test_no_prose_install_if_its_own_sentence_says_not_to(says: str) -> None:
+    md = f"# Demo\n\n{says.format('`pip install demo`')}\n\n{_sh('python demo.py')}"
+    assert _scripts(md) == ["python demo.py\n"]
+    # Said of something else, in a sentence of its own.
+    assert _scripts(f"{md}\nInstall it with `pip install demo` instead.\n")[-1] == "pip install demo\n"
+
+
+@pytest.mark.parametrize("says", [
+    "We do not have a .exe but we have pip: {}", "Demo is not a framework. Install it with {}.",
+    "If you don't have it yet: {}", "Conda isn't supported, use {}.", "{} doesn't work on Python 2.",
+    "{} won't work without a compiler.", "{} won't work until you have Rust.", "{} doesn't work yet on ARM.",
+    "Demo isn't on npm: {}", "The latest version isn't on PyPI yet: {} gets 1.2.",
+    "{} is not enough: get a key.",
+    "Don't forget to run {}.", "Why not try {}?", "Without it you do not get far: {}", "Not sure? {}",
+    "Do not run {} with sudo.", "{} gets you demo; do so when a new version is released.",
+    "After each release, run {}.", "After downloading the release, run {}.", "Until 2.0 is released: {}",
+    "Once Python is installed, {}", "Use {}, not `pip install demos`.", "{} will work once you have Rust.",
+    "Do not run {} as root. Run {} as yourself.",
+])
+def test_a_prose_install_that_only_looks_doubtful(says: str) -> None:
+    md = f"# Demo\n\n{says.format(*['`pip install demo`'] * 2)}\n\n{_sh('python demo.py')}"
+    assert _scripts(md) == ["pip install demo\n", "python demo.py\n"]
+
+
+def test_a_package_from_git_need_not_be_on_an_index() -> None:
+    for where, runs in ("git+https://github.com/x/demo", True), ("demo", False):
+        md = f"# Demo\n\nIt's not on PyPI yet, so for now: `pip install {where}`\n"
+        assert bool(_steps(md)) is runs
+
+
+@pytest.mark.parametrize("says", [
+    "{}do not run `pip install demo`", "`pip install demo`{} once it is out", "`pip install demo` won't {}",
+    "{}` `` ```", "once it {}is `pip install demo`"])
+def test_a_long_sentence_around_an_install_is_read_fast(says: str) -> None:
+    for fill in ("not ", "once it ", "` ", "yet ", "*_"):
+        with cpu_limit(5):
+            _steps(f"# Demo\n\n{says.format(fill * 20_000)}\n")
+
+
 @pytest.mark.parametrize("md", [
     "# My Tool\n\nRun `pip install demo`.\n\n```sh\npip install demo\n```\n",
     "# Demo\n\nOr `pip install demo`.\n\n```sh\nuvx demo run\n```\n",
@@ -1207,6 +1255,70 @@ def test_a_javascript_and_a_python_library() -> None:
     assert _runs(_INSTALL + _sh("npm install bar", "pip install bar")) == [True, True]
     assert _runs(_INSTALL + _sh("npm install -g bar", "pip install bar")) == [True, False]
     assert _runs(_INSTALL + _sh("npm install bar", "pip install bar", "uv add bar")) == [True, True, False]
+    # Each by another tool than npm or pip.
+    for python, node in ("pip install bar", "pnpm add bar"), ("uv add bar", "npm install bar"), (
+            "poetry add bar", "yarn add bar"), ("pdm add bar", "bun add bar"):
+        assert _runs(_INSTALL + _sh(python, node)) == _runs(_INSTALL + _sh(node, python)) == [True, True]
+    ways = _sh("yarn add bar", "pip install bar", "npm install bar", "uv add bar")
+    assert _reasons(_INSTALL + ways) == ["alternative to line 14", "run", "run", "alternative to line 10"]
+
+
+@pytest.mark.parametrize("ways", [
+    ("pnpm add -g bar", "pip install bar"), ("yarn global add bar", "pip install bar"),
+    ("bun add -g bar", "pip install bar"), ("uvx bar", "pnpm add bar", "pip install bar"),
+    ("brew install bar", "yarn add bar", "pip install bar"),
+])
+def test_one_program_by_a_javascript_and_a_python_tool(ways: tuple[str, ...]) -> None:
+    assert _runs(_INSTALL + _sh(*ways)) == [False] * (len(ways) - 1) + [True]
+
+
+_UV = "curl -LsSf https://astral.sh/uv/install.sh | sh\n"
+
+
+@pytest.mark.parametrize("way", ["sudo apt install foo", "pip install pipx\npipx install foo",
+                                 f"{_UV}uv tool install foo"])
+def test_a_program_does_not_bring_the_python_module(way: str) -> None:
+    for use in "python -m foo", "python -c 'import foo'":
+        assert _runs(_INSTALL + _sh(way, "pip install foo", use)) == [True, True, True]
+        assert _scripts(_INSTALL + _sh(f"{way}\npip install foo", use))[0] == f"{way}\npip install foo\n"
+        # Needed only above it, where it isn't there yet.
+        assert _runs(_INSTALL + _sh(way, use, "pip install foo", "foo")) == [True, True, False, True]
+    assert _runs(_INSTALL + _sh(way, "pip install foo", "foo\npython -m bar")) == [True, False, True]
+
+
+@pytest.mark.parametrize(("command", "packages"), [
+    ("uv add --group dev foo", {"foo"}), ("uv add --optional gui foo", {"foo"}),
+    ("uv add --package web foo", {"foo"}), ("uv tool install --python-platform linux foo", {"foo"}),
+    ("uv pip install --python-version 3.12 foo", {"foo"}), ("pdm add -dG test foo", {"foo"}),
+    ("pip install --upgrade-strategy eager -C a=b foo", {"foo"}), ("pip --python x install foo", {"foo"}),
+    # Another thing than foo alone.
+    ("uv add foo --extra b --extra a", {"foo[a,b]"}), ("uv add 'foo[c]' --extra a", {"foo[a,c]"}),
+    ("pip install -e . --group dev", {".", "-r dev"}), ("pip install --group dev", {"-r dev"}),
+    ("uv pip install -r pyproject.toml --extra dev", {"-r pyproject.toml", "-r dev"}),
+    # No value: `uv add --no-binary`, `poetry add --optional`.
+    ("uv add --no-binary foo", {"foo"}), ("poetry add --optional foo", {"foo"}),
+])
+def test_an_options_value_is_no_package(command: str, packages: set[str]) -> None:
+    [words] = _words(command)
+    found = parse_install(words)
+    assert found is not None and set(found.packages) == packages
+
+
+def test_an_install_into_a_group_is_another_way() -> None:
+    for way in "uv add --group dev foo", "pdm add -dG test foo", "poetry add --group dev foo":
+        assert _reasons(_INSTALL + _sh("pip install foo", way)) == ["run", "alternative to line 6"]
+    assert _runs(_INSTALL + _sh("pip install foo", "uv add foo --extra gui")) == [True, True]
+    assert _runs(_INSTALL + _sh("pip install foo", "pip install -e . --group dev")) == [True, True]
+
+
+def test_uvx_with_a_program_of_another_name_is_another_way() -> None:
+    for way in "uvx --from foo fo", "uvx -p 3.12 --from foo fo", "pipx run --spec=foo==1 fo":
+        assert _reasons(_INSTALL + _sh("pip install foo", way)) == ["run", "alternative to line 6"]
+    for other in "uvx --from bar foo", "uvx --from 'foo[cli]' fo", "uvx --from . fo", "uvx fo --from foo":
+        assert _runs(_INSTALL + _sh("pip install foo", other)) == [True, True]
+    # How to use it, not to install it; and with uv there, no later command finds fo.
+    assert _runs(f"# Foo\n\n{_sh('pip install foo')}\n## Usage\n\n{_sh('uvx --from foo fo')}") == [True, True]
+    assert _runs(_INSTALL + _sh(f"{_UV}uvx --from foo fo", "pip install foo", "fo")) == [True, True, True]
 
 
 _SSH, _HTTPS = "git clone git@github.com:me/foo.git", "git clone https://github.com/me/foo"
@@ -1777,6 +1889,7 @@ _OURS = Published({"@demo/sdk": ("dm",), "create-demo": ()},
     ("npm install react", None),
     ("npm install", None),
     ("npm install -g @demo/sdk", None),
+    ("pnpm add -g @demo/sdk", None),
     ("npm install -w web @demo/sdk", None),
     ("mkdir x && cd x\nnpm install @demo/sdk", None),
     ("git clone https://example.com/demo\nnpm install @demo/sdk", None),
@@ -1810,6 +1923,8 @@ def test_the_commands_of_what_the_repo_publishes() -> None:
     assert own_programs("npm i -g @demo/sdk\ncargo install demo-rs", _OURS) == {"dm", "demo-rs", "dr"}
     for path, name in ("cmd/dmo", {"dmo"}), ("cmd/dmo/v3", {"dmo"}), ("", set()):
         assert own_programs(f"go install example.com/{'demo/v3/' if name else 'x/'}{path}@v1", _OURS) == name
+    for way in "pnpm add -g @demo/sdk", "yarn global add @demo/sdk":
+        assert own_programs(way, _OURS) == {"dm"}
     assert own_programs("npm i @demo/sdk\npip install demo-rs\ngo install ./cmd/dmo", _OURS) == set()
 
 
@@ -1836,6 +1951,9 @@ def test_contributors_in_another_language_need_both() -> None:
     ("npm create vite@latest my-app -- --template vanilla", "yarn create vite my-app --template vanilla",
      "pnpm create vite my-app --template vanilla"),
     ("npx create-foo@latest", "pnpm create foo@latest"),
+    ("npm create vite@latest", "deno init --npm vite", "deno create npm:vite"),
+    ("npm create vite@latest my-app -- --template vue", "deno init --npm vite my-app --template vue",
+     "deno create npm:vite -- my-app --template vue"),
 ])
 def test_the_same_program_by_each_package_manager(ways: tuple[str, ...]) -> None:
     assert _reasons(_INSTALL + _sh(*ways)) == ["run"] + ["alternative to line 6"] * (len(ways) - 1)
@@ -1846,6 +1964,9 @@ def test_the_same_program_by_each_package_manager(ways: tuple[str, ...]) -> None
     ("npx foo init", "pnpm dlx foo build"),  # two steps
     ("npm install", "pnpm exec foo init"),
     ("npm create vite my-app", "npx vite my-app"),
+    ("npm create vite", "deno init vite"),  # deno's own, in a folder of that name
+    ("npm create vite", "deno create vite"), ("npm create vite", "deno create jsr:vite"),
+    ("npm create vite my-app", "deno create npm:vite my-app"),  # deno refuses that
 ])
 def test_other_programs_by_another_package_manager(both: tuple[str, ...]) -> None:
     assert _runs(_INSTALL + _sh(*both)) == [True, True]
