@@ -164,7 +164,8 @@ def test_another_version_of_what_is_installed(above: str, install: str, runs: bo
     md = "# T\n\n## Install\n\n" + _sh("pip install foo") + f"\n{above}\n\n" + _sh(install, "foo --go")
     assert _runs(md) == [True, runs, True]
     only = f"# T\n\n## Install\n\n{above}\n\n" + _sh(install)
-    assert _runs(only) == [True]  # the only way
+    assert [st.skip_reason for st in _steps(only)] == [None]  # the only way
+    assert _runs(only) == ["VERSION" not in install]  # which the reader fills in
 
 
 def test_output_of_a_command_left_out_goes_with_it() -> None:

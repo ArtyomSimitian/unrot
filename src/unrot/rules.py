@@ -815,6 +815,18 @@ _IN_URL = re.compile(r"(?:-[\w-]+=)?https?://[^\s/]+/(?:[^\s?#]*/)?@?"
                      r"(?:USERNAME|CHANNEL|PAGE|SHORTCODE|(?:[A-Z]+_)+ID)(?![\w.-])")
 # git clone --branch vX.Y.Z
 _VERSION = re.compile(r"(?<![A-Za-z0-9])[vV]?X\.[XY]\.[XZ](?![A-Za-z0-9])")
+# The same as a word: v[VERSION], v{version}, {{VERSION}}, VERSION. Only in an address or where a version
+# goes, as a tool may have a use for "{version}", and a repo a file called VERSION.
+_A_VERSION = (r"(?:(?:latest|new|release|your)[-_ ]?)?(?:version|tag)(?:[-_ ]?(?:number|name|tag))?"
+              r"|latest|release")
+_VERSION_BLANK = rf"(?:\[(?:{_A_VERSION})\]|(?<![$%{{])\{{{{1,2}}(?:{_A_VERSION})\}}{{1,2}})"
+_IN_CAPITALS = r"(?-i:(?:LATEST_|RELEASE_)?VERSION)"
+_VERSION_IN_URL = re.compile(
+    rf"{_VERSION_BLANK}|(?<=/)v?{_IN_CAPITALS}(?=/)|(?<=/)v{_IN_CAPITALS}(?!\w)"
+    rf"|(?-i:(?<=[a-z\d][-_])v?{_IN_CAPITALS}(?=[-_./]|$))", re.I)
+# demo==VERSION, demo@v[version]
+_VERSION_OF = re.compile(rf"(?<=[\w\]])(?:[=~>]=|@)v?(?:{_VERSION_BLANK}|{_IN_CAPITALS})$", re.I)
+_A_BRANCH = re.compile(rf"(?:--branch=)?v?(?:{_VERSION_BLANK}|{_IN_CAPITALS})", re.I)
 _CLOSING_TAG = re.compile(r"</([\w-]+)>")
 _YOUR_WORDS = re.compile(
     r"(?i)^(?:your|enter) (?:\w+ ){0,3}(?:key|token|secret|password|path|url|name|id|email|username)\b")
@@ -823,12 +835,14 @@ _IN_WORDS = re.compile(r"^(?:the|your) (?:[\w-]+ ){0,3}(?:address|name|path|key|
                        r" (?:of|for) (?:the|your) [\w-]+(?: [\w-]+){0,4}$")
 _DOTS = re.compile(r"(?:^|[\w=:?&-])(?:\.\.\.|…)$"
                    r"|\w{4}(?:\[(?:\.\.\.|…)\]|…)\w*$")  # a key cut short: "age1pq167[...]", "sk-ab12…9f"
+# pnpm's and turbo's `--filter web...`
+_WITH_WHAT_IT_NEEDS = re.compile(r"(?:--filter(?:-prod)?|-F)=.*\w")
 _BRACKETS = re.compile(
     r"(?i)^\[(?:--?[\w-]+|(?:[-\w]{1,40}[-_ ])?(?:options?|args?|arguments?|flags?|commands?|files?|paths?"
     r"|file_name\.\w+)(?:\.\.\.)?)\]")
 _BRACKETED = re.compile(r"\[[A-Z]{2,}(?:_[A-Z]+)*\]")  # [RUN_ID]
-# {name}, but not the brace expansions {a,b} and {1..5}.
-_CURLY = re.compile(r"(?<![$\w{])\{(?!\w+\.\.\w+\})[A-Za-z_][\w./-]{0,80}\}")
+# {name}, but not the brace expansions {a,b} and {1..5}, nor curl's %{http_code}.
+_CURLY = re.compile(r"(?<![$%\w{])\{(?!\w+\.\.\w+\})[A-Za-z_][\w./-]{0,80}\}")
 # FILE, MODEL_PATH, SCRIPT.py, IP_ADDRESS:PORT, --data=DIR
 _CAPS = re.compile(
     r"(?:^|^--?[\w-]+=)(?:(?:[A-Z0-9]+_){0,5}(?:APIKEY|KEY|SECRET|TOKEN|PASSWORD|FILENAME|FILE|NAME|SCRIPT"
@@ -852,7 +866,7 @@ _STANDARD = {
     "LINENO", "EDITOR", "VISUAL", "PAGER", "DISPLAY", "SHLVL", "PYTHONPATH", "LD_LIBRARY_PATH",
     "PKG_CONFIG_PATH", "CPATH", "LIBRARY_PATH", "MANPATH", "VIRTUAL_ENV", "CONDA_PREFIX", "GOPATH", "GOROOT",
     "GOBIN", "CARGO_HOME", "RUSTUP_HOME", "NVM_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
-    "XDG_RUNTIME_DIR", "SUDO_USER", "SSH_AUTH_SOCK", "PYENV_ROOT",
+    "XDG_RUNTIME_DIR", "SUDO_USER", "SSH_AUTH_SOCK", "PYENV_ROOT", "_",
 }
 
 
@@ -876,7 +890,10 @@ def _is_placeholder(w: Word, command: Simple, makes: bool, flag: str) -> bool:
         return True
     if says:
         return False
-    if _DOTS.search(text) and command.name != "go":
+    if _DOTS.search(text) and command.name != "go" and not _WITH_WHAT_IT_NEEDS.match(
+            text if text.startswith("-") else f"{flag}={text}"):
+        return True
+    if _has_version_blank(w, command, flag):
         return True
     if w.quoted:
         return False
@@ -894,6 +911,17 @@ def _is_placeholder(w: Word, command: Simple, makes: bool, flag: str) -> bool:
     if _BRACKETED.fullmatch(text) and text != command.name:
         return True
     return bool(_BRACKETS.match(text) or _CURLY.search(text) or _CAPS.match(text))
+
+
+def _has_version_blank(w: Word, command: Simple, flag: str) -> bool:
+    """Whether the reader is to put a version in: `curl -LO https://x.dev/v[VERSION]/demo.zip`."""
+    if command.name == "git" and (flag in ("-b", "--branch") or w.text.startswith("--branch=")) and (
+            _A_BRANCH.fullmatch(w.text)):
+        return True
+    # `cargo binstall --pkg-url "https://x.dev/v{version}/x"`: the tool puts it in.
+    if w.quoted and command.name not in ("curl", "wget") and "{" in w.text:
+        return False
+    return (_VERSION_IN_URL.search(w.text.partition("://")[2]) or _VERSION_OF.search(w.text)) is not None
 
 
 def is_blank(text: str) -> bool:

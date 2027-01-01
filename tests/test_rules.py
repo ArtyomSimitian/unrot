@@ -140,6 +140,13 @@ def test_apple_silicon_beside_another_chip_drops_no_command() -> None:
     "git clone https://github.com/tu-usuario/x", "git clone https://github.com/seu_usuário/x",
     "git clone https://github.com/votre-utilisateur/x", "git clone https://github.com/DEIN-BENUTZERNAME/x",
     "x --user tuo-nome",
+    "curl -LO https://x.dev/v[VERSION]/x-[VERSION]-linux.tar.gz", "curl -LO https://x.dev/v{version}/x.tar.gz",
+    'curl -LO "https://x.dev/v{version}/x.tar.gz"', "wget https://x.dev/v[LATEST]/x", "wget https://x.dev/VERSION/x",
+    "wget https://x.dev/vVERSION", "wget https://x.dev/x-VERSION.tar.gz", "wget https://x.dev/x_vVERSION_linux",
+    "wget https://x.dev/{{VERSION}}/x", "pip install x==VERSION", "pip install 'x[a]==VERSION'",
+    "npm i x@VERSION", "go install x.dev/y@vVERSION", "pip install x==[version]",
+    "git clone -b vVERSION https://x.dev/y", "git clone --branch=[tag] https://x.dev/y",
+    "pnpm --filter ... build", "x --only web...",
     "x show [PATH] [--all]", 'IP="the IP address of the other machine"', "export N='your name of the demo'",
 ])
 def test_placeholders(command: str) -> None:
@@ -168,6 +175,14 @@ def test_placeholders(command: str) -> None:
     "x run --model SMALL", "x --lang EN", "x show [ab]", "[ALL]", "mkdir -p out/path",
     "mkdir /some\ntouch /some/file\ncat /some/file", "mkdir -p /some/dir/\ncd /some/dir",
     "ls a[.]*", "git log main...dev",
+    "mkdir a && cd $_", "curl -s -o /dev/null -w %{http_code} https://x.dev", "pnpm --filter web... build",
+    "pnpm --filter=web... build", "turbo run build -F ...web",
+    # A file of that name, what the shell or the tool puts in, or what is printed.
+    "curl -s https://x.dev/main/VERSION", "curl -s https://x.dev/VERSION.txt", "curl https://x.dev/X_VERSION-1/a",
+    "curl https://x.dev/releases/latest/a", "VERSION=1\ncurl https://x.dev/v${VERSION}/a$VERSION",
+    'cargo binstall --pkg-url "https://x.dev/v{version}/a" x', "x tag --format 'v{version}'",
+    "go list -f '{{.Version}}' x", 'echo "https://x.dev/v{VERSION}/a"', "x a@latest", "grep VERSION a",
+    "curl https://x.dev/CONVERSION/a", "git clone -b versions https://x.dev/y",
 ])
 def test_not_placeholders(command: str) -> None:
     assert _why(command, files={"f", "in.txt"}) is None
@@ -577,6 +592,7 @@ def test_new_patterns_are_linear() -> None:
 
 @pytest.mark.parametrize("piece", [
     "build", "client", "x", "/a", "a.b", "a.py ", "--port ", "-o a.py ", "localhost:",
+    "https://a/", "-VERSION", "{version", "[a", "a==", "frob-1.0/bin/", "dpkg ", "make install ",
 ])
 def test_long_words_take_linear_time(piece: str) -> None:
     text = piece * 10_000
@@ -647,6 +663,7 @@ def test_these_variables_are_no_placeholders(command: str) -> None:
     'read -p "Your $NAME" x', "export A=$B", "echo \\\\$AMOUNT", 'echo "a \\\\$AMOUNT"',
     # A virtualenv sets no variables of the README's, and a subshell keeps its own.
     "python3 -m venv v\nsource v/bin/activate\ngit ls-remote $REPO_URL", ". v/bin/activate && x $REPO_URL",
+    "x $_2",
     "x $(. /etc/os-release && echo $ID)\nx $REPO_URL", "(source a.sh)\nx $REPO_URL",
 ])
 def test_these_variables_are_still_placeholders(command: str) -> None:
