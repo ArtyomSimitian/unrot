@@ -1854,7 +1854,9 @@ def test_an_option_that_the_command_needs() -> None:
         assert clear_error([error], "demo lock [--force]") is None
     assert clear_error(["demo: error: the following arguments are required: file"], "demo") is None
     for error in ("Error: --service is required in non-interactive mode.",
-                  "Aborted: --blid is required (or set the DEMO_BLID env var)."):
+                  "Aborted: --blid is required (or set the DEMO_BLID env var).",
+                  "Error: --project is required. You can also set DEMO_PROJECT.",
+                  "Error: --project is required; it can come from demo.toml"):
         assert clear_error([error], "demo lock") is None
     assert clear_error(["error: --key is required"], "demo lock", readme="Get a `--key` first.") is None
 
@@ -1873,6 +1875,7 @@ def test_other_ways_to_get_the_project_do_not_mend_it() -> None:
                   "git clone <repo_url>.git\ncd <local_repo_folder>\npip install -e ."):
         assert not may_come_from(crash, [other], "demo", {"demo"}, "pip install demo"), other
     for other in ("git clone <repo_url>.git\ncd <folder>\npip install -e .",
+                  "git clone <url>\ncd <plugin-repo>\npip install -e .",
                   "pip install -i https://x.dev gone"):
         assert may_come_from(crash, [other], "demo", {"demo"}, "pip install demo"), other
 

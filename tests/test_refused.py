@@ -254,7 +254,10 @@ def test_what_installs_only_the_project_itself(line: str, only: bool) -> None:
     ("npm ci", False), ("sudo apt-get install -y jq", False), ("which uv || brew install uv", False),
     ("git clone https://github.com/o/demo-x && pip install -U ./demo-x", False), ("demo-x run", False),
     ("pip install demo-x && pip install demo-x-more", True), ("pip install torch", True),
-    ("conda env create -f environment.yml", True), ("uv add demo-more", True), ("make install", True)])
+    ("conda env create -f environment.yml", True), ("uv add demo-more", True), ("make install", True),
+    ("git clone https://github.com/o/more && cd more && pip install -e .", True),
+    ("cd plugins/extra && uv sync", True), ("cd demo-x && pip install -e '.[all]'", False),
+    ("sudo apt install python3-demo-more", True), ("cd web && npm ci", False)])
 def test_what_may_bring_commands_to_the_project(line: str, may: bool) -> None:
     assert may_bring_more(line, {"demo-x"}) is may
 

@@ -888,7 +888,8 @@ def _files_elsewhere(checkout: Checkout, r: report.RunReport, steps: list[Step])
                  for s, b in zip(steps, r.blocks, strict=True) if b.status in ("fail", COULDNT_VERIFY)
                  and (b.output or (b.reason or "").startswith(YOUR_FILE))]
         if wrong and not checkout.top:  # else its paths may be from either folder
-            return files_elsewhere(wrong, project_files(checkout.path))
+            return files_elsewhere(wrong, project_files(checkout.path, checkout.ignored),
+                                   _repo_files(checkout.path))
     return []
 
 

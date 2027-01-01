@@ -131,16 +131,24 @@ def test_which_file_of_the_repo_a_path_in_the_container_is(tmp_path) -> None:
     ("demo --board ./boards/plain.board", "boards/plain.fen"), ("pytest check/unit/test_x.py::test_a",
                                                                 "tests/unit/test_x.py"),
     ("demo tests/a.yml", None), ("demo app/models.py", None), ("demo a.yml", None),
+    ("python ../test/a.yml", None), ("uv run --directory web python test/a.yml", None),
+    ("python venv/test/b.py", None), ("demo runs/exp2/c.toml", None), ("python old/run.py", None),
     ("demo output/index.html", None), ("cd web\ndemo test/a.yml", None), ("demo /x/test/a.yml", None)])
 def test_a_path_that_is_elsewhere_in_the_project(tmp_path: Path, command: str, there: str | None) -> None:
     for name in ("tests/a.yml", "src/demo/examples/run.py", "boards/plain.fen", "tests/unit/test_x.py",
-                 "src/x/models.py", "src/y/models.py", "docs/index.html", ".git/test/a.yml"):
+                 "src/x/models.py", "src/y/models.py", "docs/index.html", ".git/test/a.yml",
+                 "venv/lib/test/b.py", "runs/exp1/c.toml", "x/old/run.py"):
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).touch()
+    (tmp_path / "old").symlink_to("x/old")
     md = f"# demo\n\n```sh\n{command}\n```\n"
-    step, files = prepare_all(parse(md), md)[0], project_files(tmp_path)
-    notes = files_elsewhere([(step, None)], files)
+    step, files = prepare_all(parse(md), md)[0], project_files(tmp_path, {"venv"})
+    words = command.replace("=", " ").split()
+
+    def noted(said: list[str] | None) -> list[str]:
+        return files_elsewhere([(step, said)], files, lambda path: (tmp_path / path).exists())
+    notes = noted([f"Error: {word.split('::')[0].removeprefix('./')}: No such file" for word in words])
     assert len(notes) == (there is not None) and all(f", only `{there}`" in n for n in notes)
-    path = command.split()[-1 if "board" in command else 1].split("::")[0].removeprefix("./")
-    assert files_elsewhere([(step, [f"No such file: {path}"])], files) == notes
-    assert files_elsewhere([(step, ["Error: it went wrong"])], files) == []
+    assert noted([f"Error: it went wrong in {command}"]) == []
+    # One that wasn't run, for want of the reader's file.
+    assert noted(None) == (notes if words[0] == "python" else [])

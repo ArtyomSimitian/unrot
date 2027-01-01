@@ -255,6 +255,13 @@ def lacking(error):
         found = {n for n in found if its & {*map(str, metadata.files(n) or ())}}
     if len(found) != 1 or same([*found][0]) in own: return top, ""
     return top, [*found][0] + " " + metadata.version([*found][0])
+def may_end(node):  # a program before its next line, or change what that imports
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)): return False
+    if isinstance(node, (ast.Return, ast.Yield, ast.Await, ast.With, ast.While)): return True
+    if isinstance(node, ast.Name) and node.id in ("exit", "quit", "setattr"): return True
+    if isinstance(node, ast.Attribute) and (not isinstance(node.ctx, ast.Load) or (
+        node.attr in ("exit", "_exit") or ast.unparse(node) in ("sys.path", "sys.modules"))): return True
+    return any(map(may_end, ast.iter_child_nodes(node)))
 def begin(e):
     global later
     later = False
@@ -264,7 +271,8 @@ def begin(e):
     except Exception: return
     for node in body[1:] if ast.get_docstring(ast.Module(body, [])) else body:
         if not isinstance(node, (ast.Import, ast.ImportFrom)):
-            later = True  # what comes before may set something up, or end with what the reader lacks
+            if may_end(node): break
+            later = True  # what comes before may end with what the reader lacks
             continue
         exec(compile(ast.Module([node], []), "main", "exec"), {**inspect.unwrap(main).__globals__})
 def tell(kind, *said):

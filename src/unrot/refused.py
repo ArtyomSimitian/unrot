@@ -89,13 +89,21 @@ _INSTALLERS = {"pip", "setuptools", "wheel", "uv", "poetry", "pipx", "hatch"}
 _NOT_FOR_PYTHON = re.compile(
     r"(?:sudo (?:-\S+ )*)?(?:\w+=\S* )*(?:npm|yarn|pnpm|bun|vlt|apt|apt-get|brew|cargo|go|gem"
     r"|composer|bundle|dnf|yum|apk|pacman|choco|winget)\b")
+_FROM_A_FOLDER = re.compile(r"\s['\"]?\.|^(?:uv sync|(?:poetry|pdm) install)\b")
 
 
 def may_bring_more(line: str, own: Collection[str]) -> bool:
     """Whether a line that wasn't run may install something that adds commands to a program of the project,
     which is in Python and installed: a plugin, say."""
-    return any(installs(part) and not _NOT_FOR_PYTHON.match(part) and not only_gets(part, own)
-               for part in map(str.strip, re.split(r"&&|\|\||[;|]", line)))
+    ours, elsewhere = {*map(package_name, own), "", "py", "python", "src"}, False
+    for part in map(str.strip, re.split(r"&&|\|\||[;|]", line)):
+        if m := re.match(r"(?:cd|pushd)\s+(\S+)", part):
+            elsewhere = package_name(m[1].strip("'\"./").rpartition("/")[2]) not in ours
+        elif _NOT_FOR_PYTHON.match(part) and "py" not in part.partition("install")[2]:
+            continue
+        elif installs(part) and (elsewhere and _FROM_A_FOLDER.search(part) or not only_gets(part, own)):
+            return True
+    return False
 
 
 def only_gets(line: str, own: Collection[str]) -> bool:

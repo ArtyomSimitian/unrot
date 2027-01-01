@@ -706,7 +706,8 @@ def test_loading_a_program_as_its_command_does(tmp_path: Path, monkeypatch: pyte
         "[console_scripts]\n"
         "fine = demo_a:main\nkey = demo_b:main\nlost = demo_c.cli:main\nnone = demo_a:gone\n"
         "name = demo_d:main\npart = demo_e:main\nattr = demo_f:main\nspace = demo_g:main\n"
-        "late = demo_h:main\nlater = demo_h:other\nmaybe = demo_h:third\n")
+        "late = demo_h:main\nlater = demo_h:other\nmaybe = demo_h:third\n"
+        "ends = demo_i:main\npath = demo_j:main\nclick = demo_k:main\n")
     (tmp_path / "Lib_X-2.dist-info").mkdir()
     (tmp_path / "Lib_X-2.dist-info" / "METADATA").write_text(
         "Metadata-Version: 2.1\nName: Lib_X\nVersion: 2\n")
@@ -721,6 +722,13 @@ def test_loading_a_program_as_its_command_does(tmp_path: Path, monkeypatch: pyte
         "def main():\n    \"\"\"Start.\"\"\"\n    from demo_d import x\n    print(x)\n\n"
         "def other():\n    if input():\n        pass\n    import demo_d\n\n"
         "def third():\n    if input():\n        import demo_d\n    import no_such_module\n")
+    (tmp_path / "demo_i.py").write_text(
+        "import sys\ndef main():\n    if sys.argv[1:] == ['setup']:\n        return 0\n    import demo_d\n")
+    (tmp_path / "demo_j.py").write_text(
+        "import sys\ndef main():\n    sys.path.insert(0, 'vendor')\n    import demo_d\n")
+    (tmp_path / "demo_k.py").write_text(
+        "import os\ndef start():\n    os.environ['X'] = '1'\n    def inner():\n        return 1\n"
+        "    import demo_d\ndef main(): pass\nmain.callback = start\n")
     (tmp_path / "demo_g.py").write_text("import shared.gone\n")
     (tmp_path / "demo_a.py").write_text("def main(): raise SystemExit('it ran')\n")
     (tmp_path / "demo_b.py").write_text("import os\nos.environ['NO_SUCH_KEY']\n")
@@ -739,9 +747,11 @@ def test_loading_a_program_as_its_command_does(tmp_path: Path, monkeypatch: pyte
     assert loaded("lost", "fine", "none") == [lost, none]
     # Whose part or name is missing. A folder that packages share says nothing about one of them.
     assert [(s.program, s.lacking, s.package) for s in loaded(
-        "name", "part", "attr", "space", "late", "later", "maybe")] == [
+        "name", "part", "attr", "space", "late", "later", "maybe", "ends", "path",
+        "click")] == [
         ("name", "libx", "Lib_X"), ("part", "libx", "Lib_X"), ("attr", "libx", "Lib_X"),
-        ("space", "shared", ""), ("late", "libx", "Lib_X"), ("later", "libx", "Lib_X")]
+        ("space", "shared", ""), ("late", "libx", "Lib_X"), ("later", "libx", "Lib_X"),
+        ("click", "libx", "Lib_X")]
     # Unless one of them has that very file.
     for name in "one", "two":
         (tmp_path / f"{name}-3.dist-info").mkdir()

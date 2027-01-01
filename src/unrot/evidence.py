@@ -227,7 +227,9 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".j
         r"^[\w. -]+: error: the following arguments are required: --?[A-Za-z]",
         r"^(?:Error: |\u2502 )Missing option '-",
         # Said by its own code. Not "--key is required if DEMO_KEY isn't set".
-        r"^(?:[\w. -]+: )?[Ee]rror: --[A-Za-z][\w-]*(?: or --[\w-]+)* is required(?:$|[.;])",
+        r"^(?:[\w. -]+: )?[Ee]rror: --[A-Za-z][\w-]*(?: or --[\w-]+)* is required(?:$|[.;]"
+        r"(?![^\n]*(?:[A-Z][A-Z0-9]*_[A-Z]|\b(?i:env|environment|config\w*|set|log ?in|run|use|or)\b"
+        r"|\.(?:toml|ya?ml|json|ini|env)\b)))",
     )),
     (NEEDS_ARGUMENT, (
         r"^[\w. -]+: error: the following arguments are required: [A-Za-z<]",
@@ -2322,7 +2324,8 @@ def _leaves(cd: Simple, own: Collection[str]) -> bool:
     """Whether a `cd` goes to a folder that may be of another package: to
     `web` or `demo/server`, but not to `demo` or `demo/python`."""
     names, to = {_plain(o) for o in own}, [_plain(p) for p in "".join(cd.args()[:1]).rstrip("/").split("/")]
-    if re.fullmatch(r"<[^<>]*(?:repo|project)[^<>]*>", "".join(cd.args()[:1]), re.IGNORECASE):
+    if re.fullmatch(r"<(?![^<>]*(?:other|plugin|your|my))[^<>]*(?:repo|project)[^<>]*>",
+                    "".join(cd.args()[:1]), re.IGNORECASE):
         return False  # `cd <repo-folder>`
     return names.isdisjoint(to) or to[-1] not in names | {"python", "py", "src"}
 
