@@ -101,7 +101,7 @@ says `couldn't-verify` or leaves a note where it used to say `broken`. So the la
 - After rounds 11 and 12, and an audit of the released version, unrot learned to find more programs that can't start, to stop excusing an option that the program
   refuses, to install what the README asks for in a sentence more often, and to name a path that is elsewhere in the project.
 
-The last test measured unrot after all of these. Nothing has been changed because of it yet, so its 5 wrong failures are still there.
+The last test measured unrot after all of these. Its 5 wrong failures have been repaired since then. No new test has measured that yet.
 
 ## What unrot still can't do
 

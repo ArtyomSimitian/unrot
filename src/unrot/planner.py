@@ -847,6 +847,12 @@ _FOR_A_FILE = re.compile(
     r"|(?:add|put|include|insert) (?:it|them|this|these))\b[^.:;]*"
     r"\b(?:to|in|into) (?:\w+ ){0,3})[`*_\"'\[]*(?:requirements[\w-]*\.(?:txt|in)|pyproject\.toml|Pipfile"
     r"|setup\.(?:py|cfg))\b(?:\]\([^()\s]*\))?[`*_\"']*(?: file)?\W*$", re.IGNORECASE)
+# "or by adding it to your `plugin_requirements.txt` (for Docker):"
+_REST = r"(?:(?!\b(?:run|start|then|install)\b)(?:[^.\n]|\.(?=\w)))*"
+_ONTO_A_LIST = re.compile(
+    rf"(?<!\bto )\b(?:add|put|includ|append|insert|list|past|plac)(?:e|ing)?\b{_REST}"
+    rf"\b(?:to|in|into)\b{_REST}\b\w*requirements(?:[\w-]*\.(?:txt|in)\b| file\b){_REST}$", re.IGNORECASE)
+_FILE_NAME = re.compile(r"\s*#\s*(?:[\w./-]*/)?[\w-]*requirements[\w-]*\.(?:txt|in)\s*$")
 _PACKAGE = re.compile(r"\s*(?:#.*|[A-Za-z][\w.-]*(?:\[[\w,.-]+\])?)?\s*")
 
 
@@ -893,6 +899,11 @@ def prepare(block: Block, names: frozenset[str] = frozenset(), programs: Collect
                 (block.prose_before or "")[-300:]) and all(map(_PACKAGE.fullmatch, lines))):
         what = "indented block" if block.indented else "no prompts" if lang else "no language tag"
         return Step(block, None, (), f"{what}, not commands")
+    if (lang and not forced and not prompts and all(map(_PACKAGE.fullmatch, lines))
+            and any(ln.strip() and not ln.lstrip().startswith("#") for ln in lines)
+            and (any(map(_FILE_NAME.match, lines[:1])) or _ONTO_A_LIST.search(
+                (block.prose_before or "")[-300:].rstrip()))):
+        return Step(block, None, (), f"tagged {lang}, not commands")
     if all(not ln.strip() or ln.lstrip().startswith("#") for ln in lines) and not prompts:
         return Step(block, None, (), "only comments")
     if not forced and is_folder_tree(lines):

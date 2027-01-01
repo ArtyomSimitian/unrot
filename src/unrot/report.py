@@ -27,7 +27,7 @@ from unrot.evidence import (AT_IMPORT, BUILD, CLEAR, COMMAND, CONFLICT, CRASH, C
                             NO_OPTION, NO_REPO, NO_TARGET, OLD_PYTHON, PACKAGE, SCRIPT, TOOL, UNCLEAR,
                             WRONG_FOLDER, WRONG_PYTHON, Kind, MissingExtra, Place, after_cd,
                             asks_extra, bad_line, beside_extras, clear_error, comes_otherwise,
-                            expects_no_extra, gets_program, is_apart, may_lack_extra,
+                            expects_no_extra, gets_program, has_it_anyway, is_apart, may_lack_extra,
                             in_other_folder, installs_build, last_cd, last_error, left_to_reader,
                             may_be_elsewhere, may_come_from, misnames, missing_extras, misspells,
                             names_program, needs_python, no_such_extra, not_activated, not_pythons,
@@ -731,7 +731,9 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
             if result.python is not None and _other_python(kind, result) and chooses_python(
                     f"{_scripts_before(s, b, steps)}\n{_failed_command(s, b)}", result.python):
                 kind = WRONG_PYTHON if kind is OLD_PYTHON else kind
-            elif here is not None and _other_python(kind, result) and wants_other_python(markdown, here):
+            elif (here is not None and _other_python(kind, result) and wants_other_python(markdown, here)
+                  or kind is OLD_PYTHON and _BY_PIPX.match(_failed_command(s, b))
+                  and wants_other_python(markdown, _UBUNTUS_PYTHON)):
                 b = replace(b, status=COULDNT_VERIFY, reason=PYTHON_VERSION,
                             detail=f"{PYTHON_VERSION} ({b.detail})")
             if lacks_python is not None and b.status == "fail" and _may_need_python(kind, b, result):
@@ -1041,7 +1043,8 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                         u for u, *_ in undone if not _goes_to_own(u, own)], strict, markdown)):
                 script = s.script or ""
                 rest = [line for line in _not_as_shown(s, result) if not missing_extras([line], script)]
-                some = "" if strict else beside_extras(screen_lines(result.output), script, bad)
+                told = screen_lines(result.output)
+                some = "" if strict else beside_extras(told, script, bad) or has_it_anyway(told, script, bad)
                 if some and bad_line(rest, *unhandled(script)) is None:
                     partly_there.append(f"line {at}: {some}")
                     b = passed
@@ -2094,6 +2097,11 @@ _TOOL_AS_MODULE = re.compile(r"^(?:\S*/)?python[\d.]*: No module named ([\w-]+)\
 
 # Whole systems for Python versions and packages, which the reader has or not.
 _BRINGS_ITS_OWN = {"conda", "mamba", "micromamba", "nix", "nix-shell", "pyenv", "brew"}
+
+
+# pipx from apt has Ubuntu's own Python, whichever one the README's other steps run with.
+_BY_PIPX = re.compile(r"\s*(?:sudo )?pipx install (?!.*--python\b)")
+_UBUNTUS_PYTHON = 12
 
 
 def _other_python(kind: Kind | None, result: BlockResult) -> bool:

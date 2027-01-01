@@ -959,3 +959,16 @@ def test_the_reason_when_only_the_way_for_windows_is_left() -> None:
 
     assert reason(f"{linux}\n\n{windows}") == reason(linux) == "alternative to line 6"
     assert reason(windows) == reason(f"# On macOS\nbrew install my-demo\n\n{windows}") == "other OS"
+
+
+@pytest.mark.parametrize(("md", "runs"), [
+    ("Add to your Docker requirements file:\n\n```bash\n# requirements-extra.txt\ndemo\n```\n", False),
+    ("or by adding to your `local_requirements.txt` or `plugins_requirements.txt` (Docker):\n\n"
+     "```bash\ndemo\n```\n", False),
+    ("Add your key to `requirements.txt`, then run:\n\n```bash\ndemo\n```\n", True),
+    ("Start it:\n\n```bash\n# starts demo\ndemo\n```\n", True),
+    ("Add it to your `requirements.txt`:\n\n```bash\necho demo >> requirements.txt\n```\n", True),
+])
+def test_lines_for_a_list_of_requirements(md: str, runs: bool) -> None:
+    step, = prepare_all(parse(md), md)
+    assert (step.script is not None) == runs
