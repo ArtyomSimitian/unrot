@@ -97,7 +97,7 @@ something), 30 minutes in total and 8 GB of memory. A step that is cut off by th
 
 ## Finding a line that works
 
-When a step fails, `unrot fix` looks for a line that repairs it:
+When a step fails, `unrot fix` looks for a line that repairs it (new: it comes with the release after 0.1.2):
 
 <!-- unrot: skip "needs Docker" -->
 ```sh
