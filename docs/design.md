@@ -578,7 +578,9 @@ How a block runs (accepted Dec 21, revised after the second audit):
    (top-level commands only, the same rules as `set -e`, so `cmd || true`
    and `if cmd` don't count) recorded a failing line, or if bash printed an
    error for one of its lines (`FILE: line N: ...`, warnings and the notice
-   about a job that the block's own `kill` ended aside),
+   about a job that the block's own `kill` ended aside; but the warning about a here-document that never
+   ends, as its `EOF` is indented or has a space behind it, is an error at the line where it begins: it has taken in
+   all that is below),
    unless that line handles failure itself (it has `||`, or starts with
    `if`, `while`, `until` or `!`; decided Dec 21 after the third audit), as
    in `cd build || mkdir build`. A block's `set -e` makes the block stop,

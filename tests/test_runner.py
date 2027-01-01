@@ -666,6 +666,28 @@ def test_syntax_error_fails_before_anything_runs(shell: ShellSession) -> None:
     assert shell.run("test ! -e ran\n").ok  # bash -n stopped it before line 1
 
 
+@pytest.mark.parametrize(("text", "line"), [
+    # The line that is to end it is indented, or has a space behind it.
+    ("echo a\ncat >c.yml <<EOF\nport: 80\n  EOF\nmake build\n", 2),
+    ("cat >app.py <<'EOF' || true\nprint(1)\nEOF \npython3 nosuchfile.py\n", 1),
+    ("cat <<EOF", 1),
+    ("echo a\nif true; then\n  cat <<EOF\nb\n  EOF\nfi\n", 3),  # which is a syntax error
+    ("echo a\nx=\"$(cat <<EOF\nb\n EOF\n)\"\n", 2),
+])
+def test_a_here_document_that_never_ends(shell: ShellSession, text: str, line: int) -> None:
+    r = shell.run(text)
+    assert not r.ok and r.failed_line == line, r
+    assert "here-document" in r.output
+
+
+def test_a_here_document_that_bash_ends_itself(shell: ShellSession) -> None:
+    r = shell.run("x=$(cat <<EOF\nport: 80\nEOF)\necho \"[$x]\"\neval 'cat <<A\nb'\ncat <<-Z\n\tc\n\tZ\n")
+    assert r.ok and r.output.count("here-document") == 2 and "[port: 80]\n" in r.output, r
+    assert shell.run("x=$(cat <<EOF\nport: 80\nEOF)").ok
+    r = shell.run("x=$(cat <<EOF\nport: 80\nEOF)\necho next\nif then\n")
+    assert r.failed_line == 5, r  # the syntax error, not the warning
+
+
 def test_set_e_is_block_scoped(shell: ShellSession) -> None:
     r = shell.run("set -e\nfalse\necho never\n")
     assert not r.shell_exited  # bash would have exited the session

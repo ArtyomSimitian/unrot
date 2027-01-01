@@ -3294,6 +3294,9 @@ def _real_errors(script: str, errors: list[tuple[int, bytes]]) -> list[int]:
     commands = statements(script) if errors else []
     real = {}
     for n, msg in {*errors}:  # a loop may print one thousands of times
+        if (never_ends := _never_ends(script, msg)) is not None:
+            real[n, msg] = never_ends
+            continue
         at = _lines_of(lines, commands, n, msg)
         if not _is_notice(script, n, msg) and not any(_handled(lines, i) for i in at) and not (
                 _handled_by_callers(lines, commands, at[0], msg)):
@@ -3373,8 +3376,7 @@ def _result(rc: str, script: str, errors: list[tuple[int, bytes]], output: str,
     lines = script.split("\n")
     real = _real_errors(script, errors)
     if line == "syntax":
-        found = [n for n, _ in errors]
-        return BlockResult(2, output, found[0] if found else None, duration)
+        return BlockResult(2, output, _syntax_line(errors), duration)
     try:
         failed: int | None = int(line) if line else None
     except ValueError:
@@ -3393,6 +3395,37 @@ def _result(rc: str, script: str, errors: list[tuple[int, bytes]], output: str,
                        earlier_error=next((n for n in real if n <= start), None))
 
 
+_NO_END = re.compile(rb"warning: here-document at line (\d+) delimited by end-of-file ")
+
+
+def _never_ends(script: str, message: bytes) -> int | None:
+    """The line of a here-document that takes in all the rest of the script, as the line that is to end it is
+    indented or has a space behind it. For bash that is a warning, but nothing below has run, and somebody at a
+    terminal waits at a `> `. Not in `x=$(cat <<EOF`, which bash ends at `EOF)` with the same warning."""
+    if (m := _NO_END.match(message)) is None or not _ends_in_heredoc(script):
+        return None
+    return int(m[1])
+
+
+@lru_cache(maxsize=32)
+def _ends_in_heredoc(script: str) -> bool:
+    scanner = Scanner()
+    for line in script.removesuffix("\n").split("\n"):
+        scanner.feed(line)
+    return bool(scanner.body or scanner.heredocs) and not scanner.parens
+
+
+def _syntax_line(errors: list[tuple[int, bytes]]) -> int | None:
+    """The line to blame for what `bash -n` says. If the script ends too soon, a here-document without an
+    end has taken in the rest."""
+    first = next(((n, msg) for n, msg in errors if not msg.startswith(b"warning:")), None)
+    if first is None or b"unexpected end of file" in first[1] or b"unexpected EOF" in first[1]:
+        for _, msg in errors:
+            if (m := _NO_END.match(msg)) is not None:
+                return int(m[1])
+    return first[0] if first else None
+
+
 _ENDED = re.compile(rb"\s*\d+ (?:Killed|Terminated|Hangup|Quit)\b *([^\n]*)")
 _KILLS = re.compile(r"\b(?:p?kill|killall|fuser)\b")
 
@@ -3401,8 +3434,9 @@ def _is_notice(script: str, n: int, message: bytes) -> bool:
     """Whether bash's message is a warning, or tells that a job ended by the
     script's own `kill`: "67 Killed   python3 -m x". Without one, a command
     crashed or ran out of memory, or see _ended_by_another."""
-    return message.startswith(b"warning:") or bool(_ENDED.match(message) and _KILLS.search(script)) or (
-        (own := _READONLY.fullmatch(message)) is not None and _runs_anyway(script, n, own[1].decode()))
+    return (message.startswith(b"warning:") and _never_ends(script, message) is None
+            or bool(_ENDED.match(message) and _KILLS.search(script))
+            or (own := _READONLY.fullmatch(message)) is not None and _runs_anyway(script, n, own[1].decode()))
 
 
 _READONLY = re.compile(rb"(\w+): readonly variable\s*")
