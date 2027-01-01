@@ -1545,6 +1545,15 @@ def test_a_crash_while_it_says_that_a_file_is_not_there() -> None:
         assert clear_error(said, "demo show --cars cars.dbc", own={"demo"}) is not None, path
 
 
+def test_a_bad_connection_is_no_missing_package() -> None:
+    gone = "ERROR: No matching distribution found for demo"
+    for says in ("HTTPSConnectionPool(host='pypi.org', port=443): Read timed out.",
+                 "ConnectionResetError: [Errno 104] Connection reset by peer", "read ECONNRESET",
+                 "connect ETIMEDOUT 1.2.3.4:443", "getaddrinfo EAI_AGAIN pypi.org"):
+        assert _kind_of(f"{says}\n{gone}") is None, says
+    assert _kind_of(f"Read the docs\n{gone}")
+
+
 def test_a_package_of_a_newer_release() -> None:
     gone = "E: Unable to locate package python3-demo"
     for lead_in, clear in (("- Ubuntu 26.04 LTS (`resolute`) from `universe`:", False),
