@@ -696,6 +696,21 @@ def test_only_the_commands_for_an_ai_assistant_are_left_out() -> None:
     assert step.line_map == (2, 3, 4, 7) and step.left_out == ((5, "typed in an AI assistant"),)
 
 
+def test_what_is_typed_in_the_program_above_is_left_out() -> None:
+    md = ('```bash\n# Start the shell\ndemo shell --fast\n\ndemo> ls  # all\ndemo:/My Project> cd "a b"\n\n'
+          '# More\npwd\n```\n')
+    step = prepare(parse(md)[0])
+    assert step.script == "# Start the shell\ndemo shell --fast\n\n" and step.line_map == (2, 3, 4)
+    assert step.left_out == tuple((n, "typed in the program above") for n in range(5, 10))
+
+
+@pytest.mark.parametrize("script", [
+    "demo list\ndemo> out.txt", "demo list\ndemo > list", "demo ls\nother> ls", "demo> ls", "echo a> b.txt"])
+def test_a_command_that_writes_a_file_is_no_prompt(script: str) -> None:
+    step = prepare(parse(f"```bash\n{script}\n```\n")[0])
+    assert (step.script or "").rstrip("\n") == script
+
+
 @pytest.mark.parametrize("script", [
     "/bin/ls", "./setup", "/opt/x/run a", "ls /tmp", "cat <<EOF\n/plugin x\nEOF", "echo a \\\n  /b"])
 def test_a_path_is_a_command(script: str) -> None:

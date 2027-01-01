@@ -138,6 +138,7 @@ def test_apple_silicon_beside_another_chip_drops_no_command() -> None:
 # -- placeholders ------------------------------------------------------------------
 
 @pytest.mark.parametrize("command", [
+    'pip install "git+https://github.com/a/b@v<release-version>#subdirectory=x"', "x 'https://x.dev/v<n>'",
     "x run <session_id>", "x --name <your name>", 'x --dir "<path>"', "pip install x==<version>",
     "cd <X_HOME>",
     r"x C:\Users\<user>\x.log", "git clone https://github.com/<you>/x", "x config set key YOUR_VALUE",

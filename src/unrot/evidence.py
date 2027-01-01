@@ -502,6 +502,11 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
             m[2] in command.split() or f'"{m[2]}"' in command or f"'{m[2]}'" in command):
         return None if _IN_WORKSPACE.search(lead_in) and not _GOES.search(above) or (
             _plain(m[1]) == _plain(m[2].strip("<>")) or _by_a_plugin(command, readme)) else OPTION
+    if kind is None and (m := _NO_KEYWORD.search(near)) and m[1].replace("_", "-") not in (
+            command.lower().replace("_", "-")) and all(
+            any(f"{_plain(o)}-".startswith(f"{_plain(program(c)[0].split('.')[0])}-") for o in own)
+            for _, line in commands_by_line([command]) for c in line if c.words):
+        return CRASH  # said in a sentence, without a traceback
     if kind is None and _asks_for_unnamed(text, readme):
         return NEVER_STARTS if _stops_at_once(near) else IMPORT
     if kind is None and _tells_to_install(text, readme, own):
@@ -550,7 +555,7 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
         return None  # "On Linux, install PortAudio headers before installing the package", further down
     if kind is PACKAGE and _from_another_index(text, command, readme, f"{ran}\n{above}"):
         return None
-    if kind is PACKAGE and (_APT.search(text) and _newer_release(lead_in)
+    if kind is PACKAGE and (_APT.search(text) and (_newer_release(lead_in) or _steps_are_for(readme))
                             or _UNPUBLISHED.search(f"{lead_in}\n{above}\n{command}")):
         return None
     if kind is PACKAGE and _APT.search(text) and _other_apt_repo(lead_in, f"{ran}\n{above}\n{command}"):
@@ -740,6 +745,8 @@ def _long_dashes(command: str) -> set[str]:
                      for w in c.words[1:] if (m := _LONG_DASH.match(w.text)) and m[0] in bare}
 
 
+# "Error: Demo.check() got an unexpected keyword argument 'provider'", which may go on in the next line
+_NO_KEYWORD = re.compile(r"\w\(\)\s+got\s+an\s+unexpected\s+keyword\s+argument\s+'(\w+)'\.?\s*\Z")
 _A_LIBRARY = re.compile(r"\b(?:library|package|module|sdk|api|dependency|import|embed\w*)\b", re.IGNORECASE)
 _READY_MADE = re.compile(r"/releases\b|\breleases? page\b|\bbinar(?:y|ies)\b", re.IGNORECASE)
 
@@ -775,6 +782,22 @@ def _newer_release(lead_in: str) -> bool:
     the image's, or for a Debian that isn't out: "- Ubuntu 26.04 LTS:"."""
     releases = list(_RELEASE.finditer(lead_in))
     return bool(releases) and all(m[1] is None or (int(m[1]), int(m[2])) > _IMAGE_RELEASE for m in releases)
+
+
+# "These steps install demo on Debian 12 (bookworm, Python 3.11)."
+_STEPS_ARE_FOR = re.compile(
+    r"\b(?:these|the following|following|all|below) (?:\w+ )?(?:steps|instructions|commands)\b[^.\n]{0,60}"
+    r"\b(?:on|for|with|under) (?:an? )?(?:Ubuntu (?P<year>\d\d)\.(?P<month>\d\d)|Debian (?:GNU/Linux )?\d)",
+    re.IGNORECASE)
+
+
+def _steps_are_for(readme: str) -> bool:
+    """Whether the README says that its steps are for another release than the image's, and doesn't say
+    anywhere that they do for that one, too."""
+    said = list(_STEPS_ARE_FOR.finditer(readme))
+    ours = r"\bUbuntu\b(?! ?\d)|\bUbuntu 24\.04|\bnoble\b"
+    return bool(said) and all(m["year"] is None or (int(m["year"]), int(m["month"])) != _IMAGE_RELEASE
+                              for m in said) and re.search(ours, readme, re.IGNORECASE) is None
 
 
 # "Follow its repository setup instructions before running:", "Add our PPA, then:"
@@ -2182,15 +2205,21 @@ def _effects_but(script: str, but: frozenset[str]) -> frozenset[str]:
 
 def _adds(args: list[str]) -> bool:
     """Whether a program gets itself more of its own: `demo plugin add x`,
-    `demo install-deps`, `demo update` or `demo self update`, but not `demo task update 3`."""
+    `demo install-deps`, `demo update` or `demo self update`, but not `demo task update 3`
+    or `demo update task 3`."""
     if args[1:2] == ["install"] and (args[0] in _TELLS_OTHERS or args[0] in ("skill", "skills") and (
             _AI_APP.match("".join(args[2:3])))):
         return False
+    if args[:1] in (["update"], ["upgrade"]) and args[2:] and (
+            re.fullmatch(r"[a-z]+", args[1]) and args[1] not in _ADDS | _PARTS_OF_IT):
+        return False  # `demo update status 3 done`: that is about the reader's data
     return bool(_ADDS.intersection(args[:1]) or re.match(r"install[-_:]", "".join(args[:1]))
                 or _UPDATES_ITSELF.match(" ".join(args[:2]))
                 or (_ADDS - {"setup", "update", "upgrade"}).intersection(args[1:3]))
 
 
+_PARTS_OF_IT = {"self", "all", "deps", "dependencies", "package", "packages", "tool", "tools", "model",
+                "models"}
 # `demo mcp install claude-code` and `demo hooks install` write another program's settings.
 _TELLS_OTHERS = {"mcp", "hook", "hooks", "completion", "completions"}
 _AI_APP = re.compile(r"(?:claude|codex|cursor|copilot|gemini|opencode|windsurf)(?:-\w+)?\Z")
@@ -2382,7 +2411,7 @@ def may_come_from(kind: Kind, undone: Iterable[str], command: str = "",
                 VALUE, NEEDS_OPTION, NEEDS_ARGUMENT, CRASH, COMMAND, NO_COMMAND, MISSPELT, NOT_ACTIVATED):
         programs = {program(c)[0] for _, line in commands_by_line([command]) for c in line if c.words}
         programs = {name for name in programs if not _RUNS_OTHERS.fullmatch(name.rsplit("/", 1)[-1])}
-    if kind is NEVER_STARTS:
+    if kind is NEVER_STARTS or kind is NEEDS_ARGUMENT:
         undone = [_without_setup(script, programs) for script in undone]
     if kind is MISSPELT:
         programs |= known  # the one that it has doesn't bring the other
@@ -2947,6 +2976,9 @@ _NOT_BEFORE = re.compile(
     re.IGNORECASE)
 _TESTED = re.compile(r"\b(?:pytest|tox|nox)\b[^\n.;|]*$")
 _REQUIRES = re.compile(r"\b(?:requires?|needs?) (?:at least )?$", re.IGNORECASE)
+# "* Install Python version 3.14 on your computer.", a step of its own.
+_HAS_INSTALL = re.compile(r"^[ \t>]*(?:[-+]|\d{1,2}[.)])? *(?:first,? )?(?:download and )?install $",
+                          re.IGNORECASE)
 _NOT_ALL = re.compile(
     r"n['\u2019]t\b|\b(?:not?|never|optional\w*|extras?|plugins?|if|for|to)\b", re.IGNORECASE)
 _LONE = re.compile(r"python (?:versions? )?v?3\.(\d{1,2})(?!\d)", re.IGNORECASE)
@@ -2976,7 +3008,7 @@ _IN_A_PYTHON = re.compile(
 def wants_other_python(readme: str, minor: int) -> bool:
     """Whether the README says which Python 3 versions it is for, and 3.`minor`
     never is one of them. A lone "Python 3.10" is mostly a minimum, so it
-    says nothing here, unless it is above 3.`minor` and "required"."""
+    says nothing here, unless it is above 3.`minor` and "required", or one to install."""
     said = []
     badges = (unquote(m[1]).replace("--", "-").replace("_", " ") for m in _BADGE.finditer(readme))
     text = re.sub(r"[`*_]|https?://\S+", "", "\n".join([readme, *(f"Requires Python {b}" for b in badges)]))
@@ -2991,8 +3023,8 @@ def wants_other_python(readme: str, minor: int) -> bool:
         parts = _PARTS.split(clause[:end.start()] if end else clause)
         clause = "".join(part for part in parts if not _SAYS_NOT.search(part))
         found = _versions(clause)
-        if (found is None and _REQUIRES.search(before) and not _NOT_ALL.search(before)
-                and (one := _LONE.match(clause))):
+        if (found is None and (_REQUIRES.search(before) and not _NOT_ALL.search(before)
+                               or _HAS_INSTALL.match(before)) and (one := _LONE.match(clause))):
             low = int(one[1])
             found = (low, 99) if low > minor else None
         if found is not None:

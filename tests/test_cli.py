@@ -2997,6 +2997,34 @@ def test_a_module_that_starts_in_the_readers_uv_project(tmp_path, monkeypatch, c
         assert json.loads(capsys.readouterr().out)["verdict"] == verdict, (has, there)
 
 
+def test_a_program_that_is_not_there_for_whoever_fills_the_blanks_in(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    monkeypatch.setattr(FakeShell, "commands", ("demo", "demo-check"))
+    monkeypatch.setattr(FakeShell, "absent", {"builder", "kubectl", "other", "claude", "my-app"})
+    monkeypatch.setattr(FakeShell, "packages_of", lambda self, names: ("demo",))
+    repo = _make_repo(tmp_path)
+
+    def notes(use: str, more: str = "") -> list[str]:
+        _write(repo, f"```sh\npip install demo\n```\n\n```sh\n{use}\n```\n{more}")
+        FakeShell.results = [OK, OK]
+        main(["run", str(repo), "--json"])
+        return [n for n in json.loads(capsys.readouterr().out)["notes"] if "there is no command" in n]
+
+    said = "there is no command `builder` after the README's installs, only `demo`, `demo-check`"
+    assert notes("builder --out <your-folder>") == [f"line 6: {said}"]
+    assert notes("ls\nbuilder --out <your-folder>\nother") == [f"line 7: {said}"]
+    for use, more in (("demo --out <your-folder>", ""), ("kubectl get <your-pod>", ""),
+                      ("claude mcp add demo <your-folder>", ""), ("my-app --out <your-folder>", ""),
+                      ("BUILD=1 builder <your-folder>", ""), ("builder <your-folder>", "You need `builder`."),
+                      ("builder <your-folder>", "```sh\nnpm install -g builder\n```\n"),
+                      ("builder <your-folder>", '```toml\nbuilder = "my_app:main"\n```\n'),
+                      ("pip install <your-plugin>\nbuilder x", ""), ("builder x", "")):
+        assert notes(use, more) == [], use
+    monkeypatch.setattr(FakeShell, "packages_of", lambda self, names: ())
+    assert notes("builder --out <your-folder>") == []
+
+
 def test_a_line_that_the_programs_own_parser_refuses(tmp_path, monkeypatch, capsys) -> None:
     monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
     monkeypatch.setattr(cli, "ShellSession", FakeShell)

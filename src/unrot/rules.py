@@ -835,6 +835,8 @@ _YOURS = re.compile(
 # https://x.dev/USERNAME/, https://x.dev/v/VIDEO_ID, but not https://github.com/NVIDIA/x
 _IN_URL = re.compile(r"(?:-[\w-]+=)?https?://[^\s/]+/(?:[^\s?#]*/)?@?"
                      r"(?:USERNAME|CHANNEL|PAGE|SHORTCODE|(?:[A-Z]+_)+ID)(?![\w.-])")
+# "git+https://x.dev/demo@v<release-version>": right behind a letter, where "List<String>" is none
+_BLANK_IN_URL = re.compile(r"[A-Za-z][\w.-]{0,40}>")
 # git clone --branch vX.Y.Z
 _VERSION = re.compile(r"(?<![A-Za-z0-9])[vV]?X\.[XY]\.[XZ](?![A-Za-z0-9])")
 # The same as a word: v[VERSION], v{version}, {{VERSION}}, VERSION. Only in an address or where a version
@@ -907,6 +909,10 @@ def _is_placeholder(w: Word, command: Simple, makes: bool, flag: str,
         tag = inner.split()[0].strip("/").lower()
         if tag not in markup and (not says or _ASKS.search(inner)):
             return True
+    address, _, rest = text.partition("<")
+    if "://" in address and address[-1:].isalpha() and _BLANK_IN_URL.match(rest) and not says and not (
+            re.search(r"\s", address)):
+        return True
     if " " in text.strip():
         # Prose in quotes: `git commit -m "your message"` works as it is.
         return bool(_YOUR_WORDS.match(text)) and not says

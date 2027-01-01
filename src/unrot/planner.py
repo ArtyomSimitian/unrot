@@ -15,7 +15,7 @@ from dataclasses import dataclass, replace
 from unrot.check import is_installer, package_name as _plain
 from unrot.checkout import without_blank
 from unrot.commands import (cannot_be_commands, is_folder_tree, is_menu, is_shown_output, is_table,
-                            looks_like_commands, printed_lines, readme_commands, usage_syntax)
+                            looks_like_commands, printed_lines, readme_commands, typed_lines, usage_syntax)
 from unrot.installs import (Candidate, LeftOut, alternatives, block_for_contributors, install_in_blocks,
                             install_in_prose, only_pip_installs, prose_block, slug, without)
 from unrot.parser import Block, first_heading, inline_code
@@ -32,6 +32,7 @@ USAGE = "usage syntax"
 OTHER_WAY = "alternative to line "
 CHAT = "typed in an AI assistant"
 PRINTED = "not a command"
+TYPED = "typed in the program above"
 BY_HAND = "noted by hand"
 UNKNOWN_COMMENT = "unsupported directive"
 RUN, BACKGROUND, SKIP, COULDNT_VERIFY = "run", "background", "skip", "couldn't-verify"
@@ -925,9 +926,12 @@ def prepare(block: Block, names: frozenset[str] = frozenset(), programs: Collect
     else:
         numbers = tuple(block.start_line + i for i in range(len(lines)))
         step = Step(block, text, numbers, forced=bool(forced))
-        if lang and not forced and (printed := printed_lines(lines, {*names, *programs})):
-            keep = [i for i in range(len(lines)) if i not in printed]
-            step = replace(_only(step, keep), left_out=tuple((numbers[i], PRINTED) for i in sorted(printed)))
+        typed = range(0) if forced else typed_lines(lines)
+        printed = printed_lines(lines, {*names, *programs}) - {*typed} if lang and not forced else set[int]()
+        if typed or printed:
+            keep = [i for i in range(len(lines)) if i not in printed and i not in typed]
+            step = replace(_only(step, keep), left_out=tuple(
+                (numbers[i], TYPED if i in typed else PRINTED) for i in sorted({*printed, *typed})))
     if not forced and (usage_syntax(step.script or "") or is_menu(lines)):
         return Step(block, None, (), USAGE)
     if not forced:
