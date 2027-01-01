@@ -2297,6 +2297,9 @@ def test_an_apt_source_that_only_the_text_has_the_reader_add() -> None:
     for says, clear in (("Set up the [Acme repository](https://x.dev) first, then:", False),
                         ("Follow its repository setup instructions before running:", False),
                         ("Add our PPA:", False), ("You don't have to add a repository:", True),
+                        ("It has been added to the official Ubuntu repositories:", True),
+                        ("It was added to the [Ubuntu repository](https://x.dev):", True),
+                        ("## Setting up the repository", True), ("Add the repository to your PATH:", True),
                         ("Clone the repository, then:", True), ("On Ubuntu:", True)):
         assert (_what(gone, "sudo apt install demo", lead_in=says) is not None) is clear, says
     for added in ("sudo add-apt-repository ppa:acme/demo", "echo x | tee /etc/apt/sources.list.d/x.list"):

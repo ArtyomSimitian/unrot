@@ -731,10 +731,14 @@ def _newer_release(lead_in: str) -> bool:
 
 
 # "Follow its repository setup instructions before running:", "Add our PPA, then:"
+# Not "Setting up the repository", which is git's, nor "has been added to the official repositories".
+_ITS_REPO = (r"(?:\bPPA\b|\bapt sources?\b|\b(?:apt|package|third-party|universe)`? repositor(?:y|ies)\b"
+             r"|\b(?:its|their|our) (?:[\w-]+ ){0,2}repositor(?:y|ies)\b"
+             r"|\[[^\]\n]{0,60}\brepositor(?:y|ies)\b[^\]\n]{0,60}\]\()")
 _SETS_UP_APT = re.compile(
-    r"\b(?:set(?:ting)? up|add(?:ing|ed)?|enabl(?:e|ed|ing)|configur(?:e|ed|ing))\b[^.\n]{0,60}"
-    r"\b(?:repositor(?:y|ies)|PPA|apt sources?)\b"
-    r"|\b(?:repositor(?:y|ies)|PPA)\b[^.\n]{0,20}\b(?:set-?up|instructions?)\b", re.IGNORECASE)
+    r"\b(?:set(?:ting)? up|add(?:ing|ed)?|enabl(?:e|ed|ing)|configur(?:e|ed|ing))\b"
+    rf"(?:(?! to )[^.\n]){{0,60}}?{_ITS_REPO}"
+    rf"|{_ITS_REPO}[^.\n]{{0,20}}\b(?:set-?up|instructions?)\b", re.IGNORECASE)
 _ADDS_APT = re.compile(r"\badd-apt-repository\b|\bapt-add-repository\b|/etc/apt/sources\.list|\bextrepo\b")
 
 
