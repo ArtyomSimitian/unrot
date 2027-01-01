@@ -1547,6 +1547,16 @@ def test_a_package_of_its_own_beside_the_projects(says: str, status: str, sure: 
     assert (b.status, b.sure) == (status, sure)
 
 
+@pytest.mark.parametrize("says", [
+    "- `demo-dl: command not found`: run `pipx ensurepath`", "[demo-dl](https://github.com/acme/demo-dl)",
+    "Or `brew install demo-dl`."])
+def test_a_misnamed_command_that_the_text_names_as_well(says: str) -> None:
+    gone = BlockResult(127, "bash: line 1: demo-dl: command not found\n", 1, 0.1, own_commands=("demo_dl",),
+                       own_packages=("demo",))
+    b = _build(f"{INSTALL}```sh\ndemo-dl x\n```\n\n{says}\n", OK, gone, own={"demo"}).blocks[1]
+    assert (b.status, b.sure) == ("fail", True) and "demo_dl" in b.detail
+
+
 @pytest.mark.parametrize(("says", "clear"), [
     ("Install the packages from `requirements.txt` first.", False),
     ("Set it up with `pip3 install -r requirements.txt`.", False),

@@ -1193,10 +1193,11 @@ def misnames(command: str, has: Collection[str]) -> bool:
 def is_apart(command: str, readme: str, ran: str, own: Collection[str]) -> bool:
     """Whether a command that isn't there is of a package of its own, which the README links or gets in
     another place than those that `ran`: `pip install demo-mcp` in a sentence, in the README of `demo`.
-    Not if that is what the project itself is called."""
+    `own`: what the project and its commands are called, which it isn't if only a `-` is a `_` there."""
     names = {command, command.replace("-", "_"), command.replace("_", "-")}
     return _plain(command) not in map(_plain, own) and not any(installs(n, ran) for n in names) and (
-        any(installs(n, readme) for n in names) or told_to_have(command, readme))
+        any(installs(n, readme) for n in names)
+        or re.search(rf"\[[`*]*{re.escape(command)}[`*]*\]\(https?:", readme) is not None)
 
 
 def misspells(command: str, has: Collection[str]) -> bool:

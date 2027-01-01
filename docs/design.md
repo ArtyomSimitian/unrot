@@ -1493,7 +1493,7 @@ each `fail` says whether its error shows what's wrong with the README:
   address that has moved, a GitHub repository that a stranger can't clone, because it's gone
   or private (GitHub asks for a login, does so again, and serves a public one in between), an option the tool doesn't have (in Go's words only for the project's own program, as `docker` lacks some of its options here), a command that the installed package calls
   something else (`my_demo` for `my-demo`), spells another way (`demo-live-stream` for `demo-livestream`; neither if
-  the README gets that name as a package of its own, `pip install demo-mcp` in a sentence) or doesn't have (it is installed, brings no command, and the README shows no other way to get one), a module of the
+  the README gets or links that name as a package of its own, `pip install demo-mcp` in a sentence, which a mere `_` for a `-` isn't) or doesn't have (it is installed, brings no command, and the README shows no other way to get one), a module of the
   project's own that its installed package doesn't have, or that is only installed as a tool of its own
   (`uv tool install demo`, then `python -m demo`), a `make` target that a clone made right above doesn't have,
   an argument that the command needs, shell completions written to a folder that nobody makes, a crash that is a mistake in the project's own code (a name that isn't

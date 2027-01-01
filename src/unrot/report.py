@@ -1955,7 +1955,7 @@ def _clear_kind(step: Step, b: BlockReport, result: BlockResult, markdown: str,
             and not any(installs(name, _A_FOLDER.sub("", command)) for name in own)):
         return None  # the published package is for users, wherever the README puts it
     if b.missing_tool is not None and not is_apart(
-            b.missing_tool, markdown, f"{ran}\n{above}", {*own, *result.own_packages}):
+            b.missing_tool, markdown, f"{ran}\n{above}", {*own, *result.own_packages, *result.own_commands}):
         if misnames(b.missing_tool, result.own_commands):
             return COMMAND
         if misspells(b.missing_tool, result.own_commands) and not told_to_have(b.missing_tool, markdown):
