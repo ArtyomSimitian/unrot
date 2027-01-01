@@ -1268,8 +1268,10 @@ class ShellSession:
             r"trap '\builtin :' INT",
             # Aliases work as in a terminal; non-interactive bash turns them off.
             "shopt -s expand_aliases",
-            # Those that Ubuntu's ~/.bashrc gives every terminal (`ll`), and nothing else of it.
-            r"""eval "$(grep -sE "^alias (ll|la|l)='ls -[A-Za-z]+'$" ~/.bashrc)" """,
+            # Of Ubuntu's ~/.bashrc only `ll`, `la` and `l`. As functions: an alias would make the README's
+            # own `ll() {` a syntax error. A program of that name goes first.
+            r"""eval "$(sed -nE "s/^alias (ll|la|l)='(ls -[A-Za-z]+)'$/\1() { if type -P \1 >\/dev\/null; """
+            r"""then command \1 \"\$@\"; else \2 \"\$@\"; fi; }/p" ~/.bashrc 2>/dev/null)" """,
             f"mkdir -p {BG_DIR}",
             *self._hooks,
             *more,

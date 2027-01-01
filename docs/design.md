@@ -555,7 +555,8 @@ How a block runs (accepted Dec 21, revised after the second audit):
    The shell stands for a reader's terminal, so it has a `TERM` and a `SHELL`, and it alone gets past the lines
    with which Debian's and Ubuntu's `~/.bashrc` sends other shells away (only if they are exactly the usual ones): `source
    ~/.bashrc` and `~/.profile` then set what an installer has put there, and whatever their last line returns,
-   the step doesn't fail for it. Of Ubuntu's own file it has `ll`, `la` and `l` from the start. `stty -ixon` gets a terminal of its own to set, and
+   the step doesn't fail for it. Of Ubuntu's own file it has `ll`, `la` and `l` from the start, as functions: the README's own
+   `ll() {` replaces them, and a program of that name goes first. `stty -ixon` gets a terminal of its own to set, and
    the warning of `bind` that there is none doesn't count. `exec $SHELL` and `exec bash`, which would end the shell, read these files again
    instead (`_as_in_a_terminal`). Known gap: variables that aren't exported, functions and aliases survive that.
    An installer often changes `~/.bashrc` and says that a new terminal is needed; the README may not. So if a step

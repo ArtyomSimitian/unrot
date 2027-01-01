@@ -1476,6 +1476,13 @@ def test_a_command_that_ends_by_an_interrupt(shell: ShellSession) -> None:
     assert shell.run("echo next\n").output == "next\n"
 
 
+def test_ll_gives_way(shell: ShellSession) -> None:
+    r = shell.run("mkdir bin\nprintf '#!/bin/sh\\necho prog $1\\n' >bin/l\nchmod +x bin/l\n"
+                  "PATH=$PWD/bin:$PATH\nl hi\nll() { echo mine; }\nll\nalias la='echo my'\n")
+    assert r.ok and r.output == "prog hi\nmine\n", r
+    assert shell.run("la x\n").output == "my x\n"
+
+
 def test_what_only_a_terminal_has(shell: ShellSession) -> None:
     r = shell.run("touch a\nll\nla\nbind '\"\\C-g\": \"ls\\n\"'\nstty -ixon && echo next\n")
     assert r.ok and " a\n" in r.output and "\na\n" in r.output and r.output.endswith("next\n"), r
