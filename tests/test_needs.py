@@ -1533,6 +1533,54 @@ def test_an_answer_that_is_no_trouble_with_the_network(output: str, script: str)
     assert missing_need(report.screen_lines(output + "\n"), script) is None
 
 
+_NOT_BUILT = ("  error: subprocess-exited-with-error\n{}\n      [end of output]\n"
+              "  note: This error originates from a subprocess, and is likely not a problem with pip.\n"
+              "  ERROR: Failed building wheel for foo\nFailed to build foo\n"
+              "error: failed-wheel-build-for-install\n")
+
+
+@pytest.mark.parametrize("said", [
+    "urllib.error.HTTPError: HTTP Error 503: Service Unavailable",
+    "urllib.error.URLError: <urlopen error [Errno 110] Connection timed out>",
+    "urllib.error.URLError: <urlopen error [Errno 101] Network is unreachable>",
+    "urllib.error.URLError: <urlopen error EOF occurred in violation of protocol (_ssl.c:1006)>",
+    "TimeoutError: The read operation timed out", "socket.timeout: timed out",
+    "http.client.RemoteDisconnected: Remote end closed connection without response",
+    "http.client.IncompleteRead: IncompleteRead(1234 bytes read, 555 more expected)",
+    "ConnectionResetError: [Errno 104] Connection reset by peer",
+    "error: failed to get successful HTTP response from `https://demo.dev/x` (151.101.1.1), got 503",
+    "  [28] Timeout was reached (Connection timed out)", "  The requested URL returned error: 503",
+    'go: a@v1: Get "https://demo.dev/x": dial tcp 1.2.3.4:443: i/o timeout', "npm error code ECONNRESET",
+    "error: RPC failed; HTTP 500 curl 22\nfatal: the remote end hung up unexpectedly"])
+def test_a_build_whose_download_got_no_answer(said: str) -> None:
+    assert _need(_NOT_BUILT.format(said)) == "no network"
+    # The command's own address may be wrong, and pip may have got it in the end.
+    assert _need(said) is None
+    assert _need(_NOT_BUILT.format(said) + "Traceback (most recent call last):\nKeyError: 'a'") is None
+
+
+@pytest.mark.parametrize("said", [
+    "urllib.error.HTTPError: HTTP Error 404: Not Found", "urllib.error.HTTPError: HTTP Error 403: Forbidden",
+    "subprocess.TimeoutExpired: Command 'make' timed out after 60 seconds", "x.c:503: error: expected ';'",
+    "warning: spurious network error (3 tries remaining): [28] Timeout was reached\nx.c:3: error: no ;",
+    "Connection reset by peer, once more\nx.o: undefined reference to `demo'\nmake: *** [demo] Error 1"])
+def test_a_build_that_fails_for_something_else(said: str) -> None:
+    assert _need(_NOT_BUILT.format(said)) != "no network"
+
+
+_FROM_NPM = "npm error code {0}\nnpm error request to https://registry.npmjs.org/x failed, reason: {1}"
+
+
+@pytest.mark.parametrize("output", [
+    "HTTPSConnectionPool(host='pypi.org', port=443): Read timed out.",
+    "HTTPSConnectionPool(host='pypi.org', port=443): ConnectionResetError(104, 'Connection reset by peer')",
+    _FROM_NPM.format("ETIMEDOUT", "connect ETIMEDOUT 104.16.0.35:443"),
+    _FROM_NPM.format("ECONNRESET", "read ECONNRESET"),
+    _FROM_NPM.format("EAI_AGAIN", "getaddrinfo EAI_AGAIN registry.npmjs.org")])
+def test_each_word_for_a_server_that_does_not_answer(output: str) -> None:
+    assert _need(output) == "no network"
+
+
 def test_a_command_that_waits_for_a_server_until_its_time_is_up() -> None:
     tries = (f"{RETRY}ReadTimeoutError(\"HTTPSConnectionPool(host='{{}}', port=443): Read timed out. (read "
              "timeout=15.0)\")': /simple/x/\n")

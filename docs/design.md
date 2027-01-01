@@ -88,9 +88,15 @@ indented, summary)`.
   them to that block as overrides. Only blank lines, or HTML that only opens
   tags (`<details><summary>On macOS</summary>`), may come between; a closing
   tag such as `</details>`, `<hr>` or other text ends the comment's reach, and
-  that of a `<summary>`'s text.
+  that of a `<summary>`'s text. The colon may be missing (`<!-- unrot skip "why" -->`) or a dash too many
+  (`<!--- unrot: skip --->`), and a note names a comment that no block gets.
 - Each block keeps the `<summary>` of every `<details>` around it: it says for whom all the blocks in
-  there are, not only the first.
+  there are, not only the first. The tags may also be in a line of text (`Get the installer.</details>`).
+  Headings in a `<details>` end with it, as on the page. One that it has on the same level as the heading
+  above it ends that section, too: what follows both is seldom still about "Windows".
+- What a browser hides isn't there: below a `<div>` and `<!-- old way:`, a blank line ends the HTML for
+  Markdown, but the comment goes on up to its `-->`.
+- The `[!NOTE]` of a box isn't part of the text below it.
 - Heading text is cut at 500 characters: each block under it carries a copy.
 
 Likely source of bugs: line numbers for fences nested in list items, and
@@ -134,13 +140,14 @@ Rules run in order; the first match wins, and the match is the reason:
    (`Passed checks: 1`), a list of options, a file tree (also one drawn by indents alone, below `~/.config/demo/`), a line with no
    letters, a citation, or an image name with its registry or owner on its own
    (`ghcr.io/me/app:1.0`), a URL or JSON, a line for a `requirements.txt` (`x==1.0`, `x @ https://...`), or
-   a value that bash sets (`"$OSTYPE"`) -> `tagged bash, not commands`. So is a block of
+   a value that bash sets (`"$OSTYPE"`) -> `tagged bash, not commands`. So is one whose first line says that it is
+   for something else than a shell (`#!/usr/bin/env bats`), a block of
    nothing but table rows (three or more, with the same columns and wide gaps: `commands.is_table`), and one
    without a well-known command, one of the README's or a call (`java -jar x.jar`) below a text that only says "Output:", or
    that ends in "should look like:" if a line can't be a command (`├─ x`, `[-] x`). It is also skipped
    if from its first command on it only shows
    syntax -> `usage syntax`: a bracketed word that isn't an option (`tool
-   [options] FILE`, `tool [+I x ...]`), a choice (`<s | m | l>`, `--size s|m|l`), or a blank for the command
+   [options] FILE`, `tool [+I x ...]`), a choice (`<s | m | l>`, `--size s|m|l`, `--in [folder]|[file]`), or a blank for the command
    itself (`<command> | tool`), or a menu: every line starts with the same program (not one that
    everyone has, such as `make`) and has a
    description without `#` in a column that most lines share (`demo add NAME   Add one to the list`;
@@ -154,7 +161,7 @@ Rules run in order; the first match wins, and the match is the reason:
    What a command prints, below it in a shell-tagged fence without prompts, is left out
    (`not a command`), each line of it, up to what may be a command, a comment or a blank line: it
    starts with a symbol (`┏━━`, `✅`), a label (`Options:`, `Query: x`), `[INFO]`, a rule of dashes or a table's
-   titles above one, or
+   titles above one, is nothing but a number or JSON (`42`, `[10, 20]`), or
    is a sentence (`Running init!`, `Then set it up`, but not `Rscript run.R`). What could be a command
    runs, also right below such a line: `config done`, `Task default`, `Pip install x`, and whatever starts
    with a program of the repo. If it isn't one, the block doesn't pass. The output isn't compared with
@@ -170,11 +177,13 @@ Rules run in order; the first match wins, and the match is the reason:
 4. Other OS: `brew`, `choco`, `winget`, `dnf`, `pacman`, PowerShell and the
    like, or a comment such as `# Windows`, drop the command. A label right
    before the block ("On macOS:", "For Python 3.13 on Windows, ..."), the `<summary>` of the `<details>` it
-   is in, or the innermost heading that names an OS drops the block, but not "Apple Silicon / CPU". The first
+   is in, or the innermost heading that names an OS drops the block, but not "Apple Silicon / CPU", nor a heading
+   if the block itself begins with nothing but `# macOS and Linux` or the like. The first
    command that uses
    what only a dropped one installs (`cmake ..` after `brew install cmake`)
    ends the block there, `couldn't-verify: other OS`, unless the image has it
-   (`git`, `python`, `node`, ...): what follows may need what it makes.
+   (`git`, `python`, `node`, ...) or a line above puts it there another way (copied or downloaded into a folder `bin`, from a `.deb`
+   file, `make install` of its source, or the script of its site): what follows may need what it makes.
    Nothing left but comments and such commands -> `skip: other OS`. A program or folder by its
    Windows path is for Windows too (`.venv\Scripts\python`, `.venv/Scripts/pip`, `.\run`, `C:\x\y.exe`,
    `cd a\b`, `python a\b.py`; an unquoted backslash before a letter, which bash would drop), and so
@@ -183,7 +192,7 @@ Rules run in order; the first match wins, and the match is the reason:
    a comment says it is for Windows or the block also has the `/bin/` way. If a comment beside such a program
    gives the path of the same program in the same venv for macOS or Linux (`.venv\Scripts\python x.py  #
    macOS: .venv/bin/python`), unrot uses that, for the whole venv and README, and a note says so. These drop nothing: a comment that gives the
-   other system's own command (`# On Windows: .venv\Scripts\activate`), a
+   other system's own command (`# On Windows: .venv\Scripts\activate`, `# Fedora: sudo dnf install x`), a
    comment after a command with text after a colon (`x  # Windows: y`), and a
    sentence about a system ("Windows is not supported.", or "Windows: download
    it from x.org", which is all there is to do there). Text that also
@@ -217,7 +226,8 @@ Rules run in order; the first match wins, and the match is the reason:
      two commands that tells the reader to fill in an API key; if the next
      one is `cp .env.example .env`, that and the installs after it still run.
    - `placeholder`: `<your-...>`, `YOUR_ID`, `your-project-name`,
-     `path/to/x`, `vX.Y.Z`, `DATA_PATH`, `[options]`, `...`, or a `$VAR` the README
+     `path/to/x`, `vX.Y.Z`, a version as a word in an address or where a version goes (`/v[VERSION]/`,
+     `x==VERSION`; not a file `VERSION`, nor below `VERSION=1.2` in the same block, where only the `$` is forgotten), `DATA_PATH`, `[options]`, `...`, or a `$VAR` the README
      never sets above. Also `--model MODEL`, `[RUN_ID]`, `BVxxxxx`,
      `https://x.dev/USERNAME/` (not any word in capitals: `NVIDIA` is an owner), and a file in a
      top folder Linux doesn't have (`/user/tf/example.tf`). Not in echoed text, quoted
@@ -334,7 +344,8 @@ READMEs:
   It must be the same package (extras included: `x[dev]` is another one, except to conda, which has none; a
   system package from `apt` or an install script and a Python library
   of the same name are two things, and both run, unless it is the README's
-  own package) in
+  own package and no later step imports it or runs `python -m x`; what `pipx` or `uv tool install` brings isn't a
+  module either) in
   the same part of the README, where all sections about installing are one
   part ("Usage / Installation" too, "Contributing / Installation" not). The
   same package from a git URL or from source (`git clone`, `cd`, `pip install
@@ -343,7 +354,8 @@ READMEs:
   (and `pip install -e .` and `uv pip install -e .` are two ways),
   but not in a contributor section, and not if a later block goes into the
   clone. `curl .../x/install.sh | sh` and `npx @smithery/cli install x` count as ways to install `x`, and so
-  do `uvx x` and `docker run x`, but only in a section about installing;
+  do `uvx x` and `docker run x`, but only in a section about installing (not `uvx --from x y`, which may be a step of
+  its own: `uvx --from sphinx sphinx-quickstart docs`);
   `docker run -d redis`, or with `-p` (and a `docker pull redis` for that or for
   `docker compose up`), is
   a service, not a way to install pip's `redis`. From
@@ -383,7 +395,7 @@ READMEs:
   one section (or the sections about installing), with no `cd` between them
   or after the same `cd` in blocks of their own, npm's runs if the README
   doesn't install the other tool. So are `npx x`, `pnpm dlx x`, `yarn dlx x` and `bunx x`, and
-  `npm create x` and the like. deno and mise give way to another tool: what they install isn't on the `PATH` yet. An SSH clone, or `gh repo clone x/y`, gives way to the same one over HTTPS
+  `npm create x` and the like (`deno init --npm x`, `deno create npm:x`). deno and mise give way to another tool: what they install isn't on the `PATH` yet. An SSH clone, or `gh repo clone x/y`, gives way to the same one over HTTPS
   in its section. `uv run x`, "# Or", `x` are one command: the second is left out. So is a block that starts
   with "Or" and the same `git clone` and `cd` as the one before it, and only installs, unless later steps may
   need it. "With pip:" `pip install x[y]` and "With conda:" `conda install x-y` are two ways as well (`y` is one of the
@@ -409,7 +421,7 @@ READMEs:
   the option kept comes after a line that can't run here, the package isn't
   installed at all (later failures "may depend on" that line); an `npm install -g x`
   and a pip package of the same name count as one (without `-g` they are two
-  libraries, and both run); clones of one repo under two
+  libraries, and one way for each language runs); clones of one repo under two
   names count as two projects, and a folder with the title's first word as
   the repo; with uv installed, a block between `cd ../b` and its `pip install` can
   hide that install from the one in `a`; a whole block left out takes its `cd` with it,
@@ -438,9 +450,14 @@ READMEs:
   block is skipped as `other OS`; if a later line needs what a dropped one
   installs, the block stops there (3.2, rule 4).
 - **Untagged and indented blocks**, and console blocks without prompts, run
-  only if every line looks like a command.
+  only if every line looks like a command. Not if the last one is `[ -f x ] && . x`, for a `~/.bashrc`: it returns 1
+  where there is no x. Nor if it has a `dpkg -i x.deb`, unless a line above gets that file.
 - **An install command in prose** (in backticks, or the README's only one, in a quote that is all there is under "Installation": `> pip install demo`) runs only if no code block installs
-  anything (a file tree, a config file or a block for another OS doesn't count), and only a plain install, not an optional extra. Of several, the
+  anything (a file tree, a config file or a block for another OS doesn't count), and only a plain install, not an optional extra. Nor does it run if its own sentence says that nobody is to run it, or not yet
+  ("isn't on PyPI yet, so `pip install x` won't work", "Coming soon: `pip install x`", "don't `pip install x`"). That has to be
+  said right beside the command, or by all that leads up to it, and of nothing else: after "Homebrew is planned;" or "It isn't on
+  PyPI, so" the command may well work. "If you don't have it" and "doesn't work on ARM" are for some readers, and "we don't recommend"
+  only means that there is a better way. If it turns out that the package isn't there, "isn't on PyPI yet" counts (section 4). Of several, the
   project's own package is preferred (named in the title, else the one the
   README mentions most). One for the project itself also runs from a table's
   cell, or if the only "install" in a block is its own command's (`demo install x`)
@@ -542,7 +559,9 @@ How a block runs (accepted Dec 21, revised after the second audit):
    The shell stands for a reader's terminal, so it has a `TERM` and a `SHELL`, and it alone gets past the lines
    with which Debian's and Ubuntu's `~/.bashrc` sends other shells away (only if they are exactly the usual ones): `source
    ~/.bashrc` and `~/.profile` then set what an installer has put there, and whatever their last line returns,
-   the step doesn't fail for it. `exec $SHELL` and `exec bash`, which would end the shell, read these files again
+   the step doesn't fail for it. Of Ubuntu's own file it has `ll`, `la` and `l` from the start, as functions: the README's own
+   `ll() {` replaces them, and a program of that name goes first. `stty -ixon` gets a terminal of its own to set, and
+   the warning of `bind` that there is none doesn't count. `exec $SHELL` and `exec bash`, which would end the shell, read these files again
    instead (`_as_in_a_terminal`). Known gap: variables that aren't exported, functions and aliases survive that.
    An installer often changes `~/.bashrc` and says that a new terminal is needed; the README may not. So if a step
    fails for want of a tool, an earlier step has changed `~/.bashrc` or what bash reads after a login, and a new shell has
@@ -552,6 +571,11 @@ How a block runs (accepted Dec 21, revised after the second audit):
    then, like a tool that the README never installs: "needs a new terminal, which the README doesn't mention". The run goes on
    with the tool. If the text between two steps says to open a new terminal, unrot reads the files before the second
    one runs (`open_terminal`), so that nothing in it runs twice. Not within one block: whoever pastes that gets the error. Changes to zsh's or fish's files do nothing.
+   The shell has no history, though a reader's has: at a terminal, `echo "#!/bin/bash" > run.sh` says `!/bin/bash: event not found`
+   and doesn't run (`script.history_expansion`). unrot looks for such a `!` in double quotes in the blocks that worked, and leaves a note;
+   with `--strict` the step fails, and the run goes on. Not in a here-document, a script's text (`#!` at the top) or a block marked `sh`, nor
+   after `set +H`. Known gaps: a `!` without quotes (`Hello!;`), `!(`, and `!!`, which prints an earlier command and goes on.
+   `!$`, `!*`, `!^` and `!1` put in words of one: for these the note says so, not "event not found".
 2. Each block is written as root to `/tmp/unrot/block_<n>_<random>.sh`,
    mode 0444, in a root-owned directory, so a block can't replace a later
    block's file (a FIFO or a link to `/dev/null` would hang it or fake a
@@ -560,7 +584,14 @@ How a block runs (accepted Dec 21, revised after the second audit):
    container's disk on gVisor, which otherwise puts an empty `/tmp` in memory.
 3. The shell checks it with `"$BASH" -O extglob -n`, then runs
    `\builtin source FILE </dev/null`. `source`, not `bash FILE`, is what
-   keeps state. stdin from `/dev/null` stops `pip` or `apt` from reading
+   keeps state. Job control is on while a block runs (`set -m`), as in a terminal: each command has a process group of its
+   own, so a script with `trap "kill 0" EXIT` ends its own jobs and not this shell, and `fg` and `kill -INT $!` work. If a
+   command ends by SIGINT (a Python program that sends it to itself), bash drops the rest of the block: the step fails at that
+   line with 130, and the shell goes on for the next one. It is no failure on the last line if that has `|| true` or a pipe. Known gap: a reader who types the
+   lines one by one goes on with the next line. What bash
+   then says of a stopped job (`[1]+  Terminated  ./server`) is taken out of the output. What the README puts in `PROMPT_COMMAND`
+   runs before each block, without its output, as direnv's hook sets there what a folder's `.envrc` says. Within a block it doesn't run
+   between the lines, as it would for whoever types them. stdin from `/dev/null` stops `pip` or `apt` from reading
    our control channel and makes prompts get EOF instead of hanging. Our
    plumbing calls builtins as `\builtin x` (aliases can't replace it), the
    saved options are restored the same way, a README function named
@@ -578,7 +609,9 @@ How a block runs (accepted Dec 21, revised after the second audit):
    (top-level commands only, the same rules as `set -e`, so `cmd || true`
    and `if cmd` don't count) recorded a failing line, or if bash printed an
    error for one of its lines (`FILE: line N: ...`, warnings and the notice
-   about a job that the block's own `kill` ended aside),
+   about a job that the block's own `kill` ended aside; but the warning about a here-document that never
+   ends, as its `EOF` is indented or has a space behind it, is an error at the line where it begins: it has taken in
+   all that is below),
    unless that line handles failure itself (it has `||`, or starts with
    `if`, `while`, `until` or `!`; decided Dec 21 after the third audit), as
    in `cd build || mkdir build`. A block's `set -e` makes the block stop,
@@ -992,7 +1025,9 @@ what counts as shown output):
   The step runs as one script, so all shown lines of the block are checked,
   in order, against the block's whole output. Lines that look like comments
   (`# ...`) aren't compared. Nor is what a command prints that is shown with input
-  (`demo> list`, `>>> 1+1`), also not what it says before that: it gets no input here, and no terminal.
+  (`demo> list`, `>>> 1+1`, or `$ node` with anything below), also not what it says before that: it gets no input here, and no terminal.
+  A `^D`, alone or right behind a text, shows that what stands above it was typed (`$ cat > x.txt`). The file is then empty here, so nothing below
+  is compared either.
 - **Output fence:** a fence with no language, or `text`, `txt`, `output`,
   `plaintext`, `stdout`, or `console`/`shell-session` without prompts, right after a
   runnable block with no shown output of its own. Only blank lines, or one
@@ -1020,17 +1055,23 @@ tests (how many pass changes all the time). After `pip install demo`, `demo run`
   dates and times (ISO, `Dec 21`, `27 December 2026`, `12:30:05`, a weekday only beside a date), a year (2010 to
   2039) after `year`, `date`, `copyright` or ©, durations (`0.12s`, `3 ms`,
   `1m2s`), sizes (`62 kB`), versions (`1.2.3`, `v1.2`, `1.2.3rc1`) and hex ids
-  (7+ characters with a digit and a letter). Plain numbers are compared.
+  (7+ characters with a digit and a letter). Whole numbers are compared. `0.95` isn't: it may be a version
+  (`demo 1.4`), and of the READMEs that show such a number most show a time, a speed or a score that changes from
+  run to run.
 - **Skipped shown lines:** `...`, `…`, `[...]`, and progress bars or meters
-  (`━━━`, `40%|###   | 4/10`, `[===>  ]`, `eta 0:12`), which a run without a
-  terminal never prints.
+  (`━━━`, `40%|###   | 4/10`, `[===>  ]`, `eta 0:12`, git's `Receiving objects: 100% (7/7), done.`), which a
+  run without a terminal never prints.
+- **A part that the README left out** (`a.txt, b.txt, ...`, `{"a": 1, ...}`, `Once upon a time ...`) matches anything
+  but the word of an error. Only behind a comma, or behind a space at the end: `Loading...` is what a program prints.
 - **Help texts** (a block that only runs `demo --help` or `demo x -h`, with a
-  "usage:" on both sides) are compared by the options and commands they list,
+  "usage:", or a line "Usage", on both sides) are compared by the options and commands they list,
   each under any of its names. They only count where a help text lists them (or, for options, in
   its usage), not as a word of a sentence.
   Order, wrapping and wording change with the version, the terminal and the
   library, and a reader loses nothing by it. An option that is gone still
   counts.
+- **`man`**: Ubuntu's image has no manual pages, and a program in its place that says so and exits 0, whatever it is
+  asked for. Such a block is `couldn't-verify`, and only what it shows above the first `man x` (or `git help x`) is compared.
 - **Truncated output** (the runner keeps the last 64 KB per block): shown
   lines may have scrolled off. The first kept line that is also a shown line
   says where in the shown output the kept part starts; shown lines before it
@@ -1482,7 +1523,8 @@ More kinds of missing things are `couldn't-verify` (Dec 24):
   mean just that, and so may `TASK-ALPHA`, but `TASK-ID` is a task's.
 - `needs your project`, too: a `uv init` that ran in the project's copy and finds a `pyproject.toml` there already,
   unless the README has its reader clone the project and go there, or runs it twice. The project's own `demo init`
-  should cope with it.
+  should cope with it. Nor is it a `go get x/demo` for a program: the README then runs `demo` below it, imports no such package,
+  calls it no library there, and has no other way to get the program (`brew install demo`, a clone, a release). Go refuses that since 1.17, in any folder without a module, so it is a clear failure.
 - `other OS`, if the last thing that a command lacks is a module that only Windows has (`winreg`) and the README says
   that it only works there, or if pip has no `pywin32` and the README says so on a line that names it.
 - `another Python version`: `python3.10 -m venv x` says itself what it needs. If the Python that the README asks for
@@ -1491,6 +1533,8 @@ More kinds of missing things are `couldn't-verify` (Dec 24):
   found, or that host answered with a server error (5xx), refused the connection, never answered or had a
   certificate that isn't trusted, also with `--strict`. Not a 404 or, mostly, a 403: those are about the address. It must be the host that the error itself names, and nothing else may have gone wrong
   after it: a warning about an update check isn't why a command failed. Any other address may be mistyped in the README, so that stays a failure.
+  But nobody wrote the address in the README that a package's own build downloads from, so if that gets a 5xx, a timeout
+  or a broken connection, it may be any host's, as long as pip or uv then says that the build failed.
   pip and apt only say that there is no such package when their server is down or turns the machine away
   (`apt update` even exits 0), so unrot then asks PyPI or Ubuntu's servers itself, from the container, for 15 seconds at most, which
   the README's time doesn't pay for. If PyPI does have the package, for the Python that pip is for, the failure is
@@ -1515,7 +1559,9 @@ More kinds of missing things are `couldn't-verify` (Dec 24):
   If a later step that was to install the command couldn't be verified, `detail` names it and why:
   "installed further down: demo, by line 112, which needs systemd". That may also be `make install`,
   `./install.sh` or `apt install ./demo.deb`, if a file's name or a build file of the repo says that the command is
-  the project's (`published.built_here`). That is no proof, so it changes the words, but no verdict.
+  the project's (`published.built_here`). That is no proof, so it changes the words, but no verdict. If nothing went
+  wrong there, or the run never came to it, `detail` only says "uses a tool that the README installs only further down",
+  unless that is for another system.
   At the end, a block whose tool is there by then runs again, whatever installed it: all of it, or from
   the failed line on if what is above that worked.
 - `secret`, also when a service answers 401 and the README tells of a key
@@ -1544,7 +1590,8 @@ each `fail` says whether its error shows what's wrong with the README:
   old for this Python, a missing system library, a requirement that pip can't read, a dead link, a download
   address that has moved, a GitHub repository that a stranger can't clone, because it's gone
   or private (GitHub asks for a login, does so again, and serves a public one in between), an option the tool doesn't have (in Go's words only for the project's own program, as `docker` lacks some of its options here), a command that the installed package calls
-  something else (`my_demo` for `my-demo`), spells another way (`demo-live-stream` for `demo-livestream`) or doesn't have (it is installed, brings no command, and the README shows no other way to get one), a module of the
+  something else (`my_demo` for `my-demo`), spells another way (`demo-live-stream` for `demo-livestream`; neither if
+  the README gets or links that name as a package of its own, `pip install demo-mcp` in a sentence, which a mere `_` for a `-` isn't) or doesn't have (it is installed, brings no command, and the README shows no other way to get one), a module of the
   project's own that its installed package doesn't have, or that is only installed as a tool of its own
   (`uv tool install demo`, then `python -m demo`), a `make` target that a clone made right above doesn't have,
   an argument that the command needs, shell completions written to a folder that nobody makes, a crash that is a mistake in the project's own code (a name that isn't
@@ -1556,13 +1603,23 @@ each `fail` says whether its error shows what's wrong with the README:
   names no version of it, a lockfile that is out
   of date. Not where the README's "Requirements" list
   macOS or Windows and it never names Linux, or it says "This package can only be installed on z/OS" (or "Requires Windows",
-  if that isn't about one feature), nor a build in "the virtual environment of your Demo Server", nor a missing module whose extra a comment at the command
-  names ("needs the [plot] extra"), nor a crash while the program handles that a file from the command isn't there,
+  if that isn't about one feature), nor a build in "the virtual environment of your Demo Server", nor a `flask` command that isn't
+  there, if Flask found no app: an extension adds such a command to the reader's own one (but that is a failure if the README has the
+  reader clone the app itself and not install it), nor a missing module whose extra a comment at the command
+  names ("needs the [plot] extra"), nor one that an extra of the project's own may bring, if no command installed
+  that and the README speaks of it beside the command ("The web UI needs `demo[web]`") or with the command's subcommand (`| web | The UI |`, and
+  `demo web`), or names the module's package ("FastAPI"), or the command names the extra (`--model openai`). Other words that
+  both have (`uv`, `https`) say nothing. Any other extra that wasn't installed only makes the failure a "probably
+  broken" one: most READMEs name some, and few have to do with the module. Nor is a module in the repo's own code clear if a sentence
+  has the reader set the repo up (`pip install -r requirements.txt`, but not `docs/requirements.txt`), which unrot doesn't do from prose, and no
+  command did, nor a crash while the program handles that a file from the command isn't there,
   nor a module that the README installs with apt (`python3-bs4`), also as a part of another package, for Ubuntu's own Python, which isn't the image's
   (`couldn't-verify`, also with `--strict`, but not in a virtual environment, where a reader lacks it too),
-  nor a package from apt under "Ubuntu 26.04", nor one that the
-  README has the reader make themselves. Not a build that stops for want of a
-  program that the README's text says is needed. Not under a heading for contributors, unless the
+  nor a package from apt under "Ubuntu 26.04", or if the text right above has the reader add another source for apt ("Add our PPA", but not "Setting up the repository") and no
+  command did, nor one that isn't published yet ("isn't on PyPI yet", "after the first release", but not "isn't on conda-forge yet"), nor one that the
+  README has the reader make themselves, or that is only called `myplugin`. Not a build that stops for want of a
+  program or a library that the README's text says is needed (not "You don't need Rust"), also if the build has words of its own for it
+  ("pg_config executable not found", `Dependency "cairo" not found`). Not under a heading for contributors, unless the
   command installs the published package itself, or it is an npm script that `package.json` doesn't have: that is
   said for a contributor's step, too, though that only fails with `--strict`. A missing npm script or `python -m`
   module isn't clear if the text above the block names a folder that no `cd` enters. "In `web`:" or a heading "Web" is
@@ -1729,7 +1786,8 @@ as is what goes into a file such as `settings.py`. Blocks with a line of over 2,
 Decided (Dec 25): a block that exits 0 but shows that one of its commands failed (`evidence.bad_line`)
 is `couldn't-verify: printed an error`, also with `--strict`, as the cause isn't always the README (but see below for extras). Bash only reports the last command of a pipe or a
 line, and some tools just warn. The list is short and literal: an extra of the block's own install that
-doesn't exist, output that ends in a Python traceback, `cat` or `find` on a missing
+doesn't exist, output that ends in a Python traceback (also if the message has more lines right below, as pydantic's does: its first line says so, and the last
+one is indented), `cat` or `find` on a missing
 file that the block names, git's `fatal:` after a `git clone`, a nox session skipped for want of
 its Python, curl's HTTP errors (and what Express, FastAPI and Go say of a route that isn't there, unless the README shows that, or says "404" or "not found" right above or in the block), pnpm finding no project for a `--filter`, and curl or wget finding nobody at an
 address that the block names (not on this machine, where a server may need more time, nor with `--retry` or in a loop

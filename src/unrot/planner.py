@@ -8,7 +8,7 @@ needs no Docker and gives the same answer every time.
 from __future__ import annotations
 
 import re
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass, replace
 
@@ -464,10 +464,14 @@ def _runs_next(names: Collection[str], commands: Iterable[Simple], tools: Collec
 def _leave_out(step: Step, left: list[LeftOut]) -> Step:
     assert step.script is not None
     script, line_map = without(step.script, step.line_map, left)
+    # A `brew install x` is no way to install x here, whatever comes later.
+    here = for_this_os(split_lines(step.script))
     if all(not ln.strip() or ln.lstrip().startswith("#") for ln in script.split("\n")):
-        # A `brew install x` is no way to install x here, whatever comes later.
-        here = for_this_os(split_lines(step.script))
         return Step(step.block, None, (), f"{OTHER_WAY}{left[0].instead}" if here else OTHER_OS)
+    if split_by_os(split_lines(script)) == ([], None) and (
+            first := next((p for p in left if p.first in here), None)):
+        # Its way for Linux is left out, and only the one for Windows is still there.
+        return Step(step.block, None, (), f"{OTHER_WAY}{first.instead}")
     gone = {i for p in left for i in range(p.first, p.last + 1)}
     rest = _only(step, [i for i in range(len(step.line_map)) if i not in gone])
     out = replace(rest, script=script, line_map=line_map, left_out=step.left_out + tuple(
@@ -562,6 +566,8 @@ def notes(steps: list[Step]) -> list[str]:
     found += [f"the unrot comment on line {s.block.start_line + i} is inside the code block, where it does "
               "nothing: put it above the block" for s in steps if language(s.block.info) in ("", *SHELL_LANGS)
               for i, line in enumerate(split_lines(s.block.text)) if _COMMENT_INSIDE.match(line)]
+    found += [f"the unrot comment on line {line} does nothing: put it on a line of its own right above the "
+              "code block, with no text or heading in between" for s in steps for line in s.block.lost]
     found += [f"line {line} installs from the folder the reader is in, but the `git clone` above it makes a "
               "new one, and nothing enters it: a `cd` is missing"
               for s in steps if (s.skip_reason or "").startswith(OTHER_WAY)
@@ -589,7 +595,7 @@ def notes(steps: list[Step]) -> list[str]:
     return found
 
 
-_COMMENT_INSIDE = re.compile(r"\s*<!--\s*unrot\s*:", re.IGNORECASE)
+_COMMENT_INSIDE = re.compile(r"\s*<!--[-\s]*unrot(?:\s*:|\s+(?:skip|run|background)\b)", re.IGNORECASE)
 _APT_UPDATE = re.compile(r"\bapt(?:-get)?\s{1,9}(?:-\S{1,60}\s{1,9}){0,5}update\b")
 
 
@@ -737,10 +743,15 @@ def _until_unverified(rules: Rules, step: Step, stop_lines: Collection[int] = ()
                        readers_folder=(step.line_map[at], name))
     if found is not None and step.forced:
         found = None
-    # The command with that line in it, which may start above.
-    starts = [first for first, _ in commands_by_line(split_lines(step.script or ""))]
-    noted = [starts[max(bisect_right(starts, i) - 1, 0)] for i, line in enumerate(step.line_map)
-             if line in stop_lines and starts]
+    # The command with that line in it, which may start above, or the next one below a comment.
+    spans = statements(step.script or "") if stop_lines else []
+    noted = []
+    for i, line in enumerate(step.line_map):
+        if spans and line in stop_lines:
+            at = bisect_left(spans, i, key=lambda span: span[1] - 1)
+            if at == len(spans):
+                raise ValueError(f"no command is on line {line} or below it in its code block")
+            noted.append(spans[at][0])
     if noted and (found is None or min(noted) <= found[0]):
         found = min(noted), BY_HAND
     if found is None:

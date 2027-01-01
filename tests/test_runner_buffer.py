@@ -12,9 +12,10 @@ from types import SimpleNamespace
 import pytest
 
 from tests.timing import cpu_limit
-from unrot.runner import (_BUFFER_LIMIT, _CHANGES_SHELL, _KEPT_ERRORS, _KEPT_MESSAGE, ShellSession,
-                          _bash_errors, _error_pattern, _holders, _installs_now, _last_command, _matches,
-                          _merge_errors, _NOTE, _note_each, _on_own_lines, _pipes_download, _real_errors)
+from unrot.runner import (_BUFFER_LIMIT, _CHANGES_SHELL, _CLOSE_METADATA, _KEPT_ERRORS, _KEPT_MESSAGE,
+                          ShellSession, _bash_errors, _error_pattern, _holders, _installs_now,
+                          _last_command, _matches, _merge_errors, _NOTE, _note_each, _on_own_lines,
+                          _pipes_download, _real_errors, _without_notices, unhandled)
 
 PATH = "/tmp/unrot/block_1_ab.sh"
 
@@ -65,6 +66,21 @@ def test_an_error_after_an_unfinished_line() -> None:
     # A line without an end, as long as it gets.
     assert _feed([b"." * _BUFFER_LIMIT, error, b"1\n" * _BUFFER_LIMIT])._dropped_errors == [
         (2, b"nope: command not found")]
+
+
+@pytest.mark.parametrize(("raw", "left"), [
+    ("a\n[1]+  Terminated              sleep 9\nb\n", "a\nb\n"),
+    ("Building... [12]-  Interrupt               ./demo\nb\n", "Building... b\n"),
+    ("[2]   Terminated              while true; do\n    sleep 1;\ndone  (wd: ~)\n(wd now: /tmp)\nb\n", "b\n"),
+    # Cut off, or not what bash has written: no more than its own line.
+    ("[2]   Terminated              while true; do\nb\n", "b\n"),
+    ("[1]+  Terminated              sleep 9", ""),
+    # `jobs`, and what other programs say.
+    ("[1]+  Running                 sleep 9 &\n", "[1]+  Running                 sleep 9 &\n"),
+    ("[1]+  Terminated by user\n", "[1]+  Terminated by user\n"),
+])
+def test_what_bash_says_of_a_stopped_job(raw: str, left: str) -> None:
+    assert _without_notices(raw.encode()) == left.encode()
 
 
 def test_a_flood_after_the_sentinel_does_not_drop_it() -> None:
@@ -344,6 +360,30 @@ def test_what_bash_gives_up_at_in_a_function_is_not_handled_by_its_callers() -> 
         shown = subprocess.run(["bash", "-c", script], check=False, capture_output=True, text=True)
         assert said in shown.stderr and shown.stdout == "on\n"
         assert _real_errors(script, [(2, said.encode())]) == [2]
+
+
+def test_the_metadata_addresses_get_no_route(tmp_path) -> None:
+    # Most Docker networks have no IPv6, so that a real container wouldn't show if one of these is missing.
+    (tmp_path / "ip").write_text('#!/bin/sh\necho "$*" >>"$0.log"\n[ "$1" != -6 ]\n')
+    (tmp_path / "ip").chmod(0o755)
+    (tmp_path / "resolv.conf").write_text("nameserver 10.0.0.1\n")
+    script = _CLOSE_METADATA.replace("/etc/resolv.conf", f"{tmp_path}/resolv.conf")
+    subprocess.run(["sh", "-c", script], check=True, env={"PATH": f"{tmp_path}:{os.environ['PATH']}"})
+    assert (tmp_path / "ip.log").read_text().splitlines() == [
+        "route add unreachable 169.254.0.0/16", "-6 route add unreachable fd00:ec2::254",
+        "-6 route add unreachable fd20:ce::254"]
+
+
+@pytest.mark.parametrize(("script", "left"), [
+    ("while read -r x; do\n  y+=($x)\ndone < <(cat a.txt | sort)", "< <(cat a.txt | sort)"),
+    ("until ! read -r x; do :; done < <(cat a.txt)\nls", "< <(cat a.txt)\nls"),
+    ("while read -r x; do\n  ls\ndone < <(cat a.txt || echo b)\nls", "ls"),
+    ("while ! cat a.txt; do sleep 1; done\nls", "ls"), ("while read -r x; do cat $x; done < a.txt", ""),
+    ("if x; then\n  while read -r y; do :; done < <(cat a.txt)\nfi", ""), ("cat a.txt || ls", ""),
+])
+def test_which_commands_handle_no_failure(script: str, left: str) -> None:
+    assert unhandled(script) == (left, False)
+    assert unhandled("cat a.txt\nls") == ("cat a.txt\nls", True)
 
 
 def test_a_thousand_errors_in_a_long_script_are_looked_up_quickly() -> None:

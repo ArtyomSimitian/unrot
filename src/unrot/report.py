@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import json
 import re
-from itertools import groupby, takewhile
+from functools import lru_cache
+from itertools import groupby, islice, takewhile
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from importlib.metadata import PackageNotFoundError, version
@@ -18,7 +19,7 @@ from pathlib import Path, PurePath
 from typing import Any, NamedTuple
 
 from unrot.annotate import shorten
-from unrot.check import Mismatch, is_installer, normalize, package_name, says_wrong
+from unrot.check import Mismatch, is_installer, no_manual, normalize, package_name, says_wrong
 from unrot.checkout import COPY, NEW_CLONE, Copy, blames_copy, clone_folder, github_slug, wants_branch
 from unrot.evidence import (AT_IMPORT, BUILD, CLEAR, COMMAND, CONFLICT, CRASH, CUT, EXTRA, FLAG, IMPORT,
                             INSTALLED_CLASH, INSTALLED_IMPORT, LINK, MISSPELT, NEEDS_ARGUMENT, NEEDS_OPTION,
@@ -26,7 +27,7 @@ from unrot.evidence import (AT_IMPORT, BUILD, CLEAR, COMMAND, CONFLICT, CRASH, C
                             NO_OPTION, NO_REPO, NO_TARGET, OLD_PYTHON, PACKAGE, SCRIPT, TOOL, UNCLEAR,
                             WRONG_FOLDER, WRONG_PYTHON, Kind, MissingExtra, Place, after_cd,
                             asks_extra, bad_line, beside_extras, clear_error, comes_otherwise,
-                            expects_no_extra,
+                            expects_no_extra, gets_program, is_apart, may_lack_extra,
                             in_other_folder, installs_build, last_cd, last_error, left_to_reader,
                             may_be_elsewhere, may_come_from, misnames, missing_extras, misspells,
                             names_program, needs_python, no_such_extra, not_activated, not_pythons,
@@ -298,13 +299,13 @@ def block_report(step: Step, result: BlockResult | None, out_of_time: bool = Fal
                  total_timeout: float = 0, mismatch: Mismatch | None = None,
                  before: str = "", stopped: str | None = None,
                  shown_first: Collection[str] = (), serving: int | None = None,
-                 own: Collection[str] = (), commands: str = "") -> BlockReport:
+                 own: Collection[str] = (), commands: str = "", readme: str = "") -> BlockReport:
     """One block's row. `before` is the README text before it, to tell
     whether a missing tool was ever installed (only a failed block needs
     it); `stopped` is the status of the block the run stopped at, if it
     stopped before this one; `shown_first` is from own_installed_later, and
     `serving` the README line of the last server that is still running, `own`
-    the names of the repo's package, `commands` all that the README shows."""
+    the names of the repo's package, `commands` all that the README shows, and `readme` its text."""
     r = _block_report(step, result, out_of_time, total_timeout, mismatch, stopped, own)
     if result is None or r.status != "fail" or r.diff is not None:
         return r
@@ -332,7 +333,7 @@ def block_report(step: Step, result: BlockResult | None, out_of_time: bool = Fal
         if tool is not None and not _installed(tool, "\n".join([before, *lines[:server - 1]]), own):
             return _assumes_tool(r, tool, before, shown_first)
         return (_not_there(r, tool, output, step.script or "") if tool is not None
-                else _unless_needs(r, result, before, lines, commands))
+                else _unless_needs(r, result, before, lines, commands, readme))
     earlier = result.earlier_error
     if earlier is None and ssh_key_missing(command_at(lines, result.failed_line)[1], output):
         return replace(r, status=COULDNT_VERIFY, detail=f"{SSH_KEY} ({r.detail})", reason=SSH_KEY)
@@ -348,7 +349,7 @@ def block_report(step: Step, result: BlockResult | None, out_of_time: bool = Fal
             return _assumes_tool(r, tool, before, shown_first)
         return _not_there(r, tool, output, step.script or "") if tool is not None else r
     return (_not_there(r, tool, output, step.script or "") if tool is not None
-            else _unless_needs(r, result, before, lines, commands))
+            else _unless_needs(r, result, before, lines, commands, readme))
 
 
 # "It is gone, so you get a 404:", `curl localhost:8000/users/1  # not found`
@@ -456,7 +457,7 @@ def _no_build(r: BlockReport, result: BlockResult) -> BlockReport:
 
 
 def _unless_needs(r: BlockReport, result: BlockResult, before: str, lines: list[str],
-                  commands: str) -> BlockReport:
+                  commands: str, readme: str) -> BlockReport:
     """The failure, or couldn't-verify if its error asks for something only
     this machine lacks."""
     first, command = command_at(lines, result.failed_line)
@@ -475,6 +476,8 @@ def _unless_needs(r: BlockReport, result: BlockResult, before: str, lines: list[
     if need is None and stand_in(command, output):
         need = PLACEHOLDER
     if need is None:
+        return r
+    if need == YOUR_PROJECT and gets_program(command, readme):
         return r
     if need in (GIT_REPO, YOUR_PROJECT) and in_new_folder("\n".join([before, *lines])):
         return r
@@ -673,7 +676,8 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
         before = text_before(s, steps, markdown) if failed else ""
         b = block_report(s, result, s.block.index == out_of_time, total_timeout,
                          mismatches.get(s.block.index), before, stopped,
-                         own_installed_later(s, markdown, own) if failed else (), serving, own, commands)
+                         own_installed_later(s, markdown, own) if failed else (), serving, own, commands,
+                         markdown)
         if failed and result is not None and serves_on is not None and serving == serves_on[0] and (
                 asked := _wrong_port(_failed_command(s, b), result)) and asked != str(serves_on[1]):
             b = replace(b, detail=f"{b.detail}: nothing is on port {asked}, and line {serving}'s server "
@@ -821,7 +825,8 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                             files=tuple((f.name, f.line) for f in files),
                             detail=f"may come from what unrot wrote: {wrote} ({b.detail})")
             elif kind is INSTALLED_IMPORT:
-                doubt = any(not f.certain for f in files)
+                doubt = any(not f.certain for f in files) or may_lack_extra(
+                    screen_lines(result.output), "\n".join([*ran, s.script or ""]), markdown, own)
             if b.status == "fail" and in_readers_folder(s, b, kind, result, markdown):
                 assert s.readers_folder is not None
                 # Not PLACEHOLDER: it was tried, and may as well fail in the reader's folder.
@@ -982,7 +987,8 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
             elif kind is None and not strict:
                 # What happened is clear for these, if not whose mistake it is.
                 says = b.reason in ("assumes a tool", "timed out", OUT_OF_TIME) or shown is not None
-                b = replace(b, status=COULDNT_VERIFY, reason=UNCLEAR_ERROR if shown is None else b.reason,
+                b = replace(b, status=COULDNT_VERIFY,
+                            reason=UNCLEAR_ERROR if shown is None and b.reason != OUT_OF_TIME else b.reason,
                             evidence=UNCLEAR if shown is None else CLEAR,
                             evidence_reason=None if shown is None else shown.what,
                             detail=b.detail if says else f"{UNCLEAR_ERROR} ({b.detail})")
@@ -1028,7 +1034,8 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
             # Last: its commands did run, so it excuses nothing that fails later.
             passed = b
             b = replace(b, status=COULDNT_VERIFY, reason=PRINTED_ERROR, bad_line=bad,
-                        detail=f"{PRINTED_ERROR}: {shorten(bad, 200)}")
+                        detail="unrot's container has no manual pages to show" if no_manual(bad)
+                        else f"{PRINTED_ERROR}: {shorten(bad, 200)}")
             if result.lacks_extra and (lacks := missing_extras([bad], s.script or "")) and (
                     at := _asks_in_vain(s, b, lacks[0][1], [
                         u for u, *_ in undone if not _goes_to_own(u, own)], strict, markdown)):
@@ -1199,13 +1206,19 @@ def _may_lack(words: tuple[str, ...], command: str, output: list[str], own: Coll
         re.search(rf"(?<![\w-]){re.escape(y)}(?![\w-])", text.replace("_", "-").lower()) for y in added)
 
 
+@lru_cache(maxsize=1024)  # asked for each block, in each row
+def _may_install(tool: str, script: str) -> bool:
+    return (installs(tool, script) or installs_repo(script) or installs_build(script, tool)
+            or _BY_PIPENV.search(script) is not None)
+
+
 def _with_its_install(i: int, blocks: list[BlockReport], steps: list[Step], markdown: str,
                       own: Collection[str], builds: Callable[[str, int], bool]) -> BlockReport:
     """The row of a command of the project's own that isn't there, with the step that was to install it, if
     that one couldn't be verified. Only the words change, never the status: a file of that name in the
     repo is no proof."""
     b, tool = blocks[i], blocks[i].missing_tool or ""
-    if not tool or b.status != COULDNT_VERIFY or b.supplied is not None or not (
+    if not tool or b.status not in (COULDNT_VERIFY, "fail") or b.supplied is not None or not (
             b.reason in (SHOWN_FIRST, MAY_DEPEND) or b.detail.startswith(f"{ASSUMES_TOOL}: {tool} (")
             and tool not in COMMON_TOOLS and install_command(tool) is None
             and not told_to_have(tool, markdown)):
@@ -1214,8 +1227,7 @@ def _with_its_install(i: int, blocks: list[BlockReport], steps: list[Step], mark
     def brings(n: int, script: str) -> bool:
         if package_name(tool) in own and any(installs(name, script) for name in own):
             return True
-        return (installs(tool, script) or installs_repo(script) or installs_build(script, tool)
-                or _BY_PIPENV.search(script) is not None) and (
+        return _may_install(tool, script) and (
             package_name(tool) in own or builds(tool, steps[n].block.start_line))
 
     if b.reason == MAY_DEPEND:
@@ -1226,20 +1238,25 @@ def _with_its_install(i: int, blocks: list[BlockReport], steps: list[Step], mark
     lines, at_line = _lines_at(steps[i], b.line or b.start_line)
     if any(brings(n, steps[n].block.text) for n in range(i)) or brings(i, "\n".join(lines[:at_line])):
         return b  # it was to be there already
-    install = [n for n in range(i + 1, len(steps)) if brings(n, steps[n].block.text)]
+    install = [n for n in range(i + 1, len(steps)) if brings(n, steps[n].block.text)
+               and steps[n].skip_reason != OTHER_OS]
+    if not install:
+        return b
     first = next((n for n in install if blocks[n].status == COULDNT_VERIFY
                   and brings(n, _undone(steps[n], blocks[n]))), None)
-    if first is None or blocks[first].waits_for == (b.line or b.start_line) or (
+    if b.status == "fail" or first is None or blocks[first].waits_for == (b.line or b.start_line) or (
             any(blocks[n].status == "pass" for n in install)):
-        return b
+        block = steps[install[0]].block
+        below = (k for k, text in enumerate(split_lines(block.text)) if brings(install[0], text))
+        return _installed_below(b, block.start_line + next(below, 0))
     at = blocks[first]
     failed = line = at.line or at.start_line
     why = _IN_WORDS.get(at.reason or "", "")
     left = _undone(steps[first], at).split("\n")
-    below = next((k for k, text in enumerate(left) if brings(first, text)), None)
-    if below is not None:  # `make deps` failed, and `make install` is two lines below it
+    its_own = next((k for k, text in enumerate(left) if brings(first, text)), None)
+    if its_own is not None:  # `make deps` failed, and `make install` is two lines below it
         above_it = len(split_lines(steps[first].block.text)) - len(left)
-        line = max(steps[first].block.start_line + above_it + below, failed)
+        line = max(steps[first].block.start_line + above_it + its_own, failed)
     if at.waits_for is None and line != failed:
         why = f"needs line {failed} to work first"
     elif at.waits_for is not None and at.reason != NO_BUILD:
@@ -1254,19 +1271,22 @@ def _with_its_install(i: int, blocks: list[BlockReport], steps: list[Step], mark
                                            f"{SHOWN_FIRST}: {tool}, by line {line}, which {why}", 1))
 
 
+def _installed_below(b: BlockReport, line: int) -> BlockReport:
+    return replace(b, detail=b.detail.replace(
+        f"{ASSUMES_TOOL}: {b.missing_tool}",
+        f"uses a tool that the README installs only further down: {b.missing_tool}, at line {line}", 1))
+
+
 def _with_later_install(b: BlockReport, steps: list[Step]) -> BlockReport:
     """The row of a tool that isn't there, with the line of the README that installs it, if that is below."""
-    assumes = f"{ASSUMES_TOOL}: {b.missing_tool}"
-    if b.missing_tool is None or assumes not in b.detail:
+    if b.missing_tool is None or f"{ASSUMES_TOOL}: {b.missing_tool}" not in b.detail:
         return b
     for s in steps:
         lines = (s.script or "").split("\n")
         for first, end in statements(s.script or ""):
             at = s.readme_line(first + 1)
             if at > (b.line or b.start_line) and installs(b.missing_tool, "\n".join(lines[first:end])):
-                late = f"{b.missing_tool}, at line {at}"
-                return replace(b, detail=b.detail.replace(
-                    assumes, f"uses a tool that the README installs only further down: {late}", 1))
+                return _installed_below(b, at)
     return b
 
 
@@ -1539,13 +1559,19 @@ def lines_not_tried(report: RunReport, steps: list[Step], programs: Collection[s
         and not unknown_option(shown_below(s, c.line))]  # the README shows that it is refused
 
 
+@lru_cache(maxsize=4)  # asked for each command of a block
+def _as_typed(text: str) -> tuple[list[str], bool]:
+    """The lines of a block, and whether it shows a prompt."""
+    lines = split_lines(text)
+    return lines, any(map(prompt, lines))
+
+
 def shown_below(step: Step, line: int) -> list[str]:
     """The output that the README shows for the command on that line, run or not."""
     until = min((n for n in step.line_map if n > line), default=None)
-    lines = split_lines(step.block.text)
-    typed = any(map(prompt, lines))
+    lines, typed = _as_typed(step.block.text)
     below = takewhile(lambda text: not prompt(text) if typed else text.lstrip().startswith("#"),
-                      lines[line - step.block.start_line + 1:])
+                      islice(lines, line - step.block.start_line + 1, None))
     return [*below, *(text for n, text in step.expected if n > line and (until is None or n < until))]
 
 
@@ -1929,11 +1955,12 @@ def _clear_kind(step: Step, b: BlockReport, result: BlockResult, markdown: str,
     if (for_users and (b.for_contributors or _under_dev_comment(above))
             and not any(installs(name, _A_FOLDER.sub("", command)) for name in own)):
         return None  # the published package is for users, wherever the README puts it
-    if b.missing_tool is not None and misnames(b.missing_tool, result.own_commands):
-        return COMMAND
-    if (b.missing_tool is not None and misspells(b.missing_tool, result.own_commands)
-            and not told_to_have(b.missing_tool, markdown)):
-        return MISSPELT
+    if b.missing_tool is not None and not is_apart(
+            b.missing_tool, markdown, f"{ran}\n{above}", {*own, *result.own_packages, *result.own_commands}):
+        if misnames(b.missing_tool, result.own_commands):
+            return COMMAND
+        if misspells(b.missing_tool, result.own_commands) and not told_to_have(b.missing_tool, markdown):
+            return MISSPELT
     if (b.missing_tool is not None and b.missing_tool not in result.own_commands
             and package_name(b.missing_tool) in map(package_name, result.own_packages)
             and not left_to_reader(b.missing_tool, markdown)
@@ -1946,7 +1973,8 @@ def _clear_kind(step: Step, b: BlockReport, result: BlockResult, markdown: str,
     if b.missing_tool is not None:
         return None  # one that the README doesn't say how to get: a note is enough
     lead_in = "\n".join([*b.headings[-1:], step.block.prose_before or ""])
-    kind = clear_error(screen_lines(result.output), command, above, markdown, own, lead_in, ran)
+    kind = clear_error(screen_lines(result.output), command, above, markdown, own, lead_in, ran,
+                       step.block.start_line)
     if kind in (SCRIPT, EXTRA) and is_in_named_folder(
             screen_lines(result.output), step.block.prose_before or "", "".join(b.headings[-1:]), above,
             folders or {}):
@@ -2261,8 +2289,9 @@ def about(file: Path | str, text: str) -> str:
     return _THE_README.sub(lambda m: name, text)
 
 
-_IN_A_ROW = re.compile(r"\bthe README(?= doesn't (?:install|mention|say)\b|'s own environment\b"
-                       r"| shows another error in line \d)")
+_IN_A_ROW = re.compile(r"\bthe README(?= doesn't (?:install|mention|say)\b|'s own (?:environment\b|`timeout`)"
+                       r"| shows another error in line \d| installs only further down: | names \()"
+                       r"|(?<=, as )the README(?= shows\b)")
 
 
 def about_row(file: Path | str, text: str) -> str:
@@ -2510,7 +2539,7 @@ def also_wrong(report: RunReport) -> list[str]:
 
 
 MOST_OTHERS = 10
-ALSO_WRONG = "Also went wrong, with one line of the output (`unrot run --json` has it all):"
+ALSO_WRONG = "Also went wrong, with one line of the output (`unrot run --json` has more):"
 # "Error: x", "demo: error: x", "[ERROR] x", "ValueError: x", "error[E01]: x", "cat: x: No such file or ..."
 _AN_ERROR = re.compile(
     r"^\W*+(?:[\w./@-]++: ?){0,3}\W*+(?:(?i:error|fatal|panic)\b(?:\[\w+\])?(?: \w+)?\W?:|ERROR\b|npm ERR!)"
@@ -2596,7 +2625,8 @@ def what_stopped(b: BlockReport) -> str | None:
         return (f"If it only needs longer, {b.limit} gives each step more time (`block-timeout` in the "
                 "GitHub Action).")
     if b.shell_exited:
-        return "The block's shell ended there, as `exit` makes it do, so nothing after that could run."
+        return ("The block's shell ended there, as `exit` or a signal makes it do, so nothing after that "
+                "could run.")
     return None
 
 
@@ -2908,12 +2938,16 @@ def screen_lines(output: str, cleaned: Callable[[str], str] | None = None) -> li
     are dropped: they could recolor or rewrite the user's terminal."""
     # Escapes go first and trailing \r next: neither erases the line, so what
     # is left before a \r at the end is still on the screen.
-    cleaned = cleaned or clean
+    return [*_on_screen(output, cleaned or clean)]
+
+
+@lru_cache(maxsize=64)  # the rules ask for it over and over, and for all steps again after each
+def _on_screen(output: str, cleaned: Callable[[str], str]) -> tuple[str, ...]:
     lines = [cleaned(_ESCAPES.sub("", line).rstrip("\r").rsplit("\r", 1)[-1])
              for line in output.split("\n")]
     while lines and not lines[-1].strip():
         lines.pop()
-    return lines
+    return tuple(lines)
 
 
 # ESC [ ... final (CSI), ESC ] ... BEL or ESC \ (OSC: titles, hyperlinks,

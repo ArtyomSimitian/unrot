@@ -95,10 +95,31 @@ def test_block_is_skipped_when_the_rest_uses_what_brew_installs() -> None:
     ("<details><summary>macOS</summary>\n\nIt has a watcher.\n\nIts log is there:\n\n", True),
     ("<details><summary>macOS is supported, too</summary>\n\nIts log is there:\n\n", False),
     ("<details><summary>macOS and Linux</summary>\n\nIts log is there:\n\n", False),
+    # Folded away, with its headings.
+    ("<details><summary>Windows</summary>\n\nGet the installer.</details>\n\n", False),
+    ("<details><summary>Others</summary>\n\n### macOS\n\nGet it.\n\n</details>\n\n", False),
+    ("> [!NOTE]\n> On macOS:\n\n", False),
+    ("## Windows, or by hand\n\n", True),
 ])
 def test_text_around_the_block(before: str, skipped: bool) -> None:
     [s] = _steps(f"# X\n\n{before}```bash\npip install x\n```\n")
     assert (s.skip_reason == "other OS") is skipped
+
+
+@pytest.mark.parametrize(("comment", "skipped"), [
+    ("# macOS and Linux", False), ("\n# Linux/Mac:", False), ("# On Ubuntu or WSL", False),
+    ("#Linux (bash)", False),
+    # Nothing about Linux, or more than its name.
+    ("# macOS", True), ("# WSL", True), ("# Install Linux", True), ("# Linux is next", True),
+    ("make\n# Linux", True),
+    ("# in the shell", True),
+])
+def test_a_block_that_says_it_is_for_linux_beats_the_heading(comment: str, skipped: bool) -> None:
+    [s] = _steps(f"# X\n\n## Windows, or by hand\n\n```bash\n{comment}\nmake x\n```\n")
+    assert (s.skip_reason == "other OS") is skipped
+    # The text right above it says more than a heading.
+    [s] = _steps(f"# X\n\nOn Windows:\n\n```bash\n{comment}\nmake x\n```\n")
+    assert s.skip_reason == "other OS"
 
 
 def test_a_step_after_one_for_macos_in_the_same_list_item_is_for_all() -> None:
@@ -136,6 +157,13 @@ def test_apple_silicon_beside_another_chip_drops_no_command() -> None:
     "git clone https://github.com/tu-usuario/x", "git clone https://github.com/seu_usuário/x",
     "git clone https://github.com/votre-utilisateur/x", "git clone https://github.com/DEIN-BENUTZERNAME/x",
     "x --user tuo-nome",
+    "curl -LO https://x.dev/v[VERSION]/x-[VERSION]-linux.tar.gz", "curl -LO https://x.dev/v{version}/x.tar.gz",
+    'curl -LO "https://x.dev/v{version}/x.tar.gz"', "wget https://x.dev/v[LATEST]/x", "wget https://x.dev/VERSION/x",
+    "wget https://x.dev/vVERSION", "wget https://x.dev/x-VERSION.tar.gz", "wget https://x.dev/x_vVERSION_linux",
+    "wget https://x.dev/{{VERSION}}/x", "pip install x==VERSION", "pip install 'x[a]==VERSION'",
+    "npm i x@VERSION", "go install x.dev/y@vVERSION", "pip install x==[version]",
+    "git clone -b vVERSION https://x.dev/y", "git clone --branch=[tag] https://x.dev/y",
+    "pnpm --filter ... build", "x --only web...",
     "x show [PATH] [--all]", 'IP="the IP address of the other machine"', "export N='your name of the demo'",
 ])
 def test_placeholders(command: str) -> None:
@@ -164,9 +192,34 @@ def test_placeholders(command: str) -> None:
     "x run --model SMALL", "x --lang EN", "x show [ab]", "[ALL]", "mkdir -p out/path",
     "mkdir /some\ntouch /some/file\ncat /some/file", "mkdir -p /some/dir/\ncd /some/dir",
     "ls a[.]*", "git log main...dev",
+    "mkdir a && cd $_", "curl -s -o /dev/null -w %{http_code} https://x.dev", "pnpm --filter web... build",
+    "pnpm --filter=web... build", "turbo run build -F ...web",
+    # A file of that name, what the shell or the tool puts in, or what is printed.
+    "curl -s https://x.dev/main/VERSION", "curl -s https://x.dev/VERSION.txt", "curl https://x.dev/X_VERSION-1/a",
+    "curl https://x.dev/releases/latest/a", "VERSION=1\ncurl https://x.dev/v${VERSION}/a$VERSION",
+    'cargo binstall --pkg-url "https://x.dev/v{version}/a" x', "x tag --format 'v{version}'",
+    "PY3_VERSION=3.11.4\nwget https://x.dev/$PY3_VERSION/x-$PY3_VERSION.tgz",
+    "k8s_VERSION=1\ncurl https://x.dev/v$k8s_VERSION/a",
+    "go list -f '{{.Version}}' x", 'echo "https://x.dev/v{VERSION}/a"', "x a@latest", "grep VERSION a",
+    "curl https://x.dev/CONVERSION/a", "git clone -b versions https://x.dev/y",
 ])
 def test_not_placeholders(command: str) -> None:
     assert _why(command, files={"f", "in.txt"}) is None
+
+
+@pytest.mark.parametrize(("name", "command", "blank"), [
+    ("VERSION", 'curl -LO "https://x.dev/{VERSION}/a"', False), ("VERSION", "pip install x==VERSION", False),
+    ("VERSION", "git clone -b vVERSION https://x.dev/y", False), ("tag", "wget https://x.dev/[tag]/a", False),
+    ("VER", "wget https://x.dev/VERSION/a", True), ("version", "wget https://x.dev/VERSION/a", True),
+    ("VERSION", "wget https://x.dev/VERSION/[tag]", True),
+])
+def test_a_version_that_is_set_above_only_lacks_its_dollar(name: str, command: str, blank: bool) -> None:
+    assert _why(f"{name}=1.2\n{command}") == ("placeholder" if blank else None)
+    assert _why(f"{command}\n{name}=1.2") == "placeholder"
+    assert _why(f"export {name}=1.2 && {command}") == ("placeholder" if blank else None)
+    # These set nothing for it.
+    assert _why(f"make {name}=1.2\n{command}") == _why(f"{name}=1.2 make\n{command}") == "placeholder"
+    assert _steps(f"```sh\n{name}=1.2\n```\n\n```sh\n{command}\n```\n")[1].unverified == "placeholder"
 
 
 @pytest.mark.parametrize(("command", "script"), [
@@ -385,6 +438,9 @@ def test_logins_and_deploys_need_an_account(command: str) -> None:
 
 @pytest.mark.parametrize("command", [
     "make deploy", "npm run deploy", "tool deploy --help", "uvx tool run", "tool build deploy",
+    # Only the name of a folder or a word.
+    "cd deploy", "ls deploy", "mkdir deploy && cd deploy", "rm -r deploy", "mkdir login", "grep login a.sh",
+    "cat login", "uv run ls deploy",
 ])
 def test_other_deploys_run(command: str) -> None:
     assert _why(command) is None
@@ -573,6 +629,7 @@ def test_new_patterns_are_linear() -> None:
 
 @pytest.mark.parametrize("piece", [
     "build", "client", "x", "/a", "a.b", "a.py ", "--port ", "-o a.py ", "localhost:",
+    "https://a/", "-VERSION", "{version", "[a", "a==", "frob-1.0/bin/", "dpkg ", "make install ",
 ])
 def test_long_words_take_linear_time(piece: str) -> None:
     text = piece * 10_000
@@ -643,6 +700,7 @@ def test_these_variables_are_no_placeholders(command: str) -> None:
     'read -p "Your $NAME" x', "export A=$B", "echo \\\\$AMOUNT", 'echo "a \\\\$AMOUNT"',
     # A virtualenv sets no variables of the README's, and a subshell keeps its own.
     "python3 -m venv v\nsource v/bin/activate\ngit ls-remote $REPO_URL", ". v/bin/activate && x $REPO_URL",
+    "x $_2",
     "x $(. /etc/os-release && echo $ID)\nx $REPO_URL", "(source a.sh)\nx $REPO_URL",
 ])
 def test_these_variables_are_still_placeholders(command: str) -> None:
@@ -672,6 +730,15 @@ def test_a_line_that_stops_leaves_nothing_behind() -> None:
         assert after.unverified == "needs your file", chain
     [_, after] = _steps("```sh\n. a.sh && x <your-key>\n```\n\n```sh\nx $REPO_URL\n```\n", files)
     assert after.unverified is None  # the reader has run it
+
+
+def test_a_subshell_that_stops_leaves_its_shell_as_it_was() -> None:
+    files = {"sub", "sub/there.py"}
+    for inside, after, why in (("cd sub", "python there.py", "needs your file"),
+                               ("cd gone", "python main.py", "needs your file"),
+                               ("source a.sh", "x $REPO_URL", "placeholder")):
+        md = f"```sh\n({inside} && x <your-key>)\n```\n\n```sh\n{after}\n```\n"
+        assert [s.unverified for s in _steps(md, files)] == ["placeholder", why]
 
 
 def test_a_subshell_keeps_its_folder() -> None:
@@ -760,6 +827,8 @@ def test_the_title_is_not_a_heading_for_another_shell(title: str) -> None:
 @pytest.mark.parametrize("note", [
     r"# On Windows: .venv\Scripts\activate", r"# On Windows, run .venv\Scripts\activate",
     "# Windows: .venv/Scripts/activate.bat", "# macOS: brew install python",
+    "# Fedora: sudo dnf install python3", "# Windows: py -m venv .venv", "# macOS: xcode-select --install",
+    "# Arch: `sudo pacman -S python`",
 ])
 def test_a_note_with_the_other_systems_command_is_no_label(note: str) -> None:
     lines = "python3 -m venv .venv\n{}source .venv/bin/activate{}\npip install x"
@@ -775,6 +844,11 @@ def test_a_trailing_note_gives_the_other_systems_command() -> None:
 @pytest.mark.parametrize("block", [
     "# Windows: use PowerShell\nset A=1", "# macOS, Apple silicon\npip install x-mac",
     "# macOS (Homebrew):\nx setup", "# On Windows, run\nset A=1",
+    # Words, no command.
+    "# macOS: brew\nx setup", "# macOS: use brew\nx setup", "# Windows: open PowerShell as admin\nx setup",
+    "# Windows: git bash only\nx setup", "# macOS: open Terminal\nx setup", "# macOS: just use pip\nx setup",
+    "# macOS: npm needs sudo\nx setup", "# macOS: pip install x\npip install x-mac",
+    "# macOS: make sure that it is there\nx setup", "# macOS, zsh: source ~/.zshrc\nx setup",
 ])
 def test_a_label_may_go_on_after_the_system(block: str) -> None:
     assert _one(block).reason == "other OS"
@@ -804,6 +878,23 @@ def test_prose_about_a_system_is_no_label(prose: str, skipped: bool) -> None:
     ("# macOS\npip install x\n\n# Linux\npip install x", "\n# Linux\npip install x\n"),
     ("brew install git node\ngit init a\nnode -v\nno-such", "git init a\nnode -v\nno-such\n"),
     ("brew install frob\n# Then\nfrob go", None),
+    # Linux has it another way.
+    ("brew install frob\nsudo curl -fsSLo /usr/local/bin/frob https://x.dev/frob-linux\nfrob go",
+     "sudo curl -fsSLo /usr/local/bin/frob https://x.dev/frob-linux\nfrob go\n"),
+    ("brew install frob\nwget https://x.dev/frob_1.0_amd64.deb\nsudo dpkg -i frob_1.0_amd64.deb\nfrob go",
+     "wget https://x.dev/frob_1.0_amd64.deb\nsudo dpkg -i frob_1.0_amd64.deb\nfrob go\n"),
+    ("brew install frob\ntar xzf frob-v1.0.tgz\nsudo mv frob-v1.0/frob /usr/local/bin/\nfrob go",
+     "tar xzf frob-v1.0.tgz\nsudo mv frob-v1.0/frob /usr/local/bin/\nfrob go\n"),
+    ("brew install frob\ngit clone https://x.dev/Frob.git\ncd Frob && make\nsudo make install\nfrob go",
+     "git clone https://x.dev/Frob.git\ncd Frob && make\nsudo make install\nfrob go\n"),
+    ("brew install frob\ncurl -sS https://frob.dev/get.sh | sudo bash\nfrob go",
+     "curl -sS https://frob.dev/get.sh | sudo bash\nfrob go\n"),
+    ("brew install frob\nsudo install -m 755 frob-linux /usr/local/bin/frob\nfrob go",
+     "sudo install -m 755 frob-linux /usr/local/bin/frob\nfrob go\n"),
+    ("brew install frob\ncurl https://x.dev/frob | sudo tee /usr/local/bin/frob >/dev/null\nfrob go",
+     "curl https://x.dev/frob | sudo tee /usr/local/bin/frob >/dev/null\nfrob go\n"),
+    ("brew install frob\ncurl https://x.dev/frob > ~/bin/frob\nfrob go",
+     "curl https://x.dev/frob > ~/bin/frob\nfrob go\n"),
 ])
 def test_an_install_for_another_os_is_dropped_alone(block: str, left: str | None) -> None:
     s = _one(block)
@@ -815,6 +906,20 @@ def test_an_install_for_another_os_is_dropped_alone(block: str, left: str | None
     ("brew install frob\nmkdir b && cd b\nfrob ..\nmake", "mkdir b && cd b\n", 6),
     ("brew install frob\npip install x\nfrob go && ls\nfrob x || true\nmake", "pip install x\n", 6),
     ("brew install frob\npip install frobnicate\nfrob go", "pip install frobnicate\n", 6),
+    # These only name it, or come too late.
+    ("brew install frob\ngit clone https://x.dev/frob\nfrob go", "git clone https://x.dev/frob\n", 6),
+    ("brew install frob\ngit clone https://x.dev/frob-demo\nmake install\nfrob go",
+     "git clone https://x.dev/frob-demo\nmake install\n", 7),
+    ("brew install frob\ncp frob/a.txt .\nfrob go", "cp frob/a.txt .\n", 6),
+    ("brew install frob\ncurl -O https://x.dev/frob/a.sh\nfrob go", "curl -O https://x.dev/frob/a.sh\n", 6),
+    ("brew install frob\nls\nfrob go\nsudo mv frob /usr/bin", "ls\n", 6),
+    ("brew install frob\nexport FROB=/opt/homebrew/bin/frob\nfrob go",
+     "export FROB=/opt/homebrew/bin/frob\n", 6),
+    ("brew install frob\nln -s /opt/homebrew/bin/frob ~/bin/frob\nfrob go",
+     "ln -s /opt/homebrew/bin/frob ~/bin/frob\n", 6),
+    ("brew install frob\ncp /usr/local/bin/frob old\nfrob go", "cp /usr/local/bin/frob old\n", 6),
+    ("brew install frob\ncurl -O https://x.dev/bin/frob\nfrob go", "curl -O https://x.dev/bin/frob\n", 6),
+    ("brew install frob\ndpkg -s frob\nfrob go", "dpkg -s frob\n", 6),
 ])
 def test_a_block_stops_where_it_needs_a_dropped_install(block: str, left: str | None, line: int) -> None:
     # What comes after `cmake ..` can't work without it, and isn't the README's mistake.

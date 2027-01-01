@@ -6,6 +6,7 @@ command's syntax."""
 
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
 from collections import Counter
@@ -27,8 +28,17 @@ KNOWN = frozenset("""
     python2 python3 rm rsync ruby ruff rustup rye scoop scp screen sed set sh snap source sqlite3 ssh
     streamlit systemctl tar tee tmux torchrun touch tox tree uname unset unzip uv uvicorn uvx
     vim virtualenv wandb wget which winget xbps-install xcode-select yarn yay yum zcat zsh zypper
-    . if for while case
+    add-apt-repository autoreconf ldconfig setcap . if for while case
 """.split())
+
+# Known by what comes after them, as "[ OK ] x", "test 1 passed" and "hash 3f2a" are often output:
+# `[ -f x ] && y`, `hash -r`.
+_KNOWN_BY_THE_REST = re.compile(
+    r"(?:\[ [^]\n]+ \]|\[\[ [^]\n]+ \]\]|test [^&|;\n]+)\s*(?:&&|\|\||;)|hash -r$")
+
+# `[ -f ~/.x ] && . ~/.x` returns 1 where there is no such file. As the last command of a block that is
+# its result, and looks like a failure.
+_ONLY_IF = re.compile(r"(?:\[ [^]\n]+ \]|\[\[ [^]\n]+ \]\]|test [^&|;\n]+)\s*&&(?!.*\|\|)")
 
 # What may come before the command's name.
 _ASSIGN = re.compile(r"[A-Za-z_]\w*\+?=")
@@ -56,6 +66,8 @@ _PROSE = frozenset("""
 
 # Known, but no proof on their own, unless a shell-tagged block runs them too.
 _NO_PROOF = {"deactivate", "easy_install"}
+# `sudo dpkg -i ./x.deb`
+_DEB = re.compile(r"(?:sudo )?dpkg (?:-i|--install) [\"']?(?:\./)?([^\s/\"']+\.deb)(?=[\s\"']|$)")
 # `demo --help`, `demo init -h  # all options`
 _ASKS_HELP = re.compile(r"([\w.-]+)(?: [a-z][\w-]*){0,2} (?:--help|--version|-h)(?:\s+#.*)?")
 
@@ -66,10 +78,17 @@ def looks_like_commands(lines: Iterable[str], names: Collection[str] = (),
     it starts with a KNOWN command, one of `names` (see readme_commands),
     or a path to a program. One of the repo's own `programs` counts only when
     asked for help. A block whose first command follows a `$ `
-    prompt needs no more proof: the other lines are its output."""
-    found = False
+    prompt needs no more proof: the other lines are its output. Not if the
+    last command is only for where a test says yes (_ONLY_IF). `dpkg -i x.deb`
+    counts below a line that gets x.deb: else the reader has it from elsewhere."""
+    found = only_if = False
+    files: set[str] = set()  # the last part of each word so far
     scan: Scanner | None = None
     for line in lines:
+        deb = _DEB.match(line.strip())
+        gets = deb is not None and deb[1] in files
+        if ".deb" in line and not line.lstrip().startswith("#"):
+            files.update(w.strip("\"'").rpartition("/")[2] for w in line.split())
         if scan is not None and scan.needs_more():
             scan.feed(line)
             continue
@@ -87,11 +106,12 @@ def looks_like_commands(lines: Iterable[str], names: Collection[str] = (),
         if word is None:
             continue  # only assignments, as in a .env file: no proof either way
         helps = _ASKS_HELP.fullmatch(text)
-        if not _is_command(text, names) and not (helps and helps[1] in programs):
+        if not gets and not _is_command(text, names) and not (helps and helps[1] in programs):
             return False
         found = found or word not in _NO_PROOF or word in names
+        only_if = _ONLY_IF.match(" ".join(text.split())) is not None
     # Still open at the end: an apostrophe in prose, or Python's `for x in y:`.
-    return found and not (scan is not None and scan.needs_more())
+    return found and not only_if and not (scan is not None and scan.needs_more())
 
 
 # First lines no command has. A label or YAML key ("Passed Checks: 1"), a
@@ -206,10 +226,24 @@ def _is_other_code(lines: list[str]) -> bool:
     return bool(found) and not rest.strip() and all(_SQL.match(part.strip()) for part in found)
 
 
+def _is_for_an_interpreter(first: str) -> bool:
+    """Whether a first line says that the rest is for bats, Python or the like: `#!/usr/bin/env bats`,
+    `#!/usr/bin/env -S uv run --script`. Not for a shell, nor for nix-shell, which may start one."""
+    if not re.match(r"\s*#!\s*/", first):
+        return False
+    words = [w.rpartition("/")[2] for w in first.partition("#!")[2].split()]
+    if words[0] == "env":
+        words = [w for w in words[1:] if not w.startswith("-") and "=" not in w]
+    return bool(words) and not words[0].endswith(("sh", "shell"))
+
+
 def cannot_be_commands(lines: Iterable[str]) -> bool:
     """Whether a shell-tagged block is something else: its first line can't
     be a command (output, a file tree, config, a list of options), and no
-    other line is one we know."""
+    other line is one we know. Or it is a program for something else than a shell."""
+    lines = list(lines)
+    if _is_for_an_interpreter(next(filter(str.strip, lines), "")):
+        return True
     lines = [ln for ln in lines if ln.strip() and not ln.lstrip().startswith("#")]
     if _OUTPUT_START.match("\n".join(lines[:2])) or _is_help(lines) or _is_other_code(lines):
         return True
@@ -273,6 +307,37 @@ def _is_symbol(char: str) -> bool:
     return unicodedata.category(char) == "So" and char not in _PROMPT_SIGNS
 
 
+# 42, 3.5, 90%, ['a', 'b']
+_VALUE = re.compile(r"[-+]?\d+(?:\.\d+)*%?|\['[^']*'(?:, '[^']*')*\]")
+
+
+def _is_value(text: str) -> bool:
+    """Whether a line is nothing but a number or a list, which no shell has a command for."""
+    if text[0] in "[{" and text[-1] in "]}":
+        try:
+            json.loads(text)
+            return True
+        except (ValueError, RecursionError):
+            pass
+    return _VALUE.fullmatch(text) is not None
+
+
+_MOST_LINES = 500  # of one value
+
+
+def _value_over_lines(lines: list[str], start: int) -> int:
+    """How many lines from `start` on are one JSON list or object, as `jq` prints it, from its `[` to the
+    `]` that is as far in; 0 if none."""
+    first = lines[start].rstrip()
+    if first.strip() not in ("[", "{"):
+        return 0
+    end = first.replace("[", "]").replace("{", "}")
+    for i in range(start + 1, min(start + _MOST_LINES, len(lines))):
+        if lines[i].rstrip() == end:
+            return i + 1 - start if _is_value("".join(lines[start:i + 1]).strip()) else 0
+    return 0
+
+
 def _is_printed(text: str, names: Collection[str], below: bool, after: str) -> bool:
     """Whether a line is surely no command. `below`: right below another such line; `after`:
     the line below it."""
@@ -281,7 +346,7 @@ def _is_printed(text: str, names: Collection[str], below: bool, after: str) -> b
         return False
     if not below and (m := _BEFORE_COMMAND.match(text)) and _is_command(text[m.end():], names):
         return False  # "Then: demo init": the reader is to run that
-    if _is_symbol(word[0]) or _PRINTED.match(text) or _heads_table(text, after) or (
+    if _is_symbol(word[0]) or _PRINTED.match(text) or _is_value(text) or _heads_table(text, after) or (
             below and word[0] not in _PROMPT_SIGNS and _NO_NAME.match(text)):
         return True
     prose = [w.rstrip(".,:").lower() in _PROSE for w in (word, *rest)]
@@ -308,6 +373,8 @@ def printed_lines(lines: list[str], names: Collection[str] = ()) -> set[int]:
     indent: int | None = None
     printing = rows = False
     for i, line in enumerate(lines):
+        if i in found:
+            continue
         if scan is not None and scan.needs_more():
             scan.feed(line)
             continue
@@ -318,6 +385,10 @@ def printed_lines(lines: list[str], names: Collection[str] = ()) -> set[int]:
             continue
         if _CRON.match(text) and not text.endswith("\\"):
             found.add(i)
+            continue
+        if indent is not None and (value := _value_over_lines(lines, i)):
+            found.update(range(i, i + value))
+            printing = True
             continue
         if text.startswith("#") or _is_command(text, names):
             printing = False
@@ -380,10 +451,11 @@ def is_shown_output(lines: Iterable[str], lead_in: str, commands: Collection[str
 # rest may well be the command. Nor do `tr [a-z] [A-Z]` and `sort <in.txt | uniq> out.txt`.
 _USAGE = re.compile(r"""
     (?<=[^\s])[ \t]+\[(?![A-Za-z]-[A-Za-z][^\s\]]*\] | (?:INFO|WARN|ERROR|DEBUG|OK)\])
-        (?:\.\.\.[ ]?)?[A-Za-z][^\]\[\n,=]*\](?=[\s:]|$)
+        (?:\.\.\.[ ]?)?[A-Za-z][^\]\[\n,=]*\](?=[\s:]|\|[\[<]|$)
     | [ \t]\[[a-z][\w ]*[ ]?\.\.\.\](?=\s|$) | [ \t]\[\+[A-Za-z][^\[\]\n]*[ ]\.\.\.\](?=\s|$)
     | <(?![\w./-]*\.\w+[ ]*\|)\w[^<>\n&;()|]*\|[^<>\n&;()]*\w>(?=\s|$) | ^[ \t]*<\w[\w -]*>(?=\s)
 """, re.VERBOSE | re.MULTILINE)
+# `--in [image folder]|[image path]` is a choice, `ls [abc]|wc` isn't.
 # `--target greatest|newest|minor`, unless a part is a command to pipe into.
 _CHOICE = re.compile(r"\s--[\w-]+[ =]([a-z][\w-]*(?:\|[a-z][\w-]*){2,})(?=\s|$)")
 _FILTERS = KNOWN | {"cut", "head", "jq", "less", "more", "sort", "tail", "tr", "uniq", "wc", "xargs"}
@@ -499,6 +571,8 @@ def _is_command(command: str, names: Collection[str]) -> bool:
         return False
     if words[0] != "echo" and "→" in _QUOTED.sub("", command).split(" #")[0].split():
         return False  # "demo init → demo plan → demo run", the order of things
+    if _KNOWN_BY_THE_REST.match(" ".join(words)):
+        return True
     word, args = words[0].rstrip(";"), words[1:4]
     comment = next((i for i, a in enumerate(args) if a.startswith("#")), len(args))
     args = args[:comment]

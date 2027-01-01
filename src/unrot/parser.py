@@ -7,7 +7,7 @@ The parser only records what is in the file. Deciding what a block means
 import html as html_lib
 import re
 from collections.abc import Collection, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
@@ -65,6 +65,10 @@ class Block:
     summary: tuple[str, ...] = ()
     """The <summary> of each <details> that the block is in, innermost first."""
 
+    lost: tuple[int, ...] = ()
+    """README lines of the unrot comments above it, up to the block before, that no block
+    gets: with a heading below them, say. The last block also has those below it."""
+
 
 @dataclass(frozen=True)
 class InlineCode:
@@ -79,7 +83,9 @@ class InlineCode:
     heading_levels: tuple[int, ...]
 
 
-_DIRECTIVE = re.compile(r"unrot\s*:(.*)", re.DOTALL | re.IGNORECASE)
+# `unrot: skip`, and without its colon only what can't be a sentence: not "unrot runs this".
+_DIRECTIVE = re.compile(r"unrot(?:\s*:(.*)|\s+((?:skip|no[-_]?run)(?![\w-]).*|(?:run|background)$))",
+                        re.DOTALL | re.IGNORECASE)
 
 # "commonmark" rather than the default preset, so what counts as a code block
 # matches the spec GitHub builds on, plus GitHub's tables: without them a
@@ -128,23 +134,68 @@ def _comments(html: str) -> list[tuple[int, str, int]]:
     return out
 
 
+def _tokens(text: str) -> list[Token]:
+    """The Markdown's tokens, without what a browser hides: below `<div>` and `<!-- old way:`, a blank
+    line ends the HTML for Markdown, but the comment goes on up to its `-->`. Without one, all stays."""
+    tokens = _md.parse(text.removeprefix("\ufeff"))
+    out: list[Token] = []
+    i = ends = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        out.append(tok)
+        i += 1
+        if tok.type != "html_block" or not (found := _comments(tok.content)) or (
+                found[-1][2] < len(tok.content) or tok.content.endswith("-->")):
+            continue
+        ends = next((j for j in range(max(i, ends), len(tokens)) if _ends_comment(tokens[j])), len(tokens))
+        if ends == len(tokens):
+            continue
+        last, i = tokens[ends], ends + 1
+        if last.type == "html_block":  # the rest of it can be seen, and its lines still count
+            hidden, _, rest = last.content.partition("-->")
+            last.content = "\n" * hidden.count("\n") + rest
+            i = ends
+    return out
+
+
+def _ends_comment(tok: Token) -> bool:
+    """Whether a `-->` is in HTML or in a text, not in code, where it may be an arrow."""
+    return tok.type == "html_block" and "-->" in tok.content or tok.type == "inline" and any(
+        c.type in ("text", "html_inline") and "-->" in c.content for c in tok.children or [])
+
+
+def _directive_lines(tok: Token) -> Iterator[int]:
+    """The README lines of the directives in some HTML, or within a text, where they do nothing."""
+    if tok.type not in ("html_block", "inline") or tok.map is None or "unrot" not in tok.content.lower():
+        return
+    html = tok.content if tok.type == "html_block" else "".join(
+        c.content if c.type == "html_inline" else "\n" * ("break" in c.type) for c in tok.children or [])
+    line, counted = tok.map[0] + 1, 0
+    for start, body, _ in _comments(html):
+        line += html.count("\n", counted, start)
+        counted = start
+        if read_directive(body) is not None:
+            yield line
+
+
 def _trailing_directive(html: str) -> str | None:
     """The last directive in an HTML block, if only opening tags (or
     nothing) follow it: `</details>\n<!-- unrot: skip -->` still sits right
     on top of the next fence, `<!-- unrot: skip -->\n<hr>` doesn't."""
     for _, body, end in reversed(_comments(html)):
-        if (found := _directive(body)) is not None:
+        if (found := read_directive(body)) is not None:
             after, _ = _split_comments(html[end:])
             return found if not after.strip() or _html_shape(after)[0] else None
     return None
 
 
-def _directive(body: str) -> str | None:
-    """Text after "unrot:" in a comment body; None if it isn't one or is empty."""
-    m = _DIRECTIVE.match(body.strip())
+def read_directive(body: str) -> str | None:
+    """Text after "unrot:" in a comment body; None if it isn't one or is empty. `<!--- x --->`
+    has a dash too many on both sides."""
+    m = _DIRECTIVE.match(body.strip("- \t\r\n"))
     if not m:
         return None
-    return m.group(1).strip() or None
+    return (m[1] or m[2] or "").strip() or None
 
 
 def _tags(html: str) -> list[tuple[str, str, bool, bool]]:
@@ -250,8 +301,18 @@ def _text_above(html: str) -> str | None:
     return html_lib.unescape(" ".join(said.split())) or None
 
 
-def _enter_details(html: str, inside: list[str]) -> None:
-    """Note which <details> an HTML block opens and closes, by their summaries."""
+@dataclass
+class _Details:
+    """A <details> that is open."""
+
+    above: list[tuple[int, str]]
+    """The heading path where it opens. What is left of that goes on below it: its own headings are
+    folded away with it, and a section that one of them ended isn't taken up again."""
+    summary: str = ""
+
+
+def _enter_details(html: str, inside: list[_Details], headings: list[tuple[int, str]]) -> None:
+    """Note which <details> some HTML opens and closes, and drop the headings in a closed one."""
     text: list[str] | None = None
     for kind, value, closing, _ in _tags(html):
         if kind == "text":
@@ -259,13 +320,25 @@ def _enter_details(html: str, inside: list[str]) -> None:
                 text.append(value)
         elif value == "details" and closing:
             text = None
-            del inside[-1:]
+            if inside:
+                headings[:] = [h for h, was in zip(headings, inside.pop().above, strict=False) if h is was]
         elif value == "details":
-            inside.append("")
+            inside.append(_Details([*headings]))
         elif value == "summary":
             if closing and text is not None and inside:
-                inside[-1] = " ".join("".join(text).split())[:_HEADING_CHARS]
+                inside[-1].summary = " ".join("".join(text).split())[:_HEADING_CHARS]
             text = None if closing else []
+
+
+def _html_in(tok: Token) -> str:
+    """The HTML of a block or within a text, without its comments. `a < b` and `<b>` in code open nothing."""
+    if tok.type == "inline":
+        parts = [(c.type == "html_inline", c.content) for c in tok.children or []]
+        if not any(is_html for is_html, _ in parts):
+            return ""
+        return _split_comments("".join(
+            text if is_html else text.replace("<", " ") or " " for is_html, text in parts))[0]
+    return _split_comments(tok.content)[0]
 
 
 def _html_shape(html: str) -> tuple[bool, str | None, bool]:
@@ -317,6 +390,8 @@ def _html_shape(html: str) -> tuple[bool, str | None, bool]:
 
 _HEADING_CHARS = 500  # each block under it gets a copy
 _MOST_DETAILS = 5
+# "> [!NOTE]", which GitHub shows as the title of a box.
+_ALERT = re.compile(r"\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*\n", re.IGNORECASE)
 
 
 def _plain_text(inline: Token) -> str:
@@ -336,14 +411,14 @@ def _plain_text(inline: Token) -> str:
 def first_heading(text: str, tag: str = "h") -> str:
     """The README's title, or "" if it has no heading near its top. With `tag`
     "h1", the first of that level."""
-    tokens = _md.parse(text.removeprefix("\ufeff")[:20_000])
+    tokens = _tokens(text[:20_000])
     return next((_plain_text(tokens[i + 1]) for i, tok in enumerate(tokens)
                  if tok.type == "heading_open" and tok.level == 0 and tok.tag.startswith(tag)), "")
 
 
 def heading_lines(text: str) -> list[int]:
     """The README lines of its headings, as they count for Block.headings."""
-    return [tok.map[0] + 1 for tok in _md.parse(text.removeprefix("\ufeff"))
+    return [tok.map[0] + 1 for tok in _tokens(text)
             if tok.type == "heading_open" and tok.level == 0 and tok.map]
 
 
@@ -405,9 +480,10 @@ def inline_code(text: str, tables: bool = False, own: Collection[str] = ()) -> l
     text around it is the whole row, in order. An install command in a quote
     counts, too, if that is all there is under "Installation" and the README has no other,
     and one of the project's `own` names as a paragraph of its own under that heading."""
-    tokens = _md.parse(text.removeprefix("\ufeff"))
+    tokens = _tokens(text)
     out: list[InlineCode] = []
     headings: list[tuple[int, str]] = []
+    details: list[_Details] = []
     row, says = 0, ""
     for i, tok in enumerate(tokens):
         if tok.type == "tr_open" and tok.map is not None:
@@ -419,6 +495,8 @@ def inline_code(text: str, tables: bool = False, own: Collection[str] = ()) -> l
             while headings and headings[-1][0] >= level:
                 headings.pop()
             headings.append((level, _plain_text(tokens[i + 1])))
+        elif tok.type in ("html_block", "inline"):
+            _enter_details(_html_in(tok), details, headings)
         elif tok.type == "td_open" if tables else tok.type == "paragraph_open" and tok.map is not None:
             paragraph = tokens[i + 1]
             first = row if tables or tok.map is None else tok.map[0]
@@ -446,7 +524,7 @@ _INTRODUCES = re.compile(r"[:：][*_]{0,3}\s*$")
 def paragraphs(text: str) -> Iterator[tuple[int, list[str]]]:
     """The paragraphs of a markdown document, as (line of the first one, lines)."""
     lines = re.split(r"\r\n?|\n", text.removeprefix("\ufeff"))
-    for tok in _md.parse("\n".join(lines)):
+    for tok in _tokens("\n".join(lines)):
         if tok.type == "paragraph_open" and tok.map is not None:
             yield tok.map[0] + 1, lines[tok.map[0]:tok.map[1]]
 
@@ -458,13 +536,14 @@ def parse(text: str) -> list[Block]:
     state: the heading path, the paragraph just before the current
     position, and a pending <!-- unrot: ... --> directive.
     """
-    tokens = _md.parse(text.removeprefix("\ufeff"))
+    tokens = _tokens(text)
     blocks: list[Block] = []
 
     headings: list[tuple[int, str]] = []  # (level, text)
     prev_para: str | None = None  # set only while the last block token was a paragraph
     directive: str | None = None  # set only while the last block token was a directive
-    details: list[str] = []  # the summaries of the open <details>
+    details: list[_Details] = []  # the open ones
+    unclaimed: list[int] = []  # the lines of the directives since the last block
 
     def add(text: str, info: str, start: int, fenced: bool, prose: str | None, says: str | None) -> None:
         # Count "\n" only: splitlines() would also split on \f, \u2028
@@ -485,15 +564,22 @@ def parse(text: str) -> list[Block]:
                 heading_levels=tuple(n for n, _ in path),
                 directive=says,
                 indented=not fenced,
-                summary=tuple(s for s in reversed(details[-_MOST_DETAILS:]) if s),
+                summary=tuple(d.summary for d in reversed(details[-_MOST_DETAILS:]) if d.summary),
+                lost=tuple(unclaimed[:-1] if says else unclaimed),
             )
         )
+        unclaimed.clear()
 
     for i, tok in enumerate(tokens):
-        if tok.type == "inline":
-            continue  # read through its parent's _open token below
+        unclaimed += _directive_lines(tok)
+        if tok.type == "inline":  # its text is read through its parent's _open token below
+            # "Get the [installer](...).</details>": one that opens or ends within a line.
+            were_open = len(details)
+            _enter_details(_html_in(tok), details, headings)
+            if len(details) < were_open:
+                prev_para = None  # folded away with the rest of it
 
-        if tok.type == "heading_open" and tok.level == 0 and _ONLY_OR.match(tokens[i + 1].content):
+        elif tok.type == "heading_open" and tok.level == 0 and _ONLY_OR.match(tokens[i + 1].content):
             prev_para = tokens[i + 1].content  # "# or" between two blocks
             directive = None
 
@@ -505,7 +591,7 @@ def parse(text: str) -> list[Block]:
             prev_para = directive = None
 
         elif tok.type == "paragraph_open":
-            prev_para = tokens[i + 1].content
+            prev_para = _ALERT.sub("", tokens[i + 1].content) if tok.level else tokens[i + 1].content
             directive = None
 
         elif tok.type == "paragraph_close":
@@ -513,14 +599,14 @@ def parse(text: str) -> list[Block]:
 
         elif tok.type == "html_block":
             html, comments = _split_comments(tok.content)
-            found = [d for body in comments if (d := _directive(body)) is not None]
+            found = [d for body in comments if (d := read_directive(body)) is not None]
             if not html.strip():
                 # Comments don't break the link between a paragraph and the
                 # next block; a directive comment also attaches to that block.
                 if found:
                     directive = found[-1]
                 continue
-            _enter_details(html, details)
+            _enter_details(html, details, headings)
             only_opens, summary, opens = _html_shape(html)
             if only_opens:
                 # Opening tags let the paragraph above reach the block inside
@@ -537,6 +623,7 @@ def parse(text: str) -> list[Block]:
                 directive = _trailing_directive(tok.content)
                 assert tok.map is not None
                 for n, pre in enumerate(_pres(tok.content)):
+                    unclaimed.clear()  # which comment in there is whose, isn't looked at
                     # The first one may follow a Markdown paragraph.
                     first = n == 0
                     add(pre.text, pre.lang, tok.map[0] + 1 + pre.line, True,
@@ -566,4 +653,6 @@ def parse(text: str) -> list[Block]:
             # separates the next block from earlier prose and directives.
             prev_para = directive = None
 
+    if unclaimed and blocks:
+        blocks[-1] = replace(blocks[-1], lost=(*blocks[-1].lost, *unclaimed))
     return blocks

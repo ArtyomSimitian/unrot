@@ -9,7 +9,7 @@ from collections.abc import Collection
 
 from unrot.check import is_installer
 from unrot.commands import looks_like_commands
-from unrot.parser import paragraphs
+from unrot.parser import paragraphs, read_directive
 from unrot.planner import Step
 from unrot.rules import commands_by_line
 from unrot.script import split_lines
@@ -17,8 +17,13 @@ from unrot.script import split_lines
 # "ssh config manager", "docker" in a list of what is needed: words, too, unless one of these is there.
 _OPTION = re.compile(r"\s--?[A-Za-z]|\\$", re.MULTILINE)
 _SENTENCE = re.compile(r"[^\x00-\x7f]|[`*]|[.:,;!?]$|\]\(", re.MULTILINE)
-_SKIPPED = re.compile(r"<!--\s*unrot\s*:[^\n]*-->\s*$")
+_COMMENT = re.compile(r"<!--((?:(?!-->)[^\n])*)-->\s*$")
 MOST = 5
+
+
+def _skipped(above: str) -> bool:
+    """Whether the lines above end with one of the README's comments for unrot."""
+    return (m := _COMMENT.search(above)) is not None and read_directive(m[1]) is not None
 
 
 def outside_blocks(markdown: str, steps: Collection[Step]) -> list[str]:
@@ -32,7 +37,7 @@ def outside_blocks(markdown: str, steps: Collection[Step]) -> list[str]:
         if (looks_like_commands(text.split("\n")) and not _SENTENCE.search(text)
                 and (_OPTION.search(text) or any(map(is_installer, text.split("\n"))))
                 and shown.isdisjoint(range(first, first + len(lines)))
-                and not _SKIPPED.search("\n".join(all_lines[max(first - 3, 0):first - 1]))):
+                and not _skipped("\n".join(all_lines[max(first - 3, 0):first - 1]))):
             found.append(f"lines {first}-{first + len(lines) - 1}" if len(lines) > 1 else f"line {first}")
     if not found:
         return []
