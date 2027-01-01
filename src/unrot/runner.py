@@ -1499,10 +1499,13 @@ class ShellSession:
         """Copy a folder's contents to `dest` in the container, as root's,
         but for the files and folders that aren't `wanted`, by their path in it.
         Not with `docker cp`: it writes to the container's files from the
-        outside, and gVisor keeps those inside the sandbox."""
+        outside, and gVisor keeps those inside the sandbox.
+        Of files that are hard links to each other each is a file of its own, as in
+        a clone: the first one may not be wanted, and the others would point to nothing."""
         assert self.container_id is not None
 
         def chosen(entry: tarfile.TarInfo) -> tarfile.TarInfo | None:
+            tar.inodes.clear()  # type: ignore[attr-defined]  # by which tarfile knows the second one
             return _as_root(entry) if wanted(entry.name.removeprefix("./")) else None
 
         with tempfile.TemporaryFile() as stderr:  # not a pipe, which could fill up while we write

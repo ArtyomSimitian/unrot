@@ -1942,6 +1942,21 @@ def test_a_copy_that_fails_in_the_container_says_why(tmp_path) -> None:
         shell._copy_in(tmp_path / "repo", "/x", timeout=0.3)
 
 
+def test_a_hard_link_to_a_file_that_is_not_copied(tmp_path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for name in ("0.txt", "a.txt", "b.txt"):  # one file, whose first name git ignores
+        (repo / name).hardlink_to(repo / "0.txt") if name != "0.txt" else (repo / name).write_text("one\n")
+    (repo / "c.txt").symlink_to("a.txt")
+    shell = _session(tmp_path / "docker", f"cat >'{tmp_path}/copy.tar'")
+    shell._copy_in(repo, "/x", wanted=lambda name: name != "0.txt")
+    (tmp_path / "there").mkdir()
+    subprocess.run(["tar", "-xf", tmp_path / "copy.tar", "-C", tmp_path / "there"], check=True)
+    assert {p.name: p.read_text() for p in (tmp_path / "there").iterdir()} == {
+        "a.txt": "one\n", "b.txt": "one\n", "c.txt": "one\n"}
+    assert (tmp_path / "there" / "c.txt").is_symlink()
+
+
 def test_a_copy_that_cannot_be_read_says_why(tmp_path, monkeypatch) -> None:
     (tmp_path / "repo").mkdir()
     (tmp_path / "repo" / "secret").write_text("x")
