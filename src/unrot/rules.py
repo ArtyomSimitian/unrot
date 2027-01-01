@@ -1776,13 +1776,24 @@ _NAME_OF_FILE = re.compile(
 _BIN = re.compile(r"(?:^|/)s?bin(?:/|$)")
 
 
+def _fills_bin(c: Simple) -> bool:
+    """Whether a command puts a program into a folder `bin`, or installs a `.deb` file. Not if it only
+    names one, as `export X=/opt/homebrew/bin/x` does."""
+    args = c.args()
+    if c.name == "dpkg":
+        return not {"-i", "--install"}.isdisjoint(args)
+    into = args[-1:] if c.name in ("cp", "mv", "install") else (
+        [a for a in args if "://" not in a] if c.name in ("curl", "wget", "tar", "unzip", "tee") else [])
+    return any(map(_BIN.search, [*into, *c.writes]))
+
+
 def _programs_put(commands: list[Simple], sources: set[str]) -> set[str]:
     """The programs that a line puts there without a package manager: into a folder `bin`, from a `.deb`
     file, with the script of its site (`curl https://x.dev/demo/install.sh | sh`), or from its `sources`
     with `make install`. To those it adds what the line gets."""
     words = [a.lower() for c in commands for a in [*c.args(), *c.writes]]
     named = {m[0] for w in words if (m := _NAME_OF_FILE.match(posixpath.basename(w.rstrip("/"))))}
-    found = set(named) if any(c.name == "dpkg" for c in commands) or any(map(_BIN.search, words)) else set()
+    found = set(named) if any(map(_fills_bin, commands)) else set()
     for c, into in pairwise(commands):
         if c.piped and c.name in ("curl", "wget") and into.name in ("sh", "bash"):
             found |= {part for w in words if "://" in w for part in re.split(r"[/.]", w)}

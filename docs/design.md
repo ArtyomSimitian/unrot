@@ -182,7 +182,7 @@ Rules run in order; the first match wins, and the match is the reason:
    command that uses
    what only a dropped one installs (`cmake ..` after `brew install cmake`)
    ends the block there, `couldn't-verify: other OS`, unless the image has it
-   (`git`, `python`, `node`, ...) or a line above puts it there another way (into a folder `bin`, from a `.deb`
+   (`git`, `python`, `node`, ...) or a line above puts it there another way (copied or downloaded into a folder `bin`, from a `.deb`
    file, `make install` of its source, or the script of its site): what follows may need what it makes.
    Nothing left but comments and such commands -> `skip: other OS`. A program or folder by its
    Windows path is for Windows too (`.venv\Scripts\python`, `.venv/Scripts/pip`, `.\run`, `C:\x\y.exe`,

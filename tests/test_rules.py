@@ -872,6 +872,12 @@ def test_prose_about_a_system_is_no_label(prose: str, skipped: bool) -> None:
      "git clone https://x.dev/Frob.git\ncd Frob && make\nsudo make install\nfrob go\n"),
     ("brew install frob\ncurl -sS https://frob.dev/get.sh | sudo bash\nfrob go",
      "curl -sS https://frob.dev/get.sh | sudo bash\nfrob go\n"),
+    ("brew install frob\nsudo install -m 755 frob-linux /usr/local/bin/frob\nfrob go",
+     "sudo install -m 755 frob-linux /usr/local/bin/frob\nfrob go\n"),
+    ("brew install frob\ncurl https://x.dev/frob | sudo tee /usr/local/bin/frob >/dev/null\nfrob go",
+     "curl https://x.dev/frob | sudo tee /usr/local/bin/frob >/dev/null\nfrob go\n"),
+    ("brew install frob\ncurl https://x.dev/frob > ~/bin/frob\nfrob go",
+     "curl https://x.dev/frob > ~/bin/frob\nfrob go\n"),
 ])
 def test_an_install_for_another_os_is_dropped_alone(block: str, left: str | None) -> None:
     s = _one(block)
@@ -890,6 +896,13 @@ def test_an_install_for_another_os_is_dropped_alone(block: str, left: str | None
     ("brew install frob\ncp frob/a.txt .\nfrob go", "cp frob/a.txt .\n", 6),
     ("brew install frob\ncurl -O https://x.dev/frob/a.sh\nfrob go", "curl -O https://x.dev/frob/a.sh\n", 6),
     ("brew install frob\nls\nfrob go\nsudo mv frob /usr/bin", "ls\n", 6),
+    ("brew install frob\nexport FROB=/opt/homebrew/bin/frob\nfrob go",
+     "export FROB=/opt/homebrew/bin/frob\n", 6),
+    ("brew install frob\nln -s /opt/homebrew/bin/frob ~/bin/frob\nfrob go",
+     "ln -s /opt/homebrew/bin/frob ~/bin/frob\n", 6),
+    ("brew install frob\ncp /usr/local/bin/frob old\nfrob go", "cp /usr/local/bin/frob old\n", 6),
+    ("brew install frob\ncurl -O https://x.dev/bin/frob\nfrob go", "curl -O https://x.dev/bin/frob\n", 6),
+    ("brew install frob\ndpkg -s frob\nfrob go", "dpkg -s frob\n", 6),
 ])
 def test_a_block_stops_where_it_needs_a_dropped_install(block: str, left: str | None, line: int) -> None:
     # What comes after `cmake ..` can't work without it, and isn't the README's mistake.
