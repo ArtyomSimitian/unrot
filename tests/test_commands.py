@@ -304,7 +304,9 @@ def test_usage_syntax(text: str, usage: bool) -> None:
 def test_names_for_a_requirements_file_are_no_commands(above: str, text: str, runs: bool) -> None:
     md = f"```sh\npip install demo\n```\n\n{above}\n\n```TAG\n{text}\n```\n"
     assert (_steps(md.replace("TAG", ""))[1].action == "run") is runs
-    assert _steps(md.replace("TAG", "sh"))[1].action == "run"
+    # Tagged as shell, only what is to be added to that file by the words above it.
+    added = above == "Or add to your requirements.txt"
+    assert (_steps(md.replace("TAG", "sh"))[1].action == "run") is not added
 
 
 @pytest.mark.parametrize("text", [

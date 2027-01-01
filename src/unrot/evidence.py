@@ -455,7 +455,9 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
             rf"\bmkdir\b[^\n]{{0,300}}?{folder}", readme):
         return NO_FOLDER
     if (lack := _own_module(text, command, readme, own, f"{ran}\n{above}")) is not None:
-        return lack
+        # In the project's folder its source, without its compiled parts, hides what pip brought.
+        at = _FRAME.findall(near)[-1:]
+        return None if at and at[0].startswith("/") and not _LIBRARY.search(at[0]) else lack
     if kind is MISNAMED and _GO_RUN.search(command) and _GO_PROGRAM.search(readme):
         return None  # `go run .` is for the program that the README shows, not for the repo
     if (m := _NPM_FOLDER.search(near)) and re.search(rf"\s//{re.escape(m[1])}(?=\s|$)", command):
@@ -551,7 +553,7 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
     if kind is POETRY_SHELL and _KNOWS_POETRY_2.search(readme) or kind is NO_WINDOWS and (
             _NAMES_GTK.search(readme) or not _FOR_LINUX_TOO.search(readme)):
         return None
-    if kind is BUILD and _named_as_needed("\n".join(output), readme):
+    if kind in (BUILD, LIBRARY) and _named_as_needed("\n".join(output), readme):
         return None
     if kind is NOT_A_NAME and (_FILL_IN.search(command) or _NO_SUCH_PATH.search(near) and not (
             _CLONE.search(above) or _CLONES_INTO.search(ran))):
@@ -1290,6 +1292,9 @@ _NO_LIBRARY = re.compile(
     r"\bCould (?:not|NOT) find ([A-Za-z]\w{2,40}?)_(?:INCLUDE_DIRS?|LIBRAR(?:Y|IES)|LIB_DIR)\b")
 
 
+# Python's, of one that it wanted to load.
+_NOT_LOADED = re.compile(r"^(?:ImportError|OSError): (?:lib([A-Za-z]\w{2,40})[^\s:]*\.so[.\d]*: cannot open"
+                         r" shared object file|(\w{3,40}) library not found$)", re.MULTILINE)
 # The same in the words of those who look for one thing themselves, and what a README calls that.
 _ASKS_FOR_PROGRAM: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = tuple(
     (re.compile(says), names) for says, names in (
@@ -1348,6 +1353,7 @@ def _named_as_needed(output: str, readme: str) -> bool:
     libraries = {part.lower() for found in _NO_HEADER.findall(output) for header in found
                  for part in re.split(r"[/.]", header)[:-1] if len(part) > 3} - {"python"}
     libraries |= {name.lower() for name in _NO_LIBRARY.findall(output)}
+    libraries |= {(a or b).lower() for a, b in _NOT_LOADED.findall(output)}
     libraries |= {name.lower().removeprefix("lib") for found in (_LACKS_LIBRARY, _LACKS_TWO)
                   for names in found.findall(output) for name in names
                   if name and not re.match(r"(?i)python|pybind|threads$", name)}
@@ -2530,6 +2536,21 @@ def beside_extras(output: list[str], script: str, line: str) -> str:
     gone = sorted(lacks.intersection(*asked))
     return (f"{first.package} has no extra{'s' * (len(gone) > 1)} {', '.join(f'`{e}`' for e in gone)}: the "
             "installer only warns, and brings the others")
+
+
+def has_it_anyway(output: list[str], script: str, line: str) -> str:
+    """What to say if every install gets what its missing extra is called after: `demo[rdf]`, where demo needs
+    rdflib by itself. "" if not. `line`: what the installer says of the first one."""
+    lack = next((lack for _, lack in _lacking([line], script)), None)
+    if lack is None or len(lack.extra) < 3 or len({x.extra for _, x in _lacking(output, script)}) > 1:
+        return ""
+    needs = re.compile(r"\s*(?:Collecting|Requirement already satisfied:) ([\w.-]+).* "
+                       rf"\(from {re.escape(lack.package)}(?:\[[^\]]*\])?(?:==[^)\s>]*)?\)", re.IGNORECASE)
+    for m in map(needs.match, output):
+        if m and _plain(m[1]).startswith(_plain(lack.extra)):
+            return (f"{lack.package} has no extra `{lack.extra}`: the installer only warns, and {m[1]} is "
+                    "there anyway")
+    return ""
 
 
 def no_such_extra(output: list[str], script: str) -> str | None:

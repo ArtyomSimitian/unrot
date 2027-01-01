@@ -2233,6 +2233,10 @@ _NO_MODULE = ("/opt/bin/python: Error while finding module specification for 'de
     ("ModuleNotFoundError: No module named 'demo'", 'python -c "import demo"', "pipx install demo",
      "uv sync", None),
     ("ModuleNotFoundError: No module named 'demo'", "python app.py", "pip install demo", "", None),
+    # The project's own folder, where unrot runs it, has the source without what pip would build.
+    ('  File "/home/ubuntu/demo/demo/__init__.py", line 4, in <module>\n'
+     "ModuleNotFoundError: No module named 'demo.posix'", 'python -c "import demo"', "pip install demo", "",
+     None),
 ])
 def test_the_projects_own_module_isnt_there(output, command, ran, readme, what) -> None:
     assert _what(output, command, ran=ran, readme=readme, own={"demo"}) == what
@@ -2943,6 +2947,25 @@ def test_a_sound_library_that_the_readers_desktop_has() -> None:
                         _SITE + "pulse/lib.py")
     assert clear_error(output, "demo", readme="Requirements: Linux with PipeWire") is None
     assert clear_error(output, "demo", readme="Casts what you hear") is evidence.LIBRARY
+
+
+def test_a_system_library_that_the_readme_names() -> None:
+    output = _importing("OSError: PortAudio library not found", _SITE + "sounddevice.py")
+    for readme in ("- **Linux:** Requires PortAudio library (`sudo apt-get install portaudio19-dev`)",
+                   "## Requirements\n\n- PortAudio"):
+        assert clear_error(output, "demo", readme=readme) is None
+    for readme in ("", "Plays what PortAudio can play.", "PortAudio is not needed."):
+        assert clear_error(output, "demo", readme=readme) is evidence.LIBRARY
+
+
+def test_a_missing_extra_that_changes_nothing() -> None:
+    said = "WARNING: demo 1.0 does not provide the extra 'rdf'"
+    for got in ("Requirement already satisfied: rdflib>=7.0 in ./lib (from demo[rdf]) (7.1)",
+                "Collecting rdflib>=7.0 (from demo==1.0)"):
+        assert "`rdf`" in evidence.has_it_anyway([said, got], "pip install 'demo[rdf]'", said)
+    for got in ("Collecting rdflib>=7.0 (from other==1.0)", "Collecting lxml (from demo==1.0)",
+                "Collecting rdflib>=7.0 (from other>=2->demo==1.0)"):
+        assert not evidence.has_it_anyway([said, got], "pip install 'demo[rdf]'", said)
 
 
 def test_a_command_that_is_missing_as_its_plugin_could_not_be_downloaded() -> None:

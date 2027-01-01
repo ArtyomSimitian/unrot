@@ -2548,6 +2548,20 @@ def test_strict_blames_the_tool_that_the_readme_says_nothing_about() -> None:
     assert _judged(md, GOOD, lacking={0: lacks}).blocks[0].status == "pass"
 
 
+@pytest.mark.parametrize(("says", "command", "verdict"), [
+    ("Requires Python 3.13 or newer.", "pipx install demo", "couldn't-verify"),
+    ("", "pipx install demo", "fail"),
+    ("Requires Python 3.11 or newer.", "pipx install demo", "fail"),
+])
+def test_pipx_from_apt_has_ubuntus_python(says: str, command: str, verdict: str) -> None:
+    said = ("ERROR: Ignored the following versions that require a different python version: "
+            "1.0 Requires-Python >=3.13\n"
+            "ERROR: Could not find a version that satisfies the requirement demo (from versions: none)\n"
+            "ERROR: No matching distribution found for demo\n")
+    md = f"# Demo\n\n{says}\n\n```sh\n{command}\n```\n"
+    assert _judged(md, BlockResult(1, said, 1, 0.1), python=13 if "3.13" in says else None).verdict == verdict
+
+
 def test_the_python_that_the_readme_asks_for_could_not_be_installed() -> None:
     trace = "Traceback (most recent call last):\n  File \"<stdin>\", line 1, in <module>\n"
     error = f"{trace}ImportError: cannot import name 'deprecated' from 'warnings' (/x.py)\n"
