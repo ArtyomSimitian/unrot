@@ -1463,7 +1463,8 @@ More kinds of missing things are `couldn't-verify` (Dec 24):
   "installed further down: demo, by line 112, which needs systemd". That may also be `make install`,
   `./install.sh` or `apt install ./demo.deb`, if a file's name or a build file of the repo says that the command is
   the project's (`published.built_here`). That is no proof, so it changes the words, but no verdict. If nothing went
-  wrong there, or the run never came to it, `detail` only says "uses a tool that the README installs only further down".
+  wrong there, or the run never came to it, `detail` only says "uses a tool that the README installs only further down",
+  unless that is for another system.
   At the end, a block whose tool is there by then runs again, whatever installed it: all of it, or from
   the failed line on if what is above that worked.
 - `secret`, also when a service answers 401 and the README tells of a key

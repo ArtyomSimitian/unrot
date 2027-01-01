@@ -1238,7 +1238,8 @@ def _with_its_install(i: int, blocks: list[BlockReport], steps: list[Step], mark
     lines, at_line = _lines_at(steps[i], b.line or b.start_line)
     if any(brings(n, steps[n].block.text) for n in range(i)) or brings(i, "\n".join(lines[:at_line])):
         return b  # it was to be there already
-    install = [n for n in range(i + 1, len(steps)) if brings(n, steps[n].block.text)]
+    install = [n for n in range(i + 1, len(steps)) if brings(n, steps[n].block.text)
+               and steps[n].skip_reason != OTHER_OS]
     if not install:
         return b
     first = next((n for n in install if blocks[n].status == COULDNT_VERIFY

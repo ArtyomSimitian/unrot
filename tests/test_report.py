@@ -679,7 +679,7 @@ def test_a_command_of_the_projects_own_names_the_step_that_should_install_it(ins
     ("make build", {}), ("make -C other install", {}),
     # cli.py says from where on it may be another clone's.
     ("git clone https://x.dev/other\ncd other\nmake install", {"other": 6}),
-    ("make install", {"tools": ()})])
+    ("make install", {"tools": ()}), ("# macOS\n./install.sh", {})])
 def test_an_install_below_that_is_of_something_else(below: str, more: dict[str, Any]) -> None:
     b = _with_builds(f"{SHOWN}```sh\n{below}\n```\n", NOT_THERE, **more)[0]
     assert b.detail.startswith("assumes a tool the README doesn't install: demo (")
