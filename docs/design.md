@@ -1403,6 +1403,8 @@ More kinds of missing things are `couldn't-verify` (Dec 24):
   found, or that host answered with a server error (5xx), refused the connection, never answered or had a
   certificate that isn't trusted, also with `--strict`. Not a 404 or, mostly, a 403: those are about the address. It must be the host that the error itself names, and nothing else may have gone wrong
   after it: a warning about an update check isn't why a command failed. Any other address may be mistyped in the README, so that stays a failure.
+  But nobody wrote the address in the README that a package's own build downloads from, so if that gets a 5xx, a timeout
+  or a broken connection, it may be any host's, as long as pip or uv then says that the build failed.
   pip and apt only say that there is no such package when their server is down or turns the machine away
   (`apt update` even exits 0), so unrot then asks PyPI or Ubuntu's servers itself, from the container, for 15 seconds at most, which
   the README's time doesn't pay for. If PyPI does have the package, for the Python that pip is for, the failure is

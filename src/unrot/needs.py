@@ -1294,7 +1294,7 @@ def missing_need(lines: list[str], script: str = "") -> str | None:
     last = errors[errors.rfind("\n") + 1:]
     if _NO_INPUT.search(last) and not _NOT_IT.search(last):
         return PROMPT
-    return _named(errors) or (NETWORK if _no_network(lines, script) else None)
+    return _named(errors) or (NETWORK if _no_network(lines, script) or _build_got_no_answer(lines) else None)
 
 
 # Where packages, code and the toolchains come from. These addresses are right, so if one
@@ -1351,7 +1351,8 @@ _LATER_ERROR = re.compile(
     r"|^Traceback |^Successfully installed ")
 _SAME_ERROR = re.compile(
     r"^\s*ERROR: (?:Could not (?:find a version|install packages|open requirements)|No matching distribution"
-    r"|Failed to build |Exception)|^npm (?:ERR!|error)(?!.*\bMissing script\b)|^\s*(?:note|hint|cause|help): "
+    r"|Failed (?:to build|building wheel for) |Exception)|^npm (?:ERR!|error)(?!.*\bMissing script\b)"
+    r"|^\s*(?:note|hint|cause|help): "
     r"|^(?:[EW]|Err): ?(?:Unable to (?:locate|fetch)|Failed to fetch|Some index files|Package "
     r"|The repository )"
     r"|^\s*(?:\u00d7 |\u2570\u2500>|\u2502|error: (?:subprocess-exited|metadata-generation|failed-wheel))"
@@ -1362,6 +1363,41 @@ _SAME_ERROR = re.compile(
 # After `curl ... | sh` got nothing: "uv: command not found".
 _DOWNLOADS = re.compile(r"\s*(?:curl: \((?:6|7|22|28|60)\) |wget: )")
 _NOT_INSTALLED = re.compile(r"\bnot found\b|\bfailed to find\b|: No such file or directory$", re.IGNORECASE)
+
+
+# pip's, uv's and pipx's words for a package that doesn't build.
+_BUILD_FAILED = re.compile(
+    r"^\W*(?:ERROR|error): (?:Failed building wheel for |failed-wheel-build-for-install$"
+    r"|metadata-generation-failed$|Failed to build )|^\W*Failed to build `"
+    r"|^\W*pip subprocess to install build dependencies did not run")
+# What a build script, cargo, CMake, Go, npm or git says of a server that fails or doesn't answer, mostly
+# without its name. Not a 404 or a 403, nor a command that took too long ("timed out after 60 seconds").
+_GOT_NO_ANSWER = re.compile(
+    r"\bHTTP Error 5\d\d\b|\breturned error: 5\d\d\b|[)`], got 5\d\d\b|\bRPC failed; HTTP 5\d\d\b"
+    r"|\b5\d\d (?:Server Error|Internal Server Error|Bad Gateway|Service (?:Temporarily )?Unavailable"
+    r"|Gateway Time-?out)\b|^\W*npm (?:ERR!|error) code (?:E5\d\d|ECONNRESET|ETIMEDOUT)$"
+    r"|\b(?:[Cc]onnection|[Oo]peration|[Rr]ead|error) timed out\b|\b(?:TimeoutError|timeout): timed out$"
+    r"|\bTimeout was reached\b|\b(?:i/o|TLS handshake) timeout\b|\bNetwork is unreachable\b"
+    r"|\b[Cc]onnection reset by peer\b|\bRemote end closed connection without response\b|\bIncompleteRead\("
+    r"|\bEOF occurred in violation of protocol\b|\bUNEXPECTED_EOF_WHILE_READING\b")
+# It sums up what went wrong above it.
+_ONLY_PASSES_ON = re.compile(r"\W*fatal: (?:the remote end hung up|early EOF|(?:fetch-pack|index-pack))"
+                             r"|(?:\S*\.)?CalledProcessError: |raise \w|Traceback \(most recent")
+
+
+def _build_got_no_answer(lines: list[str]) -> bool:
+    """Whether a package didn't build because something that it downloads didn't come. Nobody wrote that
+    address in the README, so it may be any host's, unlike in _no_network()."""
+    if not any(map(_BUILD_FAILED.match, lines)):
+        return False
+    for line in (line[:_LINE_CHARS].strip() for line in reversed(lines[-60:])):
+        if _ONLY_WARNS.match(line) or _ONLY_PASSES_ON.match(line):
+            continue
+        if _GOT_NO_ANSWER.search(line):
+            return True
+        if _LATER_ERROR.search(line) and not _SAME_ERROR.search(line):
+            return False
+    return False
 
 
 def _no_network(lines: list[str], script: str = "") -> bool:
