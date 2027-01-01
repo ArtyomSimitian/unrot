@@ -1517,7 +1517,7 @@ each `fail` says whether its error shows what's wrong with the README:
   nor a module that the README installs with apt (`python3-bs4`), also as a part of another package, for Ubuntu's own Python, which isn't the image's
   (`couldn't-verify`, also with `--strict`, but not in a virtual environment, where a reader lacks it too),
   nor a package from apt under "Ubuntu 26.04", or if the text right above has the reader add another source for apt ("Add our PPA", but not "Setting up the repository") and no
-  command did, nor one that isn't published yet ("isn't on PyPI yet", "after the first release"), nor one that the
+  command did, nor one that isn't published yet ("isn't on PyPI yet", "after the first release", but not "isn't on conda-forge yet"), nor one that the
   README has the reader make themselves, or that is only called `myplugin`. Not a build that stops for want of a
   program or a library that the README's text says is needed (not "You don't need Rust"), also if the build has words of its own for it
   ("pg_config executable not found", `Dependency "cairo" not found`). Not under a heading for contributors, unless the

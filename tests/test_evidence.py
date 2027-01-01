@@ -2288,7 +2288,11 @@ def test_a_package_that_the_readme_calls_unpublished() -> None:
             ("It has not been released to PyPI yet.", False), ("After the first release:", False),
             ("Once it's on PyPI:", False), ("It will be published to PyPI:", False),
             ("It is released on PyPI:", True), ("It isn't on conda-forge yet, so use PyPI:", True),
-            ("After the first run:", True), ("Released after the first release candidate:", True)):
+            ("It isn't published on conda-forge yet, so use pip:", True),
+            ("The Docker image isn't published yet. Use pip:", True),
+            ("The unreleased features are in here:", True), ("`demo` isn't published yet:", False),
+            ("demo is unreleased:", False), ("After the first run:", True),
+            ("Released after the first release candidate:", True)):
         assert (_what(out, "pip install demo", lead_in=says) is not None) is clear, says
 
 

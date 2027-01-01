@@ -1607,9 +1607,14 @@ def _from_another_index(text: str, command: str, readme: str, ran: str) -> bool:
 _GETS_HEADERS = re.compile(r"\bapt(?:-get)? (?:-\S+ ){0,3}install [^\n;&|`]{0,300}-dev\b")
 _ISNT = r"(?:\bnot|n['\u2019]t)"
 _ON_PYPI = r"(?:on|to|from) (?:the )?(?:public )?PyPI\b"
+# Not "the Docker image", nor "published on conda-forge".
+_IT = r"(?:\b(?:it|this|(?:the|this) (?:package|project|library|tool|cli))|`[\w.-]+`)"
 _UNPUBLISHED = re.compile(
-    rf"{_ISNT} (?:(?:yet|been|currently) )*(?:published\b|(?:(?:available|released) )?{_ON_PYPI})"
-    rf"|{_ISNT} (?:been released yet|(?:been )?yet released)\b|\bunreleased\b|\bcoming soon\b"
+    rf"{_ISNT} (?:(?:yet|been|currently) )*(?:(?:available|published|released) )?{_ON_PYPI}"
+    r"|\bnot (?:yet )?published\b"
+    rf"|{_IT} (?:is|has|was)(?: ?{_ISNT}) (?:(?:yet|been|currently) )*(?:published|released)"
+    r"(?! (?:yet )?(?:on|to|for|as|in|with)\b)"
+    r"|\bnot yet released\b|\bunreleased\b(?! [a-z])|\bcoming soon\b"
     r"|\bonce (?:it['\u2019]s |it is |the package is )?(?:published|released)\b"
     rf"|\b(?:once|when) (?:it['\u2019]s|it is|the package is) (?:available )?{_ON_PYPI}"
     rf"|\bwill be (?:published|released|available) {_ON_PYPI}"
