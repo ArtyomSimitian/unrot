@@ -160,8 +160,9 @@ _INSTALL_FLAGS = _FLAGS | {"--user", "--system", "--dev", "--force", "--reinstal
 
 def installed_as(own: Collection[str], scripts: Iterable[str]) -> str:
     """How these scripts install the newest release of the project's own package, with the most extras that
-    any of them names; "" if none does."""
-    found = []
+    any of them names, also from its source; "" if none does."""
+    found: list[str] = []
+    more: list[str] = []
     for command in (" ".join([c.name, *c.args()]) for script in scripts
                     for _, line in commands_by_line(split_lines(script)) for c in line if c.words):
         if not (m := _INSTALLS.match(command)):
@@ -172,7 +173,10 @@ def installed_as(own: Collection[str], scripts: Iterable[str]) -> str:
         # What is installed with it may keep a third package at an older release.
         if len(rest) == 1 and (m := _SPEC.fullmatch(rest[0])) and package_name(m[1]) in own:
             found.append(m[1] + (m[2] or ""))
-    return max(found, key=lambda spec: spec.count(",") + spec.count("["), default="")
+        elif m := re.fullmatch(r"(?:(?:-e|--editable) )?\./?\[([\w, .-]+)\]", " ".join(rest)):
+            more += [e for e in re.split(r" *, *", m[1]) if e not in ("dev", "test", "docs", *more)]
+    spec = max(found, key=lambda spec: spec.count(",") + spec.count("["), default="")
+    return f"{spec}[{','.join(more)}]" if spec and more and "[" not in spec else spec
 
 
 # `/path/to/demo/.venv/bin/demo` may be of a clone then, with the versions of its lock file.
