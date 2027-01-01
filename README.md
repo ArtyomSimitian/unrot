@@ -103,7 +103,8 @@ something), 30 minutes in total and 8 GB of memory. A step that is cut off by th
 - **A repo that isn't public yet**, except your own: if the README clones the repo that is the folder's
   `origin`, it gets your copy, with what you haven't pushed. A `git pull` leaves that as it is. A clone with
   `sudo` or of another branch comes from GitHub, and so does `git+https://...` with uv. A note then says so.
-- **Output that the README shows** for a block that installs something, in a comment, or as JSON.
+- **Output that the README shows** for a block that installs something, in a comment, or as JSON. Nor
+  a decimal number in any output, which could be a version: `0.95` passes for `0.10`.
 - **Code that isn't a shell command**, such as a Python example, and commands inside a sentence,
   except an install command if no code block has one. It only reads the rest, and a note says
   what it finds: a function that your installed package doesn't have, or a package that isn't on PyPI or npm.

@@ -1033,7 +1033,9 @@ tests (how many pass changes all the time). After `pip install demo`, `demo run`
   dates and times (ISO, `Dec 21`, `27 December 2026`, `12:30:05`, a weekday only beside a date), a year (2010 to
   2039) after `year`, `date`, `copyright` or ©, durations (`0.12s`, `3 ms`,
   `1m2s`), sizes (`62 kB`), versions (`1.2.3`, `v1.2`, `1.2.3rc1`) and hex ids
-  (7+ characters with a digit and a letter). Plain numbers are compared.
+  (7+ characters with a digit and a letter). Whole numbers are compared. `0.95` isn't: it may be a version
+  (`demo 1.4`), and of the READMEs that show such a number most show a time, a speed or a score that changes from
+  run to run.
 - **Skipped shown lines:** `...`, `…`, `[...]`, and progress bars or meters
   (`━━━`, `40%|###   | 4/10`, `[===>  ]`, `eta 0:12`, git's `Receiving objects: 100% (7/7), done.`), which a
   run without a terminal never prints.
