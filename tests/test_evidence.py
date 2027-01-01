@@ -856,6 +856,7 @@ CRASH = "Traceback (most recent call last):\n  File \"x.py\", line 1, in <module
      "demo.ValidationError: 1 validation error for M"),
     ("x", CRASH + "KeyError: 'NAME'\n\nDone:\n  a.txt", None),
     ("x", CRASH + "KeyError: 'NAME'\nDone:\n  a.txt\nall well", None),
+    ("x", CRASH + "KeyError: 'NAME'\nGoes on without it\n  a.txt", None),
     # It may stand below an indented text that is no traceback.
     ("x", "Results:\n  a: 1\nKeyError: 3 of them", None),
     ("cat in.txt | wc", "cat: in.txt: No such file or directory\n0",

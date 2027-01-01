@@ -2592,10 +2592,13 @@ def _dead_link(output: list[str], script: str) -> str | None:
     return None
 
 
+_GOES_ON = re.compile(r":\s*$|: \d+ validation errors? for ")
+
+
 def _last_traceback(output: list[str]) -> tuple[list[str], str] | None:
     """If the last thing printed is a Python traceback: its lines up to the exception, and that one.
-    Its message may have more lines (pydantic's), which stand right below it, and the last one is indented:
-    what a program that goes on prints next, a blank line or not, isn't."""
+    Its message may have more lines, if the first one says so ("1 validation error for M", "bad call:"), which
+    stand right below it, and the last one is indented. Anything else is of a program that goes on."""
     start = next((i for i in reversed(range(len(output))) if output[i] == _HEADER), None)
     if start is None:
         return None
@@ -2604,7 +2607,8 @@ def _last_traceback(output: list[str]) -> tuple[list[str], str] | None:
     if end is None or end == start + 1 or not _EXCEPTION.match(output[end]):
         return None
     more = "\n".join(output[end + 1:]).rstrip().split("\n")
-    if more != [""] and not (all(map(str.strip, more)) and more[-1].startswith("  ")):
+    if more != [""] and not (_GOES_ON.search(output[end]) and all(map(str.strip, more))
+                             and more[-1].startswith("  ")):
         return None
     return output[start:end], output[end]
 
