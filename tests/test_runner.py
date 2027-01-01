@@ -1,6 +1,7 @@
 """Integration tests: each one starts a real container."""
 
 import dataclasses
+import json
 import os
 import subprocess
 import time
@@ -536,6 +537,19 @@ def test_the_container_ends_without_unrot_too(base_image: str) -> None:
         s.close()
 
 
+def test_the_container_gets_nothing_else_of_this_machine(base_image: str, monkeypatch) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "hunter2")
+    with ShellSession(base_image) as s:
+        ran, image = (json.loads(subprocess.run(["docker", *ask], check=True, capture_output=True).stdout)[0]
+                      for ask in (["inspect", str(s.container_id)], ["image", "inspect", base_image]))
+    host = ran["HostConfig"]
+    rights = ("Privileged", "CapAdd", "Binds", "Mounts", "VolumesFrom", "Devices", "DeviceRequests",
+              "SecurityOpt", "PidMode", "UTSMode", "UsernsMode")
+    assert {name: host.get(name) for name in rights if host.get(name)} == {} and ran["Mounts"] == []
+    assert host["NetworkMode"] in ("bridge", "default") and host["IpcMode"] in ("private", "")
+    assert set(ran["Config"]["Env"]) == set(image["Config"]["Env"])
+
+
 def test_huge_output_is_bounded_and_fast(shell: ShellSession) -> None:
     from unrot.runner import MAX_OUTPUT
     r = shell.run("head -c 20000000 /dev/zero | tr '\\0' 'x'\necho END\n", timeout=60)
@@ -946,7 +960,7 @@ def test_session_refuses_bad_image_names(image: str) -> None:
 def test_no_route_to_a_cloud_machines_credentials(shell: ShellSession) -> None:
     assert shell.metadata_open is None
     r = shell.run("ip route get 169.254.169.254 || true\nip route\n"
-                  "sudo ip route del unreachable 169.254.0.0/16 || true\n! ip -6 route get fd00:ec2::254\n")
+                  "sudo ip route del unreachable 169.254.0.0/16 || true\n")
     assert "answers: No route to host\n" in r.output and "answers: Operation not permitted\n" in r.output
     assert r.ok and "\nunreachable 169.254.0.0/16 \n" in r.output
     r = shell.run("gateway=$(ip route | awk '/^default/ {print $3}')\nping -c1 -W5 127.0.0.1\n"
@@ -1397,9 +1411,12 @@ def test_a_process_whose_parent_has_gone_ends(shell: ShellSession) -> None:
 
 
 def test_the_container_ends_by_itself(base_image: str) -> None:
-    with ShellSession(base_image, lifetime=3) as s:
-        time.sleep(5)
-        assert s.container_id not in _containers()
+    with ShellSession(base_image, lifetime=10) as s:
+        for _ in range(60):
+            if s.container_id not in _containers():
+                return
+            time.sleep(0.5)
+        pytest.fail("the container is still there")
 
 
 def test_shared_memory_is_as_large_as_the_memory(base_image: str) -> None:

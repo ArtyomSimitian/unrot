@@ -12,10 +12,10 @@ from types import SimpleNamespace
 import pytest
 
 from tests.timing import cpu_limit
-from unrot.runner import (_BUFFER_LIMIT, _CHANGES_SHELL, _KEPT_ERRORS, _KEPT_MESSAGE, ShellSession,
-                          _bash_errors, _error_pattern, _holders, _installs_now, _last_command, _matches,
-                          _merge_errors, _NOTE, _note_each, _on_own_lines, _pipes_download, _real_errors,
-                          _without_notices, unhandled)
+from unrot.runner import (_BUFFER_LIMIT, _CHANGES_SHELL, _CLOSE_METADATA, _KEPT_ERRORS, _KEPT_MESSAGE,
+                          ShellSession, _bash_errors, _error_pattern, _holders, _installs_now,
+                          _last_command, _matches, _merge_errors, _NOTE, _note_each, _on_own_lines,
+                          _pipes_download, _real_errors, _without_notices, unhandled)
 
 PATH = "/tmp/unrot/block_1_ab.sh"
 
@@ -360,6 +360,18 @@ def test_what_bash_gives_up_at_in_a_function_is_not_handled_by_its_callers() -> 
         shown = subprocess.run(["bash", "-c", script], check=False, capture_output=True, text=True)
         assert said in shown.stderr and shown.stdout == "on\n"
         assert _real_errors(script, [(2, said.encode())]) == [2]
+
+
+def test_the_metadata_addresses_get_no_route(tmp_path) -> None:
+    # Most Docker networks have no IPv6, so that a real container wouldn't show if one of these is missing.
+    (tmp_path / "ip").write_text('#!/bin/sh\necho "$*" >>"$0.log"\n[ "$1" != -6 ]\n')
+    (tmp_path / "ip").chmod(0o755)
+    (tmp_path / "resolv.conf").write_text("nameserver 10.0.0.1\n")
+    script = _CLOSE_METADATA.replace("/etc/resolv.conf", f"{tmp_path}/resolv.conf")
+    subprocess.run(["sh", "-c", script], check=True, env={"PATH": f"{tmp_path}:{os.environ['PATH']}"})
+    assert (tmp_path / "ip.log").read_text().splitlines() == [
+        "route add unreachable 169.254.0.0/16", "-6 route add unreachable fd00:ec2::254",
+        "-6 route add unreachable fd20:ce::254"]
 
 
 @pytest.mark.parametrize(("script", "left"), [
