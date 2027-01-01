@@ -1412,6 +1412,22 @@ def test_a_manual_page_that_the_container_lacks(tmp_path, monkeypatch, capsys, s
     assert any("has no manual pages" in note for note in told["notes"])
 
 
+@pytest.mark.parametrize(("command", "above", "status"), [
+    ("man demo", "3", "couldn't-verify"), ("man demo", "4", "fail"), ("git help demo", "4", "fail"),
+    ("./docs.sh", "4", "couldn't-verify")])
+def test_what_is_shown_above_a_manual_page_is_compared(tmp_path, monkeypatch, capsys, command: str,
+                                                       above: str, status: str) -> None:
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    said = "3\nThis system has been minimized by removing packages and content that are\n"
+    FakeShell.results, FakeShell.calls = [BlockResult(0, said, None, 0.1)], []
+    repo = _make_repo(tmp_path)
+    _write(repo, f"```console\n$ demo 1 2\n{above}\n$ {command}\nDEMO(1)\n$ ls\nx\n```\n")
+    assert main(["run", str(repo), "--json", "--strict"]) == int(status == "fail")
+    [block] = json.loads(capsys.readouterr().out)["blocks"]
+    assert block["status"] == status and (status != "fail" or block["line"] == 3)
+
+
 @pytest.mark.parametrize("flags, block, install", [
     ((), 600, 1800),
     (("--total-timeout", "900"), 600, 900),

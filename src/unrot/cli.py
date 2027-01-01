@@ -46,7 +46,7 @@ from unrot.refused import TIMEOUT as REFUSED_TIMEOUT, Call, inline_calls, may_kn
 from unrot.runner import (DEFAULT_LIFETIME, DEFAULT_MEMORY, DEFAULT_PIDS, BlockResult, Limits, SessionError,
                           ShellSession)
 from unrot import report, summary
-from unrot.check import Mismatch, compare, compare_help, no_manual, only_asks_help, package_name
+from unrot.check import ASKS_MANUAL, Mismatch, compare, compare_help, no_manual, only_asks_help, package_name
 from unrot.evidence import LINK, NO_REPO, PACKAGE, allows, pip_installs, python_for
 from unrot.needs import ONLY_THE_READER, commands_in, missing_need
 from unrot.planner import COULDNT_VERIFY, Step, apt_without_update, prepare_all
@@ -1504,6 +1504,10 @@ def _differs(step: Step, ran: Ran) -> Mismatch | None:
         is_server = True  # and nothing ran next to it
     if not result.ok or not expected or is_server or result.answered:
         return None
+    if no_manual(result.output) is not None:  # only what stands above the first command that asks for one
+        until = next((step.readme_line(i) for i, text in enumerate((step.script or "").split("\n"), 1)
+                      if ASKS_MANUAL.search(text)), 0)
+        expected = tuple(shown for shown in expected if shown[0] < until)
     mismatch = compare(expected, result.output, result.truncated)
     if mismatch is not None and not result.truncated and only_asks_help(step.script or ""):
         return compare_help(expected, result.output)
