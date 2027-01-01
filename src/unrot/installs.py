@@ -318,24 +318,6 @@ def parse_install(words: tuple[str, ...]) -> Install | None:
     return Install(tool, frozenset(packages), runs=one, program=program, origin=origin)
 
 
-def _runs_from(words: tuple[str, ...], found: Install) -> Install:
-    """`uvx --from demo dm` as a way to get demo, as `uvx demo` is, and not dm."""
-    given, before = "", ""
-    bare = _unwrap(words)
-    for word in bare[1 if bare[0] == "uvx" else bare.index("run") + 1:]:
-        option, _, value = word.partition("=")
-        if before in ("--from", "--spec") or option in ("--from", "--spec") and value:
-            given = value if option in ("--from", "--spec") else word
-            break
-        if not word.startswith("-") and before not in _VALUES[found.tool]:
-            break  # what comes after dm is for dm
-        before = word
-    name = _requirement(given) if given and "://" not in given else None
-    if not name or name[0] == "." or name.partition("[")[0] in found.packages:
-        return found
-    return replace(found, packages=frozenset({name}))
-
-
 def puts_beside(words: tuple[str, ...]) -> tuple[str, set[str]]:
     """A program, and what a command adds to the environment that it has of its own, a plugin say:
     `pipx inject x y`, `uv tool install x --with y`."""
@@ -1025,11 +1007,13 @@ def _two_languages(a: _Option, b: _Option) -> bool:
 
 def _split_languages(groups: dict[tuple[object, str], list[_Option]]) -> None:
     """The same with several ways for each: `yarn add x`, and `pip install x` or `uv add x`. Only if all of
-    them are for a library: a `brew install x` or `uvx x` beside them says that x is one program."""
+    them are for a library: a `brew install x` or `uvx x` beside them says that x is one program. And only
+    if each has its npm or pip: `uv add x` also needs uv, and a project of the reader's own."""
     for (where, package), group in list(groups.items()):
         node = [o for o in group if o.install.tool in _NPM_LIKE and not o.install.program]
         rest = [o for o in group if o not in node]
-        if node and rest and all(o.install.library for o in rest):
+        if all(o.install.library for o in rest) and {"npm", "pip"} <= {
+                o.install.tool for o in group if o.available}:
             groups[where, package] = rest
             groups[where, f"{package} (npm)"] = node
 
@@ -1109,8 +1093,6 @@ def alternatives(scripts: list[Candidate | None], all_headings: list[tuple[str, 
                     if (found := parse_install(words)) is not None and not _is_service(words, own, services):
                         if found.tool == "pipenv" and available("pipenv"):
                             continue  # a later `pipenv run` needs what it installs
-                        if found.runs and not available(found.tool):
-                            found = _runs_from(words, found)
                         if found.origin == "source" and listed and own and not _clones(parsed[n]):
                             of_repo.add(len(options))
                         options.append(_Option(n, c, script.lines[command.first], found,
@@ -2879,75 +2861,70 @@ def _is_exactly(code: InlineCode, install: Install, names: Collection[str], line
     return not any(map(_DOUBT.search, near))
 
 
-# What a sentence says right before or after a command that nobody is to run, or not yet: "don't run `x`",
-# "`x` won't work". Not "If you don't have it: `x`", "conda isn't supported: `x`", "`x` doesn't work on ARM".
-_AN_INDEX = r"(?:the )?(?:public )?(?:pypi|npm|crates\.io)\b"
-# "once it's published", "after the first release", not "when a new version is released"
-_ONCE_OUT = (
-    r"\b(?:(?:once|when|after|as soon as) "
-    r"(?:(?!(?:an?|new|newer|next|each|every|any|another|version|you)\b)[\w.-]+(?: |(?='s ))){1,4}"
-    rf"(?:is|are|gets|'s|has been) (?:\w+ )?(?:published|released|out(?! of)|on {_AN_INDEX})"
-    r"|once (?:published|released)|after (?:(?:the|its|our) )?"
-    r"(?:publication|publishing|(?:(?:first|initial|public|official|stable) )+release))\b")
-# What these follow is about some readers, or about how to run it.
-_FOR_SOME = (r"(?! (?:on|with|without|for(?! now)|if|unless|when|while|in|inside|outside|from(?! pypi)|under"
-             r"|behind|before|as root|until you|globally|everywhere)\b)")
+# What a sentence says of a command that nobody is to run, or not yet: "don't run `x`", "`x` won't work".
+# Only where it can be about nothing else, so the words stand right at the command, or start the sentence
+# that leads up to it. Not "Homebrew is planned; `x` works" or "`x` doesn't work on ARM". In it, `it` stands
+# for the package's name, too.
+_IT = r"(?:it|this|that|(?:the|this) (?:package|project|release|library|tool)|(?:version )?v?\d[\w.]*)"
+_INDEX = r"(?:the )?(?:public )?(?:pypi|npm|crates\.io)\b"
+_ONCE_OUT = (rf"(?:(?:once|when|after|as soon as) {_IT}(?: is|'s| gets| has been) (?:\w+ )?"
+             rf"(?:published|released|out|on {_INDEX})|once (?:published|released)"
+             r"|after (?:(?:the|its|our) )?"
+             r"(?:publication|publishing|(?:(?:first|initial|public|official|stable) )+release))\b")
+# Nothing else follows, or only why, or what to do instead.
+_STOPS = r"(?=\W*$| ?[,;:.()\[\]\u2013\u2014]| -| (?:yet|because|since|so)\b)"
 _DO_NOT = re.compile(
-    r"(?:(?<!\byou )(?<!\bwe )(?<!\bthey )\bdo(?: not|n't)|\b(?:never|avoid|cannot|can't|instead of"
-    r"|rather than|(?:must|should)(?: not|n't))|(?:\bnot|n't) (?:recommend(?:ed)?|need|have)|\bno need|\bnot)"
-    r"(?: (?:to|yet|just|simply|directly|us(?:e|ing)|run(?:ning)?|try(?:ing)?|do(?:ing)?|execute|install"
-    r"|with|via|by|a|the|plain|sudo|command))*[^\w,:;]*$", re.IGNORECASE)
+    r"(?:(?<!\byou )(?<!\bwe )(?<!\bthey )\bdo(?: not|n't)|\bnever|\b(?:must|should)(?: not|n't)"
+    r"|\b(?:you|we) (?:cannot|can't)|(?:[,(\u2013\u2014-] ?|\band )not)"
+    r"(?: (?:yet|us(?:e|ing)|run|try|do|execute|install|with|via|by|a|the|plain|command))* ?$", re.IGNORECASE)
 _LATER = re.compile(
-    r"(?:\bcoming soon|\bplanned|~~|(?:\bnot|n't) (?:yet )?(?:published|released)(?: yet)?"
-    r"|\bnot yet available|(?:\bnot|n't) available yet|\bonce (?:it|this|that) (?:is|has been))\W*$"
-    rf"|{_ONCE_OUT}[^`]*$", re.IGNORECASE)
+    rf"\W*(?:coming soon|planned|(?:{_IT}(?: is|'s| has)? ?)?(?:not|n't) (?:yet )?(?:been )?"
+    r"(?:published|released|available)(?: yet)?|once (?:it|this|that) (?:is|has been))[\s:(]*$"
+    # "Once it's published, you can install it with"
+    rf"|\W*{_ONCE_OUT}(?:[\s,:]+(?:then|you|we|users|can|will|may|be|able|to|it|install|get|run|use|just|simply"
+    r"|with|via|by|using|running))*[\s:]*$", re.IGNORECASE)
 _NOT_NOW = re.compile(
-    r"\W{0,6}(?:(?:currently|still|unfortunately|also|now|which|this|it|that|would) ){0,3}(?:"
+    r"\W{0,6}(?:(?:currently|still|unfortunately|now|which|this|it|that|would) ){0,3}(?:"
     r"(?:(?:wo|does|do|ca|is|are)n't|(?:will|does|do|is|are) not|cannot|not) "
-    r"(?:(?:yet|be|currently|actually) )*"
-    r"(?>(?:work|available|possible|recommended|published|released|supported)"
-    rf"(?: (?:yet|properly|correctly|reliably|well))*)\b{_FOR_SOME}"
-    rf"|(?:(?:is|are) )?no longer (?:works?|available|possible|published|supported)\b{_FOR_SOME}"
+    r"(?:(?:yet|be|currently|actually|been) )*(?>(?:work|available|possible|published|released|supported)"
+    rf"(?: (?:yet|properly|correctly|reliably))?){_STOPS}"
+    rf"|(?:(?:is|are) )?no longer (?:works?|available|possible|published|supported){_STOPS}"
     r"|(?:(?:will be )?(?:coming|available) )?(?:soon|planned)(?=\W*$|[,;)])"
     r"|will (?:(?:then|only|also|soon) )?be (?:available|possible|published)"
-    r"(?=\W*$|[,;)]| (?:soon|later|shortly|(?:once|when|after|as soon as) (?!you\b)"
-    r"|in (?:a|the) (?:near |next |future )|with the (?:first|next) ))"
+    rf"(?=\W*$|[,;)]| (?:soon|later|shortly)\b| {_ONCE_OUT})"
     rf"|(?:(?:will )?(?:(?:then|only) )?work )?{_ONCE_OUT}"
-    r"|(?:is|gets?|gives?|installs?) (?:you )?(?:another project\b|some(?:one|body) else's"
-    r"|(?:(?:a |an )?(?:different|unrelated)(?: \w+)? (?:project|package|tool|library|program)\b)))",
+    r"|(?:is|gets?|gives?|installs?) (?:you )?(?:another project|some(?:one|body) else's \w+"
+    rf"|(?:an? )?(?:different|unrelated)(?: \w+)? (?:project|package|tool|library|program)){_STOPS})",
     re.IGNORECASE)
-_NOT_ON = re.compile(r"(?:\bnot|n't) (?:(?:yet|been|currently|available|published|released) )*(?:on|to) "
-                     rf"({_AN_INDEX})", re.IGNORECASE)
-_OF_A_VERSION = re.compile(r"\b(?:versions?|wheels?|latest|newest|releases?|builds?|fork)\b|\d\.\d",
-                           re.IGNORECASE)
 _IF = re.compile(r"\b(?:if|unless|until|why)\b", re.IGNORECASE)
 
 
 def _told_not_to(code: InlineCode, install: Install) -> bool:
     """Whether the sentence that an inline command stands in says that nobody is to run it, or not yet:
     each one that has the command, if the paragraph has it more than once."""
-    parts = re.split(rf"`\s*(?:\$ )?{re.escape(code.text)}\s*`", code.prose)
-    around = [(_plainly(a[-400:]), _plainly(b[:400])) for a, b in pairwise(parts)]
-    return bool(around) and all(_says_not_to(before, after, install) for before, after in around)
+    prose = code.prose
+    parts = re.split(rf"`\s*(?:\$ )?{re.escape(code.text)}\s*`", prose)
+    names = "|".join(re.escape(p.partition("[")[0]) for p in sorted(install.packages)[:20])
+    named = re.compile(rf"`?(?<![\w./-])(?:{names})(?![\w/-]|\.\w)`?", re.IGNORECASE)
+    around = [(_plainly(a[-400:], named), _plainly(b[:400], named)) for a, b in pairwise(parts)]
+    return bool(around) and all(_says_not_to(before, after) for before, after in around)
 
 
-def _plainly(prose: str) -> str:
-    """On one line, without emphasis."""
-    return re.sub(r"[*_]+", "", " ".join(prose.replace("\u2019", "'").split()))
+def _plainly(prose: str, named: re.Pattern[str]) -> str:
+    """Without emphasis and line breaks, and with "it" for the package."""
+    return re.sub(r"\s+", " ", named.sub("it", re.sub(r"[*_]+", "", prose.replace("\u2019", "'"))))
 
 
-def _says_not_to(before: str, after: str, install: Install) -> bool:
+def _says_not_to(before: str, after: str) -> bool:
+    if before.rstrip().endswith("~~") and after.lstrip().startswith("~~"):
+        return True
     before = re.split(r"[.!?] ", before)[-1]
-    after = re.split(r"[.!?](?: |$)", after)[0]
-    if _NOT_NOW.match(after):
-        return True
-    if _IF.search(before):
-        return False  # "If you can't `git clone` it, `x`", "Why not `x`?"
-    if _LATER.search(before) or _DO_NOT.search(before) and re.match(_FOR_SOME, f" {after}", re.IGNORECASE):
-        return True
-    said = _NOT_ON.search(f"{before} ` {after}")
-    return (said is not None and not install.origin and not _OF_A_VERSION.search(f"{before} {after}")
-            and _INDEX_OF.get(install.tool, "crates.io").lower() in said[1].lower())
+    end = re.search(r"[.!?](?: |$)", after)
+    if end and end[0][0] == "?" or _IF.search(before):
+        return False  # "Why not `x`?", "If you can't clone it, `x`"
+    after = after[:end.start()] if end else after
+    return bool(_NOT_NOW.match(after) or _LATER.match(before)
+                or _DO_NOT.search(before) and re.match(_STOPS, after))
 
 
 def install_in_prose(codes: list[InlineCode], markdown: str, only_own: bool = False,

@@ -354,7 +354,8 @@ READMEs:
   (and `pip install -e .` and `uv pip install -e .` are two ways),
   but not in a contributor section, and not if a later block goes into the
   clone. `curl .../x/install.sh | sh` and `npx @smithery/cli install x` count as ways to install `x`, and so
-  do `uvx x` (or `uvx --from x y`, if uv isn't there) and `docker run x`, but only in a section about installing;
+  do `uvx x` and `docker run x`, but only in a section about installing (not `uvx --from x y`, which may be a step of
+  its own: `uvx --from sphinx sphinx-quickstart docs`);
   `docker run -d redis`, or with `-p` (and a `docker pull redis` for that or for
   `docker compose up`), is
   a service, not a way to install pip's `redis`. From
@@ -453,8 +454,10 @@ READMEs:
   where there is no x. Nor if it has a `dpkg -i x.deb`, unless a line above gets that file.
 - **An install command in prose** (in backticks, or the README's only one, in a quote that is all there is under "Installation": `> pip install demo`) runs only if no code block installs
   anything (a file tree, a config file or a block for another OS doesn't count), and only a plain install, not an optional extra. Nor does it run if its own sentence says that nobody is to run it, or not yet
-  ("isn't on PyPI yet, so `pip install x` won't work", "Coming soon: `pip install x`", "don't `pip install x`"); "If you
-  don't have it: `pip install x`" and "`pip install x` doesn't work on ARM" are for some readers, and it runs. Of several, the
+  ("isn't on PyPI yet, so `pip install x` won't work", "Coming soon: `pip install x`", "don't `pip install x`"). That has to be
+  said right beside the command, or by all that leads up to it, and of nothing else: after "Homebrew is planned;" or "It isn't on
+  PyPI, so" the command may well work. "If you don't have it" and "doesn't work on ARM" are for some readers, and "we don't recommend"
+  only means that there is a better way. If it turns out that the package isn't there, "isn't on PyPI yet" counts (section 4). Of several, the
   project's own package is preferred (named in the title, else the one the
   README mentions most). One for the project itself also runs from a table's
   cell, or if the only "install" in a block is its own command's (`demo install x`)

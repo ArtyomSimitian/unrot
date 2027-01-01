@@ -596,8 +596,9 @@ def test_a_quoted_install_that_a_reader_may_not_run(above: str) -> None:
     "Coming soon: {}.", "{} will be available once 1.0 is out.", "Get it with {} after publication.",
     "Once it's published, you can install it with {}.", "After the first release: {}", "Once it is: {}",
     "{} gives you another project.", "{} installs an unrelated package.", "~~{}~~", "{} no longer works.",
-    "Clone it, *not* {}.", "Not on PyPI yet (later: {}).", "There is no package: you don't need to run {}.",
-    "{} (not published yet)", "{} will work once it is on PyPI.", "We do not recommend {}.",
+    "Clone it, *not* {}.", "{} (not published yet)", "{} will work once it is on PyPI.",
+    "Once demo is released: {}", "Don't run {} yet.", "{} isn't available yet, so clone the repo.",
+    "You can't use {} yet.", "Not published yet: {}",
 ])
 def test_no_prose_install_if_its_own_sentence_says_not_to(says: str) -> None:
     md = f"# Demo\n\n{says.format('`pip install demo`')}\n\n{_sh('python demo.py')}"
@@ -617,16 +618,34 @@ def test_no_prose_install_if_its_own_sentence_says_not_to(says: str) -> None:
     "After each release, run {}.", "After downloading the release, run {}.", "Until 2.0 is released: {}",
     "Once Python is installed, {}", "Use {}, not `pip install demos`.", "{} will work once you have Rust.",
     "Do not run {} as root. Run {} as yourself.",
+    # Said in the sentence before, or of something else.
+    "A Homebrew formula is coming soon. {} works today.", "Conda: coming soon. {}", "Homebrew is planned; {}",
+    "Conda coming soon, {} works today.", "The conda package is not available yet, {}",
+    "The conda package isn't published: {}", "~~`conda install demo`~~ {}", "{}, conda package coming soon",
+    "{} (not available through conda)", "{} is not supported by conda.", "{}, coming soon to conda",
+    "After the stable release, the API is frozen: {}", "When the package is published, CI tags it. {}",
+    "{} installs a different package than `demos`.", "{} once conda is out",
+    # It may not be the best way, but it works.
+    "Instead of {} you can also clone the repo.", "Clone it instead of using {}.", "We do not recommend {}.",
+    "With Docker you don't need to run {}.", "Do not just {}, read on.", "To avoid {}, use Docker.",
+    "{} doesn't work? Open an issue.", "{} does not work with Python 3.15 yet.",
+    "If you don't have Rust, {} won't work.",
 ])
 def test_a_prose_install_that_only_looks_doubtful(says: str) -> None:
     md = f"# Demo\n\n{says.format(*['`pip install demo`'] * 2)}\n\n{_sh('python demo.py')}"
     assert _scripts(md) == ["pip install demo\n", "python demo.py\n"]
 
 
-def test_a_package_from_git_need_not_be_on_an_index() -> None:
-    for where, runs in ("git+https://github.com/x/demo", True), ("demo", False):
-        md = f"# Demo\n\nIt's not on PyPI yet, so for now: `pip install {where}`\n"
-        assert bool(_steps(md)) is runs
+@pytest.mark.parametrize("says", [
+    "Demo is not on PyPI, so install it from GitHub: `pip install git+https://github.com/x/demo`",
+    "Demo isn't on PyPI yet, but on our own index: `pip install demo --extra-index-url https://x.dev/simple`",
+    "It's not on PyPI yet, only on TestPyPI: `pip install -i https://test.pypi.org/simple/ demo`",
+    "Demo isn't on PyPI: `uv tool install demo --from git+https://github.com/x/demo`",
+    "Demo is not on crates.io yet: `cargo install --git https://github.com/x/demo`",
+    "The plugin isn't on PyPI, `pip install demo` has it.",
+    "What isn't on PyPI is bundled, so `pip install demo` just works."])
+def test_what_is_not_on_an_index_may_come_from_elsewhere(says: str) -> None:
+    assert len(_steps(f"# Demo\n\n{says}\n")) == 1
 
 
 @pytest.mark.parametrize("says", [
@@ -1256,10 +1275,11 @@ def test_a_javascript_and_a_python_library() -> None:
     assert _runs(_INSTALL + _sh("npm install bar", "pip install bar")) == [True, True]
     assert _runs(_INSTALL + _sh("npm install -g bar", "pip install bar")) == [True, False]
     assert _runs(_INSTALL + _sh("npm install bar", "pip install bar", "uv add bar")) == [True, True, False]
-    # Each by another tool than npm or pip.
-    for python, node in ("pip install bar", "pnpm add bar"), ("uv add bar", "npm install bar"), (
-            "poetry add bar", "yarn add bar"), ("pdm add bar", "bun add bar"):
-        assert _runs(_INSTALL + _sh(python, node)) == _runs(_INSTALL + _sh(node, python)) == [True, True]
+    # A tool that isn't there gives way, also to the other language's.
+    for first, other in ("pip install bar", "pnpm add bar"), ("npm install bar", "uv add bar"), (
+            "npm install bar", "poetry add bar"):
+        assert _runs(_INSTALL + _sh(first, other)) == [True, False]
+        assert _runs(_INSTALL + _sh(other, first)) == [False, True]
     ways = _sh("yarn add bar", "pip install bar", "npm install bar", "uv add bar")
     assert _reasons(_INSTALL + ways) == ["alternative to line 14", "run", "run", "alternative to line 10"]
 
@@ -1312,14 +1332,11 @@ def test_an_install_into_a_group_is_another_way() -> None:
     assert _runs(_INSTALL + _sh("pip install foo", "pip install -e . --group dev")) == [True, True]
 
 
-def test_uvx_with_a_program_of_another_name_is_another_way() -> None:
-    for way in "uvx --from foo fo", "uvx -p 3.12 --from foo fo", "pipx run --spec=foo==1 fo":
-        assert _reasons(_INSTALL + _sh("pip install foo", way)) == ["run", "alternative to line 6"]
-    for other in "uvx --from bar foo", "uvx --from 'foo[cli]' fo", "uvx --from . fo", "uvx fo --from foo":
-        assert _runs(_INSTALL + _sh("pip install foo", other)) == [True, True]
-    # How to use it, not to install it; and with uv there, no later command finds fo.
-    assert _runs(f"# Foo\n\n{_sh('pip install foo')}\n## Usage\n\n{_sh('uvx --from foo fo')}") == [True, True]
-    assert _runs(_INSTALL + _sh(f"{_UV}uvx --from foo fo", "pip install foo", "fo")) == [True, True, True]
+def test_uvx_with_a_program_of_another_name_is_a_step_of_its_own() -> None:
+    # It may make what a later step needs, and foo may have no such program.
+    for way in "uvx --from foo foo-init docs", "uvx --from foo fo", "uvx -p 3.12 --from 'foo[cli]' fo":
+        assert _runs(_INSTALL + _sh("pip install foo", way)) == [True, True]
+        assert _scripts(_INSTALL + _sh(f"pip install foo\n{way}")) == [f"pip install foo\n{way}\n"]
 
 
 _SSH, _HTTPS = "git clone git@github.com:me/foo.git", "git clone https://github.com/me/foo"
