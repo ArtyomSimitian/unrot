@@ -227,7 +227,7 @@ Rules run in order; the first match wins, and the match is the reason:
      one is `cp .env.example .env`, that and the installs after it still run.
    - `placeholder`: `<your-...>`, `YOUR_ID`, `your-project-name`,
      `path/to/x`, `vX.Y.Z`, a version as a word in an address or where a version goes (`/v[VERSION]/`,
-     `x==VERSION`; not a file `VERSION`), `DATA_PATH`, `[options]`, `...`, or a `$VAR` the README
+     `x==VERSION`; not a file `VERSION`, nor below `VERSION=1.2` in the same block, where only the `$` is forgotten), `DATA_PATH`, `[options]`, `...`, or a `$VAR` the README
      never sets above. Also `--model MODEL`, `[RUN_ID]`, `BVxxxxx`,
      `https://x.dev/USERNAME/` (not any word in capitals: `NVIDIA` is an owner), and a file in a
      top folder Linux doesn't have (`/user/tf/example.tf`). Not in echoed text, quoted

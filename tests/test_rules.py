@@ -198,11 +198,28 @@ def test_placeholders(command: str) -> None:
     "curl -s https://x.dev/main/VERSION", "curl -s https://x.dev/VERSION.txt", "curl https://x.dev/X_VERSION-1/a",
     "curl https://x.dev/releases/latest/a", "VERSION=1\ncurl https://x.dev/v${VERSION}/a$VERSION",
     'cargo binstall --pkg-url "https://x.dev/v{version}/a" x', "x tag --format 'v{version}'",
+    "PY3_VERSION=3.11.4\nwget https://x.dev/$PY3_VERSION/x-$PY3_VERSION.tgz",
+    "k8s_VERSION=1\ncurl https://x.dev/v$k8s_VERSION/a",
     "go list -f '{{.Version}}' x", 'echo "https://x.dev/v{VERSION}/a"', "x a@latest", "grep VERSION a",
     "curl https://x.dev/CONVERSION/a", "git clone -b versions https://x.dev/y",
 ])
 def test_not_placeholders(command: str) -> None:
     assert _why(command, files={"f", "in.txt"}) is None
+
+
+@pytest.mark.parametrize(("name", "command", "blank"), [
+    ("VERSION", 'curl -LO "https://x.dev/{VERSION}/a"', False), ("VERSION", "pip install x==VERSION", False),
+    ("VERSION", "git clone -b vVERSION https://x.dev/y", False), ("tag", "wget https://x.dev/[tag]/a", False),
+    ("VER", "wget https://x.dev/VERSION/a", True), ("version", "wget https://x.dev/VERSION/a", True),
+    ("VERSION", "wget https://x.dev/VERSION/[tag]", True),
+])
+def test_a_version_that_is_set_above_only_lacks_its_dollar(name: str, command: str, blank: bool) -> None:
+    assert _why(f"{name}=1.2\n{command}") == ("placeholder" if blank else None)
+    assert _why(f"{command}\n{name}=1.2") == "placeholder"
+    assert _why(f"export {name}=1.2 && {command}") == ("placeholder" if blank else None)
+    # These set nothing for it.
+    assert _why(f"make {name}=1.2\n{command}") == _why(f"{name}=1.2 make\n{command}") == "placeholder"
+    assert _steps(f"```sh\n{name}=1.2\n```\n\n```sh\n{command}\n```\n")[1].unverified == "placeholder"
 
 
 @pytest.mark.parametrize(("command", "script"), [
