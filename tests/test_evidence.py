@@ -851,6 +851,13 @@ CRASH = "Traceback (most recent call last):\n  File \"x.py\", line 1, in <module
     ("eval $(x --alias)", CRASH + "KeyError: 'NAME'", "KeyError: 'NAME'"),
     ("x", CRASH + "KeyError: 'NAME'\nTrying another way ... done", None),
     ("x", "KeyError: 'NAME'", None),
+    # An exception's message can have more lines, as pydantic's does.
+    ("x", CRASH + "demo.ValidationError: 1 validation error for M\na\n  Input should be a valid integer",
+     "demo.ValidationError: 1 validation error for M"),
+    ("x", CRASH + "KeyError: 'NAME'\n\nDone:\n  a.txt", None),
+    ("x", CRASH + "KeyError: 'NAME'\nDone:\n  a.txt\nall well", None),
+    # It may stand below an indented text that is no traceback.
+    ("x", "Results:\n  a: 1\nKeyError: 3 of them", None),
     ("cat in.txt | wc", "cat: in.txt: No such file or directory\n0",
      "cat: in.txt: No such file or directory"),
     ("./go.sh", "cat: /etc/x: No such file or directory\nok", None),
@@ -1047,18 +1054,21 @@ def test_a_printed_error_excuses_no_later_failure(printed: str) -> None:
     ("", "pip install -r requirements.txt", "ModuleNotFoundError: No module named 'dotenv'",
      "installed further down"),
     ("", "pip install other", "ModuleNotFoundError: No module named 'dotenv'", "exit code"),
-    ("pip install .", "uv sync", "ModuleNotFoundError: No module named 'dotenv'", "exit code"),
-    ("pip install demo", "uv sync", "ModuleNotFoundError: No module named 'dotenv'", "exit code"),
+    ("```sh\npip install .\n```", "uv sync", "ModuleNotFoundError: No module named 'dotenv'", "exit code"),
+    # unrot doesn't run a command in a sentence, but its reader does.
+    ("Run `pip install .`.", "uv sync", "ModuleNotFoundError: No module named 'dotenv'", "unclear error"),
+    ("Run `pip install demo`.", "uv sync", "ModuleNotFoundError: No module named 'dotenv'", "exit code"),
     # It is there, but in a version that doesn't fit.
     ("", "uv sync", "ImportError: cannot import name 'x' from 'y'", "exit code"),
 ])
 def test_usage_shown_above_the_setup_of_the_repo(above: str, below: str, error: str, reason: str) -> None:
-    md = f"# Demo\n\n{above and f'Run `{above}`.'}\n\n```sh\npython main.py\n```\n\n```sh\n{below}\n```\n"
+    md = f"# Demo\n\n{above}\n\n```sh\npython main.py\n```\n\n```sh\n{below}\n```\n"
     steps = prepare_all(parse(md), md)
     at = next(i for i, s in enumerate(steps) if "main.py" in s.block.text)
     trace = f"Traceback (most recent call last):\n  File \"main.py\", line 1\n{error}\n"
     failed = BlockResult(1, trace, 1, 0.1)
-    r = report.build("README.md", steps, {steps[at].block.index: failed}, markdown=md, own={"demo"})
+    results = {s.block.index: OK for s in steps[:at] if s.script} | {steps[at].block.index: failed}
+    r = report.build("README.md", steps, results, markdown=md, own={"demo"})
     assert r.blocks[at].reason == reason
 
 
@@ -1206,6 +1216,42 @@ def test_a_build_that_lacks_what_the_readme_asks_for(readme: str, clear: bool) -
     error = ["  Unable to determine R home: [Errno 2] No such file or directory: 'R'",
              "ERROR: Failed to build 'rpy2' when getting requirements to build wheel"]
     assert clear_error(error, "pip install demo", readme=readme) is (BUILD if clear else None)
+
+
+@pytest.mark.parametrize(("error", "needs"), [
+    ("Error: pg_config executable not found.", "PostgreSQL with its headers"),
+    ("error: can't find Rust compiler", "A Rust compiler (rustc)"),
+    ("Cargo, the Rust package manager, is not installed or is not on PATH.", "Rust 1.80+"),
+    ("Exception: Can not find valid pkg-config name.", "MySQL (`default-libmysqlclient-dev`)"),
+    ('../meson.build:31:12: ERROR: Dependency "cairo" not found, tried pkgconfig and cmake', "cairo"),
+    ('  Could not find a package configuration file provided by "OpenCV" with any of', "OpenCV 4"),
+    ("  Could NOT find OpenSSL, try to set the path to OpenSSL root folder", "OpenSSL"),
+    ("The headers or library files could not be found for jpeg,", "libjpeg and zlib"),
+    ("Error: Please make sure the libxml2 and libxslt development packages are installed.", "libxml2"),
+    ("error: command 'swig' failed: No such file or directory", "swig"),
+    ("../meson.build:80:0: ERROR: Unknown compiler(s): [['gfortran'], ['flang']]", "gfortran"),
+    ("Package libffi was not found in the pkg-config search path.", "libffi"),
+    ("RuntimeError: CMake must be installed to build the following extensions: demo", "CMake 3.20"),
+    ("/usr/bin/ld: cannot find -lzmq: No such file or directory", "ZeroMQ (libzmq)"),
+    ("JAVA_HOME is not set", "Java 17"),
+    ("./build.sh: line 3: go: command not found", "go 1.22")])
+def test_a_build_that_says_in_its_own_words_what_it_lacks(error: str, needs: str) -> None:
+    output = [f"      {error}", "      [end of output]", "ERROR: Failed building wheel for demo"]
+    readme = f"## Requirements\n\n- Python 3.10\n- {needs}\n"
+    assert clear_error(output, "pip install demo", readme=readme) is None
+    for other in ("## Requirements\n\n- Python 3.10\n- numpy\n", f"## News\n\n{needs} was no help.\n"):
+        assert clear_error(output, "pip install demo", readme=other) is BUILD, other
+
+
+def test_a_package_for_a_database_is_not_the_database() -> None:
+    output = ["      Error: pg_config executable not found.", "ERROR: Failed building wheel for psycopg2"]
+    readme = "Drivers are installed based on your needs:\n\n- SQLite: nothing\n- PostgreSQL: {}\n"
+    assert clear_error(output, "pip install demo", readme=readme.format("`psycopg2`")) is BUILD
+    assert clear_error(output, "pip install demo", readme=readme.format("`libpq-dev`")) is None
+    # CMake goes on after this one, and the error comes later.
+    output = ["-- Could NOT find OpenSSL (missing: OPENSSL_LIBRARIES)", "x.c:3: error: expected ';'",
+              "ERROR: Failed building wheel for demo"]
+    assert clear_error(output, "pip install demo", readme="Requires OpenSSL.") is BUILD
 
 
 def test_a_build_whose_headers_the_readme_installs_further_down() -> None:
@@ -1413,6 +1459,79 @@ def test_an_extra_that_a_comment_names(above: str, command: str, clear: bool) ->
     assert (clear_error(error, command, above=above, own={"demo"}) is not None) is clear
 
 
+INSTALL = "# demo\n\n## Install\n\n```sh\npip install demo\n```\n\n"
+
+
+def _without(module: str, md: str, file: str = "/x/site-packages/demo/web.py") -> report.BlockReport:
+    """The last block's row, if it ended as this module isn't there and all above it worked."""
+    steps = [s for s in prepare_all(parse(md), md, own=("demo",)) if s.script is not None]
+    output = _crash(f"ModuleNotFoundError: No module named '{module}'", file)
+    failed = BlockResult(1, "\n".join(output), 1, 0.1)
+    return _build(md, *[OK] * (len(steps) - 1), failed, own={"demo"}).blocks[-1]
+
+
+@pytest.mark.parametrize("says", [
+    "## Web\n\nThe web UI needs the `web` extra: `pip install \"demo[web]\"`:\n\n```sh\ndemo serve\n```\n",
+    "## GUI\n\n```sh\ndemo serve\n```\n\nThis needs `pip install '.[web]'`.\n",
+    # Further away, but a word of the command, or of the module's package, says which one.
+    "For the web UI: `pip install \".[web]\"`\n\n## Usage\n\n```sh\ndemo web\n```\n",
+    "For the server: `pip install demo[server]`\n\n## Usage\n\n```sh\ndemo serve\n```\n",
+    "| Extra | What |\n|---|---|\n| `web` | the UI |\n\n## Usage\n\n```sh\ndemo web\n```\n",
+    "### Optional extras\n\n- `viz`: plots\n- **gpu**: fast\n\n## Usage\n\n```sh\ndemo plot\n```\n",
+    "Extras: `api` (FastAPI)\n\n## Usage\n\n```sh\ndemo up\n```\n",
+    "Or `uv sync --extra web`.\n\n## Usage\n\n```sh\npython -m demo web\n```\n"])
+def test_an_extra_that_only_the_text_names(says: str) -> None:
+    b = _without("fastapi", INSTALL + says)
+    assert (b.status, b.reason) == ("couldn't-verify", "unclear error")
+
+
+@pytest.mark.parametrize(("md", "module"), [
+    (f"{INSTALL}## Usage\n\n```sh\ndemo web\n```\n", "fastapi"),
+    (f"{INSTALL}Needs `pip install demo[dev]`:\n\n```sh\ndemo start\n```\n", "fastapi"),
+    (f"{INSTALL}Needs `pip install uvicorn[standard]`:\n\n```sh\ndemo start\n```\n", "fastapi"),
+    (f"{INSTALL}See the [web](https://demo.dev) extra.\n\n## Usage\n\n```sh\ndemo web\n```\n", "fastapi"),
+    # The package is there, but not that part of it.
+    (f"{INSTALL}The web UI needs the `web` extra:\n\n```sh\ndemo web\n```\n", "mcp.server"),
+    ("```sh\npip install 'demo[web]'\n```\n\nThe `web` extra:\n\n```sh\ndemo web\n```\n", "fastapi"),
+    ("```sh\npip install 'demo[all]'\n```\n\nThe `web` extra:\n\n```sh\ndemo web\n```\n", "fastapi")])
+def test_an_extra_that_brings_nothing_is_no_excuse(md: str, module: str) -> None:
+    b = _without(module, md)
+    assert (b.status, b.sure) == ("fail", True)
+
+
+def test_an_extra_for_something_else_is_only_a_doubt() -> None:
+    b = _without("fastapi", f"{INSTALL}For plots: `demo[viz]`\n\n## Usage\n\n```sh\ndemo serve\n```\n")
+    assert (b.status, b.sure) == ("fail", False)
+
+
+@pytest.mark.parametrize(("says", "status", "sure"), [
+    ("For AI apps, `pip install demo-mcp` brings a server:", "couldn't-verify", False),
+    ("For AI apps there is [demo-mcp](https://github.com/acme/demo-mcp):", "couldn't-verify", False),
+    ("For AI apps there is a server:", "fail", True)])
+def test_a_package_of_its_own_beside_the_projects(says: str, status: str, sure: bool) -> None:
+    gone = BlockResult(127, "bash: line 1: demo-mcp: command not found\n", 1, 0.1, own_commands=("demo",),
+                       own_packages=("demo",))
+    b = _build(f"{INSTALL}{says}\n\n```sh\ndemo-mcp\n```\n", OK, gone, own={"demo"}).blocks[1]
+    assert (b.status, b.sure) == (status, sure)
+
+
+@pytest.mark.parametrize(("says", "clear"), [
+    ("Install the packages from `requirements.txt` first.", False),
+    ("Set it up with `pip3 install -r requirements.txt`.", False),
+    ("Run `poetry install` once.", False),
+    ("You don't have to install `requirements.txt`.", True),
+    ("Install `requirements-dev.txt` for the tests.", True),
+    ("## Contributing\n\nInstall `requirements.txt`.", True),
+    ("It has no requirements.", True)])
+def test_a_repo_that_only_a_sentence_sets_up(says: str, clear: bool) -> None:
+    md = f"# demo\n\n{says}\n\n## Usage\n\n```sh\npython main.py\n```\n"
+    b = _without("requests", md, "/home/ubuntu/demo/main.py")
+    assert b.status == ("fail" if clear else "couldn't-verify")
+    # A command did it, and the module still isn't there.
+    md = md.replace("# demo\n", "# demo\n\n```sh\npip install -r requirements.txt\n```\n", 1)
+    assert _without("requests", md, "/home/ubuntu/demo/main.py").status == "fail"
+
+
 def test_a_crash_while_it_says_that_a_file_is_not_there() -> None:
     error = ["FileNotFoundError: [Errno 2] No such file or directory: 'cars.dbc'", "",
              "During handling of the above exception, another exception occurred:", "",
@@ -1424,6 +1543,15 @@ def test_a_crash_while_it_says_that_a_file_is_not_there() -> None:
     for path in ("cars", "s.dbc", "demo"):
         said = [error[0].replace("cars.dbc", path), *error[1:]]
         assert clear_error(said, "demo show --cars cars.dbc", own={"demo"}) is not None, path
+
+
+def test_a_bad_connection_is_no_missing_package() -> None:
+    gone = "ERROR: No matching distribution found for demo"
+    for says in ("HTTPSConnectionPool(host='pypi.org', port=443): Read timed out.",
+                 "ConnectionResetError: [Errno 104] Connection reset by peer", "read ECONNRESET",
+                 "connect ETIMEDOUT 1.2.3.4:443", "getaddrinfo EAI_AGAIN pypi.org"):
+        assert _kind_of(f"{says}\n{gone}") is None, says
+    assert _kind_of(f"Read the docs\n{gone}")
 
 
 def test_a_package_of_a_newer_release() -> None:
@@ -2123,6 +2251,39 @@ def test_a_package_that_the_readme_calls_unpublished() -> None:
     out = "ERROR: No matching distribution found for demo"
     assert _what(out, "pip install demo") == "package not found"
     assert _what(out, "pip install demo", above="# Not yet released") is None
+    for says, clear in (
+            ("It isn't on PyPI yet, but soon:", False), ("The package hasn\u2019t been published:", False),
+            ("It has not been released to PyPI yet.", False), ("After the first release:", False),
+            ("Once it's on PyPI:", False), ("It will be published to PyPI:", False),
+            ("It is released on PyPI:", True), ("It isn't on conda-forge yet, so use PyPI:", True),
+            ("After the first run:", True), ("Released after the first release candidate:", True)):
+        assert (_what(out, "pip install demo", lead_in=says) is not None) is clear, says
+
+
+def test_an_apt_source_that_only_the_text_has_the_reader_add() -> None:
+    gone = "E: Unable to locate package demo"
+    for says, clear in (("Set up the [Acme repository](https://x.dev) first, then:", False),
+                        ("Follow its repository setup instructions before running:", False),
+                        ("Add our PPA:", False), ("You don't have to add a repository:", True),
+                        ("Clone the repository, then:", True), ("On Ubuntu:", True)):
+        assert (_what(gone, "sudo apt install demo", lead_in=says) is not None) is clear, says
+    for added in ("sudo add-apt-repository ppa:acme/demo", "echo x | tee /etc/apt/sources.list.d/x.list"):
+        assert _what(gone, "sudo apt install demo", lead_in="Add our PPA:", ran=added), added
+    assert _what("ERROR: No matching distribution found for demo", lead_in="Add our PPA:")
+
+
+@pytest.mark.parametrize(("name", "clear"), [
+    ("myplugin", False), ("my-package", False), ("demo-my-tool", False), ("your_module", False),
+    ("mypy-plugin", True), ("mylibs", True), ("mytorch", True), ("demo-plugin", True)])
+def test_a_package_that_only_its_writer_has(name: str, clear: bool) -> None:
+    assert evidence.is_readers_package(name) is not clear
+    pip = f"ERROR: No matching distribution found for {name}"
+    npm = f"npm error code E404\nnpm error 404\nnpm error 404  '{name}@*' is not in this registry."
+    assert (_what(pip, f"pip install {name}") is not None) is clear
+    assert (_what(npm, f"npm install {name}") is not None) is clear
+    # The project's own, or one that something else asks for.
+    assert _what(pip, f"pip install {name}", own={name})
+    assert _what(pip, "pip install demo")
 
 
 @pytest.mark.parametrize("command", [
@@ -2311,6 +2472,43 @@ def test_where_a_command_is_that_nothing_activates(folder: str, program: str) ->
 ])
 def test_a_flag_that_a_go_program_does_not_know(out: str, command: str, clear: bool) -> None:
     assert (_what(out, command) == "no such option or command") is clear
+
+
+def test_a_flask_command_without_an_app() -> None:
+    unknown = ["Usage: flask [OPTIONS] COMMAND [ARGS]...", "Try 'flask --help' for help.", "",
+               "Error: No such command 'db'."]
+    no_app = ["Error: Could not locate a Flask application. Use the 'flask --app' option, 'FLASK_APP' "
+              "environment variable, or a 'wsgi.py' or 'app.py' file in the current directory.", ""]
+    assert clear_error([*no_app, *unknown], "flask db init") is None
+    assert clear_error(unknown, "flask db init") is not None
+
+
+_GONE = ["go: go.mod file not found in current directory or any parent directory.",
+         "\t'go get' is no longer supported outside a module.",
+         "\tTo build and install a command, use 'go install' with a version,",
+         "\tlike 'go install example.com/cmd@latest'"]
+
+
+@pytest.mark.parametrize(("command", "shown", "broken"), [
+    ("go get github.com/acme/demo", "demo --help", True),
+    ("go get -u github.com/acme/tools/cmd/demo@latest", "$ demo run", True),
+    ("go get github.com/acme/demo/v2", "demo run", True),
+    # A library, which the README doesn't run.
+    ("go get github.com/acme/demo", "go run .", False),
+    ("go get github.com/acme/demo", 'import "github.com/acme/demo"\n\ndemo.Run()\ndemo := 1', False),
+    ("go get github.com/acme/demo", "demo := demo.New()", False),
+    ("go get github.com/acme/demo/sdk/go/...", "go run .", False),
+    ("go get github.com/acme/docker", "docker run x", False),
+    # The README has the way that works, too.
+    ("go get github.com/acme/demo", "go install github.com/acme/demo@latest\ndemo", False),
+])
+def test_go_get_for_a_program(command: str, shown: str, broken: bool) -> None:
+    md = f"# Demo\n\nRun demo:\n\n{_sh(command)}```\n{shown}\n```\n"
+    b = _build(md, BlockResult(1, "\n".join(_GONE) + "\n", 1, 0.1), OK, own={"demo"}).blocks[0]
+    assert (b.status, b.reason) == (("fail", "exit code") if broken else (
+        "couldn't-verify", "needs your project"))
+    if broken:
+        assert b.evidence_reason is not None and "go install" in b.evidence_reason
 
 
 def test_only_another_version_would_know_the_flag() -> None:
@@ -2563,6 +2761,8 @@ def test_an_error_from_the_projects_own_code_says_where() -> None:
         "demo_tool.py", 2, True)
     assert _raised(_traceback("AssertionError", own, HOME + "lib/python3/x.py")) == (
         "lib/python3/x.py", 2, False)
+    assert _raised([*_traceback("TypeError: bad call:", own), "a", "  expected b"]) == (
+        "demo/run.py", 1, False)
     # Of two, the one that ended it.
     chained = [*_traceback("KeyError: 'a'", own), "", "During handling of the above exception, another "
                "exception occurred:", "", *_traceback("TypeError: x", own, HOME + "b.py")]

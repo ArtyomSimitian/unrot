@@ -1394,7 +1394,8 @@ More kinds of missing things are `couldn't-verify` (Dec 24):
   mean just that, and so may `TASK-ALPHA`, but `TASK-ID` is a task's.
 - `needs your project`, too: a `uv init` that ran in the project's copy and finds a `pyproject.toml` there already,
   unless the README has its reader clone the project and go there, or runs it twice. The project's own `demo init`
-  should cope with it.
+  should cope with it. Nor is it a `go get x/demo` for a program: the README then runs `demo`, imports no such package
+  and has no `go install` for it. Go refuses that since 1.17, in any folder without a module, so it is a clear failure.
 - `other OS`, if the last thing that a command lacks is a module that only Windows has (`winreg`) and the README says
   that it only works there, or if pip has no `pywin32` and the README says so on a line that names it.
 - `another Python version`: `python3.10 -m venv x` says itself what it needs. If the Python that the README asks for
@@ -1403,6 +1404,8 @@ More kinds of missing things are `couldn't-verify` (Dec 24):
   found, or that host answered with a server error (5xx), refused the connection, never answered or had a
   certificate that isn't trusted, also with `--strict`. Not a 404 or, mostly, a 403: those are about the address. It must be the host that the error itself names, and nothing else may have gone wrong
   after it: a warning about an update check isn't why a command failed. Any other address may be mistyped in the README, so that stays a failure.
+  But nobody wrote the address in the README that a package's own build downloads from, so if that gets a 5xx, a timeout
+  or a broken connection, it may be any host's, as long as pip or uv then says that the build failed.
   pip and apt only say that there is no such package when their server is down or turns the machine away
   (`apt update` even exits 0), so unrot then asks PyPI or Ubuntu's servers itself, from the container, for 15 seconds at most, which
   the README's time doesn't pay for. If PyPI does have the package, for the Python that pip is for, the failure is
@@ -1427,7 +1430,8 @@ More kinds of missing things are `couldn't-verify` (Dec 24):
   If a later step that was to install the command couldn't be verified, `detail` names it and why:
   "installed further down: demo, by line 112, which needs systemd". That may also be `make install`,
   `./install.sh` or `apt install ./demo.deb`, if a file's name or a build file of the repo says that the command is
-  the project's (`published.built_here`). That is no proof, so it changes the words, but no verdict.
+  the project's (`published.built_here`). That is no proof, so it changes the words, but no verdict. If nothing went
+  wrong there, or the run never came to it, `detail` only says "uses a tool that the README installs only further down".
   At the end, a block whose tool is there by then runs again, whatever installed it: all of it, or from
   the failed line on if what is above that worked.
 - `secret`, also when a service answers 401 and the README tells of a key
@@ -1456,7 +1460,8 @@ each `fail` says whether its error shows what's wrong with the README:
   old for this Python, a missing system library, a requirement that pip can't read, a dead link, a download
   address that has moved, a GitHub repository that a stranger can't clone, because it's gone
   or private (GitHub asks for a login, does so again, and serves a public one in between), an option the tool doesn't have (in Go's words only for the project's own program, as `docker` lacks some of its options here), a command that the installed package calls
-  something else (`my_demo` for `my-demo`), spells another way (`demo-live-stream` for `demo-livestream`) or doesn't have (it is installed, brings no command, and the README shows no other way to get one), a module of the
+  something else (`my_demo` for `my-demo`), spells another way (`demo-live-stream` for `demo-livestream`; neither if
+  the README gets that name as a package of its own, `pip install demo-mcp` in a sentence) or doesn't have (it is installed, brings no command, and the README shows no other way to get one), a module of the
   project's own that its installed package doesn't have, or that is only installed as a tool of its own
   (`uv tool install demo`, then `python -m demo`), a `make` target that a clone made right above doesn't have,
   an argument that the command needs, shell completions written to a folder that nobody makes, a crash that is a mistake in the project's own code (a name that isn't
@@ -1468,13 +1473,21 @@ each `fail` says whether its error shows what's wrong with the README:
   names no version of it, a lockfile that is out
   of date. Not where the README's "Requirements" list
   macOS or Windows and it never names Linux, or it says "This package can only be installed on z/OS" (or "Requires Windows",
-  if that isn't about one feature), nor a build in "the virtual environment of your Demo Server", nor a missing module whose extra a comment at the command
-  names ("needs the [plot] extra"), nor a crash while the program handles that a file from the command isn't there,
+  if that isn't about one feature), nor a build in "the virtual environment of your Demo Server", nor a `flask` command that isn't
+  there, if Flask found no app: an extension adds such a command to the reader's own one, nor a missing module whose extra a comment at the command
+  names ("needs the [plot] extra"), nor one that an extra of the project's own may bring, if no command installed
+  that and the README speaks of it beside the command ("The web UI needs `demo[web]`") or with a word of the command or of the
+  module's package (`| web | FastAPI |`, and `demo web`). Any other extra that wasn't installed only makes the failure a "probably
+  broken" one: most READMEs name some, and few have to do with the module. Nor is a module in the repo's own code clear if a sentence
+  has the reader set the repo up (`pip install -r requirements.txt`), which unrot doesn't do from prose, and no
+  command did, nor a crash while the program handles that a file from the command isn't there,
   nor a module that the README installs with apt (`python3-bs4`), also as a part of another package, for Ubuntu's own Python, which isn't the image's
   (`couldn't-verify`, also with `--strict`, but not in a virtual environment, where a reader lacks it too),
-  nor a package from apt under "Ubuntu 26.04", nor one that the
-  README has the reader make themselves. Not a build that stops for want of a
-  program that the README's text says is needed. Not under a heading for contributors, unless the
+  nor a package from apt under "Ubuntu 26.04", or if the text right above has the reader add another source for apt and no
+  command did, nor one that isn't published yet ("isn't on PyPI yet", "after the first release"), nor one that the
+  README has the reader make themselves, or that is only called `myplugin`. Not a build that stops for want of a
+  program or a library that the README's text says is needed, also if the build has words of its own for it
+  ("pg_config executable not found", `Dependency "cairo" not found`). Not under a heading for contributors, unless the
   command installs the published package itself, or it is an npm script that `package.json` doesn't have: that is
   said for a contributor's step, too, though that only fails with `--strict`. A missing npm script or `python -m`
   module isn't clear if the text above the block names a folder that no `cd` enters. "In `web`:" or a heading "Web" is
@@ -1641,7 +1654,8 @@ as is what goes into a file such as `settings.py`. Blocks with a line of over 2,
 Decided (Dec 25): a block that exits 0 but shows that one of its commands failed (`evidence.bad_line`)
 is `couldn't-verify: printed an error`, also with `--strict`, as the cause isn't always the README (but see below for extras). Bash only reports the last command of a pipe or a
 line, and some tools just warn. The list is short and literal: an extra of the block's own install that
-doesn't exist, output that ends in a Python traceback, `cat` or `find` on a missing
+doesn't exist, output that ends in a Python traceback (also if the message has more lines right below, the last one indented, as
+pydantic's does), `cat` or `find` on a missing
 file that the block names, git's `fatal:` after a `git clone`, a nox session skipped for want of
 its Python, curl's HTTP errors (and what Express, FastAPI and Go say of a route that isn't there, unless the README shows that, or says "404" or "not found" right above or in the block), pnpm finding no project for a `--filter`, and curl or wget finding nobody at an
 address that the block names (not on this machine, where a server may need more time, nor with `--retry` or in a loop
