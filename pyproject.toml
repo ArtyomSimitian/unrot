@@ -34,7 +34,7 @@ Issues = "https://github.com/ArtyomSimitian/unrot/issues"
 Design = "https://github.com/ArtyomSimitian/unrot/blob/main/docs/design.md"
 
 [project.scripts]
-unrot = "unrot.cli:main"
+unrot = "unrot.__main__:main"
 
 [dependency-groups]
 dev = [

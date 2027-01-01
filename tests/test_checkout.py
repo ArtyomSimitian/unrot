@@ -653,6 +653,45 @@ def test_what_git_has_encrypted_stays_out(tmp_path: Path) -> None:
     assert in_copy(from_local(repo))(".git/git-crypt")  # the whole repo is what the user gave
 
 
+def test_a_filter_for_all_repos_of_the_user(tmp_path: Path, home: Path) -> None:
+    repo = _make_repo(tmp_path)
+    (repo / "app").mkdir()
+    (repo / ".gitattributes").write_text("*.key filter=myCrypt\n")
+    for name in ("app/a.txt", "a.key"):
+        (repo / name).write_text("real\n")
+    _git(repo, "add", ".")
+    assert hidden_beside(from_local(repo / "app")) == []
+    (home / ".gitconfig").write_text(
+        '[filter "myCrypt"]\n\tsmudge = decrypt\n[filter "to crypt x"]\n\tsmudge = cat\n')
+    co = from_local(repo / "app")
+    assert "a.key" not in co.beside and hidden_beside(co) == ["a.key"]
+
+
+def test_what_a_submodule_has_encrypted_stays_out(tmp_path: Path) -> None:
+    lib, repo = _make_repo(tmp_path, "lib"), _make_repo(tmp_path)
+    (lib / "docs").mkdir()
+    (lib / ".gitattributes").write_text("*.key filter=git-crypt\n")
+    for name in ("a.key", "docs/a.txt"):
+        (lib / name).write_text("real\n")
+    _git(lib, "add", ".")
+    _git(lib, "commit", "-qm", "x")
+    (repo / "app").mkdir()
+    (repo / "app" / "a.txt").write_text("x\n")
+    _git(repo, "submodule", "add", "-q", str(lib), "sub/git-crypt")
+    _git(repo, "add", ".")
+    sub = repo / "sub" / "git-crypt"
+    _git(sub, "config", "filter.git-crypt.smudge", "git-crypt smudge")
+    co = from_local(repo / "app")
+    assert "sub/git-crypt/a.key" not in co.beside and hidden_beside(co) == ["sub/git-crypt/a.key"]
+    # Nor the key to it, which is in the .git of the repo around it.
+    copied, its = in_copy(co), ".git/modules/sub/git-crypt"
+    assert copied(its) and copied(f"{its}/config") and not copied(f"{its}/git-crypt/keys")
+    its = ".git/worktrees/git-crypt"  # where git-crypt looks for it in a worktree
+    assert copied(its) and copied(f"{its}/HEAD") and not copied(f"{its}/git-crypt/keys")
+    [(_, wanted)] = git_parts(from_local(sub / "docs").top or sub)
+    assert wanted("config") and not wanted("git-crypt")
+
+
 def test_a_strangers_index_names_no_other_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo, mine = _make_repo(tmp_path), tmp_path / "mine"
     _git(repo, "worktree", "add", "-q", str(mine), "-b", "x")
