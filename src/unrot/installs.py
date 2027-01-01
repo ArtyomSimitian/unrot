@@ -1007,11 +1007,13 @@ def _two_languages(a: _Option, b: _Option) -> bool:
 
 def _split_languages(groups: dict[tuple[object, str], list[_Option]]) -> None:
     """The same with several ways for each: `yarn add x`, and `pip install x` or `uv add x`. Only if all of
-    them are for a library: a `brew install x` or `uvx x` beside them says that x is one program."""
+    them are for a library: a `brew install x` or `uvx x` beside them says that x is one program. And only
+    if each has its npm or pip: `uv add x` also needs uv, and a project of the reader's own."""
     for (where, package), group in list(groups.items()):
         node = [o for o in group if o.install.tool in _NPM_LIKE and not o.install.program]
         rest = [o for o in group if o not in node]
-        if node and rest and all(o.install.library for o in rest):
+        if all(o.install.library for o in rest) and {"npm", "pip"} <= {
+                o.install.tool for o in group if o.available}:
             groups[where, package] = rest
             groups[where, f"{package} (npm)"] = node
 

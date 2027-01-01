@@ -1256,10 +1256,11 @@ def test_a_javascript_and_a_python_library() -> None:
     assert _runs(_INSTALL + _sh("npm install bar", "pip install bar")) == [True, True]
     assert _runs(_INSTALL + _sh("npm install -g bar", "pip install bar")) == [True, False]
     assert _runs(_INSTALL + _sh("npm install bar", "pip install bar", "uv add bar")) == [True, True, False]
-    # Each by another tool than npm or pip.
-    for python, node in ("pip install bar", "pnpm add bar"), ("uv add bar", "npm install bar"), (
-            "poetry add bar", "yarn add bar"), ("pdm add bar", "bun add bar"):
-        assert _runs(_INSTALL + _sh(python, node)) == _runs(_INSTALL + _sh(node, python)) == [True, True]
+    # A tool that isn't there gives way, also to the other language's.
+    for first, other in ("pip install bar", "pnpm add bar"), ("npm install bar", "uv add bar"), (
+            "npm install bar", "poetry add bar"):
+        assert _runs(_INSTALL + _sh(first, other)) == [True, False]
+        assert _runs(_INSTALL + _sh(other, first)) == [False, True]
     ways = _sh("yarn add bar", "pip install bar", "npm install bar", "uv add bar")
     assert _reasons(_INSTALL + ways) == ["alternative to line 14", "run", "run", "alternative to line 10"]
 
