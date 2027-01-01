@@ -1335,6 +1335,23 @@ def test_a_command_that_only_a_script_can_run(tmp_path, monkeypatch, capsys, lan
         assert told["blocks"][0]["output_tail"].endswith("bash: !/bin/bash: event not found")
 
 
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("shown", [False, True])
+def test_a_manual_page_that_the_container_lacks(tmp_path, monkeypatch, capsys, shown: bool,
+                                                strict: bool) -> None:
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    said = "This system has been minimized by removing packages and content that are"
+    FakeShell.results, FakeShell.calls = [BlockResult(0, f"{said}\nnot required on x.\n", None, 0.1), OK], []
+    repo = _make_repo(tmp_path)
+    _write(repo, "```console\n$ man demo\n" + "DEMO(1)\n" * shown + "```\n\n```bash\nls\n```\n")
+    assert main(["run", str(repo), "--json", *["--strict"] * strict]) == EXIT_PASS
+    told = json.loads(capsys.readouterr().out)
+    assert [b["status"] for b in told["blocks"]] == ["couldn't-verify", "pass"]
+    assert told["blocks"][0]["bad_line"] == said
+    assert any("has no manual pages" in note for note in told["notes"])
+
+
 @pytest.mark.parametrize("flags, block, install", [
     ((), 600, 1800),
     (("--total-timeout", "900"), 600, 900),

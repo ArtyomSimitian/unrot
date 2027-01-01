@@ -179,6 +179,13 @@ def test_progress_forms_are_not_required(line: str) -> None:
     assert compare(_shown(line), "something else\n") is None
 
 
+def test_what_man_says_without_its_pages_is_not_compared() -> None:
+    out = ("This system has been minimized by removing packages and content that are\n"
+           "not required on a system that users do not log into.\n")
+    assert compare(_shown("LS(1)   User Commands   LS(1)"), f"a\n{out}") is None
+    assert compare(_shown("LS(1)   User Commands   LS(1)"), "No manual entry for ls\n") is not None
+
+
 # -- truncated output: only the end of it was kept -------------------------
 
 CUT = "[... output truncated ...]\nalf a line\n"

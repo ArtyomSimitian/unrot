@@ -1044,6 +1044,8 @@ tests (how many pass changes all the time). After `pip install demo`, `demo run`
   Order, wrapping and wording change with the version, the terminal and the
   library, and a reader loses nothing by it. An option that is gone still
   counts.
+- **`man`**: Ubuntu's image has no manual pages, and a program in its place that says so and exits 0, whatever it is
+  asked for. Such a block is `couldn't-verify`, and nothing in it is compared.
 - **Truncated output** (the runner keeps the last 64 KB per block): shown
   lines may have scrolled off. The first kept line that is also a shown line
   says where in the shown output the kept part starts; shown lines before it

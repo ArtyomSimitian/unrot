@@ -46,7 +46,7 @@ from unrot.refused import TIMEOUT as REFUSED_TIMEOUT, Call, inline_calls, may_kn
 from unrot.runner import (DEFAULT_LIFETIME, DEFAULT_MEMORY, DEFAULT_PIDS, BlockResult, Limits, SessionError,
                           ShellSession)
 from unrot import report, summary
-from unrot.check import Mismatch, compare, compare_help, only_asks_help, package_name
+from unrot.check import Mismatch, compare, compare_help, no_manual, only_asks_help, package_name
 from unrot.evidence import LINK, NO_REPO, PACKAGE, allows, pip_installs, python_for
 from unrot.needs import ONLY_THE_READER, commands_in, missing_need
 from unrot.planner import COULDNT_VERIFY, Step, apt_without_update, prepare_all
@@ -902,6 +902,10 @@ def _run(args: argparse.Namespace) -> int:
                    left: Callable[[], float] = lambda: 0) -> int:
             if (typed := _events(steps, results, markdown)) and args.strict:
                 results = {**results, **{i: as_typed for i, (_, _, as_typed) in typed.items()}}
+            no_man = {i: line for i, ran in results.items() if ran.ok and (line := no_manual(ran.output))}
+            # It exits with 0, but nobody can say whether there is such a page.
+            results = {**results, **{i: replace(results[i], extra_line=results[i].extra_line or line)
+                                     for i, line in no_man.items()}}
             with _judging():
                 r = report.build(rel, steps, results, out_of_time, args.total_timeout, mismatches, markdown,
                                  own, python, args.strict, copy, lacking, ours.programs, lacks_python,
@@ -970,6 +974,8 @@ def _run(args: argparse.Namespace) -> int:
             r.notes += [*terminals, *(_venv_note(what, lines) for what, lines in in_venv.items())]
             r.notes += [_event_note(*typed[i][:2], args.strict)
                         for s in steps if (i := s.block.index) in typed]
+            if no_man:
+                r.notes.append("unrot's container has no manual pages, so what `man` shows isn't checked")
             r.notes += [note for note in (
                     _shown_on_github(checkout, args.file), inside, _left_behind(checkout),
                     lacks_parts(checkout.path), _not_copied(checkout, runnable),

@@ -126,6 +126,15 @@ def _screen(output: str) -> list[str]:
     return lines
 
 
+# What Ubuntu's image has for `man`, whatever it is asked for. It exits with 0.
+_NO_MANUAL = "This system has been minimized by removing packages and content"
+
+
+def no_manual(output: str) -> str | None:
+    """The line with which `man` says that the image has no manual pages."""
+    return next((line.strip() for line in _screen(output) if line.startswith(_NO_MANUAL)), None)
+
+
 @dataclass(frozen=True)
 class Mismatch:
     readme_line: int
@@ -163,7 +172,10 @@ def compare(shown: tuple[tuple[int, str], ...] | list[tuple[int, str]], output: 
     lines may have scrolled off with the rest. The first kept line that is
     also a shown line says where in the shown output the kept part starts:
     shown lines before it are skipped, the ones after it must follow. With
-    no such line there is nothing to go by, and nothing is reported."""
+    no such line there is nothing to go by, and nothing is reported. Nor is
+    it if `man` had nothing to show here (no_manual)."""
+    if no_manual(output) is not None:
+        return None
     screen = _screen(output)
     if truncated:
         screen = screen[2:]  # the runner's marker, and a line cut off at the front
