@@ -17,7 +17,7 @@ yourself before you trust it.
 
 ## The last full test in detail
 
-December 31, 2026, version 0.1.1, without `--strict`.
+December 31, 2026, version 0.1.1 before its last two small changes, without `--strict`.
 
 | unrot said | READMEs | Right | Wrong | Debatable | Only the test's setup | A note names the problem | Only a Python example is wrong |
 |---|---|---|---|---|---|---|---|
@@ -49,7 +49,7 @@ problems, and found no new one in 16 random others. The table keeps the first an
 **What the setup got in the way of:** the projects were the source archives from PyPI, which can lack files that the
 repository has. The network blocked some sites. A step had 3 minutes, a README 8.
 
-**The second test** ran in the same way, after two more small fixes. Its 4 wrong failures: a program for Macs only, packages from another
+**The second test** ran in the same way, with version 0.1.1 as released. Its 4 wrong failures: a program for Macs only, packages from another
 apt repository that the README names, a branch name that stands for the reader's own, and a line that belongs in a requirements file.
 All 43 failures of the first test came back with the newer code, so its lower number of failures comes from the projects.
 
