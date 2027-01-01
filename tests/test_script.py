@@ -104,6 +104,16 @@ def test_a_fence_with_what_is_typed_into_a_program() -> None:
     assert second.reason == "output shown for line 2 (with input, not compared)"
 
 
+def test_what_is_typed_until_ctrl_d_is_no_output() -> None:
+    md = "```console\n$ echo a\na\n$ cat > x.txt\nhello\n^D\n$ cat x.txt\nhello\n```\n"
+    [step] = prepare_all(parse(md), md)
+    assert step.script == "echo a\ncat > x.txt\ncat x.txt\n"
+    assert [text for _, text in step.expected] == ["a"]
+    fence = "```bash\ncat > x.txt\n```\n\nOutput:\n\n```\nhello\n^D\n```\n"
+    first, second = prepare_all(parse(fence), fence)
+    assert first.expected == () and "with input, not compared" in str(second.reason)
+
+
 @pytest.mark.parametrize("session", ["demo> make a", "sqlite> .quit", "root@host:/# make a"])
 def test_a_command_below_a_session_is_not_its_output(session: str) -> None:
     md = f"```\n$ python3 demo.py\n{session}\n```\n\nYou can see its files:\n\n```\n$ ls sub/\na b\n```\n"

@@ -78,8 +78,13 @@ _SESSION = re.compile(r"\s*(?:node(?:js)?|deno(?: repl)?|bun repl|R|lua(?:jit|[\
 
 
 def asks_for_input(line: str) -> bool:
-    """Whether a line of shown output is a program's own prompt."""
-    return _ASKS.match(line) is not None
+    """Whether a line of shown output is a program's own prompt, or the end of what the reader types."""
+    return _ASKS.match(line) is not None or ends_input(line)
+
+
+def ends_input(line: str) -> bool:
+    """Whether a line shows Ctrl+D: what stands above it was typed, as below `$ cat > hello.txt`."""
+    return line.rstrip().endswith("^D")
 
 
 class Script(NamedTuple):
@@ -152,11 +157,13 @@ def from_prompts(lines: list[str], start_line: int) -> Script | None:
     except after an installer (its output is illustrative) and lines that
     look like comments ("# ..."), which READMEs use to annotate. None of a
     program that is shown with input, which it doesn't get here, or that is an
-    interpreter on its own (`$ node`, `> 1 + 1`), and none below a prompt of another shell."""
+    interpreter on its own (`$ node`, `> 1 + 1`), and none below a prompt of another shell.
+    Nor any below a `^D`: the file that was typed above it is empty here."""
     script: list[str] = []
     numbers: list[int] = []
     expected: list[tuple[int, str]] = []
     compare = False  # whether output lines here belong to a compared command
+    typed = False  # whether a command above got input that it doesn't get here
     prompts = [m for m in map(prompt, lines) if m and (m.group("cmd") or "").strip()]
     if not prompts:
         return None
@@ -184,6 +191,7 @@ def from_prompts(lines: list[str], start_line: int) -> Script | None:
             if compare and asks_for_input(line):
                 del expected[since:]
                 compare = False
+                typed = typed or ends_input(line)
             compare = compare and not other and not (m and m["who"] and m["cmd"])
             if compare and not _COMMENT.match(line):
                 expected.append((readme_line, line))
@@ -193,7 +201,7 @@ def from_prompts(lines: list[str], start_line: int) -> Script | None:
             scan = None
             compare = False
             continue  # a bare prompt
-        compare = not is_installer(command) and not _SESSION.fullmatch(command)
+        compare = not (typed or is_installer(command) or _SESSION.fullmatch(command))
         since = len(expected)
         if re.search(r"\b(?:cd|pushd|popd)\b", command):
             folder = enters[1] if (enters := _ENTERS.search(command)) else ""
