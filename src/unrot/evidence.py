@@ -1309,6 +1309,15 @@ def _all_ignored(lines: list[str]) -> bool:
     return not re.search(r"[<>=~!]", wants) or pin is not None and f" {pin[1]} Requires-Python" in errors[0]
 
 
+# "No Rust toolchain is required", "You don't need Rust", "If you want to use PostgreSQL, ..."
+_NEEDS_NO = re.compile(
+    r"(?:\b(?:no|zero)|(?:n['\u2019]t|\bnot|\bnever) (?:\w+ )?(?:need|require)"
+    r"|\bif you (?:want to )?use|(?:^|\. )to use)"
+    r" (?:[\w+-]+ )?[*`\[]*$", re.IGNORECASE)
+# "PostgreSQL isn't needed", "PostgreSQL is optional", "PostgreSQL (optional)"
+_NOT_NEEDED = re.compile(r"[*`]*(?: (?:is|are))?(?: not\b|n['\u2019]t\b| \(?optional\b)", re.IGNORECASE)
+
+
 def _named_as_needed(output: str, readme: str) -> bool:
     """Whether a build stops for want of a program that the README's own text,
     not its code, says is needed: "Requires: Python 3.9+, R 4.0+"."""
@@ -1345,7 +1354,9 @@ def _named_as_needed(output: str, readme: str) -> bool:
             listed = needs
         elif needs or listed:
             listed = listed or line.rstrip().endswith(":")
-            if any(name.search(line) for name in names):
+            if any(_NEEDS_NO.search(line[max(m.start() - 80, 0):m.start()]) is None
+                   and _NOT_NEEDED.match(line, m.end()) is None
+                   for name in names for m in name.finditer(line)):
                 return True
     return False
 

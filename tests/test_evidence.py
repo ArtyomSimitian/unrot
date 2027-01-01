@@ -1247,6 +1247,18 @@ def test_a_build_that_says_in_its_own_words_what_it_lacks(error: str, needs: str
         assert clear_error(output, "pip install demo", readme=other) is BUILD, other
 
 
+@pytest.mark.parametrize(("says", "clear"), [
+    ("**You don't need Rust to install demo!** There are wheels.", True),
+    ("No Rust toolchain is required.", True), ("Rust isn't required.", True),
+    ("It requires Python 3.10. Rust is optional.", True),
+    ("If you want to use Rust, install the additional dependencies.", True),
+    ("No GPU needed, but Rust is required.", False), ("With no wheel you need Rust.", False),
+    ("If you don't have Rust installed, get it: it is required.", False)])
+def test_a_build_that_lacks_what_the_readme_says_it_does_not_need(says: str, clear: bool) -> None:
+    output = ["      error: can't find Rust compiler", "ERROR: Failed building wheel for demo"]
+    assert clear_error(output, "pip install demo", readme=says) is (BUILD if clear else None)
+
+
 def test_a_package_for_a_database_is_not_the_database() -> None:
     output = ["      Error: pg_config executable not found.", "ERROR: Failed building wheel for psycopg2"]
     readme = "Drivers are installed based on your needs:\n\n- SQLite: nothing\n- PostgreSQL: {}\n"
