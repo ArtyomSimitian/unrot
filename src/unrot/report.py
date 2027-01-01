@@ -985,7 +985,8 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
             elif kind is None and not strict:
                 # What happened is clear for these, if not whose mistake it is.
                 says = b.reason in ("assumes a tool", "timed out", OUT_OF_TIME) or shown is not None
-                b = replace(b, status=COULDNT_VERIFY, reason=UNCLEAR_ERROR if shown is None else b.reason,
+                b = replace(b, status=COULDNT_VERIFY,
+                            reason=UNCLEAR_ERROR if shown is None and b.reason != OUT_OF_TIME else b.reason,
                             evidence=UNCLEAR if shown is None else CLEAR,
                             evidence_reason=None if shown is None else shown.what,
                             detail=b.detail if says else f"{UNCLEAR_ERROR} ({b.detail})")
@@ -2266,8 +2267,9 @@ def about(file: Path | str, text: str) -> str:
     return _THE_README.sub(lambda m: name, text)
 
 
-_IN_A_ROW = re.compile(r"\bthe README(?= doesn't (?:install|mention|say)\b|'s own environment\b"
-                       r"| shows another error in line \d)")
+_IN_A_ROW = re.compile(r"\bthe README(?= doesn't (?:install|mention|say)\b|'s own (?:environment\b|`timeout`)"
+                       r"| shows another error in line \d| installs only further down: | names \()"
+                       r"|(?<=, as )the README(?= shows\b)")
 
 
 def about_row(file: Path | str, text: str) -> str:

@@ -365,6 +365,13 @@ def test_running_out_of_the_readme_budget_is_not_a_block_timeout() -> None:
     assert (b["status"], b["reason"], b["timed_out"]) == ("fail", "README timeout", False)
 
 
+def test_the_reason_of_a_step_that_never_had_its_time() -> None:
+    steps = "```sh\ntrue\n```\n\n```sh\ndemo\n```\n"
+    for strict, status in ((True, "fail"), (False, "couldn't-verify")):
+        b = _judged(steps, GOOD, strict=strict, out_of_time=1, total_timeout=60).blocks[1]
+        assert (b.status, b.reason, b.timed_out) == (status, "README timeout", False)
+
+
 @pytest.mark.parametrize("strict", [True, False])
 def test_a_step_that_the_readme_budget_cut_off_is_not_to_blame(
         strict: bool, capsys: pytest.CaptureFixture[str]) -> None:
@@ -2829,6 +2836,11 @@ def test_what_a_row_quotes_stays_as_it_was(capsys: pytest.CaptureFixture[str]) -
     assert "(the README shows this in full)" in out and "GUIDE.md shows" not in out and said in out
     assert report.about_row("GUIDE.md", "assumes a tool the README doesn't install: x") == (
         "assumes a tool GUIDE.md doesn't install: x")
+    for row in ("uses a tool that {} installs only further down: x, at line 8", "exit 1, as {} shows",
+                "runs until stopped: {}'s own `timeout` ended it at line 10",
+                "placeholder: ABC, which {} names (exit 1 at line 2)"):
+        assert report.about_row("docs/GUIDE.md", row.format("the README")) == row.format("GUIDE.md")
+        assert report.about_row("README.md", row.format("the README")) == row.format("the README")
 
 
 def test_a_function_that_only_fish_can_load() -> None:
