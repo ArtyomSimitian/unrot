@@ -1159,7 +1159,8 @@ _LOGS_IN = re.compile(
 # What a build looked for and didn't find: a program, or one's settings ("gdal-config").
 _BUILD_LACKS = re.compile(
     r"No such file or directory: '(?P<run>[A-Za-z][\w+-]*?)(?:-config)?'"
-    r"|^[ \t]*(?:/bin/)?sh: (?:line )?\d+: (?P<sh>[A-Za-z][\w.+-]*?)(?:-config)?: not found", re.MULTILINE)
+    r"|^[ \t]*[\w./-]*sh: (?:line )?\d+: (?P<sh>[A-Za-z][\w.+-]*?)(?:-config)?: (?:command )?not found",
+    re.MULTILINE)
 
 
 _NEEDS_WORD = re.compile(
@@ -1205,6 +1206,32 @@ _NO_LIBRARY = re.compile(
     r"\bCould (?:not|NOT) find ([A-Za-z]\w{2,40}?)_(?:INCLUDE_DIRS?|LIBRAR(?:Y|IES)|LIB_DIR)\b")
 
 
+# The same in the words of those who look for one thing themselves, and what a README calls that.
+_ASKS_FOR_PROGRAM: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = tuple(
+    (re.compile(says), names) for says, names in (
+        (r"\bpg_config executable not found\b",
+         ("pg_config", "PostgreSQL", "Postgres", "libpq", "libpq-dev")),
+        (r"\bcan't find Rust compiler\b|\bCargo, the Rust package manager, is not installed\b",
+         ("Rust", "rustc", "cargo", "rustup")),
+        (r"\bCan not find valid pkg-config name\b|\bmysql_config(?:: | )not found\b",  # mysqlclient's
+         ("MySQL", "MariaDB", "mysqlclient", "libmysqlclient", "libmysqlclient-dev",
+          "default-libmysqlclient-dev")),
+        (r"\bCMake must be installed to build\b", ("cmake", "CMake")),
+        (r"\bJAVA_HOME (?:is )?not set\b|\bUnable to find any JVMs\b", ("Java", "JDK", "OpenJDK")),
+        (r"\bUnknown compiler\(s\): \[\['gfortran'", ("gfortran", "Fortran"))))
+_NOT_RUN = re.compile(r"^[ \t]*error: command '([\w+-]+)' failed: No such file or directory$", re.MULTILINE)
+# Meson's, pkg-config's, Pillow's, the linker's and CMake's words for a library. Not "-- Could NOT find x",
+# after which CMake goes on.
+_LACKS_LIBRARY = re.compile(
+    r"\bERROR: Dependency \"([\w.+-]{2,40})\" not found\b"
+    r"|\bPackage '?([\w.+-]{2,40}?)'?,? (?:was )?not found in the pkg-config search path\b"
+    r"|\bfiles could not be found for (\w{2,40})\b|/ld: cannot find -l([\w.+-]{2,40})\b"
+    r"|\bconfiguration file provided by \"(\w{2,40})\""
+    r"|(?<!-- )\bCould NOT find ([A-Za-z]\w{2,40})(?=[ ,]|$)", re.MULTILINE)
+# lxml's
+_LACKS_TWO = re.compile(r"\bmake sure the (lib\w+) and (lib\w+) development packages are installed\b")
+
+
 def _all_ignored(lines: list[str]) -> bool:
     """Whether pip found no version at all for this Python, but for another one."""
     errors = [line.rstrip() for line in lines if line.startswith("ERROR: ")][-3:]
@@ -1228,12 +1255,20 @@ def _named_as_needed(output: str, readme: str) -> bool:
     libraries = {part.lower() for found in _NO_HEADER.findall(output) for header in found
                  for part in re.split(r"[/.]", header)[:-1] if len(part) > 3} - {"python"}
     libraries |= {name.lower() for name in _NO_LIBRARY.findall(output)}
-    if not lacks and not libraries:
+    libraries |= {name.lower().removeprefix("lib") for found in (_LACKS_LIBRARY, _LACKS_TWO)
+                  for names in found.findall(output) for name in names
+                  if name and not re.match(r"(?i)python|pybind|threads$", name)}
+    lacks |= {*_NOT_RUN.findall(output)}
+    asked = {name for says, names in _ASKS_FOR_PROGRAM if says.search(output) for name in names}
+    if not lacks and not libraries and not asked:
         return False
     # R is a program, "r" is not; GDAL is gdal.
     forms = {form for name in lacks for form in (name, name.upper(), name.title())}
     names = [re.compile(rf"(?<![\w.+-]){re.escape(form)}(?![\w+-])")
              for form in (forms | {"CMake"} if "cmake" in lacks else forms)]
+    # Not "- PostgreSQL: `psycopg2`": that is the package for it.
+    names += [re.compile(rf"(?<![\w.+-]){re.escape(name)}(?![\w+-])(?!\**:\** *`[a-z][a-z\d_-]+`\s*$)")
+              for name in sorted(asked)]
     # G2C is the end of NCEPLIBS-g2c.
     names += [re.compile(rf"(?<!\w)(?:lib)?{re.escape(name)}(?:-dev|-devel)?(?![\w-])", re.IGNORECASE)
               for name in sorted(libraries)[:20]]

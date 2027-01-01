@@ -1211,6 +1211,42 @@ def test_a_build_that_lacks_what_the_readme_asks_for(readme: str, clear: bool) -
     assert clear_error(error, "pip install demo", readme=readme) is (BUILD if clear else None)
 
 
+@pytest.mark.parametrize(("error", "needs"), [
+    ("Error: pg_config executable not found.", "PostgreSQL with its headers"),
+    ("error: can't find Rust compiler", "A Rust compiler (rustc)"),
+    ("Cargo, the Rust package manager, is not installed or is not on PATH.", "Rust 1.80+"),
+    ("Exception: Can not find valid pkg-config name.", "MySQL (`default-libmysqlclient-dev`)"),
+    ('../meson.build:31:12: ERROR: Dependency "cairo" not found, tried pkgconfig and cmake', "cairo"),
+    ('  Could not find a package configuration file provided by "OpenCV" with any of', "OpenCV 4"),
+    ("  Could NOT find OpenSSL, try to set the path to OpenSSL root folder", "OpenSSL"),
+    ("The headers or library files could not be found for jpeg,", "libjpeg and zlib"),
+    ("Error: Please make sure the libxml2 and libxslt development packages are installed.", "libxml2"),
+    ("error: command 'swig' failed: No such file or directory", "swig"),
+    ("../meson.build:80:0: ERROR: Unknown compiler(s): [['gfortran'], ['flang']]", "gfortran"),
+    ("Package libffi was not found in the pkg-config search path.", "libffi"),
+    ("RuntimeError: CMake must be installed to build the following extensions: demo", "CMake 3.20"),
+    ("/usr/bin/ld: cannot find -lzmq: No such file or directory", "ZeroMQ (libzmq)"),
+    ("JAVA_HOME is not set", "Java 17"),
+    ("./build.sh: line 3: go: command not found", "go 1.22")])
+def test_a_build_that_says_in_its_own_words_what_it_lacks(error: str, needs: str) -> None:
+    output = [f"      {error}", "      [end of output]", "ERROR: Failed building wheel for demo"]
+    readme = f"## Requirements\n\n- Python 3.10\n- {needs}\n"
+    assert clear_error(output, "pip install demo", readme=readme) is None
+    for other in ("## Requirements\n\n- Python 3.10\n- numpy\n", f"## News\n\n{needs} was no help.\n"):
+        assert clear_error(output, "pip install demo", readme=other) is BUILD, other
+
+
+def test_a_package_for_a_database_is_not_the_database() -> None:
+    output = ["      Error: pg_config executable not found.", "ERROR: Failed building wheel for psycopg2"]
+    readme = "Drivers are installed based on your needs:\n\n- SQLite: nothing\n- PostgreSQL: {}\n"
+    assert clear_error(output, "pip install demo", readme=readme.format("`psycopg2`")) is BUILD
+    assert clear_error(output, "pip install demo", readme=readme.format("`libpq-dev`")) is None
+    # CMake goes on after this one, and the error comes later.
+    output = ["-- Could NOT find OpenSSL (missing: OPENSSL_LIBRARIES)", "x.c:3: error: expected ';'",
+              "ERROR: Failed building wheel for demo"]
+    assert clear_error(output, "pip install demo", readme="Requires OpenSSL.") is BUILD
+
+
 def test_a_build_whose_headers_the_readme_installs_further_down() -> None:
     error = ["x.c:9:10: fatal error: portaudio.h: No such file or directory",
              "ERROR: Failed building wheel for PyAudio"]

@@ -1481,7 +1481,8 @@ each `fail` says whether its error shows what's wrong with the README:
   nor a package from apt under "Ubuntu 26.04", or if the text right above has the reader add another source for apt and no
   command did, nor one that isn't published yet ("isn't on PyPI yet", "after the first release"), nor one that the
   README has the reader make themselves, or that is only called `myplugin`. Not a build that stops for want of a
-  program that the README's text says is needed. Not under a heading for contributors, unless the
+  program or a library that the README's text says is needed, also if the build has words of its own for it
+  ("pg_config executable not found", `Dependency "cairo" not found`). Not under a heading for contributors, unless the
   command installs the published package itself, or it is an npm script that `package.json` doesn't have: that is
   said for a contributor's step, too, though that only fails with `--strict`. A missing npm script or `python -m`
   module isn't clear if the text above the block names a folder that no `cd` enters. "In `web`:" or a heading "Web" is
