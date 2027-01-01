@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+from functools import lru_cache
 from itertools import groupby, takewhile
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
@@ -1203,13 +1204,19 @@ def _may_lack(words: tuple[str, ...], command: str, output: list[str], own: Coll
         re.search(rf"(?<![\w-]){re.escape(y)}(?![\w-])", text.replace("_", "-").lower()) for y in added)
 
 
+@lru_cache(maxsize=1024)  # asked for each block, in each row
+def _may_install(tool: str, script: str) -> bool:
+    return (installs(tool, script) or installs_repo(script) or installs_build(script, tool)
+            or _BY_PIPENV.search(script) is not None)
+
+
 def _with_its_install(i: int, blocks: list[BlockReport], steps: list[Step], markdown: str,
                       own: Collection[str], builds: Callable[[str, int], bool]) -> BlockReport:
     """The row of a command of the project's own that isn't there, with the step that was to install it, if
     that one couldn't be verified. Only the words change, never the status: a file of that name in the
     repo is no proof."""
     b, tool = blocks[i], blocks[i].missing_tool or ""
-    if not tool or b.status != COULDNT_VERIFY or b.supplied is not None or not (
+    if not tool or b.status not in (COULDNT_VERIFY, "fail") or b.supplied is not None or not (
             b.reason in (SHOWN_FIRST, MAY_DEPEND) or b.detail.startswith(f"{ASSUMES_TOOL}: {tool} (")
             and tool not in COMMON_TOOLS and install_command(tool) is None
             and not told_to_have(tool, markdown)):
@@ -1218,8 +1225,7 @@ def _with_its_install(i: int, blocks: list[BlockReport], steps: list[Step], mark
     def brings(n: int, script: str) -> bool:
         if package_name(tool) in own and any(installs(name, script) for name in own):
             return True
-        return (installs(tool, script) or installs_repo(script) or installs_build(script, tool)
-                or _BY_PIPENV.search(script) is not None) and (
+        return _may_install(tool, script) and (
             package_name(tool) in own or builds(tool, steps[n].block.start_line))
 
     if b.reason == MAY_DEPEND:
@@ -1231,19 +1237,23 @@ def _with_its_install(i: int, blocks: list[BlockReport], steps: list[Step], mark
     if any(brings(n, steps[n].block.text) for n in range(i)) or brings(i, "\n".join(lines[:at_line])):
         return b  # it was to be there already
     install = [n for n in range(i + 1, len(steps)) if brings(n, steps[n].block.text)]
+    if not install:
+        return b
     first = next((n for n in install if blocks[n].status == COULDNT_VERIFY
                   and brings(n, _undone(steps[n], blocks[n]))), None)
-    if first is None or blocks[first].waits_for == (b.line or b.start_line) or (
+    if b.status == "fail" or first is None or blocks[first].waits_for == (b.line or b.start_line) or (
             any(blocks[n].status == "pass" for n in install)):
-        return b
+        block = steps[install[0]].block
+        below = (k for k, text in enumerate(split_lines(block.text)) if brings(install[0], text))
+        return _installed_below(b, block.start_line + next(below, 0))
     at = blocks[first]
     failed = line = at.line or at.start_line
     why = _IN_WORDS.get(at.reason or "", "")
     left = _undone(steps[first], at).split("\n")
-    below = next((k for k, text in enumerate(left) if brings(first, text)), None)
-    if below is not None:  # `make deps` failed, and `make install` is two lines below it
+    its_own = next((k for k, text in enumerate(left) if brings(first, text)), None)
+    if its_own is not None:  # `make deps` failed, and `make install` is two lines below it
         above_it = len(split_lines(steps[first].block.text)) - len(left)
-        line = max(steps[first].block.start_line + above_it + below, failed)
+        line = max(steps[first].block.start_line + above_it + its_own, failed)
     if at.waits_for is None and line != failed:
         why = f"needs line {failed} to work first"
     elif at.waits_for is not None and at.reason != NO_BUILD:
@@ -1258,19 +1268,22 @@ def _with_its_install(i: int, blocks: list[BlockReport], steps: list[Step], mark
                                            f"{SHOWN_FIRST}: {tool}, by line {line}, which {why}", 1))
 
 
+def _installed_below(b: BlockReport, line: int) -> BlockReport:
+    return replace(b, detail=b.detail.replace(
+        f"{ASSUMES_TOOL}: {b.missing_tool}",
+        f"uses a tool that the README installs only further down: {b.missing_tool}, at line {line}", 1))
+
+
 def _with_later_install(b: BlockReport, steps: list[Step]) -> BlockReport:
     """The row of a tool that isn't there, with the line of the README that installs it, if that is below."""
-    assumes = f"{ASSUMES_TOOL}: {b.missing_tool}"
-    if b.missing_tool is None or assumes not in b.detail:
+    if b.missing_tool is None or f"{ASSUMES_TOOL}: {b.missing_tool}" not in b.detail:
         return b
     for s in steps:
         lines = (s.script or "").split("\n")
         for first, end in statements(s.script or ""):
             at = s.readme_line(first + 1)
             if at > (b.line or b.start_line) and installs(b.missing_tool, "\n".join(lines[first:end])):
-                late = f"{b.missing_tool}, at line {at}"
-                return replace(b, detail=b.detail.replace(
-                    assumes, f"uses a tool that the README installs only further down: {late}", 1))
+                return _installed_below(b, at)
     return b
 
 

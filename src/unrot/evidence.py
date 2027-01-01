@@ -1708,6 +1708,7 @@ def _told_to_install(name: str, plain: str, text: str) -> bool:
     return False
 
 
+@lru_cache(maxsize=32)  # asked for each block
 def told_to_have(tool: str, readme: str) -> bool:
     """left_to_reader(), for any program but Python's own: one that has a common word for its
     name counts only if the README's text marks it as code or links it, and so does one that few
