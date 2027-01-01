@@ -2527,6 +2527,8 @@ class ShellSession:
         # start a service of its own.
         settles = guessed or _LISTENS_FIRST.search("\n".join(lines[server_line:])) is not None
         lines[server_line] = _BEFORE_SERVER + "{ " + lines[server_line]
+        if re.search(r"(?<!\\)(?:\\\\)*\\$", lines[-1]):
+            lines.append("")  # or the backslash would join what comes next to the command
         # A group, so the whole command (continuation lines included) goes
         # to the background; its fds are the log and /dev/null only, so it
         # can't hold the control shell's pipe open or read its input.

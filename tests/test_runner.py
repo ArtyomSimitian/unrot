@@ -1444,6 +1444,15 @@ def test_jobs_as_in_a_terminal(shell: ShellSession) -> None:
     assert shell.run("echo next\n").output == "next\n"
 
 
+@pytest.mark.parametrize("end", ["\\", "\\\n"])
+def test_a_server_whose_last_line_goes_on(shell: ShellSession, end: str) -> None:
+    r = shell.run_server(f"echo a\npython3 -m http.server \\\n  --bind 127.0.0.1 \\\n  8131 {end}", 1,
+                         timeout=30)
+    assert r.ok and r.port == 8131, r
+    r = shell.run_server("echo a\necho \\\\ >b; cat b; nope \\\\\n", 1, timeout=30)
+    assert r.exit_code == 127 and "syntax error" not in r.output, r
+
+
 def test_what_bash_runs_before_each_prompt(shell: ShellSession) -> None:
     # As direnv, mise and others do with their hook, to set what belongs to a folder.
     hook = "_hook() { echo loading; if [ -f .envrc ]; then . ./.envrc; fi; false; }\n"
