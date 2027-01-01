@@ -566,7 +566,9 @@ How a block runs (accepted Dec 21, revised after the second audit):
    `\builtin source FILE </dev/null`. `source`, not `bash FILE`, is what
    keeps state. Job control is on while a block runs (`set -m`), as in a terminal: each command has a process group of its
    own, so a script with `trap "kill 0" EXIT` ends its own jobs and not this shell, and `fg` and `kill -INT $!` work. What bash
-   then says of a stopped job (`[1]+  Terminated  ./server`) is taken out of the output. stdin from `/dev/null` stops `pip` or `apt` from reading
+   then says of a stopped job (`[1]+  Terminated  ./server`) is taken out of the output. What the README puts in `PROMPT_COMMAND`
+   runs before each block, without its output, as direnv's hook sets there what a folder's `.envrc` says. Within a block it doesn't run
+   between the lines, as it would for whoever types them. stdin from `/dev/null` stops `pip` or `apt` from reading
    our control channel and makes prompts get EOF instead of hanging. Our
    plumbing calls builtins as `\builtin x` (aliases can't replace it), the
    saved options are restored the same way, a README function named

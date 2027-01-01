@@ -430,6 +430,8 @@ _ENVIRONMENTS = ("VIRTUAL_ENV", "CONDA_PREFIX")
 # Job control is on, as in a terminal (-m): each command gets a process group of its own. So a script that
 # ends its group (`trap "kill 0" EXIT`) doesn't end this shell, `fg` and `kill -INT $!` work, and a server
 # can be stopped with all its children. What bash then says of a stopped job is taken out (_without_notices).
+# There is no prompt, but what the README has bash run before each one (PROMPT_COMMAND) runs before each
+# block: direnv sets there what the folder's .envrc says. A DEBUG trap of its own would see unrot's commands.
 # bash remembers where it found each program, as every terminal does until the
 # next one is opened. `hash -r` makes it look again, so that a program which a
 # block installs is used from the next block on, also if an earlier one of
@@ -443,6 +445,8 @@ _RUN_BLOCK = (
     r"__unrot_opts=$(\builtin set +o; \builtin shopt -p extdebug); "
     r"__unrot_opts=\\builtin\ ${{__unrot_opts//$'\n'/$'\n'\\builtin }}; "
     r'if __unrot_syntax=$("$__unrot_bash" -O extglob -n {path} 2>&1); then '
+    r'  if [[ -n ${{PROMPT_COMMAND[*]-}} ]]; then {{ for __unrot_x in "${{PROMPT_COMMAND[@]}}"; do '
+    r'\builtin eval "$__unrot_x"; done; \builtin trap - DEBUG; }} </dev/null >/dev/null 2>&1; fi; '
     r'  \builtin hash -r 2>/dev/null; \builtin set -Em {options}; \builtin trap -- "$__unrot_trap" ERR; '
     rf"  \builtin source {{path}} </dev/null >&{OUT_FD} 2>&1; "
     r"  {{ __unrot_rc=$?; \unset -f builtin; \builtin set +xv; }} 2>/dev/null; "

@@ -1444,6 +1444,23 @@ def test_jobs_as_in_a_terminal(shell: ShellSession) -> None:
     assert shell.run("echo next\n").output == "next\n"
 
 
+def test_what_bash_runs_before_each_prompt(shell: ShellSession) -> None:
+    # As direnv, mise and others do with their hook, to set what belongs to a folder.
+    hook = "_hook() { echo loading; if [ -f .envrc ]; then . ./.envrc; fi; false; }\n"
+    assert shell.run(f"{hook}PROMPT_COMMAND=_hook\nmkdir demo\necho 'export NAME=joe' >demo/.envrc\n").ok
+    assert shell.run("echo \"[$NAME]\"\ncd demo\n").output == "[]\n"
+    r = shell.run("echo \"[$NAME]\"\n")
+    assert r.ok and r.output == "[joe]\n", r
+    # More than one. Of unrot's own commands they see nothing, and their errors don't count.
+    assert shell.run("PROMPT_COMMAND=('trap \"echo trapped\" DEBUG' 'N=$((N + 1))' nope)\n").ok
+    r = shell.run("echo $N\n(exit 3)\n")
+    assert (r.exit_code, r.failed_line, r.output) == (3, 2, "1\n"), r
+    assert shell.run("echo $N\n").output == "2\n"
+    # One that doesn't end takes the block's time.
+    assert shell.run("PROMPT_COMMAND='sleep 60'\n").ok
+    assert shell.run("echo next\n", timeout=3).timed_out
+
+
 def test_a_new_project_takes_both_kinds_of_js(base_image: str, tmp_path) -> None:
     with ShellSession(base_image, checkout=_repo(tmp_path)) as shell:
         shell.run("echo {} >package.json\n")
