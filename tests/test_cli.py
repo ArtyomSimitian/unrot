@@ -1273,6 +1273,9 @@ class FakeShell:
     def enter_project_of(self, tool: str) -> None:
         self.calls.append(("enter_project_of", tool))
 
+    def step_aside(self, back: bool = False) -> None:
+        self.calls.append(("step_aside",))
+
     def leave_project(self) -> None:
         self.calls.append(("leave_project",))
 
@@ -3253,6 +3256,32 @@ def test_what_is_for_the_readers_own_project_runs_there(
     assert [c[1] for c in calls if c[0] == "enter_project_of"] == ([tool] if tool else [])
     _, _, calls = fake_run(f"## Development\n\n{md}", OK, OK)
     assert {c[0] for c in calls} == {"run"}
+
+
+@pytest.mark.parametrize(("before", "text", "aside"), [
+    ("", "", True), ("sudo apt install golang", "", True), ("go build ./...", "", False),
+    ("cp .env.example .env", "", False), ("", "Check out this repository. In its root, run:", False),
+    ("", "In the root of this repository, run:", False), ("", "In your project, run:", False),
+    ("", "Pin it in your go.mod, then:", False), ("", "With Go 1.16 or older:", False),
+    ("", "```sh\ngit clone https://x.dev/me/demo\n```", False)])
+def test_an_old_go_install_runs_outside_the_repo(
+        tmp_path, fake_run, before: str, text: str, aside: bool) -> None:
+    repo = _make_repo(tmp_path)
+    (repo / "go.mod").write_text("module example.com/demo\n")
+    (repo / ".env.example").write_text("A=1\n")
+    (repo / "cmd/demo").mkdir(parents=True)
+    (repo / "cmd/demo/main.go").write_text("package main\n")
+    for verb in "get -u", "install":
+        md = "".join(f"```sh\n{b}\n```\n\n" for b in [before] * bool(before))
+        md += f"{text}\n\n```sh\ngo {verb} example.com/demo/cmd/demo\n```\n"
+        _, _, calls = fake_run(md, *[OK] * 3)
+        names = [c[0] for c in calls]
+        assert names.count("step_aside") == 2 * aside, (verb, names)
+        if aside:
+            assert names[-3:] == ["step_aside", "run", "step_aside"]
+        for heading, moved in ("", 0), ("## Development\n\n", 2 * aside):
+            _, _, calls = fake_run(f"{md}\n{heading}```sh\ngo install ./...\n```\n", *[OK] * 3)
+            assert [c[0] for c in calls].count("step_aside") == moved, (verb, heading)
 
 
 @pytest.mark.parametrize("other", [

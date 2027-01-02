@@ -1850,6 +1850,14 @@ class ShellSession:
                  rf"\builtin cd -- {project} && {{ [[ -e {file} ]] || {{ \builtin command {makes}; }}; }}; "
                  "fi >/dev/null 2>&1")
 
+    def step_aside(self, back: bool = False) -> None:
+        """From the repo to a folder with nothing in it, for one step that isn't about the repo, or `back`."""
+        repo = shlex.quote(self._repo_folder())
+        aside = shlex.quote(f"{self.home.rstrip('/')}/.unrot/aside")
+        here, to = (aside, repo) if back else (repo, aside)
+        self._go(rf"if [[ $PWD == {here} ]]; then \builtin command mkdir -p {aside} && "
+                 rf"\builtin cd -- {to}; fi 2>/dev/null")
+
     def leave_project(self) -> None:
         """Back to the repo, for the parts of a README about working on it."""
         self._go(rf"if [[ $PWD == {shlex.quote(self._project_folder())}* ]]; then "

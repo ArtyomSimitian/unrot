@@ -2455,6 +2455,16 @@ def test_a_package_that_the_readme_calls_unpublished() -> None:
         assert (_what(out, "pip install demo", lead_in=says) is not None) is clear, says
 
 
+def test_removing_what_was_never_installed() -> None:
+    error = "Reading state information...\nE: Unable to locate package demo"
+    for command in ("sudo apt remove demo", "sudo apt-get purge -y demo", "apt-get -y autoremove demo"):
+        assert _what(error, command) is None, command
+    for command in ("sudo apt install demo", "apt remove demo && apt install demo", "apt install remove",
+                    "apt-get install -y demo && apt-get autoremove -y",
+                    "apt install demo  # undo: apt remove demo"):
+        assert _what(error, command) == "package not found", command
+
+
 def test_an_apt_source_that_only_the_text_has_the_reader_add() -> None:
     gone = "E: Unable to locate package demo"
     for says, clear in (("Set up the [Acme repository](https://x.dev) first, then:", False),
@@ -2735,6 +2745,14 @@ def test_go_get_for_a_program(command: str, shown: str, broken: bool) -> None:
         "couldn't-verify", "needs your project"))
     if broken:
         assert b.evidence_reason is not None and "go install" in b.evidence_reason
+
+
+def test_go_install_without_a_version() -> None:
+    said = ("go: 'go install' requires a version when current directory is not in a module\n"
+            "\tTry 'go install github.com/acme/demo@latest' to install the latest version\n")
+    md = f"# Demo\n\nRun demo:\n\n{_sh('go install github.com/acme/demo')}{_sh('demo --help')}"
+    b = _build(md, BlockResult(1, said, 1, 0.1), OK, own={"demo"}).blocks[0]
+    assert (b.status, b.reason) == ("couldn't-verify", "needs your project")
 
 
 @pytest.mark.parametrize("md", [

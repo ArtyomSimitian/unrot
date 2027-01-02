@@ -139,6 +139,8 @@ def test_a_program_that_the_readme_links_to() -> None:
     assert got and it.got == {"demo": "release v1.2 from GitHub"}
     assert it.notes == ["line 3 needs `demo`, the project's own program, and no command that unrot could run "
                         "installs it. So unrot took release v1.2 from GitHub"]
+    example = "```sh\ncurl -sO https://raw.githubusercontent.com/me/demo/main/examples/widget.yaml\n```\n"
+    assert _gets(example + DOWNLOAD + RUNS)[0]
     got, it = _gets(DOWNLOAD + RUNS, said="\nunrot-release \n")
     assert got and it.notes[0].endswith("So unrot built it from the repo")
 
@@ -154,6 +156,8 @@ def test_a_program_that_the_readme_links_to() -> None:
     "[Changelog](https://github.com/me/demo/releases)\n\n" + RUNS,  # nothing to download
     "```sh\ncurl -fsSL https://demo.dev/get | sh\n```\n" + DOWNLOAD + RUNS,
     "```sh\nsudo make install\n```\n" + DOWNLOAD + RUNS,
+    "```sh\ncurl -sO https://raw.githubusercontent.com/me/demo/main/demo.py\n```\n" + DOWNLOAD + RUNS,
+    "```sh\ncurl -s https://raw.githubusercontent.com/me/demo/main/install | sh\n```\n" + DOWNLOAD + RUNS,
     DOWNLOAD + RUNS + "```sh\ncargo install demo\n```\n",  # further down
 ])
 def test_one_that_the_readme_has_to_get(markdown: str) -> None:

@@ -42,7 +42,7 @@ from unrot.fix import (EXTRA_TIME, MOST_TRIES, Corrected, Failure, Proposal, fai
                        other_error, outcome, proposals, same_script)
 from unrot.image import IMAGE_PYTHON, ImageError, ensure_image, find_docker, still
 from unrot.installs import (adds_to_project, block_for_contributors, example_for_users, for_a_project_of,
-                            for_contributors, installs_release, said_for_contributors)
+                            gets_go_program, for_contributors, installs_release, said_for_contributors)
 from unrot.parser import heading_lines, inline_code, parse
 from unrot.registry import MOST_NAMES, Asked, cant_work, to_ask
 from unrot.release import OwnProgram
@@ -66,7 +66,7 @@ from unrot.shown import ShownFiles
 from unrot.suggest import BrokeOff, Search, as_json, search, text
 from unrot.supply import install_command
 from unrot.verdict import (NEEDS_VENV, PRINTED_ERROR, SHOWN_FIRST, UNCLEAR_ERROR, WORKS_SO_FAR, installs,
-                           installs_repo, sets_up_repo, uses_repo)
+                           installs_repo, says_in_repo, sets_up_repo, uses_repo)
 from unrot.usage import (APART_TIMEOUT, READ_TIMEOUT, START_TIMEOUT, Example, Extras, Start, cant_start,
                          example_imports, examples_notes, for_another_version, invalid_examples, left_out,
                          names_called, old_release_note, picks_version, programs_not_run, python_examples,
@@ -1365,8 +1365,17 @@ def _run(args: argparse.Namespace, loaded: _Loaded | None = None,
                 began.append(shell.folder())
                 if left and left[1] != began[-1]:
                     left = None  # the README has gone on from there
+                aside = (not in_repo and in_project is None and not says_in_repo(markdown)
+                         and not said_for_contributors(step.block)
+                         and gets_go_program(step.script or "", ours, has_go)
+                         and not any(_at_work_in_repo(s, has) for i, s in enumerate(runnable)
+                                     if i < n or not said_for_contributors(s.block)))
+                if aside:
+                    shell.step_aside()
                 with still_running(step):
                     ran = run_step(shell, step, steps, budget, markdown, own, ours, node, program)
+                if aside:
+                    shell.step_aside(back=True)
                 result = ran.result
                 in_terminal(step, ran)
                 as_root += ran.as_root
@@ -2013,6 +2022,13 @@ def _with_main_files(steps: list[Step], checkout: Checkout, markdown: str) -> li
                 tool = None
         out.append(s)
     return out
+
+
+def _at_work_in_repo(step: Step, has: Callable[[str], bool]) -> bool:
+    """Whether a step works in the repo's folder, or names anything that is there."""
+    script = step.script or ""
+    return (_AT_ROOT.search(script) is not None or _for_repo(step, has)
+            or any(has(a.removeprefix("./")) for c in commands_in(script) for a in c.args()))
 
 
 def _uses_root(checkout: Checkout, step: Step) -> bool:

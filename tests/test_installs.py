@@ -7,6 +7,7 @@ from tests.test_checkout import _make_repo
 from tests.timing import cpu_limit
 from unrot.cli import EXIT_PASS, main
 from unrot.installs import (Install, _words, block_for_contributors, example_for_users, for_a_project_of,
+                           gets_go_program,
                             leaves_its_work,
                             for_contributors, installs_into_active, own_programs, parse_install)
 from unrot.parser import inline_code, parse
@@ -1951,6 +1952,17 @@ def test_the_commands_of_what_the_repo_publishes() -> None:
     for way in "pnpm add -g @demo/sdk", "yarn global add @demo/sdk":
         assert own_programs(way, _OURS) == {"dm"}
     assert own_programs("npm i @demo/sdk\npip install demo-rs\ngo install ./cmd/dmo", _OURS) == set()
+
+
+@pytest.mark.parametrize(("script", "found"), [
+    ("go get github.com/acme/demo/cmd/demo", True), ("go install -v github.com/acme/demo/cmd/demo", True),
+    ("go get -u github.com/acme/demo/cmd/demo\ngo get github.com/acme/demo/cmd/x", True),
+    ("go install github.com/acme/demo/cmd/demo@latest", False), ("go install ./cmd/demo", False),
+    ("go get github.com/acme/demo", False), ("go get github.com/acme/demo/cmd/demo && make", False),
+    ("go install github.com/other/cmd/demo", False), ("go install", False), ("# nothing", False)])
+def test_getting_a_go_program_without_a_version(script: str, found: bool) -> None:
+    ours = Published(go={"github.com/acme/demo": "."})
+    assert gets_go_program(script, ours, lambda folder: "cmd" in folder) is found
 
 
 @pytest.mark.parametrize(("title", "way"), [

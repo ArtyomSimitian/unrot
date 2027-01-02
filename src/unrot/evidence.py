@@ -585,6 +585,8 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
         return None  # "On Linux, install PortAudio headers before installing the package", further down
     if kind is PACKAGE and _from_another_index(text, command, readme, f"{ran}\n{above}"):
         return None
+    if kind is PACKAGE and _APT.search(text) and _only_removes(command):
+        return None  # had its install worked, apt would know it
     if kind is PACKAGE and (_APT.search(text) and (_newer_release(lead_in) or _steps_are_for(readme))
                             or _UNPUBLISHED.search(f"{lead_in}\n{above}\n{command}")):
         return None
@@ -859,6 +861,12 @@ def _steps_are_for(readme: str) -> bool:
     ours = r"\bUbuntu\b(?! ?\d)|\bUbuntu 24\.04|\bnoble\b"
     return bool(said) and all(m["year"] is None or (int(m["year"]), int(m["month"])) != _IMAGE_RELEASE
                               for m in said) and re.search(ours, readme, re.IGNORECASE) is None
+
+
+def _only_removes(command: str) -> bool:
+    """Whether all that a command has apt do with packages is to take them away: `sudo apt remove demo`."""
+    asks = [set(c.args()) for c in commands_in(command) if c.name in ("apt", "apt-get")]
+    return any(a & {"remove", "purge", "autoremove"} for a in asks) and not any("install" in a for a in asks)
 
 
 # "Follow its repository setup instructions before running:", "Add our PPA, then:"

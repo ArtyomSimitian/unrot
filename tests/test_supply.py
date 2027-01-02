@@ -35,6 +35,7 @@ def _build(blocks: list[str], results: list[BlockResult],
 
 def test_a_package_of_its_own_for_every_tool() -> None:
     assert "install -q --no-cache-dir uv " in (install_command("uvx") or "")
+    assert " corepack " in f"{install_command('corepack')} "
     assert "rust-just" in (install_command("just") or "")
     assert install_command("some-project") is None and shell_command("uv") is None
 

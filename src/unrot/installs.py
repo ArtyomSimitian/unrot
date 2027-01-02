@@ -1392,6 +1392,23 @@ def for_a_project_of(script: str, ours: Published, names: Collection[str], has_g
     return None
 
 
+def gets_go_program(script: str, ours: Published, has_go: Callable[[str], bool]) -> bool:
+    """Whether all that a script does is to get a program of the repo's with `go get x/demo` or
+    `go install x/demo`, without a version: in the repo that always works, but Go refuses it in any folder
+    without a module, where the reader of an install section is."""
+    found = [w for c in commands(script) for w in c.parts]
+    return found != [] and all(
+        words[:2] in (("go", "get"), ("go", "install"))
+        and (paths := [w for w in words[2:] if w[:1] != "-"]) != []
+        and all("@" not in p and _own_go(p, ours) is not None and not _a_library(p, ours, has_go, False)
+                for p in paths) for words in found)
+
+
+def _own_go(path: str, ours: Published) -> str | None:
+    """The repo's own module that a Go path is in."""
+    return next((module for module in ours.go if f"{path}/".startswith(f"{module}/")), None)
+
+
 def _a_library(path: str, ours: Published, has_go: Callable[[str], bool], tool: bool) -> bool:
     """Whether `go get` of this path adds one of the repo's modules to a project. For a program
     it was the way to install that, before Go 1.17: that is about no project."""
