@@ -22,6 +22,7 @@ from unrot.needs import (PROMPT, command_from, commands_in, enter_is_no, gets_in
 from unrot.node import Repairs
 from unrot.planner import Step
 from unrot.published import Published
+from unrot.release import OwnProgram
 from unrot.refused import TIMEOUT as REFUSED_TIMEOUT, shorthand
 from unrot.rules import Simple, commands_by_line
 from unrot.runner import (BLOCK_DIR, BlockResult, ShellSession, after_and, ends_itself, questions,
@@ -81,7 +82,8 @@ class Ran:
 
 
 def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget, markdown: str,
-             own: Collection[str], ours: Published | None = None, node: Repairs | None = None) -> Ran:
+             own: Collection[str], ours: Published | None = None, node: Repairs | None = None,
+             program: OwnProgram | None = None) -> Ran:
     shell.begin_step()
     result = _run(shell, step, step.script or "", budget)
     lacked: list[BlockResult] = []
@@ -164,11 +166,17 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
         elif (lack := _lacks(step, steps, result, markdown, own)) and lack[0] not in tried and (
                 rest := from_failure(step, replace(result, failed_line=lack[1]), lack[0])):
             if install_command(lack[0]) is None:
-                if not _BUILDS.search(f"{earlier}\n{step.script}") or not shell.reach(lack[0]):
-                    break
+                if _BUILDS.search(f"{earlier}\n{step.script}"):
+                    if not shell.reach(lack[0]):
+                        break
+                    print(f"unrot: {report.clean(lack[0])} was built, but not on the PATH; again, with it "
+                          "...", file=sys.stderr)
+                else:
+                    with budget.paused():  # not the README's time
+                        if program is None or step.server_line is not None or not program.get(
+                                shell, lack[0], steps, step.readme_line(lack[1] or rest[1] + 1)):
+                            break
                 tried.add(lack[0])
-                print(f"unrot: {report.clean(lack[0])} was built, but not on the PATH; again, with it ...",
-                      file=sys.stderr)
                 lacked.append(result)
                 result = _again(shell, step, rest, budget, result)
                 since = step.readme_line(rest[1] + 1)
@@ -249,6 +257,8 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
     shell.leave_venv()
     if node is not None:
         result = node.marked(step, result)
+    if program is not None:
+        result = program.marked(step, result)
     return Ran(result, lacked, worked, since, new_terminal, without_it, in_venv)
 
 

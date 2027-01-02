@@ -855,6 +855,10 @@ class BlockResult:
     on_index: bool = False
     """pip found no such package, but PyPI does have it, for this machine too."""
 
+    own_release: str = ""
+    """What unrot took for the project's own program ("release v1.2 from GitHub"), as no command of the README
+    installs it: it may be older than the README, or built in another way."""
+
     no_build: str = ""
     """What there is only for another processor or system than this machine's: "x on Linux aarch64"."""
 
@@ -1365,6 +1369,32 @@ class ShellSession:
             return False
         return True
 
+    def fetch(self, tool: str, command: str) -> str:
+        """Have an sh script put one of the project's own programs into unrot's folder of programs, `$to`;
+        what it said, "" if that didn't work. As with reach(), that folder comes last on the README's PATH."""
+        if self._dead or self.container_id is None or not re.fullmatch(r"[\w.-]+", tool):
+            return ""
+        to = shlex.quote(f"{self.home.rstrip('/')}/{_LINKS}")
+        try:
+            said = self._docker(
+                "exec", self.container_id, "timeout", "-k", "5", "280", "sh", "-c",
+                f'umask 022; to={to}; mkdir -p "$to"; ({command}) 2>/dev/null && [ -x "$to/{tool}" ]',
+                timeout=300)
+        except SessionError:
+            return ""
+        self._see_links()
+        return said
+
+    def _see_links(self) -> None:
+        """Put unrot's folder of programs on the PATH, for this shell and later ones."""
+        links = shlex.quote(f"{self.home.rstrip('/')}/{_LINKS}")
+        # The shell remembers where it found a program: not past a `mv` of what the link is to.
+        hook = (rf'case ":$PATH:" in *:{links}:*) ;; *) \builtin export PATH="$PATH":{links} ;; esac; '
+                r"\builtin shopt -s checkhash")
+        if hook not in self._hooks:
+            self._hooks.append(hook)
+        self._go(hook)
+
     def reach(self, tool: str) -> bool:
         """Put a program on the PATH that the README built (`go build`, `make`)
         in the folder where the shell is, in one above it or in the repo; whether it is
@@ -1377,9 +1407,6 @@ class ShellSession:
         links = shlex.quote(f"{self.home.rstrip('/')}/{_LINKS}")
         original = f"{TEMPLATE_DIR}/${{d:{len(top)}}}/$f"  # git doesn't know every copy
         there = f"/usr/local/bin/{tool}"
-        # The shell remembers where it found a program: not past a `mv` of what the link is to.
-        hook = (rf'case ":$PATH:" in *:{links}:*) ;; *) \builtin export PATH="$PATH":{links} ;; esac; '
-                r"\builtin shopt -s checkhash")
         try:
             _, out = self._ask(
                 rf"( ! \builtin type -- {tool} && [[ ! -e {there} && ! -L {there} ]] "
@@ -1396,9 +1423,7 @@ class ShellSession:
             return False
         if _decode(out).strip() != "found":
             return False
-        if hook not in self._hooks:
-            self._hooks.append(hook)
-        self._go(hook)
+        self._see_links()
         return True
 
     def make_venv(self) -> bool:

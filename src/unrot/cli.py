@@ -43,6 +43,7 @@ from unrot.installs import (adds_to_project, block_for_contributors, example_for
                             for_contributors, installs_release, said_for_contributors)
 from unrot.parser import heading_lines, inline_code, parse
 from unrot.registry import MOST_NAMES, Asked, cant_work, to_ask
+from unrot.release import OwnProgram
 from unrot.published import Published, built_here, other_index, published, read_settings, with_neighbours
 from unrot.refused import (TIMEOUT as REFUSED_TIMEOUT, Call, brought_otherwise, has_module, inline_calls,
                            may_know_better, not_there)
@@ -951,6 +952,9 @@ def _run(args: argparse.Namespace, loaded: _Loaded | None = None,
         def builds(tool: str, line: int) -> bool:
             return (other is None or line < other) and (tool in ours.programs or built(tool))
 
+        # As for the packages, below.
+        program = None if args.strict or take is not None else OwnProgram(
+            checkout.slug or "", own, ours, markdown, checkout.path, built, has_go)
         python = IMAGE_PYTHON if args.image is None else None
         # What the README leaves out of a Node.js project, a strict run and `unrot fix` have it say.
         node = Repairs(markdown) if args.image is None and not args.strict and take is None else None
@@ -988,7 +992,8 @@ def _run(args: argparse.Namespace, loaded: _Loaded | None = None,
                 r = report.build(rel, steps, results, out_of_time, args.total_timeout, mismatches, markdown,
                                  own, python, args.strict, copy, lacking, ours.programs, lacks_python,
                                  _publishes(checkout, ours), builds=builds, folders=ours.has,
-                                 terminals=only_in_new, late=ran_again)
+                                 terminals=only_in_new, late=ran_again,
+                                 got=program.got if program else ())
             if shell is not None and (tools := report.tools_for_your_files(steps, markdown)):
                 report.without_tools(r, tools, shell.lacks(tools.values()))
             with contextlib.suppress(UnrotError), _judging():
@@ -1051,7 +1056,11 @@ def _run(args: argparse.Namespace, loaded: _Loaded | None = None,
                                    f", and line{'s' * (len(made_again) > 1)} "
                                    f"{', '.join(map(str, made_again))} may need `mkdir -p`, as the folder "
                                    "can be there by then" if made_again else ""))
-            r.notes += node.notes if node is not None else []
+            if node is not None:
+                r.notes += [*node.notes, *(
+                    f"line {line} still failed then. That may come from the repair, so its first error "
+                    "is shown" for line in node.unmended.values())]
+            r.notes += program.notes if program is not None else []
             r.notes += [*terminals, *(_venv_note(what, lines) for what, lines in in_venv.items())]
             r.notes += [_event_note(*typed[i][:2], args.strict)
                         for s in steps if (i := s.block.index) in typed]
@@ -1158,7 +1167,8 @@ def _run(args: argparse.Namespace, loaded: _Loaded | None = None,
                     r = report.build(rel, steps, results, mismatches=mismatches, markdown=markdown, own=own,
                                      python=python, strict=args.strict, copy=copy, lacking=lacking,
                                      programs=ours.programs, lacks_python=lacks_python, folders=ours.has,
-                                     terminals=only_in_new, late=late)
+                                     terminals=only_in_new, late=late,
+                                     got=program.got if program else ())
                 return {b.index: b for b in r.blocks}
 
             def fails(step: Step, results: dict[int, BlockResult]) -> bool:
@@ -1210,7 +1220,8 @@ def _run(args: argparse.Namespace, loaded: _Loaded | None = None,
                 if step.files:
                     shell.write_files(step.files, outside=not in_repo, needs=_needs(step))
                 with still_running(step):
-                    ran = run_step(shell, step, steps, budget, markdown, own, ours)  # no more repairs
+                    # No more repairs of a Node.js project.
+                    ran = run_step(shell, step, steps, budget, markdown, own, ours, program=program)
                 if first:  # the output above that line is of the first time
                     ran = replace(ran, since=max(ran.since, step.readme_line(first),
                                                  key=lambda line: report.place_in(step, line)))
@@ -1227,6 +1238,8 @@ def _run(args: argparse.Namespace, loaded: _Loaded | None = None,
                 # Not if it still is SHOWN_FIRST: the setup didn't bring that module.
                 if not ran.lacked and not worse and (works or last and after[i].reason != SHOWN_FIRST):
                     results, mismatches = now, differ
+                    if node is not None:
+                        node.unmended.pop(i, None)
                     if last:
                         ran_again.add(i)
                     as_root.extend(ran.as_root)
@@ -1314,7 +1327,7 @@ def _run(args: argparse.Namespace, loaded: _Loaded | None = None,
                 if left and left[1] != began[-1]:
                     left = None  # the README has gone on from there
                 with still_running(step):
-                    ran = run_step(shell, step, steps, budget, markdown, own, ours, node)
+                    ran = run_step(shell, step, steps, budget, markdown, own, ours, node, program)
                 result = ran.result
                 in_terminal(step, ran)
                 as_root += ran.as_root
@@ -1330,8 +1343,7 @@ def _run(args: argparse.Namespace, loaded: _Loaded | None = None,
                     # The README isn't to blame for what may come from unrot's repair, or from running twice.
                     results[step.block.index] = result = unmended
                     ran = replace(ran, result=unmended, since=0)
-                    node.notes.append(f"line {step.block.start_line} still failed then. That may come from "
-                                      "the repair, so its first error is shown")
+                    node.unmended[step.block.index] = step.block.start_line
                 if take is not None and not result.ok:
                     ended[step.block.index] = shell.folder()
                 if result.timed_out and budget.left() <= 0:
