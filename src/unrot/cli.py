@@ -1368,7 +1368,8 @@ def _run(args: argparse.Namespace, loaded: _Loaded | None = None,
                 aside = (not in_repo and in_project is None and not says_in_repo(markdown)
                          and not said_for_contributors(step.block)
                          and gets_go_program(step.script or "", ours, has_go)
-                         and not any(_at_work_in_repo(s, has) for s in runnable[:n]))
+                         and not any(_at_work_in_repo(s, has) for i, s in enumerate(runnable)
+                                     if i < n or not said_for_contributors(s.block)))
                 if aside:
                     shell.step_aside()
                 with still_running(step):

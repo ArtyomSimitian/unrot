@@ -3262,7 +3262,8 @@ def test_what_is_for_the_readers_own_project_runs_there(
     ("", "", True), ("sudo apt install golang", "", True), ("go build ./...", "", False),
     ("cp .env.example .env", "", False), ("", "Check out this repository. In its root, run:", False),
     ("", "In the root of this repository, run:", False), ("", "In your project, run:", False),
-    ("", "Pin it in your go.mod, then:", False), ("", "```sh\ngit clone https://x.dev/me/demo\n```", False)])
+    ("", "Pin it in your go.mod, then:", False), ("", "With Go 1.16 or older:", False),
+    ("", "```sh\ngit clone https://x.dev/me/demo\n```", False)])
 def test_an_old_go_install_runs_outside_the_repo(
         tmp_path, fake_run, before: str, text: str, aside: bool) -> None:
     repo = _make_repo(tmp_path)
@@ -3278,6 +3279,9 @@ def test_an_old_go_install_runs_outside_the_repo(
         assert names.count("step_aside") == 2 * aside, (verb, names)
         if aside:
             assert names[-3:] == ["step_aside", "run", "step_aside"]
+        for heading, moved in ("", 0), ("## Development\n\n", 2 * aside):
+            _, _, calls = fake_run(f"{md}\n{heading}```sh\ngo install ./...\n```\n", *[OK] * 3)
+            assert [c[0] for c in calls].count("step_aside") == moved, (verb, heading)
 
 
 @pytest.mark.parametrize("other", [

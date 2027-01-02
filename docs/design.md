@@ -836,9 +836,9 @@ it may be meant to run what the reader built, or in the folder that an earlier s
 set up. Not `go get` of a program: that was the way to install it before Go 1.17, and is about no project.
 A block that only does that with the repo's own program, or a `go install x/demo` without a version, runs in a
 folder with nothing in it. Inside the repo both always work, and its reader would meet what Go says anywhere else. Not
-if the README may have its reader stand in the repo or in a project: an earlier step used the repo's files, or the
-text speaks of a clone, the source, `go.mod` or the project's folder. What Go then says about `go install` is never a
-failure, as it needs only some project.
+if the README may have its reader stand in the repo or in a project: another step uses the repo's files (behind this
+one, only if it isn't for contributors), or the text speaks of a clone, the source, `go.mod`, the project's folder or an
+old Go. What Go then says about `go install` is never a failure, as it needs only some project.
 
 Alternatives I rejected:
 

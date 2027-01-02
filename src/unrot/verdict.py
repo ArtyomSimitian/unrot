@@ -303,6 +303,7 @@ _IN_REPO = re.compile(
     r"|\bcheckout\b|\bfrom (?:the )?sources?\b|\bgo\.(?:mod|work)\b|\bgo (?:mod|work)\b"
     r"|\b(?:in|inside|from|of|to|into) (?:the|this|your|an?)(?: [\w-]+){0,2} "
     r"(?:repo(?:sitory)?|project|folder|directory|module|root)\b"
+    r"|\bGOPATH\b|\bgo ?(?:version )?v?1\.\d+ (?:or|and) (?:older|earlier|below|lower)\b"  # those let it work
     r"|\b(?:repo(?:sitory)?|project)(?:'s)? (?:root|folder|directory)\b", re.IGNORECASE)
 
 
