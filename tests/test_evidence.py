@@ -1802,6 +1802,15 @@ def test_mistakes_in_the_project_itself(output: list[str], what: str | None) -> 
     assert (kind.what if kind else None) == what
 
 
+@pytest.mark.parametrize(("first", "blamed"), [
+    ("httpx.ConnectError: [Errno -2] Name or service not known", False), ("KeyError: 'model'", True)])
+def test_a_mistake_in_what_handles_a_missing_connection(first: str, blamed: bool) -> None:
+    said = ["Traceback (most recent call last):", first, "", *["    x"] * 50,
+            "During handling of the above exception, another exception occurred:", "",
+            *_crash("TypeError: Console.print() got an unexpected keyword argument 'file'")]
+    assert (clear_error(said, "demo chat") is not None) == blamed
+
+
 @pytest.mark.parametrize(("readme", "own", "blamed"), [
     ("", ["demo-tools"], True), ("", ["Demo_Tools"], True),
     ("Run `poetry install --no-root`.", ["demo-tools"], False), ("", ["demo"], False)])

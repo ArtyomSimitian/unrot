@@ -389,6 +389,11 @@ _WHILE_HANDLING = re.compile(
     r"^FileNotFoundError: \[Errno 2\] No such file or directory: '([^'\n]+)'\s*"
     r"^During handling of the above exception, another exception occurred:$", re.MULTILINE)
 
+# Said by Python's libraries of a site that can't be reached.
+_OFFLINE = re.compile(r"\bName or service not known\b|\bTemporary failure in name resolution\b"
+                      r"|\bNo route to host\b|\bNetwork is unreachable\b|\bProxyError\b"
+                      r"|\bMax retries exceeded with url: ")
+
 
 def _without_ignored(output: list[str]) -> list[str]:
     """Without "Exception ignored in: ..." at the end, and the traceback below it: that is from cleaning up
@@ -462,6 +467,9 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
     output = _without_ignored(output)
     text = "\n".join(error_lines([line for line in output if not _NEWS.match(line)]))
     kind = next((kind for kind, pattern in _KINDS if pattern.search(text)), None)
+    first = "\n".join(output).rpartition("\nDuring handling of the above exception, another ")[0]
+    if kind is not None and _OFFLINE.search(first):
+        return None  # its code has a mistake that shows only without a connection
     if kind in (None, BUILD) and _PYPROJECT.search("\n".join(output)):
         kind = PYPROJECT  # what is wrong with it takes more lines than an error has
     if (m := _WHILE_HANDLING.search("\n".join(output))) and m[1] not in f"{ran}\n{above}" and any(
