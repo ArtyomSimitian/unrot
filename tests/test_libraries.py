@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from unrot.cli import main
-from unrot.libraries import _MAKES, Libraries, lacking
+from unrot.libraries import _MAKES, _USES_WEBKIT, Libraries, lacking
 
 NO_PROGRAM = """  warning=Could not run `PKG_CONFIG_ALLOW_SYSTEM_CFLAGS="1" "pkg-config" "--libs" "--cflags" \
 "glib-2.0" "glib-2.0 >= 2.48"`
@@ -29,6 +29,9 @@ NO_PROGRAM = """  warning=Could not run `PKG_CONFIG_ALLOW_SYSTEM_CFLAGS="1" "pkg
     ("Package libpcap was not found in the pkg-config search path.", ["libpcap-dev"]),
     ("Package 'webkit2gtk-4.1', required by 'virtual:world', not found in the pkg-config search path",
      ["libwebkit2gtk-4.1-dev"]),
+    # A text within a text, as `unwrap()` shows it.
+    (r'''on an `Err` value: "Could not run `A=\"1\" \"pkg-config\" \"--libs\" \"libudev\"`\nThe pkg-config '''
+     'command could not be found.', ["pkg-config", "libudev-dev"]),
     ("Unable to find libclang: \"couldn't find any valid shared libraries\"", ["libclang-dev"]),
     ("main.c:3:10: fatal error: config.h: No such file or directory", []),  # the project's own
     ("/usr/bin/ld: cannot find -ldemo: No such file or directory", []),
@@ -107,6 +110,15 @@ def test_what_the_repo_has_itself(files: dict[str, str], makes: bool, tmp_path: 
         said = subprocess.run(["bash", "-c", _MAKES.replace("{names}", name)], check=True, cwd=tmp_path,
                               capture_output=True, text=True).stdout
         assert said == ("makes-it\n" if makes else "") + "looked\n"
+
+
+@pytest.mark.parametrize("folder", [".", "src-tauri", "apps/desktop", "x/y/z"])
+def test_an_app_that_shows_web_pages_gets_all_at_once(folder: str, tmp_path: Path) -> None:
+    (tmp_path / folder).mkdir(parents=True, exist_ok=True)
+    (tmp_path / folder / "Cargo.lock").write_text('[[package]]\nname = "wry"\nversion = "0.1.0"\n')
+    told = subprocess.run(["bash", "-c", _USES_WEBKIT], cwd=tmp_path, capture_output=True, text=True,
+                          check=False).stdout
+    assert ("webkit" in told) is (folder != "x/y/z")
 
 
 @pytest.mark.docker

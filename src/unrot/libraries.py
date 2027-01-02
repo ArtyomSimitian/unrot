@@ -104,6 +104,7 @@ def lacking(output: str) -> dict[str, str]:
     """Ubuntu's packages for what a build didn't find, by its last words, and the name of the library or the
     folder of headers, "" for a program."""
     said = "\n".join(output.split("\n")[-200:])[-40_000:]
+    said = said.replace('\\"', '"').replace("\\n", "\n")  # as Rust's `unwrap()` shows a text
     found = {package: "" for says, package in _BY_WORDS if says.search(said)}
     for name in ["".join(m) for m in _BY_PKG_CONFIG.findall(said)] + _BY_LINKER.findall(said):
         found.setdefault(_package(name), name)
@@ -130,6 +131,11 @@ _MAKES = """cd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" && for n in
   echo makes-it; done; echo looked"""
 
 
+# With -q a lock file that isn't there doesn't make it a failure.
+_USES_WEBKIT = ("grep -qsE '^name = \"(webkit2gtk|wry)\"' Cargo.lock */Cargo.lock */*/Cargo.lock "
+                "../Cargo.lock && echo webkit")
+
+
 class Libraries:
     """What unrot installed of them for one README."""
 
@@ -154,9 +160,7 @@ class Libraries:
                 return None
         self._tries += 1
         # Tauri's crates ask for one after the other, and each time all is compiled up to there.
-        if "libglib2.0-dev" in packages and "webkit" in shell.look(
-                "grep -lsE '^name = \"(webkit2gtk|wry)\"' Cargo.lock */Cargo.lock ../Cargo.lock >/dev/null "
-                "&& echo webkit"):
+        if "libglib2.0-dev" in packages and "webkit" in shell.look(_USES_WEBKIT):
             packages.append("libwebkit2gtk-4.1-dev")
         if any(x.startswith("lib") for x in packages) and "pkg-config" not in self._there:
             packages.append("pkg-config")
