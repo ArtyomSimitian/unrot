@@ -1907,6 +1907,21 @@ about that step only: a later one that runs the tool is judged as if it weren't 
 its detail names them all. A step that wasn't run for want of a file of the reader's `assumes a tool`, too, if its command
 isn't there at the end and the README never says how to get it: the file alone wouldn't do.
 
+**Libraries of the system.** A build that fails for want of one (`openssl-sys` of Rust, cgo, an npm package that is compiled) says so in the words of
+pkg-config, the linker or the compiler. If unrot knows the Ubuntu package (`libraries.py`), it installs that with apt, outside the README's time
+budget, and runs the step again, at most four times in one README. Not if the repo itself has or makes a library of that name. A note names the package, and whether the README's text speaks of it. What a Python tool
+builds has its own rules (section 3), and so has C that is compiled by hand, and nothing is installed with `--strict` and for `unrot fix`. If the step still fails then, its first error counts, as
+for the repairs above.
+
+**The project's own program.** A README may only link to the page where its program can be downloaded, and then run it. If a step
+lacks a program that the repo's own files name (or a folder `cmd/demo` of a Go module), the README says somewhere how to get it
+(a link to the releases where it speaks of downloads, `brew install demo`), and no command could be what installs it or gets a release or the package, unrot gets it as its reader
+would, outside the README's time budget (`release.py`): from npm, if the package there names this repo; else the file for
+this processor in the latest GitHub release, by its name (`demo_1.2_linux_amd64.tar.gz`, not `demo-server_...`), and only if a program `demo` is in it; else it
+builds a Go program from its own copy of the repo. It goes into `~/.unrot/bin`, and a note says what unrot took, and for which line. If the
+README says nowhere how to get the program, that stays open. A step that fails after that is never the README's mistake, which may
+be about a version that isn't out yet, or is built with more in it. With `--strict` and for `unrot fix`, nothing is got.
+
 **conda.** For `conda` or `mamba` that is Miniforge, for `micromamba` its own program, both a fixed version
 with its SHA-256. The rules above hold for them, too. Its packages come from conda-forge
 (conda.anaconda.org). unrot doesn't use Anaconda's installer or its `defaults` channel by itself, as a company has to
@@ -2263,6 +2278,8 @@ src/unrot/
   published.py   # what the repo publishes for Node.js, Go and Rust, and which commands it builds
   node.py        # a Node.js project's packages that the README never installs, and an older Node.js
   supply.py      # tools that unrot can install
+  release.py     # the project's own program, from its releases
+  libraries.py   # libraries of the system that a build needs
   runner.py      # container + persistent shell
   check.py       # output matching (shown output vs real)
   evidence.py    # whether an error shows that the README is at fault

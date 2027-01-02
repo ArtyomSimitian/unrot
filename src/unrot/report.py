@@ -37,8 +37,8 @@ from unrot.evidence import (AT_IMPORT, BUILD, CLEAR, COMMAND, CONFLICT, CRASH, C
                             raised_in, runs_only, told_to_have, unknown_option,
                             wants_login, wants_other_python,
                             NO_ROUTE, PACKAGE_OF, is_in_named_folder, repo_of_link)
-from unrot.installs import (block_for_contributors, gets_only_others, leaves_its_work, parse_install,
-                            puts_beside)
+from unrot.installs import (block_for_contributors, commands as install_commands, gets_only_others,
+                            leaves_its_work, parse_install, puts_beside)
 from unrot.needs import (DISPLAY, GIT_REPO, NETWORK, NO_BUILD, NODE_VERSION, ONLY_THE_READER, PRODUCT, PROMPT,
                          PYTHON_VERSION, RATE_LIMIT, ROOT, STAYS, SYSTEMD, YOUR_ENV, YOUR_PROJECT,
                          absent_server, assumed_product, by_hand, chooses_python,
@@ -606,7 +606,8 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
           programs: Collection[str] = (), lacks_python: int | None = None,
           publishes: bool = True, builds: Callable[[str, int], bool] | None = None,
           folders: Mapping[str, Collection[str]] | None = None,
-          terminals: Mapping[int, Terminal] | None = None, late: Collection[int] = ()) -> RunReport:
+          terminals: Mapping[int, Terminal] | None = None, late: Collection[int] = (),
+          got: Collection[str] = ()) -> RunReport:
     """`markdown` is the README itself: a failed block's reason depends on
     all the text before it, not only on the blocks and what is right above
     them. Without it, that is all there is to go on. `own` is what the
@@ -875,6 +876,12 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                 b = replace(b, status=COULDNT_VERIFY, reason=NODE_VERSION,
                             detail=f"{NODE_VERSION}: may come from Node.js {result.older_node}, with which "
                                    f"unrot went on ({b.detail})")
+            if b.status == "fail" and result.own_release and not (
+                    kind is not None and _only_gets(_failed_command(s, b), got)):
+                # The README may be ahead of it, or mean one that was built in another way.
+                b = replace(b, status=COULDNT_VERIFY, reason=UNCLEAR_ERROR, evidence=UNCLEAR,
+                            detail=f"{UNCLEAR_ERROR}: may come from the project's own program, as unrot "
+                                   f"took {result.own_release} ({b.detail})")
         if b.reason == NO_BUILD and result is not None and result.no_build and result.no_build_of:
             here = b.line or b.start_line
             if (since := no_builds.setdefault(result.no_build_of, here)) != here:
@@ -1097,7 +1104,8 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
             # The README tells the reader about the tool, or the step is for
             # contributors: nothing to blame, so what the step came to counts.
             tools = " and ".join(str(x.missing_tool) for x in [*others, without])
-            built = next((x for x in lacked if install_command(x.missing_tool or "") is None), None)
+            built = next((x for x in lacked if install_command(x.missing_tool or "") is None
+                          and x.missing_tool not in got), None)
             if built is not None and b.status != "fail":
                 # It was built, but a reader's shell doesn't find it. Only later steps go by the rest.
                 b = replace(built, status=COULDNT_VERIFY, evidence=UNCLEAR, supplied=b, also_supplied=tuple(
@@ -1737,6 +1745,14 @@ def _unnamed_key(output: list[str], markdown: str, own: Collection[str] = ()) ->
         return name.split("_")[0].lower() in text
 
     return names[0] if names and not any(map(said, names)) else None
+
+
+def _only_gets(command: str, tools: Collection[str]) -> bool:
+    """Whether a command installs or downloads something, and has nothing to do with these programs."""
+    parts = [words for c in install_commands(command) for words in c.parts]
+    return bool(parts) and all(words[0] in ("cd", "mkdir", "git", "curl", "wget") or parse_install(words)
+                               for words in parts) and not any(
+        re.search(rf"(?<![\w.-]){re.escape(tool)}(?![\w-])", command) for tool in tools)
 
 
 def _is_unnamed(step: Step, b: BlockReport, markdown: str) -> bool:

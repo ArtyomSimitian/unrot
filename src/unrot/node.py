@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Protocol, TypeVar
 from unrot import report
 from unrot.commands import KNOWN
 from unrot.evidence import NAMES_NODE
+from unrot.libraries import Libraries, lacking
 from unrot.needs import commands_in
 from unrot.planner import Step, to_background
 from unrot.published import fits
@@ -464,10 +465,13 @@ class Repairs:
 
     def __init__(self, readme: str) -> None:
         self._readme = readme
+        self._libraries = Libraries(readme)
         self.notes: list[str] = []
         self.before: dict[int, BlockResult] = {}
         """How a step failed, by its block's index, before the repair after which it came to another error.
         That one may come from the repair, so it can't tell that the README is wrong."""
+        self.unmended: dict[int, int] = {}
+        """The blocks that are reported like that, and the first line of each."""
         self._tries = 0
         self._node: int | None = None  # the one that is there instead of the image's
         says = readme_majors(readme)
@@ -488,6 +492,14 @@ class Repairs:
         again with that, and the README line from which on it ran; None if that isn't why, or no help."""
         result = self.marked(step, result)
         output = _printed(shell, result)
+        if lacking(output) and (found := _failed(step, result, rest_of)):
+            (script, at), command = found
+            with budget.paused():
+                note = self._libraries.install(shell, output, command, step.readme_line(at + 1))
+            if note is not None:
+                self.notes.append(note)
+                return self._told(step, result, run(shell, step, (script, at), budget, result),
+                                  step.readme_line(at + 1))
         new = too_new(output)
         if not new and not any(x.search(output) for x in (_NO_COMMAND, _NO_MODULE, _SAYS_SO)):
             return None
