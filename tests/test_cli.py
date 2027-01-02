@@ -3361,6 +3361,17 @@ def test_a_command_above_its_install_runs_once_it_is_there(fake_run, monkeypatch
     for strict in (True, False):
         _, blocks, _ = fake_run(md, missing, OK, OK, broken, strict=strict)
         assert [b["status"] for b in blocks] == ["couldn't-verify", "pass", "pass"]
+        assert blocks[0]["reason"] == "unclear error" and blocks[0]["exit_code"] == 1  # not "not found"
+    # Nor is an error blamed that would be the README's mistake in its place.
+    no_option = BlockResult(2, "usage: demo [-h]\ndemo: error: unrecognized arguments: run", 1, 0.1)
+    for strict in (True, False):
+        _, blocks, _ = fake_run(md, missing, OK, OK, no_option, strict=strict)
+        assert [b["status"] for b in blocks] == ["couldn't-verify", "pass", "pass"]
+        assert "ran again once the README had installed what it needs (exit 2" in blocks[0]["detail"]
+    # It hadn't run when the later ones did, so they can't wait for how it went.
+    other = BlockResult(1, "something went wrong", 1, 0.1)
+    _, blocks, _ = fake_run(md, missing, OK, other, broken, strict=False)
+    assert [b["reason"] for b in blocks] == ["unclear error", None, "unclear error"]
     asks = BlockResult(2, "Error: my-data.csv: No such file or directory", 1, 0.1)
     _, blocks, _ = fake_run(md.replace("demo run", "demo my-data.csv"), missing, OK, OK, asks)
     assert blocks[0]["reason"] == "needs your file"
@@ -3368,6 +3379,41 @@ def test_a_command_above_its_install_runs_once_it_is_there(fake_run, monkeypatch
     monkeypatch.setattr(FakeShell, "absent", {"demo"})
     _, _, calls = fake_run(md, missing, OK, OK)
     assert len([c for c in calls if c[0] == "run"]) == 3
+
+
+def test_a_module_above_the_setup_is_tried_again_after_it(fake_run) -> None:
+    md = "```sh\npython -m demo\n```\n\n```sh\npip install demo\n```\n\n```sh\ndemo stop\n```\n"
+    missing = BlockResult(1, "ModuleNotFoundError: No module named 'yaml'", 1, 0.1)
+
+    def ran(md: str, *results: BlockResult) -> tuple[list[dict], list[str]]:
+        _, blocks, calls = fake_run(md, *results, strict=False)
+        return blocks, [c[1].strip() for c in calls if c[0] == "run"]
+
+    blocks, scripts = ran(md, missing, OK, OK, OK)
+    assert scripts == ["python -m demo", "pip install demo", "demo stop", "python -m demo"]
+    assert [b["status"] for b in blocks] == ["pass"] * 3
+    # It still isn't there: that says no more than the first time.
+    blocks, _ = ran(md, missing, OK, OK, missing)
+    assert blocks[0]["reason"] == "installed further down"
+    # Nor does a setup that only contributors do help its users.
+    blocks, _ = ran("```sh\npython -m demo\n```\n\n## Development\n\n```sh\npip install -e '.[dev]'\n```\n",
+                    missing, OK, OK)
+    assert blocks[0]["status"] == "couldn't-verify"
+    # No try without a setup that worked, and only from the command that failed.
+    blocks, scripts = ran(md, missing, BlockResult(1, "no network", 1, 0.1), OK)
+    assert len(scripts) == 3 and blocks[0]["reason"] == "installed further down"
+    _, scripts = ran(md.replace("python", "mkdir x\npython", 1),
+                     dataclasses.replace(missing, failed_line=2), OK, OK, OK)
+    assert "mkdir x" not in scripts[-1] and scripts[-1].endswith("python -m demo")
+
+
+def test_what_only_the_reader_has_stays_so_after_a_late_run(fake_run, monkeypatch) -> None:
+    md = "```sh\nclaude mcp add demo\n```\n\n```sh\nnpm install -g @anthropic-ai/claude-code\n```\n"
+    missing = BlockResult(127, "bash: line 1: claude: command not found", 1, 0.1)
+    odd = BlockResult(1, "something went wrong", 1, 0.1)
+    _, blocks, calls = fake_run(md, missing, OK, odd, strict=False)
+    assert len([c for c in calls if c[0] == "run"]) == 3
+    assert blocks[0]["reason"] == "another product"
 
 
 def test_a_comment_above_the_first_command_does_not_count(fake_run, monkeypatch) -> None:

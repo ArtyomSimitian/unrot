@@ -834,6 +834,28 @@ def is_readers_package(name: str) -> bool:
     return _READERS_PACKAGE.fullmatch(name) is not None
 
 
+_ISNT_IN = re.compile(r"not (?:be )?found|n't exist|not exist|\bhas no\b|\bnot installed\b"
+                      r"|\bno (?:such )?(?:module|package|plug-?in|project|distribution|app)\b"
+                      r"|\bcould(?: not|n't) (?:find|import)\b", re.IGNORECASE)
+_MAKES_ONE = {"init", "new", "create", "add", "make", "generate", "scaffold", "startproject", "startapp",
+              "mkdir", "clone"}
+
+
+def given_readers_package(command: str, output: list[str], before: str, own: Collection[str]) -> str | None:
+    """The `my-package` that a failed command was to work on, if its error names it and says that it isn't
+    there. Not the project's own, nor after a command that makes something: the README may have its name
+    wrong there."""
+    calls = commands_in(command)
+    if any(not _MAKES_ONE.isdisjoint([c.name, *c.args()[:3]]) for c in [*commands_in(before), *calls]):
+        return None
+    errors = [line for line in error_lines(output) if _ISNT_IN.search(line[:1000])]
+    names = [a.rpartition("=")[2] if a.startswith("-") else a
+             for c in calls if c.name != "cd" for a in c.args()]
+    return next((name for name in names if is_readers_package(name) and (
+        _plain(name) not in own) and any(
+        re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", line) for line in errors)), None)
+
+
 def _shown_as_yours(package: str, readme: str, own: Collection[str]) -> bool:
     """Whether a package is one that the README has the reader make: its
     name is in a `pyproject.toml` that the README shows, as the project's or
@@ -1909,7 +1931,7 @@ def left_to_reader(tool: str, readme: str) -> bool:
     # Not a badge, which is a picture that may link to it: "[![uv](https://...)](https://...)".
     link = (rf"(?<!!)\[(?:(?!!\[)[^\]\n]){{0,200}}(?<![\w-]){name}(?![\w-])[^\]\n]{{0,200}}\]\(http"
             rf"|^ {{0,3}}\[`?{name}`?\]: *<?http")
-    plain = r"(?<=[*`])" if tool == "just" else ""  # "You need just one command"
+    plain = r"(?<=[*`])" if tool in ("just", "task") else ""  # "You need just one command"
     said = (rf"{_YOU_NEED}[ *`]+(?:(?!uv pip|(?:pip3?|not?|neither|without)\b)[\w-]+[ *`]+){{0,2}}"
             # "You need [Git](https://git-scm.com) and conda"
             rf"(?:\[[^\]\n]{{1,40}}\]\([^)\s]{{1,300}}\) and [*`]*)?{plain}{name}(?![\w-])"
@@ -2248,7 +2270,8 @@ def program(c: Simple) -> tuple[str, list[str]]:
 _ONLY_TELLS = {"count", "list", "ls", "show", "info", "status", "stats", "check", "validate", "view",
                "inspect", "describe", "search", "find", "version", "help", "print", "diff", "explain", "lint",
                "query", "preview", "tree", "lookup", "--help", "-h", "--version", "-V"}
-_READS = {"ls", "cat", "head", "tail", "grep", "wc", "jq", "tree", "which", "less", "file", "diff"}
+_READS = {"ls", "cat", "head", "tail", "grep", "wc", "jq", "tree", "which", "less", "file", "diff", "open",
+          "xdg-open"}
 _SAVES = re.compile(r"-o|--?(?:out|save|write|export|fix|apply|init|in-place|cache|download)")
 
 

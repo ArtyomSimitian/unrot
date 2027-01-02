@@ -941,3 +941,41 @@ def test_an_install_that_may_fail_is_found_fast() -> None:
                           ("pip " * 200_000 + "\nmake", False)):
         with cpu_limit(2):
             assert _failed_later(said, script, 2) is later
+
+
+HELP = "Usage: demo [OPTIONS] COMMAND [ARGS]...\n\n  Tidies.\n\nOptions:\n  --help  Show this.\n\n"
+COMMANDS = "Commands:\n  lint  Lint it.\n  tasks  Show them."
+
+
+@pytest.mark.parametrize(("command", "said"), [
+    ("demo", f"{HELP}{COMMANDS}"), ("uvx demo", f"{HELP}{COMMANDS}"), ("cd x && demo", f"{HELP}{COMMANDS}"),
+    ("demo tasks", f"{HELP.replace('demo', 'demo tasks')}{COMMANDS}"),
+    ("demo", "usage: demo [-h] {lint,tasks} ...\n\npositional arguments:\n  {lint,tasks}"),
+])
+def test_a_program_that_only_prints_its_help(command: str, said: str) -> None:
+    shell, ran = _run(f"{command}\ndemo lint", BlockResult(2, f"{said}\n", 1, 0.1), OK)
+    assert shell.ran[1:] == ["\ndemo lint\n"]
+    assert ran.result.ok and (ran.result.shown_exit, ran.result.only_helped) == (2, True)
+
+
+@pytest.mark.parametrize(("command", "said", "change"), [
+    # It was told to do something, and says why it doesn't, or that it did not know it.
+    ("demo data.csv", f"{HELP}{COMMANDS}", {}), ("demo | tee x", f"{HELP}{COMMANDS}", {}),
+    ("demo > x", f"{HELP}{COMMANDS}", {}), ("demo tsks", f"{HELP}{COMMANDS}", {}),
+    ("demo", f"{HELP}{COMMANDS}\nError: no such folder: x", {}),
+    ("demo", f"Error: no config\n{HELP}{COMMANDS}", {}),
+    ("demo", "usage: demo [-h] {lint,tasks} ...\ndemo: error: the following arguments are required: cmd", {}),
+    ("demo", f"Traceback (most recent call last):\nKeyError: 1\n{HELP}{COMMANDS}", {}),
+    ("demo", f"Traceback (most recent call last):\nKeyError: 1\n\ndemo 1.0\n{HELP}{COMMANDS}", {}),
+    ("demo", f"Unknown option --fast\n\nFor help:\n{HELP}{COMMANDS}", {}),
+    ("demo", "usage: demo [-h] [--color {auto,never}] input\n\npositional arguments:\n  input", {}),
+    # No commands: it may be that it needs a file that the README leaves out.
+    ("demo", "Usage: demo FILE\n\nOptions:\n  --help  Show this.", {}),
+    ("make x && demo", f"{HELP}{COMMANDS}", {}),
+    *(("demo", f"{HELP}{COMMANDS}", c) for c in (
+        {"exit_code": 127}, {"earlier_error": 1}, {"shell_exited": True},
+        {"exit_code": None, "timed_out": True})),
+])
+def test_help_that_tells_of_a_mistake(command: str, said: str, change: dict[str, Any]) -> None:
+    _, ran = _run(command, replace(BlockResult(2, f"{said}\n", 1, 0.1), **change))
+    assert not ran.result.ok and not ran.result.only_helped

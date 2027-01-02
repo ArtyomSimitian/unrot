@@ -2368,6 +2368,25 @@ def test_an_apt_source_that_only_the_text_has_the_reader_add() -> None:
     assert _what("ERROR: No matching distribution found for demo", lead_in="Add our PPA:")
 
 
+@pytest.mark.parametrize(("command", "error", "before", "name"), [
+    ("uvx --with my-package demo read my-package", "demo: error: distribution 'my-package' has no plugin", "",
+     "my-package"),
+    ("pytest --demo-module=my_package", "ERROR: Module 'my_package' not found (no 'my_package/' here).",
+     "pip install demo", "my_package"),
+    # It was made, or may have been under another name; or the error is about something else.
+    ("demo load my-plugin", "Error: my-plugin not found", "demo plugin new myplugin", None),
+    ("demo new my-app", "Error: template for my-app not found", "", None),
+    ("demo --fast my-app", "Error: no such option: --fast", "", None),
+    ("demo run my-app", "Error: config.toml not found", "", None),
+    ("demo run my-app", "Error: my-app-base not found", "", None),
+    ("cd my-app", "bash: cd: my-app: No such file or directory", "", None),
+    ("demo run other-app", "Error: other-app not found", "", None),
+])
+def test_a_command_on_a_package_of_the_readers(
+        command: str, error: str, before: str, name: str | None) -> None:
+    assert evidence.given_readers_package(command, ["Starting", error], before, {"demo"}) == name
+
+
 @pytest.mark.parametrize(("name", "clear"), [
     ("myplugin", False), ("my-package", False), ("demo-my-tool", False), ("your_module", False),
     ("mypy-plugin", True), ("mylibs", True), ("mytorch", True), ("demo-plugin", True)])

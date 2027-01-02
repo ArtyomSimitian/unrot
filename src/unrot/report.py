@@ -28,7 +28,8 @@ from unrot.evidence import (AT_IMPORT, BUILD, CLEAR, COMMAND, CONFLICT, CRASH, C
                             NO_COMMAND, NO_FOLDER, NO_OPTION, NO_REPO, NO_TARGET, OLD_PYTHON, PACKAGE,
                             SCRIPT, TOOL, UNCLEAR, WRONG_FOLDER, WRONG_PYTHON, Kind, MissingExtra, Place,
                             after_cd, asks_extra, bad_line, beside_extras, clear_error, comes_otherwise,
-                            expects_no_extra, gets_program, has_it_anyway, is_apart, may_lack_extra,
+                            expects_no_extra, gets_program, given_readers_package,
+                            has_it_anyway, is_apart, may_lack_extra,
                             in_other_folder, installs_build, last_cd, last_error, left_to_reader,
                             may_be_elsewhere, may_come_from, misnames, missing_extras, misspells,
                             names_program, needs_python, no_such_extra, not_activated, not_pythons,
@@ -36,7 +37,8 @@ from unrot.evidence import (AT_IMPORT, BUILD, CLEAR, COMMAND, CONFLICT, CRASH, C
                             raised_in, runs_only, told_to_have, unknown_option,
                             wants_login, wants_other_python,
                             NO_ROUTE, PACKAGE_OF, is_in_named_folder, repo_of_link)
-from unrot.installs import block_for_contributors, gets_only_others, parse_install, puts_beside
+from unrot.installs import (block_for_contributors, gets_only_others, leaves_its_work, parse_install,
+                            puts_beside)
 from unrot.needs import (DISPLAY, GIT_REPO, NETWORK, NO_BUILD, ONLY_THE_READER, PRODUCT, PROMPT,
                          PYTHON_VERSION, RATE_LIMIT, ROOT, STAYS, SYSTEMD, YOUR_ENV, YOUR_PROJECT,
                          absent_server, assumed_product, by_hand, chooses_python,
@@ -48,7 +50,7 @@ from unrot.needs import (DISPLAY, GIT_REPO, NETWORK, NO_BUILD, ONLY_THE_READER, 
                          own_output, readers_file, refuses_key, runs_server, shows_files, stand_in,
                          starts_own_project, stays, unset_setting, waits_for, went_wrong,
                          without_test_files)
-from unrot.runner import BLOCK_DIR, BlockResult, unhandled
+from unrot.runner import BLOCK_DIR, BlockResult, after_and, unhandled
 from unrot.planner import (BACKGROUND, BY_HAND, IN_PROSE, OTHER_WAY, RUN, SKIP, UNKNOWN_COMMENT, USAGE, Step,
                            in_a_row, notes, opens, outside_the_clone)
 from unrot.parser import Block
@@ -335,7 +337,7 @@ def block_report(step: Step, result: BlockResult | None, out_of_time: bool = Fal
         if tool is not None and not _installed(tool, "\n".join([before, *lines[:server - 1]]), own):
             return _assumes_tool(r, tool, before, shown_first)
         return (_not_there(r, tool, output, step.script or "") if tool is not None
-                else _unless_needs(r, result, before, lines, commands, readme))
+                else _unless_needs(r, result, before, lines, commands, readme, own))
     earlier = result.earlier_error
     if earlier is None and ssh_key_missing(command_at(lines, result.failed_line)[1], output):
         return replace(r, status=COULDNT_VERIFY, detail=f"{SSH_KEY} ({r.detail})", reason=SSH_KEY)
@@ -351,7 +353,7 @@ def block_report(step: Step, result: BlockResult | None, out_of_time: bool = Fal
             return _assumes_tool(r, tool, before, shown_first)
         return _not_there(r, tool, output, step.script or "") if tool is not None else r
     return (_not_there(r, tool, output, step.script or "") if tool is not None
-            else _unless_needs(r, result, before, lines, commands, readme))
+            else _unless_needs(r, result, before, lines, commands, readme, own))
 
 
 # "It is gone, so you get a 404:", `curl localhost:8000/users/1  # not found`
@@ -459,7 +461,7 @@ def _no_build(r: BlockReport, result: BlockResult) -> BlockReport:
 
 
 def _unless_needs(r: BlockReport, result: BlockResult, before: str, lines: list[str],
-                  commands: str, readme: str) -> BlockReport:
+                  commands: str, readme: str, own: Collection[str]) -> BlockReport:
     """The failure, or couldn't-verify if its error asks for something only
     this machine lacks."""
     first, command = command_at(lines, result.failed_line)
@@ -475,7 +477,8 @@ def _unless_needs(r: BlockReport, result: BlockResult, before: str, lines: list[
         need = PROMPT  # "What is your name?", without a line end
     if need is None and refuses_key(output, command, "\n".join([before, *lines])):
         need = SECRET
-    if need is None and stand_in(command, output):
+    if need is None and (stand_in(command, output) or given_readers_package(
+            command, output, "\n".join([before, *lines[:first]]), own)):
         need = PLACEHOLDER
     if need is None:
         return r
@@ -546,7 +549,9 @@ def _block_report(step: Step, result: BlockResult | None, out_of_time: bool, tot
                                detail=f"server listening on port {result.port} ({result.duration:.1f}s)")
         if result.shown_exit is not None:
             return BlockReport(**base, **{**ran, "exit_code": result.shown_exit}, status="pass",
-                               detail=f"exit {result.shown_exit}, as the README shows")
+                               detail=f"exit {result.shown_exit}, " + (
+                                   "but it only printed its help, as it got no command"
+                                   if result.only_helped else "as the README shows"))
         answered = ", after Enter at each question" if result.answered else ""
         return BlockReport(**base, **ran, status="pass", detail=f"{result.duration:.1f}s{answered}")
     where = f" at line {still}" if still is not None else ""
@@ -601,7 +606,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
           programs: Collection[str] = (), lacks_python: int | None = None,
           publishes: bool = True, builds: Callable[[str, int], bool] | None = None,
           folders: Mapping[str, Collection[str]] | None = None,
-          terminals: Mapping[int, Terminal] | None = None) -> RunReport:
+          terminals: Mapping[int, Terminal] | None = None, late: Collection[int] = ()) -> RunReport:
     """`markdown` is the README itself: a failed block's reason depends on
     all the text before it, not only on the blocks and what is right above
     them. Without it, that is all there is to go on. `own` is what the
@@ -619,7 +624,9 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
     command seems to be one of the repo's own, which a step at this README line may install; None while
     the run goes on, as these words are only for people and nothing should go by them. `folders`: the
     repo's projects, and the scripts and extras of each (Published.has). `terminals`: the blocks, by index,
-    that only worked as in a new terminal, if that is to count as a failure.
+    that only worked as in a new terminal, if that is to count as a failure. `late`: the blocks, by index,
+    that ran again after the last step, as the README installs what they use only further down. If they
+    fail, that may come from the steps in between, or from the folder, so it isn't blamed.
 
     The run goes on after a block that couldn't be verified, but what fails
     after it isn't blamed on the README if the step that didn't happen could
@@ -883,6 +890,7 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
             unverified_line = cause = b.start_line
             only_keys = False
             undone.append((_undone(s, replace(b, line=None, diff=None)), b.for_contributors, went))
+        until_here = unverified_line, cause, only_keys, len(undone)
         if b.status == COULDNT_VERIFY and b.reason != PRINTED_ERROR:  # its commands did run
             if b.reason != SHOWN_FIRST or not did_nothing(s, b):
                 unverified_line = b.line or b.start_line
@@ -996,17 +1004,28 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                             evidence=UNCLEAR if shown is None else CLEAR,
                             evidence_reason=None if shown is None else shown.what,
                             detail=b.detail if says else f"{UNCLEAR_ERROR} ({b.detail})")
-                if b.missing_tool in _BRINGS_ITS_OWN and left_to_reader(b.missing_tool, markdown):
+                if b.missing_tool in _WITH_AN_ACCOUNT or (
+                        b.missing_tool in _BRINGS_ITS_OWN and left_to_reader(b.missing_tool, markdown)):
                     b = replace(b, reason=PRODUCT, detail=b.detail.replace(ASSUMES_TOOL, PRODUCT, 1))
                 unverified_line = b.line or b.start_line
                 undone.append((_undone(s, b), b.for_contributors, went))
                 only_keys = False
                 cause = cause if only_tells(undone[-1][0]) and not took_shell else unverified_line
+            elif s.block.index in late:
+                b = replace(b, status=COULDNT_VERIFY, reason=UNCLEAR_ERROR, evidence=UNCLEAR,
+                            detail=f"{UNCLEAR_ERROR}: ran again once the README had installed what it needs "
+                                   f"({b.detail})")
             else:
                 b = replace(b, evidence=UNCLEAR if shown is None else CLEAR,
                             evidence_reason=None if shown is None else shown.what,
                             sure=kind is not None and kind.sure and not doubt)
                 stopped = b.status
+        if s.block.index in late and b.status == COULDNT_VERIFY and b.reason not in ONLY_THE_READER:
+            # The steps below had run by then: for them it is still the command that wasn't there.
+            unverified_line, cause, only_keys, many = until_here
+            del undone[many:]
+            itself.discard(many)
+            shown_line = b.line
         if not b.for_contributors:  # `pipx inject x y`, where unrot installed x with pip: nothing later has y
             left_plugins += [(at, words, went) for at, words in left_with_more.get(s.block.index, ())]
         if took_shell:
@@ -1125,6 +1144,8 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
         worked.append(did)
         folder = last_cd(did) or folder
         ran.append((s.script or "") if b.status == "pass" or sets
+                   # It started, and is the block's last command.
+                   else s.script or "" if b.reason == STAYS and b.timed_out
                    else did if partly and not b.for_contributors else "")
     if builds is not None:
         blocks = [_with_its_install(i, blocks, steps, markdown, own, builds) for i in range(len(blocks))]
@@ -1133,6 +1154,10 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
     blocks = [replace(b, status=COULDNT_VERIFY, reason=PLACEHOLDER, line=s.blank_clone[0], partly=True,
                       detail=f"{PLACEHOLDER} at line {s.blank_clone[0]}, the rest ran with unrot's copy")
               if s.blank_clone and b.status == "pass" else b for s, b in zip(steps, blocks, strict=True)]
+    blocks = [replace(b, for_contributors=True) if b.status == COULDNT_VERIFY and not b.for_contributors
+              and (b.exit_code is not None or b.timed_out) and b.line in s.line_map
+              and leaves_its_work(s.block, _undone(s, b), {*own, *programs}) else b
+              for s, b in zip(steps, blocks, strict=True)]
     if any(b.status == "pass" and _installs_published(s, own) for s, b in zip(steps, blocks, strict=True)):
         blocks = [replace(b, from_source=True) if b.status == COULDNT_VERIFY and not b.runs_own
                   and _is_from_source(s, own) else b for s, b in zip(steps, blocks, strict=True)]
@@ -1788,8 +1813,12 @@ def _not_as_shown(step: Step, result: BlockResult) -> list[str]:
 def _script_before(step: Step, b: BlockReport, result: BlockResult | None) -> str:
     """The commands of a block that worked before the one that didn't, or
     that unrot didn't run: none if an earlier line went wrong, too."""
-    if result is None or result.earlier_error is not None or result.shell_exited or result.timed_out:
+    if result is None or result.earlier_error is not None or result.shell_exited:
         return ""
+    if result.timed_out:  # a program that started and stays, after an install say: bash got that far
+        before = command_at((step.script or "").split("\n"), result.at_line)[0] if (
+            b.reason == STAYS and result.at_line) else 0
+        return "\n".join((step.script or "").split("\n")[:before])
     if result.ok:
         return step.script or ""
     lines = (step.script or "").split("\n")
@@ -2154,6 +2183,8 @@ _TOOL_AS_MODULE = re.compile(r"^(?:\S*/)?python[\d.]*: No module named ([\w-]+)\
 
 # Whole systems for Python versions and packages, which the reader has or not.
 _BRINGS_ITS_OWN = {"conda", "mamba", "micromamba", "nix", "nix-shell", "pyenv", "brew"}
+# What does nothing without an account of the reader's, so they have it, or know where to get it.
+_WITH_AN_ACCOUNT = {"aws", "az", "gcloud", "gh"}
 
 
 # pipx from apt has Ubuntu's own Python, whichever one the README's other steps run with.
@@ -2188,7 +2219,11 @@ def _undone(step: Step, b: BlockReport) -> str:
         return ""
     lines, at = _lines_at(step, b.line or b.start_line)
     lines = [_PROMPT.sub(r"\1", line) for line in lines]
-    return "\n".join(lines[command_at(lines, at + 1)[0]:])
+    first, command = command_at(lines, at + 1)
+    if b.missing_tool and b.exit_code == 127 and command == lines[first]:
+        # `demo make x.html && open x.html`: that file is there.
+        return "\n".join([after_and(command, b.missing_tool), *lines[first + 1:]])
+    return "\n".join(lines[first:])
 
 
 # The shell's, Python's, Node's and make's words for a script, a folder to enter or a target.

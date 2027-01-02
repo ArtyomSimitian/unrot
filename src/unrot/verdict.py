@@ -224,7 +224,7 @@ _INSTALL_HINTS: dict[str, tuple[str, ...]] = {
 # project's own command, or something in a sample.
 COMMON_TOOLS = frozenset(_INSTALL_HINTS) | {
     "pipx", "pipenv", "virtualenv", "hatch", "tox", "nox", "gh", "jq",
-    "cmake", "ninja", "ffmpeg", "git-lfs"}
+    "cmake", "cpack", "ctest", "ninja", "task", "ffmpeg", "git-lfs"}
 # A package manager installing it by name: `pip install uv`, `pipx install
 # poetry`, `npm i -g pnpm`, `cargo install just`, `apt-get install -y jq`.
 _INSTALLER = re.compile(
