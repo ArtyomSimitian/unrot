@@ -1435,6 +1435,10 @@ def test_headings_that_are_not_two_ways(first: str, second: str, conda: list[str
     (("Foo", "App development", "Development"), True), (("Foo", "Frontend Development"), True),
     (("Foo", "Testing"), False),
     (("Foo", "Write your first test case"), False),
+    (("Foo", "OpenAPI Client Regeneration", "Usage"), True), (("Foo", "Regenerating the bindings"), True),
+    (("Foo", "Regenerating"), True), (("Foo", "Regenerate a video"), False),
+    (("Foo", "Code generation"), False),
+    (("Foo", "Generate a client"), False),
 ])
 def test_sections_for_contributors(headings: tuple[str, ...], expected: bool) -> None:
     assert for_contributors(headings) is expected
@@ -1521,6 +1525,8 @@ def test_sections_for_contributors(headings: tuple[str, ...], expected: bool) ->
     ("## Usage\n\nRun the tests to make sure it works:", "make test", False),
     ("## Usage\n\nRun a smoke test:", "make smoke-test", False), ("## Install", "npm test", False),
     ("## Usage\n\nTo run tests on your app:", "npm test", False),
+    ("## Build\n\nTo run the tests, from `./build` run", "ctest -C Release --verbose", True),
+    ("## Build\n\nTo run the tests, from your app run", "ctest", False),
     ("## Usage\n\nTo run the tests of your app:", "npm test", False),
     ("## Benchmarks", "python benches/bench_x.py", True), ("## Benchmarks", "python speed.py", False),
     ("## Benchmarks", "python bench/a/b.py", True), ("## Benchmarks", "python workbench/a.py", False),

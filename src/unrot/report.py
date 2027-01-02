@@ -290,9 +290,10 @@ class RunReport:
         passing whose other steps work: those for people who work on the
         project, and those that only set a key of the reader's. What needs the
         key is a step of its own, and says so itself."""
-        # `demo run` under "Running tests" may be what the project is for.
+        # `demo run` under "Running tests" may be what the project is for, unless one for users ran `demo`.
+        seen = any(b.status == "pass" and b.runs_own and not b.for_contributors for b in self.blocks)
         ours = [b for b in self.blocks if b.status == COULDNT_VERIFY
-                and (b.only_sets or b.for_contributors and not b.runs_own)]
+                and (b.only_sets or b.for_contributors and (seen or not b.runs_own))]
         return ours if self._works else []
 
     @property
@@ -1663,6 +1664,26 @@ def refuses(report: RunReport, refusal: Refusal, steps: list[Step]) -> None:
                 detail=f"line {at} can't work: {refusal.says()}{has}",
                 command=_shown_at(s, at), skip_reason=None,
                 output=f"(unrot didn't run this line, it only asked the parser of the installed {program})")
+            report.only_installs = False
+
+
+NO_FILE = "the project has no such file"
+
+
+def repos_cloned(script: str) -> list[str]:
+    """The names of the repositories that a script clones."""
+    return _GIT_CLONE.findall(script)
+
+
+def lacks_file(report: RunReport, steps: list[Step], lacks: Callable[[str, list[str]], str | None]) -> None:
+    """Take in that a step is to run a file of the project which isn't in a new clone of it. Only where no
+    earlier step may have had to make it."""
+    for i, s, b in _not_done(report, steps):
+        if (b.status == COULDNT_VERIFY and b.reason == UNCLEAR_ERROR and b.evidence == UNCLEAR and b.command
+                and not s.files and (path := lacks(b.command, screen_lines(b.output or "")[-TAIL_LINES:]))):
+            report.blocks[i] = replace(
+                b, status="fail", reason="exit code", evidence=CLEAR, evidence_reason=NO_FILE,
+                detail=f"exit {b.exit_code} at line {b.line}: the project has no `{path}`")
             report.only_installs = False
 
 

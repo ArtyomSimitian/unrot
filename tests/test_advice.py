@@ -5,7 +5,8 @@ from pathlib import Path
 import pytest
 
 from unrot import cli, report
-from unrot.advice import files_elsewhere, outside_blocks, project_files, python_or_python3
+from unrot.advice import (files_elsewhere, lacks_what_it_runs, outside_blocks, project_files,
+                          python_or_python3)
 from unrot.checkout import Checkout
 from unrot.parser import parse
 from unrot.planner import prepare_all
@@ -152,3 +153,28 @@ def test_a_path_that_is_elsewhere_in_the_project(tmp_path: Path, command: str, t
     assert noted([f"Error: it went wrong in {command}"]) == []
     # One that wasn't run, for want of the reader's file.
     assert noted(None) == (notes if words[0] == "python" else [])
+
+
+@pytest.mark.parametrize(("command", "lacks"), [
+    ("python examples/train.py", "examples/train.py"),
+    ("python3 -u ./examples/train.py -v", "examples/train.py"),
+    ("python setup.py install", "setup.py"), ("bash examples/get.sh", "examples/get.sh"),
+    ("pip install -r examples/requirements.txt", "examples/requirements.txt"),
+    ("python demos/train.py", None),  # a folder that it doesn't have: the reader may be elsewhere
+    ("python train.py", None), ("python examples/my_train.py", None), ("python ../x/train.py", None),
+    ("python examples/there.py", None),  # the project has it
+    ("python examples/deep.py", None),  # in `src/examples`, where the README may have gone to
+    ("python examples/made.py", None), ("python examples/saved.py", None)])
+def test_a_file_that_the_project_lacks(command: str, lacks: str | None) -> None:
+    files = {"there.py": ["examples/there.py"], "deep.py": ["src/examples/deep.py"],
+             "pyproject.toml": ["pyproject.toml"]}
+    readme = "Create `examples/made.py`:\n\n`demo init > examples/saved.py`\n"
+    path = next(w for w in command.split() if w.endswith((".py", ".sh", ".txt")))
+    said = (f"ERROR: Could not open requirements file: [Errno 2] No such file or directory: '{path}'"
+            if "pip" in command else f"bash: {path}: No such file or directory" if "bash" in command else
+            f"python: can't open file '/home/ubuntu/demo/{path}': [Errno 2] No such file or directory")
+    assert lacks_what_it_runs(command, [said, ""], readme, files) == lacks
+    assert lacks_what_it_runs(command, [said, "ValueError: x"], readme, files) is None
+    if "setup.py" in command:  # it may be for another tool, or in another folder
+        assert lacks_what_it_runs(command, [said], readme, {"a.py": ["a.py"]}) is None
+        assert lacks_what_it_runs(command, [said], readme, {**files, "setup.py": ["b/setup.py"]}) is None

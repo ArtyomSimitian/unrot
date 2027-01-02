@@ -7,6 +7,7 @@ import argparse
 import contextlib
 import difflib
 import errno
+import fnmatch
 import io
 import itertools
 import math
@@ -28,7 +29,8 @@ from pathlib import Path
 from typing import NamedTuple, NoReturn
 
 from unrot import causes
-from unrot.advice import files_elsewhere, outside_blocks, project_files, python_or_python3
+from unrot.advice import (files_elsewhere, lacks_what_it_runs, outside_blocks, project_files,
+                          python_or_python3)
 from unrot.annotate import command
 from unrot.apps import AppStart, app_starts, installed_as
 from unrot.checkout import (COPY, NEW_CLONE, Checkout, CheckoutError, Copy, clone, clone_folder,
@@ -894,6 +896,41 @@ def _advice(target: report.Target, markdown: str, steps: list[Step], image: str 
     return []
 
 
+# With another branch or version of the project there may be other files.
+_ANOTHER_STATE = re.compile(r"\bgit (?:checkout|switch|reset|pull|fetch|worktree|lfs)\b"
+                            r"|\bgit clone\b[^\n]*\s(?:-b|--branch|--sparse|--no-checkout|-n)(?=[\s=])")
+
+
+def _lacks_files(checkout: Checkout, r: report.RunReport, steps: list[Step], own: Collection[str],
+                 markdown: str) -> None:
+    """Take in which steps are to run a file that the project, which the README has its reader clone, doesn't
+    have."""
+    scripts = [s.script or "" for s in steps if s.script is not None]
+    cloned = [package_name(name) for text in scripts for name in report.repos_cloned(text)]
+    ours = {*map(package_name, own), package_name(checkout.name)} | (
+        {package_name(checkout.slug.rpartition("/")[2])} if checkout.slug else set())
+    if checkout.top or checkout.partial or not cloned or not ours.issuperset(cloned) or any(
+            map(_ANOTHER_STATE.search, scripts)):
+        return
+    with contextlib.suppress(OSError):
+        files = project_files(checkout.path, checkout.ignored)
+        git_ignores = _ignores(checkout.path)
+        if files:
+            report.lacks_file(r, steps, lambda command, said: None if (
+                path := lacks_what_it_runs(command, said, markdown, files)) is None or git_ignores(path)
+                else path)
+
+
+def _ignores(root: Path) -> Callable[[str], bool]:
+    """Whether a path may be one that the project's .gitignore is about: a step or a tool makes that one."""
+    with contextlib.suppress(OSError):
+        said = (root / ".gitignore").read_text("utf-8", "replace")[:100_000].splitlines()
+        patterns = [line.strip().strip("/") for line in said if line.strip() and line[0] not in "#!"]
+        return lambda path: any(fnmatch.fnmatch(part, p) for p in patterns
+                                for part in (path, *path.split("/"), posixpath.dirname(path)))
+    return lambda path: False
+
+
 def _files_elsewhere(checkout: Checkout, r: report.RunReport, steps: list[Step]) -> list[str]:
     """The notes on paths that the steps which didn't work name, and that are wrong."""
     with contextlib.suppress(UnrotError, OSError), _judging():
@@ -998,6 +1035,8 @@ def _run(args: argparse.Namespace, loaded: _Loaded | None = None,
                 report.without_tools(r, tools, shell.lacks(tools.values()))
             with contextlib.suppress(UnrotError), _judging():
                 report.name_own_code(r, _in_repo(checkout, steps), own)
+                if not r.failed:
+                    _lacks_files(checkout, r, steps, own, markdown)
             if shell is not None and not r.failed:
                 beside = published(checkout.top).packages if checkout.top else ()
                 _ask_registries(r, steps, shell, lambda: ShellSession(image, limits=limits), markdown,

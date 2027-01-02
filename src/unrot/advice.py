@@ -152,3 +152,44 @@ def files_elsewhere(went_wrong: Iterable[tuple[Step, list[str] | None]],
                         found[path] = s.block.start_line + at, there
     return [f"line {line}: the project has no `{path}`, only `{there}`"
             for path, (line, there) in [*found.items()][:MOST]]
+
+
+# What Python, pip and bash say at last of a file that they are to run or read.
+_NO_FILE = re.compile(
+    r"\S*python[\d.]*: can't open file '[^']+': \[Errno 2\] No such file or directory"
+    r"|ERROR: Could not open requirements file: \[Errno 2\] No such file or directory: '[^']+'"
+    r"|\S+: (?:line \d+: )?\S+: No such file or directory")
+_RUNS_IT = re.compile(
+    r"(?:\S*python[\d.]* (?:-u )?|(?:ba)?sh |\./|(?:\S*python[\d.]* -m |uv )?pip3? install -r )(?:\./)?"
+    r"((?:(?!\.\.?/)[\w.-]+/)*[\w.-]+\.(?:py|sh|txt))(?=\s|$)")
+# "my_script.py" and "example.sh" are the reader's.
+_OF_THE_READER = re.compile(
+    r"(?:my|your?|our|some|foo|bar|baz|examples?|sample|scripts?|file|name|main|app|test|hello|path)\d*(?:[_.-]|$)",
+    re.IGNORECASE)
+_MAKES_IT = re.compile(
+    r"\b(?:creat|writ|sav|generat|download|cop(?:y|ie)|add|put|produc|export|call(?:ed)? it|new file|your)"
+    r"|(?:^|\s)(?:>{1,2}|-o|--out(?:put)?|cp|mv|touch|tee|curl|wget|nano|vim?|code)\s", re.IGNORECASE)
+
+
+def lacks_what_it_runs(command: str, said: list[str], markdown: str,
+                       files: dict[str, list[str]]) -> str | None:
+    """The file that a command was to run, in a new clone of the project, if that has none: but it has the
+    folder that the file should be in, or the file is the `setup.py` that every project once had. `said`: the
+    last lines that the command printed. None if the README may have its reader make the file."""
+    last = next((line for line in reversed(said) if line.strip()
+                 and not line.startswith(("[notice]", "HINT: "))), "")
+    m = _RUNS_IT.match(command)
+    if m is None or not _NO_FILE.fullmatch(last.strip()) or m[1] not in last:
+        return None
+    path = posixpath.normpath(m[1])
+    folder, name = posixpath.split(path)
+    there = files.get(name, [])
+    if any(f == path or f.endswith(f"/{path}") for f in there) or _OF_THE_READER.match(name):
+        return None
+    if folder:
+        if not any(f.startswith(f"{folder}/") for at in files.values() for f in at):
+            return None
+    elif name != "setup.py" or there or not files.get("pyproject.toml"):
+        return None
+    told = (line for line in re.split(r"\r\n?|\n", markdown) if name in line)
+    return None if any(map(_MAKES_IT.search, told)) else path

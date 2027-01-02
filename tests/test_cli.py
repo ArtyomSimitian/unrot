@@ -3999,3 +3999,26 @@ def test_a_plan_with_many_shown_files_takes_little_time(tmp_path) -> None:
         for i in range(200)))
     with cpu_limit(3):
         assert main(["plan", str(tmp_path)]) == EXIT_PASS
+
+
+@pytest.mark.parametrize(("script", "ignored", "status"), [
+    ("git clone https://github.com/x/demo\ncd demo", "", "fail"),
+    ("git clone https://github.com/x/demo\ncd demo", "ex/tr*.py", "couldn't-verify"),  # a step may make it
+    ("git clone https://github.com/x/other\ncd other", "", "couldn't-verify"),
+    ("git clone -b old https://github.com/x/demo\ncd demo", "", "couldn't-verify"),
+    ("pip install demo", "", "couldn't-verify")])
+def test_a_step_runs_a_file_that_the_project_lacks(tmp_path: Path, script: str, ignored: str,
+                                                   status: str) -> None:
+    (tmp_path / "ex").mkdir()
+    (tmp_path / "ex" / "a.py").touch()
+    (tmp_path / ".gitignore").write_text(ignored)
+    md = f"# Demo\n\n```sh\n{script}\n```\n\n```sh\npython ex/train.py\n```\n"
+    steps = prepare_all(parse(md), md)
+    gone = "python: can't open file '/home/ubuntu/demo/ex/train.py': [Errno 2] No such file or directory\n"
+    r = report.build("README.md", steps, {0: BlockResult(0, "", None, 1.0), 1: BlockResult(2, gone, 1, 0.1)},
+                     markdown=md, own={"demo"})
+    assert r.blocks[1].status == "couldn't-verify"
+    cli._lacks_files(Checkout(path=tmp_path, name="demo", slug="x/demo", sha=None), r, steps, {"demo"}, md)
+    assert (r.verdict, r.sure) == (status, False)
+    if status == "fail":
+        assert r.blocks[1].detail == "exit 2 at line 9: the project has no `ex/train.py`"
