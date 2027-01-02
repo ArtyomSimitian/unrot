@@ -1507,6 +1507,7 @@ _FOR_CONTRIBUTORS = re.compile(
     r"\W*(?:for|to) (?:an? )?(?:local |secondary )?(?:repository |repo )?"
     r"(?:develop(?:ment|ers?)?|contribut(?:e|ors?|ing))\b"
     r"(?! (?:versions?|releases?|servers?|mode|builds?|on|with|an?|your|apps?|applications?)\b)"
+    r"|\W*(?:local )?(?:development|contributing)(?:\W*$|, (?=from|in|inside|with|using)\b)"  # like a heading
     r"|\W*to (?:work|hack) on (?:the [\w`*.-]+ (?:itself|code|codebase)|(?:the )?[\w`*.-]+ itself"
     r"|the (?:code|codebase|implementation)(?=\W*(?:[,:]|$)))\b",
     re.IGNORECASE)
@@ -1656,6 +1657,10 @@ _FOR_DOCS = re.compile(
     r"|make (?:html|clean|init|[a-z-]*install[a-z-]*)$|\S*python[\d.]* -m venv\b|(?:source|\.) \S+/activate$"
     r"|(?:\S*python[\d.]* -m |uv )?pip3? install \S*(?:docs?\b|sphinx|mkdocs|zensical)"
     r"|(?:\S*python[\d.]* -m |uv )?pip3? install (?:-e|-r) \S*docs?\b")
+_BUILDING_DOCS = re.compile(
+    r"^\W*(?:\d+\W+)?build(?:ing)? (?:the |our )?(?:docs|documentation)(?: locally)?\W*$", re.IGNORECASE)
+_A_TASK = re.compile(r"(?:make|just|task) [\w:-]+$")
+_FOR_ITS_DOCS = re.compile(rf"{_ITS_DOCS.pattern}|{_FOR_DOCS.pattern}|{_A_TASK.pattern}")
 _DOCS_TITLE = re.compile(r"docs?\b|documentation|sphinx|zensical|\bsites?\b", re.IGNORECASE)
 # `ruff check src tests`: the project's own code. Not `ruff check .`, which may be the reader's.
 _LINTS_IT = re.compile(
@@ -1677,6 +1682,10 @@ def _works_on_it(block: Block) -> bool:
     # `make docs` and `cd docs` are the project's own; `mkdocs serve` alone may be on the reader's.
     said = title and _DOCS_TITLE.search("\n".join([last, *block.headings[1:][-1:]]))
     builds = [c for c in commands if _ITS_DOCS.match(c)]
+    if commands and title and not _DOCS_TITLE.search(title) and any(
+            map(_BUILDING_DOCS.match, block.headings[1:])) and all(
+            map(_FOR_ITS_DOCS.match, commands)):
+        return True
     if any(said or c.split()[0] in ("cd", "make", "just", "task", "poe", "npm") for c in builds) and (
             not _DOCS_TITLE.search(title) and all(
                 c in builds or _FOR_DOCS.match(c) or _TESTS_FOLDER.match(c) for c in commands)):
@@ -1698,11 +1707,18 @@ def _tests_the_project(block: Block, last: str) -> bool:
                  and any(map(_ITS_TESTS.search, commands))))
 
 
+# "Upload to PyPI", not "Installs the latest release from PyPI".
+_UPLOADS_IT = re.compile(r"\b(?:upload|publish|release)(?:s|ing)?\b[^\n]{0,80}\b(?:to|on) (?:test)?pypi\b",
+                         re.IGNORECASE)
+_STARTS_IT = re.compile(r"\S+ (?:install|run|set-?up|start|dev|up|serve|demo)\b")
+
+
 def _releases_the_project(block: Block) -> bool:
     """A block under "Release" that does nothing but build and publish, or
-    one that only runs `make release`."""
-    commands, _ = _pieces(block)
-    if commands and all(map(_RELEASE_TASK.match, commands)):
+    one that only runs `make release`, or other tasks of the project's with a comment that says so."""
+    commands, comments = _pieces(block)
+    if commands and (all(map(_RELEASE_TASK.match, commands)) or all(map(_A_TASK.match, commands)) and any(
+            map(_UPLOADS_IT.search, comments)) and not any(map(_STARTS_IT.match, commands))):
         return True
     if not any(_RELEASING.search(h) and not _BY_READER.search(h) for h in block.headings[1:]):
         return False
@@ -1911,6 +1927,62 @@ _NOT_ENGLISH = re.compile(r"[^\W\d_a-zA-Z]")  # it may say "Installation", too
 _ITS_FIXTURES = re.compile(r"\W*(?:add|record|captur|updat)ing (?:\w+ )?fixtures\W*$", re.IGNORECASE)
 _FROM_HERE = re.compile(r"(?:\S*python[\d.]* -m |uv )?pip3? install (?:(?:-e|--editable) )\S+$")
 _NODE_TASK = re.compile(r"(?:npm|yarn|pnpm|bun) (?:run )?(?:re)?(?:generate|test|lint)(?::[\w:-]+)?$")
+
+# What only works on the project, whatever else its block does. By its name it can be nothing else: what its
+# own tasks and its tox.ini or noxfile.py have, and the files in its folders for tests.
+_ITS_SCRIPTS = (rf"{_RUN}(?:\S*python[\d.]* -m (?:tests?|bench(?:es|marks?)?)\.\w[\w.]*"
+                r"|(?:(?:\S*python[\d.]*|(?:ba)?sh) )?(?:\./)?(?:tests?|bench(?:es|marks?)?)/\w[\w./-]*)")
+_ITS_TASKS = (rf"(?:\w+=\S+ )*(?:{_OWN_TASKS.pattern}|(?:make|just|task) docs?(?![\w]))"
+              rf"|{_RUN}(?:\S*python[\d.]* -m )?(?:tox|nox)(?![\w-])|ctest\b")
+# Its tests, its linters and its build, if the block is about a checkout of it.
+_ITS_WORK = re.compile(
+    rf"{_ITS_SCRIPTS}|{_ITS_TASKS}"
+    rf"|{_RUN}(?:\S*python[\d.]* -m )?(?:pytest|py\.test|unittest|coverage|mypy|ruff"
+    r"|black|flake8|pylint|isort|pyright|bandit|(?:pre-commit|prek) run)(?![\w-])"
+    rf"|{_RUN}\S*python[\d.]* -m build(?![\w-])|(?:uv|poetry|hatch|flit|pdm) build(?![\w-])")
+_IN_ITS_CHECKOUT = re.compile(
+    r"^[ \t]*(?:\$ )?(?:.*&& ?)?(?:git clone|uv sync|poetry install"
+    r"|(?:\S*python[\d.]* -m |uv )?pip3? install (?:\S+ )*?[\"']?\.(?:\[[^\]\n]*\])?[\"']?(?=\s|$))",
+    re.MULTILINE)
+_BUILDS = re.compile(rf"{_RUN}\S*python[\d.]* -m build(?![\w-])|(?:uv|poetry|hatch|flit|pdm) build(?![\w-])")
+_MAY_SET_UP = re.compile(r"(?:make|just|task) (?:(?:ci|dev|pre)-?)?(?:sync|check|fix|commit)\b")
+# "Verify the install:", "to check that it works": then the tests are for whoever has just installed it.
+_TO_BE_SURE = re.compile(
+    r"\b(?:verif(?:y|ies|ying)|make sure|ensure|confirm|smoke"
+    r"|check(?:s|ing)? (?:that|if|whether|your?|the (?:install\w*|setup)))\b", re.IGNORECASE)
+_YOUR = re.compile(r"\byour\b", re.IGNORECASE)  # not "you can run the tests"
+_ITS_TOOLS = re.compile(rf"{_TASK_TITLE.pattern}|{_LINTER_TITLE.pattern}|{_DOCS_TITLE.pattern}"
+                        r"|pytest|coverage|\b(?:tox|nox)\b", re.IGNORECASE)
+
+
+def leaves_its_work(block: Block, left: str, names: Collection[str] = ()) -> bool:
+    """Whether the commands `left` of a block, from the one that it stopped at on, only test, lint or
+    build the project itself: `pip install -e .`, then `pytest`. What a user needs of it is done by then.
+    Not in a README about a tool for that, whose readers do it, too, nor to see whether an install works."""
+    title = "".join(block.headings[:1]) if block.heading_levels[:1] == (1,) else ""
+    sections = block.headings[1:] if title else block.headings
+    last = re.split(r"[.!?]\s+|\n\s*\n", (block.prose_before or "").strip())[-1]
+    above = "\n".join([*sections, last, *re.findall(r"(?:^|\s)#.*", block.text)])
+    if _ITS_TOOLS.search(re.sub(r"[-_.]", " ", " ".join([title, *names]))) or _TO_BE_SURE.search(above) or (
+            _YOUR.search(above) or _BEGINS.match(" ".join(sections))):
+        return False
+    commands = [re.sub(r"\s+#.*", "", c) for c in _pieces(
+        replace(block, text=re.sub(r"\s*\\\n\s*", " ", left)))[0]]
+    if not commands or not _ITS_WORK.match(commands[0]) or not all(
+            _ITS_WORK.match(c) or _READIES.match(c) or _LINTS.match(c) or _PUBLISHES_IT.match(c)
+            or _FOR_ITS_TESTS.match(c) or _FROM_HERE.match(c) for c in commands):
+        return False
+    checks = any(_ITS_CHECKS.match(h) or _TESTS.match(h) for h in sections)
+    here = _IN_ITS_CHECKOUT.search(block.text)
+    if re.match(_ITS_SCRIPTS, commands[0]) or _MAY_SET_UP.match(commands[0]):
+        # `python tests/demo.py` under "Demo" is how to use it, and `make sync` may set it up.
+        return checks or here is not None and not any(map(_TO_SET_UP.search, sections[-1:]))
+    if _BUILDS.match(commands[0]):  # after a mere `git clone` that may be how to install it
+        return checks or here is not None and "git clone" not in here[0]
+    return (checks or re.match(_ITS_TASKS, commands[0]) is not None
+            or _ITS_TESTS.search(commands[0]) is not None or here is not None)
+
+
 _ENVIRONMENTS = (("venv",), ("virtualenv",), ("uv", "venv"), ("conda", "create"))
 _CONDA_VALUES = {"-n", "--name", "-p", "--prefix", "-c", "--channel"}
 

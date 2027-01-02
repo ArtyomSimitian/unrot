@@ -1619,3 +1619,16 @@ def test_a_link_in_an_error_is_not_the_server_that_failed(output: str) -> None:
 ])
 def test_questions_that_enter_says_no_to(question: str, no: bool) -> None:
     assert enter_is_no(f"Hello\n{question}\n") is no
+
+
+@pytest.mark.parametrize(("output", "asks"), [
+    ("Token (leave blank to skip) []: Aborted!", True), ("Press Enter to continue...\n\nAborted.", True),
+    ("Add it, and skip what is missing? [Y/n]: Aborted.", True), ("Type !edit to skip\n> Aborted!", True),
+    ("Without AI? [Y/n]: \u274c Error: ", True), ("API URL (e.g. https://x.org):\nsetup cancelled.", True),
+    # It says what went wrong, or nobody was asked.
+    ("Go on without AI? [Y/n]: y\nError: no such file: a.csv", False), ("[Y/n]: Error: no model x", False),
+    ("Skipped (x): aborted", False), ("Skipping [a, b]: cancelled", False), ("[INFO] skip\nAborted!", False),
+    ("Press Enter to continue...\nerror: skipped a.csv, no such file\nAborted.", False),
+])
+def test_a_question_that_speaks_of_something_else_too(output: str, asks: bool) -> None:
+    assert (missing_need(output.split("\n")) == "prompt") is asks

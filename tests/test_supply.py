@@ -246,3 +246,13 @@ def test_the_python_that_the_readme_asks_for(base_image: str, tmp_path: Path,
     result = json.loads(capsys.readouterr().out)
     assert result["verdict"] == "pass"
     assert any("Python 3.13" in note for note in result["notes"])
+
+
+def test_the_runners_of_a_projects_tasks() -> None:
+    assert "go-task-bin" in (install_command("task") or "") and "cmake" in (install_command("ctest") or "")
+
+
+def test_the_reader_has_the_command_of_an_account_they_need() -> None:
+    lacks = _result(127, "/tmp/unrot/block_1.sh: line 1: gh: command not found")
+    r = _build(["gh release download x/demo", "demo run"], [lacks, _result(0)], {})
+    assert (r.blocks[0].status, r.blocks[0].reason) == ("couldn't-verify", "another product")

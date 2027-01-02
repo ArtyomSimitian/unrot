@@ -2992,3 +2992,70 @@ def test_a_library_that_no_longer_takes_what_it_is_given() -> None:
         return _judged(md, GOOD, BlockResult(1, out, 1, 0.1)).blocks[-1]
     assert crash("{}").status == "fail"
     assert crash('{"proxies": 1}').status == "couldn't-verify"  # the file may hand it on
+
+
+@pytest.mark.parametrize(("above", "then", "set_aside"), [
+    ("## Install", "pytest", True), ("## Install", "make test", True), ("## Install", "demo x", False),
+    ("## Check that it works", "pytest", False), ("## Install", "pytest\ndemo x", False),
+])
+def test_an_install_that_ends_with_the_projects_tests(above: str, then: str, set_aside: bool) -> None:
+    md = (f"# Demo\n\n{above}\n\n```sh\ngit clone https://github.com/x/demo\npip install -e demo\n{then}\n"
+          "```\n")
+    slow = BlockResult(None, "", None, 600.0, timed_out=True, at_line=3)
+    for result in (BlockResult(1, "E  odd\n", 3, 0.1), slow):
+        r = _judged(f"{md}\n## Usage\n\n```sh\ndemo run\n```\n", result, GOOD)
+        assert r.blocks[0].for_contributors is set_aside
+        assert r.verdict == ("pass" if set_aside else "couldn't-verify")
+    # It never got to the tests: the install is for users.
+    stopped = BlockResult(1, "odd\n", 2, 0.1)
+    assert not _judged(md, stopped).blocks[0].for_contributors
+
+
+def test_a_program_that_stays_behind_an_install() -> None:
+    screen = BlockResult(None, "up\n", None, 20.0, timed_out=True, went_on=True, full_screen=True, at_line=2)
+    r = _judged("# Demo\n\n```sh\npip install demo\ndemo\n```\n", screen)
+    assert (r.verdict, r.blocks[0].reason) == ("works-so-far", "runs until stopped")
+    assert not any("only the install" in n for n in report.to_json(r)["notes"])
+    first = dataclasses.replace(screen, at_line=1)
+    assert _judged("# Demo\n\n```sh\ndemo\n```\n", first).verdict == "couldn't-verify"
+
+
+def test_what_opens_a_file_keeps_no_other_step_waiting() -> None:
+    lacks = BlockResult(127, "bash: line 1: open: command not found\n", 1, 0.1)
+    fails = BlockResult(2, "odd\n", 1, 0.1)
+    md = "# Demo\n\n```sh\ndemo make && open out/a.html\n```\n\n```sh\ndemo lint --all\n```\n"
+    assert _judged(md, lacks, fails).blocks[1].reason == "unclear error"
+    other = md.replace("demo make && open out/a.html", "open . && demo make")
+    assert _judged(other, lacks, fails).blocks[1].reason == "may depend on an earlier step"
+
+
+def test_the_help_of_a_program_is_told_as_such() -> None:
+    helped = BlockResult(0, "Usage: demo\n", None, 0.1, shown_exit=2, only_helped=True)
+    b = _judged("# Demo\n\n```sh\ndemo\n```\n", helped).blocks[0]
+    assert (b.status, b.detail) == ("pass", "exit 2, but it only printed its help, as it got no command")
+
+
+@pytest.mark.parametrize(("md", "verdict"), [
+    ("## Demo\n\n```sh\npython tests/demo.py\n```\n", "couldn't-verify"),
+    ("## Setup\n\n```sh\nmake sync\n```\n", "couldn't-verify"),
+    ("## System check\n\n```sh\nmake check\n```\n", "couldn't-verify"),
+    ("## Install\n\n```sh\ngit clone https://github.com/x/demo\ncd demo\npip install build\n"
+     "python -m build\n```\n", "couldn't-verify"),
+    ("## Install\n\n```sh\n# Installs the latest release from PyPI\nmake install\n```\n", "couldn't-verify"),
+    ("## Use\n\nDevelopment, staging and production use the same command:\n\n```sh\nmake up\n```\n",
+     "couldn't-verify"),
+    ("## Use\n\n```sh\neval \"$(demo init zsh)\" && demo rnu\n```\n", "couldn't-verify"),
+])
+def test_a_step_for_users_is_not_set_aside(md: str, verdict: str) -> None:
+    md = f"# Demo\n\n## Get it\n\n```sh\npip install demo\n```\n\n{md}\n## Usage\n\n```sh\ndemo run\n```\n"
+    at = next(s for s in prepare_all(parse(md), md) if s.block.index == 1).script or ""
+    odd = BlockResult(1, "odd\n", len(at.strip().split("\n")), 0.1)
+    assert _judged(md, GOOD, odd, GOOD).verdict == verdict
+
+
+def test_the_projects_own_name_is_no_placeholder() -> None:
+    md = "# My app\n\n```sh\npip install my-app\npython -m my_app\n```\n"
+    lacks = BlockResult(1, "/usr/bin/python: No module named my_app\n", 2, 0.1)
+    for own in ({"my-app"}, {"demo"}):
+        r = report.build("README.md", prepare_all(parse(md), md, own=own), {0: lacks}, markdown=md, own=own)
+        assert (r.blocks[0].reason == "placeholder") is (own == {"demo"})

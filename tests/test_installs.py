@@ -7,6 +7,7 @@ from tests.test_checkout import _make_repo
 from tests.timing import cpu_limit
 from unrot.cli import EXIT_PASS, main
 from unrot.installs import (Install, _words, block_for_contributors, example_for_users, for_a_project_of,
+                            leaves_its_work,
                             for_contributors, installs_into_active, own_programs, parse_install)
 from unrot.parser import inline_code, parse
 from unrot.planner import Step, notes, prepare_all
@@ -2116,3 +2117,47 @@ def test_one_of_two_clones_stays() -> None:
     clone = "git clone https://github.com/x/foo\ncd foo\n"
     md = _sh(f"{clone}uv sync") + "Or with pip:\n\n" + _sh(f"{clone}pip install -e .", "uv run foo x")
     assert [s.script for s in _steps(md)] == [clone, None, "uv run foo x\n"]
+
+
+@pytest.mark.parametrize(("above", "code", "expected"), [
+    ("## Install", "make html\nmake upload   # opens it", False),
+    ("## Install", "# Build, and publish to TestPyPI\nmake build\nmake upload", True),
+    ("## Install", "# Upload to PyPI\nmake upload\ndemo run", False),
+    ("### Building Documentation Locally", "pip install -r docs/requirements.txt\njust docs-all", True),
+    ("### Building Documentation Locally", "demo build", False),
+    ("### Building your documentation", "just all", False),
+    ("## Install\n\nDevelopment, from `python/` in the repository:", "uv sync", True),
+    ("## Install\n\nDevelopment builds of it:", "pip install acme", False),
+])
+def test_tasks_that_say_they_are_for_contributors(above: str, code: str, expected: bool) -> None:
+    [block] = parse(f"# Demo\n\n{above}\n\n{_sh(code)}")
+    assert block_for_contributors(block) is expected
+
+
+@pytest.mark.parametrize(("above", "left", "expected"), [
+    ("## Install", "pytest -q", True), ("## Install", "make test", True), ("## Install", "tox", True),
+    ("## Install", "python -m build", False), ("## Install", "uv run pytest \\\n  -p x tests/", True),
+    ("## Install", "ruff check .\nmypy src\npytest", True), ("## Notes", "bash tests/demo.sh", True),
+    ("## Install\n\nYou can run the tests, too.", "pytest", True),
+    # Something for users comes after it, or it is theirs.
+    ("## Install", "pytest\ndemo run", False), ("## Install", "demo test", False),
+    ("## Install", "make", False),
+    ("## Install", "make install", False), ("## Usage", "python tests/demo.py", False),
+    ("## Quickstart", "make test", False), ("## Install\n\nRun your tests with it:", "pytest", False),
+    # Whoever has just installed it is to see whether it works.
+    ("## Verify the install", "pytest", False), ("## Install", "pytest   # make sure it works", False),
+    ("## Install\n\nCheck that it works:", "make test", False),
+])
+def test_what_is_left_of_a_block_is_work_on_the_project(above: str, left: str, expected: bool) -> None:
+    [block] = parse(f"# Demo\n\n{above}\n\n{_sh('git clone https://github.com/x/demo' + chr(10) + left)}")
+    assert leaves_its_work(block, left, {"demo"}) is expected
+    assert not leaves_its_work(block, left, {"pytest-demo"})  # its readers run tests, too
+    [block] = parse(f"# Demo: coverage for tests\n\n{above}\n\n{_sh(left)}")
+    assert not leaves_its_work(block, left, {"demo"})
+
+
+def test_a_linter_alone_may_be_on_the_readers_code() -> None:
+    [block] = parse(f"# Demo\n\n## Usage\n\n{_sh('pip install demo' + chr(10) + 'mypy .')}")
+    assert not leaves_its_work(block, "mypy .", {"demo"})
+    [block] = parse(f"# Demo\n\n## Install\n\n{_sh('pip install -e .' + chr(10) + 'python -m build')}")
+    assert leaves_its_work(block, "python -m build", {"demo"})

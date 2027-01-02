@@ -908,6 +908,9 @@ class BlockResult:
     """With exit code 0: a command of the block failed with this one, just as the README shows,
     and what came after it worked (retry.py)."""
 
+    only_helped: bool = False
+    """With `shown_exit`: the README doesn't show that, but the command only printed its program's help."""
+
     earlier_error: int | None = None
     """1-based script line of the first unhandled error bash printed
     (`cd: x: No such file or directory`) above the command that failed, if

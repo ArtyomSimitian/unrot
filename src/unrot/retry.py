@@ -14,8 +14,8 @@ from dataclasses import dataclass, replace
 
 from unrot import processor, report
 from unrot.check import compare, fails_as_shown, is_installer, package_name
-from unrot.evidence import (bad_line, missing_extras, names_folder, pipx_extras, repo_of_link, unknown_option,
-                            wants_login)
+from unrot.evidence import (bad_line, missing_extras, names_folder, pipx_extras, program, repo_of_link,
+                            unknown_option, wants_login)
 from unrot.installs import installs_into_active, own_programs
 from unrot.needs import (PROMPT, command_from, commands_in, enter_is_no, gets_input, missing_need,
                          needs_first_shell, only_reads, other_error, prepares, starts, went_wrong)
@@ -329,20 +329,71 @@ def _past_shown(shell: ShellSession, step: Step, result: BlockResult, since: int
                 markdown: str) -> tuple[BlockResult, int]:
     """The step's result, and the README line where its output starts, after the commands that fail just
     as the README shows: a reader sees what it says, and types the next one."""
-    said, start, code = "", since, None
+    said, start, code, helped = "", since, None, False
     while budget.left() > 0:
         so_far = replace(result, output=said + result.output)
         if (rest := _as_shown(step, so_far, start, markdown)) is None:
-            break
+            if (rest := _past_help(step, result)) is None:
+                break
+            helped = True
         said, code = so_far.output, result.exit_code
         if not commands_in(rest[0]):
-            return replace(so_far, exit_code=0, failed_line=None, shown_exit=code), start
+            return replace(so_far, exit_code=0, failed_line=None, shown_exit=code, only_helped=helped), start
         result = _again(shell, step, rest, budget, result)
         since = step.readme_line(rest[1] + 1)
     if code is None or not result.ok:
         return result, since
     output = result.output if result.truncated else said + result.output
-    return replace(result, output=output, shown_exit=code), start
+    return replace(result, output=output, shown_exit=code, only_helped=helped), start
+
+
+_USAGE = re.compile(r"^\W*usage\b", re.IGNORECASE)
+# Above the list of a program's commands, and how argparse has them in its usage.
+_ITS_COMMANDS = re.compile(r"^\W*(?:(?:available|core|main|common|basic) )*(?:sub-?)?commands\W*$",
+                           re.IGNORECASE)
+_ONE_OF_THEM = re.compile(r"\{[\w-]+(?:,[\w-]+)+\}")
+# In usage, the values that an option takes: "[--color {auto,never}]".
+_OF_AN_OPTION = re.compile(r"-[\w-]+[ =]\{[^}]*\}")
+# What it says of its command, where a program has its name and version.
+_SAYS_MORE = re.compile(r"\b(?:unknown|missing|invalid|required|unrecogni[sz]ed|unexpected|not an?)\b",
+                        re.IGNORECASE)
+_SAYS_ERROR = re.compile(r"^\W*(?:[\w./-]+: )?(?:error|fatal)\b", re.IGNORECASE)
+
+
+def _past_help(step: Step, result: BlockResult) -> tuple[str, int] | None:
+    """What is left to run of a step, as from_failure has it, if the command that failed only printed its own
+    help: a program that has commands, called without one (`demo`, `demo tasks`). Whether that exits
+    with 0, 1 or 2 depends on the library and its version (click since 8.2), and a reader sees the same."""
+    if (result.exit_code not in (1, 2) or result.timed_out or result.shell_exited
+            or result.failed_line is None or result.earlier_error is not None or result.kept_terminal
+            or step.server_line is not None):
+        return None
+    script = step.script or ""
+    lines = [line for line in report.screen_lines(result.output) if line.strip()]
+    found = next(((a, b) for a, b in statements(script) if a < result.failed_line <= b), None)
+    if found is None or not only_its_help("\n".join(script.split("\n")[slice(*found)]), lines):
+        return None
+    return _from_line(script, found[1]), found[1]
+
+
+def only_its_help(command: str, lines: list[str]) -> bool:
+    """Whether this command gave its program nothing to do, and all that came of it (as screen lines
+    that aren't empty) is the program's help, with its commands."""
+    at = next((n for n in reversed(range(len(lines))) if _USAGE.match(lines[n])), None)
+    *before, last = [*commands_in(command)] or [Simple()]
+    if at is None or not last.words or last.writes or last.piped or not all(map(prepares, before)):
+        return False
+    name, args = program(last)
+    if name in ("npx", "uvx", "bunx"):
+        args = args[next((n for n, a in enumerate(args) if not a.startswith("-")), len(args)) + 1:]
+    lines = [line[:500] for line in lines]
+    usage, rest = " ".join(lines[at:at + 2]), lines[at + 1:]
+    return (set(args) <= set(usage.split())  # a word that it knows as the name of a group
+            and (any(map(_ITS_COMMANDS.match, rest)) or _ONE_OF_THEM.search(
+                _OF_AN_OPTION.sub("", usage)) is not None)
+            and not any(map(_SAYS_ERROR.match, rest)) and not went_wrong(lines[:at]) and not any(
+                map(_SAYS_MORE.search, lines[:at]))
+            and not lines[-1][0].isalnum())  # an entry of a list, or the line around it
 
 
 def _as_shown(step: Step, result: BlockResult, since: int, markdown: str) -> tuple[str, int] | None:

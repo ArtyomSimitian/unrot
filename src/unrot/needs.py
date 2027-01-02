@@ -1153,6 +1153,13 @@ _FORCE_CLOSED = "User force closed the prompt"  # what @inquirer/core says if th
 # Node.js, of a program that still waits for an answer, right behind the last entry of its menu.
 _LEFT_AT_MENU = re.compile(
     r"^\s*[\u276f\u25cb\u25c9\u25ef\u25cf] .*Warning: Detected unsettled top-level await at ")
+# A question with yes or no, with an example or an empty default, "Press Enter to continue..." or a bare ">",
+# and right after it that the program gave up, without another word. Whatever else the question speaks
+# of, such as what it skips. Not "Syncing (c): aborted", which asks nothing.
+_LEFT_AT_QUESTION = re.compile(
+    r"(?:(?:\[ ?\]|\(e\.g\. [^()\n]{1,80}\)) ?:|^ *>|\bpress (?:enter|return|any key)\b[^\n]{0,40}"
+    r"|[\[(]y(?:es)?/no?[\])])\s*\W{0,3}(?:\w+ ){0,3}(?:abort(?:ed)?|cancell?ed)\W*\Z"
+    r"|[\[(]y(?:es)?/no?[\])] ?:?\s*\W{0,3}error\W*\Z", re.IGNORECASE | re.MULTILINE)
 # What a program says that takes the end of the input for a no.
 _GAVE_UP = re.compile(r"\W*(?:cancell?ed|aborted|(?:good)?bye)\W*$", re.IGNORECASE)
 _MENU_LINES = 15
@@ -1288,7 +1295,8 @@ def missing_need(lines: list[str], script: str = "") -> str | None:
     errors = "\n".join(line[:_LINE_CHARS] for line in error_lines(lines))
     if _CUT_OFF.search("\n".join(lines[-60:])) or _WRONG_USE.search(errors):
         return None
-    if any(map(_LEFT_AT_MENU.search, lines[-60:])):
+    if any(map(_LEFT_AT_MENU.search, lines[-60:])) or _LEFT_AT_QUESTION.search(
+            "\n".join(line.rstrip()[-_LINE_CHARS:] for line in lines if line.strip())[-4 * _LINE_CHARS:]):
         return PROMPT
     # What it says last comes before its tips: "set DEMO_TOKEN to go faster".
     last = errors[errors.rfind("\n") + 1:]

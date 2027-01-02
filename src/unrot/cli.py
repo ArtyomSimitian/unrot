@@ -62,7 +62,7 @@ from unrot.shown import ShownFiles
 from unrot.suggest import BrokeOff, Search, as_json, search, text
 from unrot.supply import install_command
 from unrot.verdict import (NEEDS_VENV, PRINTED_ERROR, SHOWN_FIRST, UNCLEAR_ERROR, WORKS_SO_FAR, installs,
-                           installs_repo, uses_repo)
+                           installs_repo, sets_up_repo, uses_repo)
 from unrot.usage import (APART_TIMEOUT, READ_TIMEOUT, START_TIMEOUT, Example, Extras, Start, cant_start,
                          example_imports, examples_notes, for_another_version, invalid_examples, left_out,
                          names_called, old_release_note, picks_version, programs_not_run, python_examples,
@@ -962,6 +962,7 @@ def _run(args: argparse.Namespace, loaded: _Loaded | None = None,
 
         results: dict[int, BlockResult] = {}
         ran_late: list[str] = []
+        ran_again: set[int] = set()  # the blocks of that, by index
         went_back: list[int] = []  # lines of steps that begin elsewhere than where the ones above ended
         made_again: list[int] = []  # those of them that begin with a `mkdir`
         terminals: list[str] = []
@@ -984,7 +985,7 @@ def _run(args: argparse.Namespace, loaded: _Loaded | None = None,
                 r = report.build(rel, steps, results, out_of_time, args.total_timeout, mismatches, markdown,
                                  own, python, args.strict, copy, lacking, ours.programs, lacks_python,
                                  _publishes(checkout, ours), builds=builds, folders=ours.has,
-                                 terminals=only_in_new)
+                                 terminals=only_in_new, late=ran_again)
             if shell is not None and (tools := report.tools_for_your_files(steps, markdown)):
                 report.without_tools(r, tools, shell.lacks(tools.values()))
             with contextlib.suppress(UnrotError), _judging():
@@ -1140,12 +1141,13 @@ def _run(args: argparse.Namespace, loaded: _Loaded | None = None,
             def still_running(step: Step) -> contextlib.AbstractContextManager[None]:
                 return still(f"running {rel}:{step.block.start_line}", STILL_RUNNING, budget.step()[0])
 
-            def judged(results: dict[int, BlockResult]) -> dict[int, report.BlockReport]:
+            def judged(results: dict[int, BlockResult], mismatches: dict[int, Mismatch],
+                       late: Collection[int]) -> dict[int, report.BlockReport]:
                 with _judging():
                     r = report.build(rel, steps, results, mismatches=mismatches, markdown=markdown, own=own,
                                      python=python, strict=args.strict, copy=copy, lacking=lacking,
                                      programs=ours.programs, lacks_python=lacks_python, folders=ours.has,
-                                     terminals=only_in_new)
+                                     terminals=only_in_new, late=late)
                 return {b.index: b for b in r.blocks}
 
             in_project: str | None = None  # the tool whose project of the reader's the shell went to
@@ -1158,6 +1160,7 @@ def _run(args: argparse.Namespace, loaded: _Loaded | None = None,
             at_root = False  # a block used what is in the repo's top folder
             # Blocks that call a tool that isn't there yet, and from which script line on, if not all.
             too_early: list[tuple[str, Step, int]] = []
+            before_setup: set[int] = set()  # those of them that lack a module, not a program
             in_repo = not start_in_repo or uses_repo(markdown)
             cloned_to: str | None = None
             began: list[str] = []  # the folders in which the steps began
@@ -1182,11 +1185,11 @@ def _run(args: argparse.Namespace, loaded: _Loaded | None = None,
                 else:
                     terminals.append(_terminal_note(ran.new_terminal))
 
-            def run_late(tool: str, step: Step, first: int, why: str) -> bool:
-                """Runs a step again, or its rest, now that the tool is there. It's no mistake if that works,
-                or needs what only the reader has. Anything else may come from the steps in between, or
-                from the folder. False if the shell is gone."""
-                nonlocal results
+            def run_late(tool: str, step: Step, first: int, why: str, last: bool) -> bool:
+                """Runs a step again, or its rest, now that the tool is there. `last`: after all the others.
+                Then how that goes counts, though it blames nothing (report.build, `late`). Before that it
+                only does if it works, or needs what only the reader has. False if the shell is gone."""
+                nonlocal results, mismatches
                 print(f"unrot: running {rel}:{step.block.start_line} again, now with {tool} ...",
                       file=sys.stderr)
                 if step.files:
@@ -1198,12 +1201,19 @@ def _run(args: argparse.Namespace, loaded: _Loaded | None = None,
                                                  key=lambda line: report.place_in(step, line)))
                 if ran.result.shell_exited or ran.result.timed_out and not ran.result.went_on:
                     return False
-                late = {**results, step.block.index: ran.result}
-                before, after = judged(results), judged(late)
-                works = ran.result.ok and not _differs(step, ran)
-                if ((works or after[step.block.index].reason in ONLY_THE_READER) and not ran.lacked
-                        and not any(b.status == "fail" != before[i].status for i, b in after.items())):
-                    results = late
+                i, mismatch = step.block.index, _differs(step, ran)
+                now = {**results, i: ran.result}
+                differ = {**mismatches, i: mismatch} if mismatch else mismatches
+                before, after = judged(results, mismatches, ran_again), judged(now, differ, {*ran_again, i})
+                worse = any(b.status == "fail" != before[n].status or b.status == COULDNT_VERIFY
+                            and before[n].reason in ONLY_THE_READER and b.reason not in ONLY_THE_READER
+                            for n, b in after.items())
+                works = ran.result.ok and not mismatch or after[i].reason in ONLY_THE_READER
+                # Not if it still is SHOWN_FIRST: the setup didn't bring that module.
+                if not ran.lacked and not worse and (works or last and after[i].reason != SHOWN_FIRST):
+                    results, mismatches = now, differ
+                    if last:
+                        ran_again.add(i)
                     as_root.extend(ran.as_root)
                     in_terminal(step, ran)
                     ran_late.append(f"line {step.block.start_line} uses {tool}{why}")
@@ -1211,10 +1221,11 @@ def _run(args: argparse.Namespace, loaded: _Loaded | None = None,
 
             for n, step in enumerate(runnable):
                 # A reader who took the way to install it that unrot left out had the tool by then.
-                ready = [late for late in too_early if _left_its_install(*late[:2])]
+                ready = [late for late in too_early if late[1].block.index not in before_setup
+                         and _left_its_install(*late[:2])]
                 ready = [late for late in ready if not shell.lacks({late[0]})]
                 too_early = [late for late in too_early if late not in ready]
-                if budget.left() > 0 and not all(run_late(*late, _OTHER_WAY) for late in ready):
+                if budget.left() > 0 and not all(run_late(*late, _OTHER_WAY, last=False) for late in ready):
                     break
                 if budget.left() <= 0:
                     out_of_time = step.block.index
@@ -1312,7 +1323,7 @@ def _run(args: argparse.Namespace, loaded: _Loaded | None = None,
                         rel, steps, results, mismatches=mismatches, markdown=markdown, own=own,
                         python=python, strict=args.strict, copy=copy, lacking=lacking,
                         programs=ours.programs, lacks_python=lacks_python, folders=ours.has,
-                        terminals=only_in_new)
+                        terminals=only_in_new, late=ran_again)
                 b = next(b for b in so_far.blocks if b.index == step.block.index)
                 b = b.supplied or b
                 its_own = b.missing_tool is not None and _left_its_install(b.missing_tool, step)
@@ -1323,23 +1334,32 @@ def _run(args: argparse.Namespace, loaded: _Loaded | None = None,
                     shell.back_to(began[-1:], (), anyway=True)
                 left = began[-1], shell.folder()
                 if ran.lacked and b.missing_tool and not shell.lacks({b.missing_tool}):
-                    pass  # it has run with the tool that unrot installed
-                elif b.missing_tool and report.did_nothing(step, b):
-                    too_early.append((b.missing_tool, step, 0))
-                elif b.missing_tool and b.reason == SHOWN_FIRST and result.failed_line and (
+                    continue  # it has run with the tool that unrot installed
+                needs = b.missing_tool
+                if needs is None and b.reason == SHOWN_FIRST and (
+                        modules := _NO_MODULE.findall(result.output)):
+                    needs = modules[-1]
+                    before_setup.add(step.block.index)
+                if needs and report.did_nothing(step, b):
+                    too_early.append((needs, step, 0))
+                elif needs and b.reason == SHOWN_FIRST and result.failed_line and (
                         result.earlier_error is None and (rest := from_failure(step, result))):
                     # The commands above it ran: `curl -LO https://x.dev/a.csv`, then `demo a.csv`.
-                    too_early.append((b.missing_tool, replace(step, script=rest[0]), rest[1] + 1))
+                    too_early.append((needs, replace(step, script=rest[0]), rest[1] + 1))
                 # No SSH key, API key, GPU, ..., or what may come from that: later blocks may still work.
 
             else:
                 # "See it at work: `demo run`", above "Install".
                 # Also what apt, dpkg, cargo and the like have installed since.
-                absent = shell.lacks({tool for tool, _, _ in too_early}) if too_early else ()
+                tools = {tool for tool, step, _ in too_early if step.block.index not in before_setup}
+                absent = shell.lacks(tools) if tools else ()
                 for tool, step, first in too_early:
-                    if tool in absent or budget.left() <= 0:
+                    if budget.left() <= 0 or (
+                            tool in absent if step.block.index not in before_setup
+                            else not _set_up_after(step, runnable, results, own)):
                         continue
-                    if not run_late(tool, step, first, _why_late(tool, step, runnable, bool(lacking))):
+                    why = _why_late(tool, step, runnable, bool(lacking))
+                    if not run_late(tool, step, first, why, last=True):
                         break
 
             done = finish(results, out_of_time, mismatches, shell, budget.left)
@@ -1688,6 +1708,18 @@ def _left_its_install(tool: str, step: Step) -> bool:
     lines = split_lines(step.block.text)
     return installs(tool, "\n".join(lines[at - step.block.start_line] for at, _ in step.left_out
                                     if 0 <= at - step.block.start_line < len(lines)))
+
+
+_NO_MODULE = re.compile(r"No module named ['\"]?([\w.]+)")
+
+
+def _set_up_after(step: Step, steps: list[Step], results: dict[int, BlockResult],
+                  own: Collection[str]) -> bool:
+    """Whether a step for users below this one has set up the repo, or installed its package."""
+    worked = [s.script or "" for s in steps if s.block.index > step.block.index
+              and (result := results.get(s.block.index)) is not None and result.ok
+              and not block_for_contributors(s.block)]
+    return any(sets_up_repo(script) or any(installs(name, script) for name in own) for script in worked)
 
 
 def _why_late(tool: str, step: Step, steps: list[Step], supplied: bool) -> str:

@@ -863,6 +863,7 @@ real answer; whole lines without a question count as neither), if the command fa
 already, or made some of its files before its menu, and a second time could undo that or find them there.
 A command that changes the shell itself (`cd`, `source`,
 `export`), or uses a variable that isn't exported, a function (other than conda's) or an alias (other than for color), isn't tried.
+"[Y/n]: Aborted" and "Press Enter to continue... Aborted" are questions, whatever else they speak of (`_LEFT_AT_QUESTION`).
 The block's own `read -p "Name: " NAME` prints nothing and exits 1. It runs again in the block's shell, with an
 empty line; if the rest then fails, that says nothing, and the block is `couldn't-verify: prompt`. A script
 of the project that asks with `read -p` says nothing of it either, as bash prints that question only at a
@@ -964,7 +965,7 @@ drawing there and installs nothing), and a watcher
 (`demo watch`, `demo daemon`, `--watch`, `tail -f`, or a program that says "Press Ctrl+C to stop" or "Watching for
 file changes", if nothing before it in the block could have said that). If the output has no word of an error or of waiting for
 something, and nothing comes after the command in its block, those are `couldn't-verify: runs until
-stopped`: they started, and the rest is for the reader to try. Commands after it didn't run, so the
+stopped`: they started (so what came before them in the block worked), and the rest is for the reader to try. Commands after it didn't run, so the
 README can't come to `works-so-far` on them. With `--strict` they are `timed out`, like any other.
 A command that the README itself stops after at most a minute (`timeout 5 demo`, exit 124) is `runs until stopped` too, also with
 `--strict`, on the same conditions, if it printed something or is a server by its name, and isn't a test, a build, a
@@ -1033,6 +1034,10 @@ it is judged as ever, by its own output alone if it fails. The rule is narrow, a
   activate: it may show what another one printed.
 - Never for an install or a build, a server, a step that ran out of time or memory or ended the shell, exit codes 126, 127
   and 129 to 192 (no program, or a signal), an error of bash's own, or output that was cut off.
+
+**A program that only prints its help passes, too**: called without a command (`demo`, `demo tasks`), some exit with 1
+or 2 where others exit with 0. If nothing else was asked of it, the output is its usage with the list of its commands,
+no error, and at most its name and version above that, the detail is `exit 2, but it only printed its help, as it got no command` (`retry.only_its_help`).
 
 Built in week 2 (`check.py`, pure functions; `planner.prepare_all` decides
 what counts as shown output):
@@ -1501,7 +1506,8 @@ More kinds of missing things are `couldn't-verify` (Dec 24):
   `demo.ini` on its first run". `~/code` is theirs, too, unless the error is about a word that the program doesn't
   take ("unexpected argument").
 - `placeholder`, also when only the error shows it: `demo list DATABASE`, if the error or the command says before it
-  what the word stands for ("file 'DATABASE' does not exist"), and `'PATH_TO_FILE'` in quotes. `demo quote AAPL` may
+  what the word stands for ("file 'DATABASE' does not exist"), and `'PATH_TO_FILE'` in quotes. So is `my-package`, in the README of
+  any other project, if the error says that it isn't there, and no command so far makes something. `demo quote AAPL` may
   mean just that, and so may `TASK-ALPHA`, but `TASK-ID` is a task's.
 - `needs your project`, too: a `uv init` that ran in the project's copy and finds a `pyproject.toml` there already,
   unless the README has its reader clone the project and go there, or runs it twice. The project's own `demo init`
@@ -1545,7 +1551,11 @@ More kinds of missing things are `couldn't-verify` (Dec 24):
   wrong there, or the run never came to it, `detail` only says "uses a tool that the README installs only further down",
   unless that is for another system.
   At the end, a block whose tool is there by then runs again, whatever installed it: all of it, or from
-  the failed line on if what is above that worked.
+  the failed line on if what is above that worked. So does one that missed a module, if a step for users below it
+  that sets up the project worked. How that goes is the block's result, with a note that the README shows it before the install. A
+  failure may come from the steps in between, or from the folder, so it is an `unclear error` whatever it says, also with
+  `--strict`. The first try counts if the second makes another block fail, if it turns what needs something of
+  the reader's into an unclear error, or if the module still isn't there.
 - `secret`, also when a service answers 401 and the README tells of a key
   ("No API key needed" doesn't). Not for a server on the reader's own computer, and not for 403.
 
@@ -1816,13 +1826,17 @@ otherwise `couldn't-verify` if any block couldn't be verified, otherwise
 `pass`. Steps for contributors (under "Development" or "Running tests", below a line
 like "For development:" or "To run tests:", a block that only runs the project's tests or
 checks or builds its documentation, one that installs `requirements-dev.txt` and does nothing for users in a section that isn't about installing or using it, or one with a command that publishes a release: the heading "Releases" alone isn't enough,
-but "Making a release" or "For maintainers" is, unless the block runs the project's own command; one that only installs the released project by its name is always for users)
+but "Making a release" or "For maintainers" is, as is "Building documentation" for a block of the project's own tasks, unless the block runs the project's own command; one that only installs the released project by its name is always for users)
 that couldn't be verified don't count if a step for users passed that installs or
 uses something, and all of those steps ran: the README can still pass, with a note
 that names those lines. One that fails still counts, and so does one that runs the
 project's own command, or stopped at a module of its own (`python -m demo`): `demo run` under "Running tests" may be what the project is
 for. So does a start command (`npm start`, `npm run dev`) that `package.json` doesn't have, if the repo publishes no
 package and the README shows its users no other way to start it: "Development" is then how everyone runs that app.
+A block for users that stopped where only the project's own tests, linters or build were left (`pip install -e .`,
+then `pytest`) is set aside like them (`installs.leaves_its_work`; what may set the project up, as `make sync`, `make check` or a script in its `tests/`, only
+below an install from its folder), unless the README has its reader check the install
+with them ("Verify:", "Quickstart"), speaks of "your" tests, or is about a tool for that.
 The same goes for a step that only sets a value of the reader's own (`export API_KEY=your-key`,
 also after an install in the same block): there is nothing to check, and a command that needs the key is a
 step that couldn't be verified itself. The terminal summary ends with `README:` and the verdict in words if any block has one.
@@ -1870,9 +1884,11 @@ then has to speak of a key, token, login or the like, and not set a key of the p
 
 Decided: after the first failure, stop and mark later blocks `not reached`.
 A real new user stops there too, and later blocks almost always depend on
-earlier ones. One exception: a tool the README never installs. If unrot can install the tool (`supply.py`: uv, pipx, poetry, pnpm, jq and
+earlier ones. One exception: a tool the README never installs. If unrot can install the tool (`supply.py`: uv, pipx, poetry, pnpm, jq, task and
 the like), it does so outside the README's shell, runs the block again from the
-command that failed (`retry.py`; `cd app &&` in front of it has worked), and goes on.
+command that failed (`retry.py`; `cd app &&` in front of it has worked), and goes on. What came before the `&&` counts as
+done for later blocks, too: `demo make && open out.html` leaves only a file unopened. `gh`, `aws`, `az` and `gcloud` do
+nothing without an account, so they are `another product`.
 Not if commands after that one ran already, as they would run twice.
 A program that the README built (`go build`, `cargo build`, `make`) and then calls by its bare name is not on the PATH either:
 if it is where they leave it (`.`, `bin/`, `target/release/`, ...), seen from the shell's folder, one above it or

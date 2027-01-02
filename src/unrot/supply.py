@@ -7,7 +7,8 @@ import re
 # ends up among the README's packages.
 _PIP = {"uv": "uv", "uvx": "uv", "pipx": "pipx", "poetry": "poetry", "pdm": "pdm", "hatch": "hatch",
         "pipenv": "pipenv", "tox": "tox", "nox": "nox", "pre-commit": "pre-commit",
-        "virtualenv": "virtualenv", "just": "rust-just", "cmake": "cmake", "ninja": "ninja"}
+        "virtualenv": "virtualenv", "just": "rust-just", "cmake": "cmake", "ninja": "ninja",
+        "ctest": "cmake", "cpack": "cmake", "task": "go-task-bin"}
 _NPM = {"pnpm": "pnpm", "yarn": "yarn", "bun": "bun", "bunx": "bun"}
 _APT = {"jq": "jq", "ffmpeg": "ffmpeg", "git-lfs": "git-lfs"}
 
