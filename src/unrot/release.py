@@ -178,7 +178,7 @@ class OwnProgram:
                 or package_name(tool) in self._own and self._built(tool)):
             return False
         script, shown = "\n".join(s.script or "" for s in steps), "\n".join(s.block.text for s in steps)
-        if (self._is_got_by(script, shown) or installs(tool, script) or installs_repo(script)
+        if (self._is_got_by(tool, script, shown) or installs(tool, script) or installs_repo(script)
                 or installs_build(script, tool) or _RUNS_SCRIPT.search(script)
                 or tool in own_programs(script, self._ours)
                 or not (says_how(self._markdown) or installs(tool, self._markdown))):
@@ -194,12 +194,13 @@ class OwnProgram:
                 return True
         return False
 
-    def _is_got_by(self, script: str, shown: str) -> bool:
+    def _is_got_by(self, tool: str, script: str, shown: str) -> bool:
         """Whether a command of the README gets a release of the project, or its package, even if that
         doesn't put the program on the PATH: then the README forgets to say how."""
         if _DOWNLOADS.search(shown) or self._slug and re.search(
                 rf"[/:]{re.escape(self._slug)}/(?:archive|raw)\b"
-                rf"|raw\.githubusercontent\.com/{re.escape(self._slug)}/", shown, re.IGNORECASE):
+                rf"|raw\.githubusercontent\.com/{re.escape(self._slug)}/\S*"
+                rf"(?:\.sh\b|/(?:install|setup|get|bin|{re.escape(tool)})(?![\w-]))", shown, re.IGNORECASE):
             return True
         names = {*self._own, *map(package_name, (*self._ours.node, *self._ours.rust, *self._ours.packages))}
         return any(names & {package_name(p.partition("[")[0]) for p in install.packages}

@@ -9,7 +9,8 @@ _PIP = {"uv": "uv", "uvx": "uv", "pipx": "pipx", "poetry": "poetry", "pdm": "pdm
         "pipenv": "pipenv", "tox": "tox", "nox": "nox", "pre-commit": "pre-commit",
         "virtualenv": "virtualenv", "just": "rust-just", "cmake": "cmake", "ninja": "ninja",
         "ctest": "cmake", "cpack": "cmake", "task": "go-task-bin"}
-_NPM = {"pnpm": "pnpm", "yarn": "yarn", "bun": "bun", "bunx": "bun"}
+_NPM = {"pnpm": "pnpm", "yarn": "yarn", "bun": "bun", "bunx": "bun",
+        "corepack": "corepack"}  # a part of Node.js up to 24
 _APT = {"jq": "jq", "ffmpeg": "ffmpeg", "git-lfs": "git-lfs"}
 
 # Miniforge, not where its installer puts it: a README may run that itself.

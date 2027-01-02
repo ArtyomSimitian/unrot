@@ -834,6 +834,11 @@ and `npm run build` are for the repo again, once an `npm install y` was for the 
 moves only as the README's first step, as npx takes the repo's own, unbuilt x: later
 it may be meant to run what the reader built, or in the folder that an earlier step
 set up. Not `go get` of a program: that was the way to install it before Go 1.17, and is about no project.
+A block that only does that with the repo's own program, or a `go install x/demo` without a version, runs in a
+folder with nothing in it. Inside the repo both always work, and its reader would meet what Go says anywhere else. Not
+if the README may have its reader stand in the repo or in a project: an earlier step used the repo's files, or the
+text speaks of a clone, the source, `go.mod` or the project's folder. What Go then says about `go install` is never a
+failure, as it needs only some project.
 
 Alternatives I rejected:
 
@@ -1893,7 +1898,7 @@ then has to speak of a key, token, login or the like, and not set a key of the p
 
 Decided: after the first failure, stop and mark later blocks `not reached`.
 A real new user stops there too, and later blocks almost always depend on
-earlier ones. One exception: a tool the README never installs. If unrot can install the tool (`supply.py`: uv, pipx, poetry, pnpm, jq, task and
+earlier ones. One exception: a tool the README never installs. If unrot can install the tool (`supply.py`: uv, pipx, poetry, pnpm, corepack, jq, task and
 the like), it does so outside the README's shell, runs the block again from the
 command that failed (`retry.py`; `cd app &&` in front of it has worked), and goes on. What came before the `&&` counts as
 done for later blocks, too: `demo make && open out.html` leaves only a file unopened. `gh`, `aws`, `az` and `gcloud` do

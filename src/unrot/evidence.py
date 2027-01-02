@@ -585,7 +585,7 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
         return None  # "On Linux, install PortAudio headers before installing the package", further down
     if kind is PACKAGE and _from_another_index(text, command, readme, f"{ran}\n{above}"):
         return None
-    if kind is PACKAGE and _APT.search(text) and _REMOVES.search(command):
+    if kind is PACKAGE and _APT.search(text) and _only_removes(command):
         return None  # had its install worked, apt would know it
     if kind is PACKAGE and (_APT.search(text) and (_newer_release(lead_in) or _steps_are_for(readme))
                             or _UNPUBLISHED.search(f"{lead_in}\n{above}\n{command}")):
@@ -863,8 +863,12 @@ def _steps_are_for(readme: str) -> bool:
                               for m in said) and re.search(ours, readme, re.IGNORECASE) is None
 
 
-# "sudo apt remove demo", and not the `&& apt install demo2` behind it.
-_REMOVES = re.compile(r"\bapt(?:-get)?\s(?:-\S+\s+)*(?:remove|purge|autoremove)\b(?![^\n]*\binstall\b)")
+def _only_removes(command: str) -> bool:
+    """Whether all that a command has apt do with packages is to take them away: `sudo apt remove demo`."""
+    asks = [set(c.args()) for c in commands_in(command) if c.name in ("apt", "apt-get")]
+    return any(a & {"remove", "purge", "autoremove"} for a in asks) and not any("install" in a for a in asks)
+
+
 # "Follow its repository setup instructions before running:", "Add our PPA, then:"
 # Not "Setting up the repository", which is git's, nor "has been added to the official repositories".
 _ITS_REPO = (r"(?:\bPPA\b|\bapt sources?\b|\b(?:apt|package|third-party|universe)`? repositor(?:y|ies)\b"

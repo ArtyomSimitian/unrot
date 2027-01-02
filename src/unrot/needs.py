@@ -1089,6 +1089,7 @@ _NEEDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
         )),
         (YOUR_PROJECT, (
             r"^\W*'?go get'? is no longer supported outside a module\b",
+            r"^go: 'go install' requires a version when current directory is not in a module$",
             r"^error: `cargo add` could not determine which package to modify\b",
             r"^error: cannot add `[^`\n]+` as a dependency to itself$",
         )),

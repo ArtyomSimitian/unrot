@@ -298,6 +298,19 @@ def uses_repo(readme: str) -> bool:
     return clones or sets_up_repo(readme)
 
 
+_IN_REPO = re.compile(
+    r"\bclon(?:e|ed|ing)\b|\bcheck(?:ed|ing)?[ -]?out (?:the|this|our) (?:\w+ )?(?:repo|project|code|source)"
+    r"|\bcheckout\b|\bfrom (?:the )?sources?\b|\bgo\.(?:mod|work)\b|\bgo (?:mod|work)\b"
+    r"|\b(?:in|inside|from|of|to|into) (?:the|this|your|an?)(?: [\w-]+){0,2} "
+    r"(?:repo(?:sitory)?|project|folder|directory|module|root)\b"
+    r"|\b(?:repo(?:sitory)?|project)(?:'s)? (?:root|folder|directory)\b", re.IGNORECASE)
+
+
+def says_in_repo(readme: str) -> bool:
+    """Whether a README may have its reader stand in the repo, or in a project, by words alone."""
+    return _IN_REPO.search(readme) is not None
+
+
 def downloads(tool: str, text: str) -> bool:
     """Whether `text` links to a release file named after the tool, e.g.
     `[Linux](https://github.com/o/tool/releases/latest/download/tool)`: the
