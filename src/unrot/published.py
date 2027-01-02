@@ -143,12 +143,12 @@ def _in_workspace(folder: Path, settings: Mapping[str, Any]) -> bool:
     globs = globs.get("packages") if isinstance(globs, dict) else globs
     found = False
     for glob in globs if isinstance(globs, list) else []:
-        if isinstance(glob, str) and _fits(folder.parts, glob.removeprefix("!")):
+        if isinstance(glob, str) and fits(folder.parts, glob.removeprefix("!")):
             found = not glob.startswith("!")
     return found
 
 
-def _fits(folder: tuple[str, ...], glob: str) -> bool:
+def fits(folder: tuple[str, ...], glob: str) -> bool:
     """Whether a glob names a folder. `*` stays in one folder, `**` is any number of them."""
     at = {0}  # how much of the path the glob can have used so far
     for part in Path(glob).parts:

@@ -11,6 +11,7 @@ import tempfile
 import time
 import tomllib
 from collections.abc import Collection
+from dataclasses import replace
 from importlib.metadata import version
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,6 +26,7 @@ from unrot.apps import AppStart
 from unrot.checkout import Checkout, CheckoutError, Copy, from_local, top_folder
 from unrot.cli import EXIT_ERROR, EXIT_FAIL, EXIT_PASS, _why_late, main
 from unrot.image import ImageError
+from unrot.node import Repairs
 from unrot.parser import parse
 from unrot.planner import prepare_all
 from unrot.refused import Call, Refusal
@@ -1219,6 +1221,9 @@ class FakeShell:
         self.calls.append(("update_apt",))
 
     def script_of(self, text: str, at: int | None) -> str:
+        return ""
+
+    def look(self, command: str, timeout: float = 30) -> str:
         return ""
 
     def answer(self, text: str, failed_line: int, timeout: float,
@@ -3628,6 +3633,67 @@ def test_the_python_that_the_readme_asks_for(tmp_path, monkeypatch, capsys, work
             "couldn't install Python 3.13, which the README asks for, so this ran with Python 3.12")
     assert note in data["notes"] and len([n for n in data["notes"] if "Python" in n]) == 1
     assert (code, data["verdict"]) == ((EXIT_FAIL, "fail") if works else (EXIT_PASS, "couldn't-verify"))
+
+
+@pytest.mark.parametrize("works", [True, False])
+def test_the_node_that_the_readme_asks_for(tmp_path, monkeypatch, capsys, works: bool) -> None:
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    monkeypatch.setattr(FakeShell, "use_node", lambda self, major: works and major == 22, raising=False)
+    FakeShell.results = [OK]
+    repo = _make_repo(tmp_path)
+    (repo / "package.json").write_text('{"name": "demo", "engines": {"node": ">=22.13.0 <23"}}')
+    _write(repo, "# Demo\n\nNeeds Node.js 20.x – 22.x.\n\n```sh\nmake\n```\n")
+    assert main(["run", str(repo), "--json"]) == EXIT_PASS
+    note = ("ran with Node.js 22, which the README asks for" if works else
+            "couldn't install Node.js 22, which the README asks for, so this ran with Node.js 26")
+    assert note in json.loads(capsys.readouterr().out)["notes"]
+
+
+@pytest.mark.parametrize("gone", [False, True])
+def test_the_error_after_a_repair_isnt_the_readmes(tmp_path, monkeypatch, capsys, gone: bool) -> None:
+    def mend(self, shell, step, steps, result, *_):
+        if self.before:
+            return None
+        self.before[step.block.index] = result
+        # Without the repair, and in the same words, this is the README's mistake.
+        return replace(result, output=too_new, timed_out=gone), 4
+
+    too_new = "node:internal/crypto/hash:79\n\nError: unsupported {\n  code: 'ERR_OSSL_EVP_UNSUPPORTED'\n}\n"
+    missing = BlockResult(1, "sh: 1: pack: not found\n", 1, 0.1)
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    repo = _make_repo(tmp_path)
+    _write(repo, "# Demo\n\n```sh\nnpm run build\n```\n\n```sh\nmake\n```\n")
+    FakeShell.results = [replace(missing, output=too_new)]
+    assert main(["run", str(repo), "--json"]) == EXIT_FAIL
+    capsys.readouterr()
+    monkeypatch.setattr(Repairs, "mend", mend)
+    FakeShell.results = [missing, OK]
+    main(["run", str(repo), "--json"])
+    data = json.loads(capsys.readouterr().out)
+    assert data["verdict"] != "fail" and data["blocks"][0]["status"] == "couldn't-verify"
+    assert data["blocks"][1]["status"] == "pass" or gone  # then there is no shell for it
+    assert len(FakeShell.results) == int(gone)
+
+
+def test_another_error_after_a_repair_isnt_shown(tmp_path, monkeypatch, capsys) -> None:
+    def mend(self, shell, step, steps, result, *_):
+        if self.before:
+            return None
+        self.before[step.block.index] = result
+        return replace(result, output="mkdir: cannot create directory 'out': File exists\n"), 4
+
+    monkeypatch.setattr(cli, "ensure_image", lambda image: "x")
+    monkeypatch.setattr(cli, "ShellSession", FakeShell)
+    monkeypatch.setattr(Repairs, "mend", mend)
+    FakeShell.results = [BlockResult(1, "sh: 1: pack: not found\n", 1, 0.1)]
+    repo = _make_repo(tmp_path)
+    _write(repo, "# Demo\n\n```sh\nnpm run build\n```\n")
+    main(["run", str(repo), "--json"])
+    data = json.loads(capsys.readouterr().out)
+    assert data["blocks"][0]["status"] == "couldn't-verify" and "pack" in str(data["blocks"][0])
+    assert "File exists" not in str(data) and "its first error is shown" in str(data["notes"])
 
 
 @pytest.mark.parametrize(("package", "action"), [

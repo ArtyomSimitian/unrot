@@ -39,7 +39,7 @@ from unrot.evidence import (AT_IMPORT, BUILD, CLEAR, COMMAND, CONFLICT, CRASH, C
                             NO_ROUTE, PACKAGE_OF, is_in_named_folder, repo_of_link)
 from unrot.installs import (block_for_contributors, gets_only_others, leaves_its_work, parse_install,
                             puts_beside)
-from unrot.needs import (DISPLAY, GIT_REPO, NETWORK, NO_BUILD, ONLY_THE_READER, PRODUCT, PROMPT,
+from unrot.needs import (DISPLAY, GIT_REPO, NETWORK, NO_BUILD, NODE_VERSION, ONLY_THE_READER, PRODUCT, PROMPT,
                          PYTHON_VERSION, RATE_LIMIT, ROOT, STAYS, SYSTEMD, YOUR_ENV, YOUR_PROJECT,
                          absent_server, assumed_product, by_hand, chooses_python,
                          commands_in, doesnt_answer, ended_as_asked, error_lines, file_not_found, for_windows,
@@ -871,6 +871,10 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                     _failed_command(s, b), "\n".join(screen_lines(result.output)), copy):
                 b = replace(b, status=COULDNT_VERIFY, reason=YOUR_COPY,
                             detail=f"{YOUR_COPY}: {stopped_by} ({b.detail})")
+            if b.status == "fail" and result.older_node is not None:
+                b = replace(b, status=COULDNT_VERIFY, reason=NODE_VERSION,
+                            detail=f"{NODE_VERSION}: may come from Node.js {result.older_node}, with which "
+                                   f"unrot went on ({b.detail})")
         if b.reason == NO_BUILD and result is not None and result.no_build and result.no_build_of:
             here = b.line or b.start_line
             if (since := no_builds.setdefault(result.no_build_of, here)) != here:
@@ -2355,6 +2359,7 @@ _IN_WORDS = {
     PRODUCT: "needs another program",
     YOUR_COPY: "may come from your copy",
     PYTHON_VERSION: "needs another Python version",
+    NODE_VERSION: "may need a newer Node.js",
     NETWORK: "no network, or the server is down",
     NO_BUILD: "has no build for this machine",
     UNCLEAR_ERROR: "failed, but the cause isn't clear",

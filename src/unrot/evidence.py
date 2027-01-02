@@ -282,7 +282,7 @@ _NPM_FOLDER = re.compile(r"^npm (?:ERR!|error) path /([^/\n]+)/package\.json$", 
 # What webpack 4 and other old bundlers hash with is gone since Node.js 17.
 _NODE_TOO_NEW = re.compile(r"^\s+code: 'ERR_OSSL_EVP_UNSUPPORTED'$", re.MULTILINE)
 # Also in the next lines or cells of a table, or in a file that says it: rather no blame.
-_NAMES_NODE = re.compile(
+NAMES_NODE = re.compile(
     r"\bnode(?:\.?js)?\b[^\d]{0,200}?(?:\d|package\.json)|\b(?:nvm|nvmrc|fnm|volta|asdf|mise|engines)\b"
     r"|\.(?:node-version|tool-versions)\b|\bopenssl-legacy-provider\b|\bNODE_OPTIONS\b", re.IGNORECASE)
 _FOR_ANOTHER = re.compile(r"\s--\s(?:[^\n\\]|\\[\s\S])*")  # `demo exec x -- kubectl get --y`
@@ -507,7 +507,7 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
     if (m := _NPM_FOLDER.search(near)) and re.search(rf"\s//{re.escape(m[1])}(?=\s|$)", command):
         return NOTE
     if _NODE_TOO_NEW.search(near):
-        return None if _NAMES_NODE.search(readme) else NEW_NODE
+        return None if NAMES_NODE.search(readme) else NEW_NODE
     if kind is FLAG and not any(re.search(rf"(?<!\S)--?{re.escape(name)}(?=[\s=]|$)",
                                           _FOR_ANOTHER.sub("", command))
                                 for name in _FLAG.findall(text)):

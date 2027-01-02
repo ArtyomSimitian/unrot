@@ -111,6 +111,38 @@ printf '[install]\\nuser = true\\n' >"$bin/../pip.conf"
 sudo ln -sfn "$py" /usr/local/bin/python3.%s
 """
 
+# Another release of Node.js in place of the one on the PATH, as with nvm: what the README installed with
+# `npm install -g` comes along. The first one is kept, for `_NODE_BACK`.
+_NODE = """set -e
+case $(uname -m) in x86_64) arch=x64 ;; aarch64) arch=arm64 ;; *) exit 1 ;; esac
+new=$(mktemp -d)
+trap 'rm -rf "$new"' EXIT
+cd "$new"
+from=https://nodejs.org/dist/latest-v%d.x
+curl -fsSL -o sums "$from/SHASUMS256.txt"
+file=$(grep -Eo "node-v%d[.][0-9.]+-linux-$arch[.]tar[.]xz" sums | head -n 1)
+curl -fsSL -o "$file" "$from/$file"
+grep -F "  $file" sums | sha256sum -c - >/dev/null
+mkdir node
+tar -xJf "$file" -C node --strip-components=1
+node/bin/node --version | grep -q "^v%d[.]"
+for of in /opt/node/lib/node_modules/*; do
+  [ -e "node/lib/node_modules/${of##*/}" ] || cp -a "$of" node/lib/node_modules/
+done
+for of in /opt/node/bin/*; do
+  [ -e "node/bin/${of##*/}" ] || cp -a "$of" node/bin/
+done
+if [ -d /opt/node-first ]; then sudo rm -rf /opt/node; else sudo mv /opt/node /opt/node-first; fi
+sudo mv node /opt/node
+"""
+_NODE_BACK = "[ ! -d /opt/node-first ] || { sudo rm -rf /opt/node && sudo mv /opt/node-first /opt/node; }"
+
+
+def node_command(major: int | None) -> str:
+    """The sh script that makes the newest release of a major version the container's Node.js, or the
+    image's own again."""
+    return _NODE_BACK if major is None else _NODE % ((major,) * 3)
+
 
 def python_command(minor: int) -> str:
     """The sh script that makes Python 3.`minor` the container's Python."""
@@ -128,9 +160,17 @@ def environment_command() -> str:
     return _ENVIRONMENT
 
 
-def install_command(tool: str) -> str | None:
+# The `packageManager` of the project around the shell. That is for corepack, which Node.js doesn't come with
+# any more, and both yarn and pnpm refuse to be another version than the one it names.
+MANAGER = r"""d=$PWD; while [ -n "$d" ]; do
+  grep -shoE '"packageManager"[[:space:]]*:[[:space:]]*"(yarn|pnpm|bun)@[0-9][^"+]*' "$d/package.json" &&
+  break; d=${d%/*}; done"""
+_MANAGER = re.compile(r'"(yarn|pnpm|bun)@(\d{1,9})(\.\d{1,9}\.\d{1,9}(?:-[\w.-]{1,80})?)\s*$')
+
+
+def install_command(tool: str, manager: str = "") -> str | None:
     """The sh script that puts a tool on the PATH, or None if unrot has no
-    way to install it."""
+    way to install it. In the version that the project names, going by what MANAGER printed."""
     if package := _PIP.get(tool):
         home = f"$HOME/.local/share/unrot-tools/{package}"
         # uv comes with uvx, and pipx looks for nothing else.
@@ -140,7 +180,12 @@ def install_command(tool: str) -> str | None:
         links = "".join(f' && sudo ln -sf "{home}/bin/{name}" "/usr/local/bin/{name}"' for name in names)
         return f'python3 -m venv "{home}" && "{home}/bin/pip" install -q --no-cache-dir {package}{links}'
     if package := _NPM.get(tool):
-        return f"npm install -g --no-fund --no-audit {package}"
+        install = "npm install -g --no-fund --no-audit"
+        if (named := _MANAGER.search(manager)) and named[1] == package:
+            # Since its second version, yarn isn't on npm by that name.
+            name = "@yarnpkg/cli-dist" if package == "yarn" and int(named[2]) > 1 else package
+            return f"{install} {name}@{named[2]}{named[3]} || {install} {package}"
+        return f"{install} {package}"
     if package := _APT.get(tool):
         return ("sudo apt-get -qq update"
                 f" && sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y {package}")

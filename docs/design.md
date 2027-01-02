@@ -1177,7 +1177,7 @@ tests (how many pass changes all the time). After `pip install demo`, `demo run`
   name is in `missing_tool`, which is also set with `exit code` when the
   README does say how to install the tool), `install by download`,
   `installed further down`, `needs a new terminal`, `needs an active virtual environment`, `another product` and `another Python version` (the
-  same), `SSH key`, `can't start`, `no such option or command` (of a line that wasn't run), `no such package`, `never works`, `unclear error`, `printed an error` and `may depend on an earlier step`
+  same), `another Node.js version`, `SSH key`, `can't start`, `no such option or command` (of a line that wasn't run), `no such package`, `never works`, `unclear error`, `printed an error` and `may depend on an earlier step`
   (what went wrong is in `detail` and the other fields), or for a step unrot
   doesn't run `placeholder`, `secret`, `GPU`, `needs Docker`, `needs your
   file`, `opens an editor` or `other OS`. `still serving` is a server on `port` that the plan
@@ -1364,7 +1364,7 @@ Decided: three verdicts, always with a reason.
 |---|---|
 | `pass` | exit 0, shown output matched; exit 1, as the README shows |
 | `fail` | exit 1 at README line 42; output differs; timed out; shell exited; assumes a tool the README doesn't install; can't start; no such package; no such option or command |
-| `couldn't-verify` | placeholder, secret, GPU, needs Docker, needs your file, opens an editor, other OS, SSH key, display, prompt, needs your device, needs your Git repository, needs your project, needs your conda environment, rate limit, root, systemd, folder already there, another product, another Python version, no network, no build for this machine, out of memory, out of disk space, install by download, installed further down, port taken, runs until stopped, noted by hand, unclear error, printed an error, may depend on an earlier step |
+| `couldn't-verify` | placeholder, secret, GPU, needs Docker, needs your file, opens an editor, other OS, SSH key, display, prompt, needs your device, needs your Git repository, needs your project, needs your conda environment, rate limit, root, systemd, folder already there, another product, another Python version, another Node.js version, no network, no build for this machine, out of memory, out of disk space, install by download, installed further down, port taken, runs until stopped, noted by hand, unclear error, printed an error, may depend on an earlier step |
 
 `SSH key`: a `git clone git@github.com:...` is never intercepted, so real git
 runs and fails, as it would for a new user. The block is `couldn't-verify:
@@ -1954,6 +1954,53 @@ newest one and its `requires-python`: the repo's own version may not be out yet.
 there one if the README itself picks a version (`demo<2`) or installs from a file of requirements or constraints, or if
 the package is in an environment that the shell has left, as with `pipx` and `uv tool`.
 
+**The project's packages.** Decided (Dec 27), as for a tool that the README takes for granted: a script of a Node.js
+project that fails because `npm install` never ran there isn't a dead end, but something the README leaves
+out. unrot takes it for that if npm, yarn, pnpm or bun says that a command or a package isn't there (never bash itself about the block's own
+command), the `package.json` around the shell lists packages, no `node_modules` is in its folder or at the top of its workspace, and no command above it
+was to install them: one that failed, or ran in another folder, is the README's to answer for.
+Then it installs them at the top of the workspace, outside the README's time budget and for 280 seconds
+at most, with what `packageManager` names, else what has a lock file there, and runs the step again from the command
+that failed. A note says so, and whether the README at least mentions an install. That is done once per folder. If the install fails, or
+doesn't bring what was missing (`black` in a Makefile, next to a `package.json` for the docs), nothing runs again, there is no note,
+and all is as it was before. The lock files and the `package.json` are put back in any case, so that an `npm ci` further down still
+fails for a missing lock file (not for Yarn 2 and later, which runs nothing without one). That is done before the step goes on: what its own
+commands write into them stays.
+If the step sent something to the background above the command that failed, the error may be from that. For one server and a `curl` to it, with at most
+`sleep` in between, unrot runs it again from the server's line on; else there is no repair, here as with Node.js.
+yarn and pnpm come in the version that `packageManager` names, as they refuse to be another, and corepack isn't part of Node.js any more.
+
+**The Node.js version.** If the README names a range that leaves the image's Node.js out ("Node.js 20.x – 22.x"; a lone "Node.js 18" is the
+oldest that will do) and the `engines` in its `package.json` does, too, unrot gets that one before the first block, as for Python.
+Else a step may fail in a way that a newer Node.js can cause: a package doesn't compile (`gyp ERR!`), a package manager or the project says that it
+isn't for this version, or a package crashes with a `TypeError`, `ReferenceError` or `SyntaxError` of its own.
+Then unrot tries at most two older ones that `engines`, the README, and the error itself allow: what `.nvmrc`, `.node-version`, `.tool-versions` or Volta's settings
+name, then 24 and 22, and one that is out of support only if the project allows no other. They come from nodejs.org, checked against its
+`SHASUMS256.txt`. `node_modules` is set aside if what runs again is an install into that very folder (not with `-g` or `--prefix`,
+in a subshell or after a `cd`), and comes back if that puts nothing in its place. But if the folder was there before the step, or a command
+above in the step may run Node.js, it may have something else in it (`npm run generate`), and there is no repair.
+For other commands it is rebuilt if something in it was compiled. The first one is kept until the step works, and a rebuild that is cut off counts as no help.
+A crash in a package may have another reason, so the command first runs once more with the same Node.js, and if it doesn't
+crash again, the first result stays. Only if the step then works, or comes to a later command, does unrot go on
+with the older version, and a note names both and what the README says of it. If not, Node.js and `node_modules` are put back, and the
+result is the first one. A build that needs OpenSSL's old hashes stays the README's mistake
+if that names no version of Node.js; if it does, the one before 17 that the project names is tried.
+
+If a step still fails after one of these repairs and came no further, or has an error that would be the README's mistake where the first one
+wasn't, the report has the first one, and a note says so: the repair may have caused the other (`mkdir` of a folder that the first run made, say).
+
+Later steps run with the older Node.js, too, and may fail for what that lacks (`Temporal`, `--allow-net`). Unless the README asks for an older one,
+that is never its mistake: a step that may run Node.js and fails, or prints something else than the README shows, is at most
+`couldn't-verify: another Node.js version`. That is any step with npm and the like, `make`, `curl` or a program that unrot doesn't know, as it may be a script
+of the project.
+
+All that is matched against the README and a command's output has a limit on each run of characters: a stranger's text must not keep the machine busy.
+
+With `--strict` and for `unrot fix`, which have the README say it, neither repair is done: no packages are installed, and no other Node.js is
+tried after a failure. The one that the README itself asks for is installed before the first block there, too, and yarn and pnpm
+come in the version that the project names. With `--image`, Node.js is always the image's own. A Node.js that the README
+installs itself (nvm) is left alone. Known gaps: a command that goes to another folder by itself (`npm --prefix web run build`).
+
 ## 5. The "brand-new user" environment
 
 Decided: one Docker image, `ghcr.io/artyomsimitian/unrot-base` (built
@@ -2214,6 +2261,7 @@ src/unrot/
   processor.py   # what an error says is for another kind of processor
   retry.py       # a step again, once a missing tool or taken port is dealt with
   published.py   # what the repo publishes for Node.js, Go and Rust, and which commands it builds
+  node.py        # a Node.js project's packages that the README never installs, and an older Node.js
   supply.py      # tools that unrot can install
   runner.py      # container + persistent shell
   check.py       # output matching (shown output vs real)

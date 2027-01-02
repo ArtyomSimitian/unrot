@@ -50,7 +50,8 @@ from unrot.processor import of_program
 from unrot.refused import Call, Refusal, ask_command, read_refusals
 from unrot.script import Scanner, statements
 from unrot.shown import ShownFile
-from unrot.supply import environment_command, install_command, python_command, shell_command
+from unrot.supply import (MANAGER, environment_command, install_command, node_command, python_command,
+                          shell_command)
 from unrot.usage import (IMPORT_TIMEOUT, Example, Extras, Import, OldRelease, Start, apart,
                          commands_command,
                          examples_command, extras_command, import_command, installs, read_commands,
@@ -860,6 +861,10 @@ class BlockResult:
     no_build_of: str = ""
     """With `no_build`: the program or file, as the error names it, if it is one."""
 
+    older_node: int | None = None
+    """It ran with this Node.js, older than the image's, as it or an earlier step needs that (node.py). The
+    README doesn't ask for it, so a failure may come from that."""
+
     own_commands: tuple[str, ...] = ()
     """For a command that wasn't found: the ones that the README's own
     package has, if the README installed it."""
@@ -1308,6 +1313,8 @@ class ShellSession:
         command = install_command(tool)
         if command is None:
             return False
+        if tool in ("yarn", "pnpm", "bun"):
+            command = install_command(tool, self.look(MANAGER))
         try:
             # As in use_python().
             self._docker("exec", self.container_id, "timeout", "-k", "5", "280", "sh", "-c",
@@ -1492,6 +1499,19 @@ class ShellSession:
         except SessionError:  # no such version, or a bad connection
             return False
         self._python = minor
+        return True
+
+    def use_node(self, major: int | None) -> bool:
+        """Give the container the newest release of this Node.js in place of the image's, or that one
+        again; whether that worked. Else it has the one from before."""
+        if self._dead or self.container_id is None:
+            raise RuntimeError("session is not running")
+        try:
+            # As in use_python().
+            self._docker("exec", self.container_id, "timeout", "-k", "5", "280", "sh", "-c",
+                         f"umask 022; {node_command(major)}", timeout=300)
+        except SessionError:
+            return False
         return True
 
     def _copy_repo(self, co: Checkout) -> None:

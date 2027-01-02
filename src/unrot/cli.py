@@ -52,6 +52,7 @@ from unrot import report, summary
 from unrot.check import ASKS_MANUAL, Mismatch, compare, compare_help, no_manual, only_asks_help, package_name
 from unrot.evidence import LINK, NO_REPO, PACKAGE, allows, pip_installs, python_for
 from unrot.needs import ONLY_THE_READER, commands_in, missing_need
+from unrot.node import IMAGE_NODE, Repairs, further, node_for
 from unrot.planner import COULDNT_VERIFY, Step, apt_without_update, prepare_all
 from unrot.rules import YOUR_FILE, commands_by_line, paths_here, written_by
 from unrot.retry import BLOCK_TIMEOUT, UV_PIP, Budget, Ran, from_failure, run_step
@@ -951,6 +952,8 @@ def _run(args: argparse.Namespace, loaded: _Loaded | None = None,
             return (other is None or line < other) and (tool in ours.programs or built(tool))
 
         python = IMAGE_PYTHON if args.image is None else None
+        # What the README leaves out of a Node.js project, a strict run and `unrot fix` have it say.
+        node = Repairs(markdown) if args.image is None and not args.strict and take is None else None
         lacks_python: int | None = None  # the one that the README asks for, if it couldn't be installed
         # In another repo, a missing branch is the README's mistake.
         copy = NEW_CLONE if any(
@@ -1048,6 +1051,7 @@ def _run(args: argparse.Namespace, loaded: _Loaded | None = None,
                                    f", and line{'s' * (len(made_again) > 1)} "
                                    f"{', '.join(map(str, made_again))} may need `mkdir -p`, as the folder "
                                    "can be there by then" if made_again else ""))
+            r.notes += node.notes if node is not None else []
             r.notes += [*terminals, *(_venv_note(what, lines) for what, lines in in_venv.items())]
             r.notes += [_event_note(*typed[i][:2], args.strict)
                         for s in steps if (i := s.block.index) in typed]
@@ -1131,6 +1135,13 @@ def _run(args: argparse.Namespace, loaded: _Loaded | None = None,
                     python = asks
                 else:
                     lacks_python = asks
+            engines = _setting(checkout, "package.json", "engines", "node")
+            if args.image is None and (major := node_for(markdown, engines)) is not None:
+                print(f"unrot: installing Node.js {major}, which {the_readme} asks for ...", file=sys.stderr)
+                terminals.append(
+                    f"ran with Node.js {major}, which the README asks for" if shell.use_node(major) else
+                    f"couldn't install Node.js {major}, which the README asks for, so this ran with Node.js "
+                    f"{IMAGE_NODE}")
             if apt_without_update(steps) is not None:
                 print("unrot: running apt update first ...", file=sys.stderr)
                 shell.update_apt()
@@ -1149,6 +1160,10 @@ def _run(args: argparse.Namespace, loaded: _Loaded | None = None,
                                      programs=ours.programs, lacks_python=lacks_python, folders=ours.has,
                                      terminals=only_in_new, late=late)
                 return {b.index: b for b in r.blocks}
+
+            def fails(step: Step, results: dict[int, BlockResult]) -> bool:
+                b = judged(results, mismatches, ran_again)[step.block.index]
+                return "fail" in (b.status, b.supplied.status if b.supplied else None)
 
             in_project: str | None = None  # the tool whose project of the reader's the shell went to
             beside_uv: str | None = None  # npm, go or cargo, if one has a project in the same folder
@@ -1195,7 +1210,7 @@ def _run(args: argparse.Namespace, loaded: _Loaded | None = None,
                 if step.files:
                     shell.write_files(step.files, outside=not in_repo, needs=_needs(step))
                 with still_running(step):
-                    ran = run_step(shell, step, steps, budget, markdown, own, ours)
+                    ran = run_step(shell, step, steps, budget, markdown, own, ours)  # no more repairs
                 if first:  # the output above that line is of the first time
                     ran = replace(ran, since=max(ran.since, step.readme_line(first),
                                                  key=lambda line: report.place_in(step, line)))
@@ -1299,13 +1314,24 @@ def _run(args: argparse.Namespace, loaded: _Loaded | None = None,
                 if left and left[1] != began[-1]:
                     left = None  # the README has gone on from there
                 with still_running(step):
-                    ran = run_step(shell, step, steps, budget, markdown, own, ours)
+                    ran = run_step(shell, step, steps, budget, markdown, own, ours, node)
                 result = ran.result
                 in_terminal(step, ran)
                 as_root += ran.as_root
                 if ran.lacked:
                     lacking[step.block.index] = ran.lacked
                 results[step.block.index] = result
+                gone = result.shell_exited or result.timed_out and not result.went_on
+                if node is not None and not result.ok and (
+                        unmended := node.before.get(step.block.index)) is not None and (
+                        not fails(step, {**results, step.block.index: unmended})) and (
+                        fails(step, results) or not (
+                            gone or result.timed_out or further(unmended, result))):
+                    # The README isn't to blame for what may come from unrot's repair, or from running twice.
+                    results[step.block.index] = result = unmended
+                    ran = replace(ran, result=unmended, since=0)
+                    node.notes.append(f"line {step.block.start_line} still failed then. That may come from "
+                                      "the repair, so its first error is shown")
                 if take is not None and not result.ok:
                     ended[step.block.index] = shell.folder()
                 if result.timed_out and budget.left() <= 0:
@@ -1327,8 +1353,7 @@ def _run(args: argparse.Namespace, loaded: _Loaded | None = None,
                 b = next(b for b in so_far.blocks if b.index == step.block.index)
                 b = b.supplied or b
                 its_own = b.missing_tool is not None and _left_its_install(b.missing_tool, step)
-                if (b.status != COULDNT_VERIFY and not its_own or result.shell_exited
-                        or result.timed_out and not result.went_on):
+                if b.status != COULDNT_VERIFY and not its_own or gone:
                     break  # a new user stops at the first failure (design doc, section 4)
                 if _comes_back(step.script or ""):  # but it didn't get that far
                     shell.back_to(began[-1:], (), anyway=True)
