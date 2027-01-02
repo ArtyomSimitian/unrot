@@ -2455,6 +2455,14 @@ def test_a_package_that_the_readme_calls_unpublished() -> None:
         assert (_what(out, "pip install demo", lead_in=says) is not None) is clear, says
 
 
+def test_removing_what_was_never_installed() -> None:
+    error = "Reading state information...\nE: Unable to locate package demo"
+    for command in ("sudo apt remove demo", "sudo apt-get purge -y demo", "apt-get -y autoremove demo"):
+        assert _what(error, command) is None, command
+    for command in ("sudo apt install demo", "apt remove demo && apt install demo", "apt install remove"):
+        assert _what(error, command) == "package not found", command
+
+
 def test_an_apt_source_that_only_the_text_has_the_reader_add() -> None:
     gone = "E: Unable to locate package demo"
     for says, clear in (("Set up the [Acme repository](https://x.dev) first, then:", False),
