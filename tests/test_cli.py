@@ -3385,7 +3385,7 @@ def test_a_module_above_the_setup_is_tried_again_after_it(fake_run) -> None:
     md = "```sh\npython -m demo\n```\n\n```sh\npip install demo\n```\n\n```sh\ndemo stop\n```\n"
     missing = BlockResult(1, "ModuleNotFoundError: No module named 'yaml'", 1, 0.1)
 
-    def ran(md: str, *results: BlockResult) -> tuple[list[dict], list[str]]:
+    def ran(md: str, *results: BlockResult) -> tuple[list[dict[str, Any]], list[str]]:
         _, blocks, calls = fake_run(md, *results, strict=False)
         return blocks, [c[1].strip() for c in calls if c[0] == "run"]
 
