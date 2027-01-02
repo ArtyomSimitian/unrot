@@ -3067,3 +3067,17 @@ def test_the_projects_own_name_is_no_placeholder() -> None:
     for own in ({"my-app"}, {"demo"}):
         r = report.build("README.md", prepare_all(parse(md), md, own=own), {0: lacks}, markdown=md, own=own)
         assert (r.blocks[0].reason == "placeholder") is (own == {"demo"})
+
+
+@pytest.mark.parametrize(("script", "ran"), [
+    ("git clone https://x.dev/me/demo\ncd demo", "`git clone` and `cd`"), ("export A=1", "`export`"),
+    ("mkdir x && cd x\nexport A=1", "`mkdir`, `cd` and `export`"),
+    ("git clone https://x.dev/me/demo\n./demo/run.sh", None), ("source x.sh", None), ("make", None)])
+def test_a_pass_in_which_nothing_of_the_project_ran(script: str, ran: str | None) -> None:
+    md = f"# T\n\n```sh\n{script}\n```\n"
+    steps = prepare_all(parse(md), md)
+    worked = report.build("README.md", steps, {0: BlockResult(0, "", None, 0.1)}, markdown=md)
+    assert report.only_prepared(worked, steps) == (
+        [] if ran is None else [f"all that ran is {ran}: whether the project itself works wasn't tried"])
+    failed = report.build("README.md", steps, {0: BlockResult(1, "no", 1, 0.1)}, markdown=md)
+    assert report.only_prepared(failed, steps) == []

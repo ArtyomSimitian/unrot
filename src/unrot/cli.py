@@ -1084,6 +1084,7 @@ def _run(args: argparse.Namespace, loaded: _Loaded | None = None,
             r.notes += [old_release] if old_release else []
             r.notes += _advice(target, markdown, steps, args.image)
             r.notes += _files_elsewhere(checkout, r, steps)
+            r.notes += report.only_prepared(r, steps)
             r.notes += ran_late
             if as_root:
                 r.notes.append(f"line{'s' * (len(as_root) > 1)} {', '.join(map(str, sorted(as_root)))} only "

@@ -1885,6 +1885,9 @@ XML and SQL files that an installed tool is to import, but not to run, and `data
 A README that calls `python3.11` gets it, beside the image's own Python (`supply.py`): the command says itself
 which version the reader needs, so nothing is to blame.
 
+**A pass that tried nothing.** If all that ran is `git clone`, `cd`, `export` and the like, a note says that the project itself
+wasn't tried (`report.only_prepared`). It stays a `pass`, as those commands do work.
+
 **Works as far as unrot can check** (`works-so-far` in the JSON; decided Dec 26). When a step
 for users that installs or uses something passed (or, in a block that stops at what only the reader has, a command
 above that did), all of those steps were tried, and
@@ -1926,7 +1929,8 @@ isn't there at the end and the README never says how to get it: the file alone w
 
 **Libraries of the system.** A build that fails for want of one (`openssl-sys` of Rust, cgo, an npm package that is compiled) says so in the words of
 pkg-config, the linker or the compiler. If unrot knows the Ubuntu package (`libraries.py`), it installs that with apt, outside the README's time
-budget, and runs the step again, at most four times in one README. Not if the repo itself has or makes a library of that name. A note names the package, and whether the README's text speaks of it. What a Python tool
+budget, and runs the step again, at most four times in one README. For a desktop app (`wry` or `webkit2gtk` in its
+`Cargo.lock`) it installs all of them at once, as each missing one costs a build. Not if the repo itself has or makes a library of that name. A note names the package, and whether the README's text speaks of it. What a Python tool
 builds has its own rules (section 3), and so has C that is compiled by hand, and nothing is installed with `--strict` and for `unrot fix`. If the step still fails then, its first error counts, as
 for the repairs above.
 

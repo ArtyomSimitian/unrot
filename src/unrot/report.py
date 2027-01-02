@@ -2279,6 +2279,23 @@ def _undone(step: Step, b: BlockReport) -> str:
 
 
 # The shell's, Python's, Node's and make's words for a script, a folder to enter or a target.
+# What gets a folder or a setting ready, or shows a text, and runs nothing of the project.
+_PREPARES = frozenset({"cd", "pushd", "popd", "pwd", "ls", "mkdir", "touch", "echo", "cat", "export",
+                       "git clone", "git checkout", "git submodule"})
+
+
+def only_prepared(r: RunReport, steps: list[Step]) -> list[str]:
+    """A note if a README "passes" though no step tried the project: all that ran is `git clone`, say."""
+    worked = {b.index for b in r.blocks if b.status == "pass"}
+    ran = [f"git {c.args()[0]}" if c.name == "git" and c.args() else c.name for s in steps
+           if s.block.index in worked for c in commands_in(s.script or "") if c.words]
+    if r.verdict not in ("pass", WORKS_SO_FAR) or not ran or not _PREPARES.issuperset(ran):
+        return []
+    names = [f"`{name}`" for name in dict.fromkeys(ran)]
+    return [f"all that ran is {' and '.join([', '.join(names[:-1])] * (len(names) > 1) + names[-1:])}: "
+            "whether the project itself works wasn't tried"]
+
+
 _NOTHING_TO_RUN = re.compile(
     r"^(?:\S*(?:bash|\.sh): (?:line \d+: )?(?:cd: )?[^\s:]+: No such file or directory"
     r"|(?:\S*/)?python[\d.]*: can't open file '.*|Error: Cannot find module '/.*"
