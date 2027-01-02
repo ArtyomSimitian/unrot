@@ -2,36 +2,36 @@
 
 In the last full test, unrot ran the READMEs of 300 Python projects that it had never seen.
 
-**It called 28 of them broken. 19 are, 4 aren't, and 2 can be argued either way.** The other 3 failed only because of the
-test's own setup. It let 119 through, and in 11 of those a command in the README doesn't work. For 152 it gave no answer (`couldn't-verify`).
+**It called 34 of them broken. 23 are, 7 aren't, and 4 can be argued either way.** It let 115 through, and in 10 of those a command in the
+README doesn't work. For 143 it gave no answer (`couldn't-verify`).
 
-**It finds about half of what is broken, in this test only a third.** 55 of the READMEs have a command for users that doesn't work and that no
-note names. unrot called 19 of them broken and didn't report 36. In the four tests before, each with 300 other projects, it found 34 of 60, 32 of 60,
-28 of 52 and 26 of 59. Together that is 139 of 286. What unrot learned between these tests helped with the projects that it was learned from, and can't be
+**It finds about half of what is broken, in this test fewer.** 61 of the READMEs have a command for users that doesn't work and that no
+note names. unrot called 23 of them broken and didn't report 38. In the five tests before, each with 300 other projects, it found 19 of 55, 34 of 60, 32 of 60,
+28 of 52 and 26 of 59. Together that is 162 of 347. What unrot learned between these tests helped with the projects that it was learned from, and can't be
 seen in the numbers of the next ones.
 
-AI agents (Claude) judged the answers. No person checked them. 28 is also a small number: from this test
-alone, the share of its failures that are wrong could be anything from about 1 in 25 to 1 in 3. So look at a failure
+AI agents (Claude) judged the answers. No person checked them. 34 is also a small number: from this test
+alone, the share of its failures that are wrong could be anything from about 1 in 11 to more than 1 in 3. So look at a failure
 yourself before you trust it.
 
 ## The last full test in detail
 
-January 1, 2027, the code after version 0.1.2 that comes with the next release, without `--strict`.
+January 2, 2027, the code after version 0.1.2 that comes with the next release, without `--strict`.
 
-| unrot said | READMEs | Right | Wrong | Debatable | Only the test's setup | A note names the problem | Only a Python example is wrong |
-|---|---|---|---|---|---|---|---|
-| `broken` | 8 | 6 | 1 | 1 | 0 | | |
-| `probably broken` | 20 | 13 | 3 | 1 | 3 | | |
-| `pass` | 76 | 57 | 3 | 2 | 0 | 8 | 6 |
-| `works as far as unrot can check` | 43 | 30 | 8 | 3 | 0 | 2 | 0 |
+| unrot said | READMEs | Right | Wrong | Debatable | A note names the problem | Only a Python example is wrong |
+|---|---|---|---|---|---|---|
+| `broken` | 19 | 15 | 1 | 3 | | |
+| `probably broken` | 15 | 8 | 6 | 1 | | |
+| `pass` | 72 | 57 | 3 | 2 | 7 | 3 |
+| `works as far as unrot can check` | 43 | 29 | 7 | 5 | 1 | 1 |
 
-- **The 4 wrong ones:** two ran on a system that the README doesn't mean, as it names Python 3.14 or Debian 12 in a sentence. One had a blank for
-  the reader inside an address. And one typed the lines of a program's own shell into the normal one; that README has another mistake, which unrot didn't name.
-- **The 11 wrong passes:** four are commands or programs that only a sentence or a table names. Four times unrot had set the line aside, because it has a blank, a key or a file of the reader's own.
-  Two are in another way to install that unrot left out. In one it saw the error and didn't know whose mistake it is.
-- **Of the 152 without an answer**, 25 have a command that doesn't work and that unrot didn't report, and 2 have a problem that a note names.
-  68 are READMEs that unrot could have answered, 56 failed only because of the test's own setup, and for 1 nobody could tell.
-- **The last of the 300** had nothing that unrot could run.
+- **The 7 wrong ones:** two projects say that they don't support Linux, or that nobody tested it there. One README says in a comment that the command doesn't work at the moment. One is for an app that the reader
+  already has, with what the build lacked. One has the reader set a variable, which unrot didn't have. And two steps are only for people who work on the project.
+- **The 10 wrong passes:** four times unrot had set the line aside, because it has a blank, a key or a file of the reader's own. Three times the released package is at fault: it lacks code or doesn't name what it needs.
+  Two are in another way to install that unrot left out, and one is a command that only a sentence names.
+- **Of the 143 without an answer**, 28 have a command that doesn't work and that unrot didn't report, and 2 have a problem that a note names.
+  80 are READMEs that unrot could have answered, 28 failed only because of the test's own setup, for 3 nobody could tell, and in 2 only a Python example is wrong.
+- **The last 8 of the 300** had nothing that unrot could run.
 - **Python examples** are counted apart, because they aren't commands that a reader has to run. unrot leaves a note when it sees that one
   can't work, and never blames a README for it.
 
@@ -39,13 +39,11 @@ January 1, 2027, the code after version 0.1.2 that comes with the next release, 
 of them in 2025 or 2026, and at least two shell blocks in the README. No earlier test had used them.
 
 **How they were judged:** each agent got the README, the code and what unrot printed, and decided what a new user on Linux
-would meet. Two agents judged each failure without seeing each other's answer, and they agreed on 27 of the 28. One judged every other result.
-Then new agents looked again at 25 of the 119 that got through. They confirmed 9 of the 11 wrong ones, and called none of 14 random others wrong.
-They also looked at 39 of the 152 without an answer: they confirmed 22 of the 25 unreported problems, and found no new one in 14 random others.
-The table keeps the first answers. To see whether the judges had become stricter, one also got 26 projects of the test before, and found nothing new in them.
+would meet. They could try a command in a container of their own. Two agents judged each failure without seeing each other's answer, and they agreed on 32 of the 34. One judged every other result.
+This time no new agents looked at those again.
 
-**What the setup got in the way of:** the projects were the source archives from PyPI, which can lack files that the
-repository has. The network blocked some sites. A step had 3 minutes, a README 8.
+**What the setup got in the way of:** the network blocked some sites. A step had 7 minutes, a README 15. For the first time unrot got the projects from GitHub, and not as
+source archives from PyPI, which can lack files. So these numbers aren't quite comparable with those of the earlier tests.
 
 ## Earlier rounds
 
@@ -67,7 +65,8 @@ an older unrot. From the second row on, failures that came only from the test's 
 | 11 | 300 | 40 | 4 |
 | 12, only the failures judged | 300 | 22 | 4 |
 | 13 | 300 | 41 | 5 |
-| 14, the last full test | 300 | 25 | 4 |
+| 14 | 300 | 25 | 4 |
+| 15, the last full test | 300 | 34 | 7 |
 
 "Wrongly" counts only what the judges agreed on, without the debatable ones. unrot also blames fewer READMEs than it did, partly because it now
 says `couldn't-verify` or leaves a note where it used to say `broken`. So the last rows don't prove how much better it got at telling a README's mistakes from its own.
@@ -105,7 +104,10 @@ says `couldn't-verify` or leaves a note where it used to say `broken`. So the la
 - After round 13, its 5 wrong failures were repaired, and unrot learned about ten more kinds of errors that are wrong for everyone, such as a program that stops and asks for a package
   that the README never names. Only one of them came up in the next 300 projects, and was right.
 
-The last test measured unrot after all of these. Since then, its 4 wrong failures were repaired, and some of what it missed is found now. What that brings in new projects hasn't been measured yet.
+- After round 14, its 4 wrong failures were repaired. To give fewer READMEs no answer, unrot learned to understand more ways to write a command, to run a step again once the
+  setup is done, and to set the project's own tests aside. With that, and with the projects taken from GitHub, 143 of the next 300 had no answer, and 152 before.
+
+The last test measured unrot after all of these. Since then, its 7 wrong failures were repaired, and unrot reports a README that runs a file which the project doesn't have. What that brings in new projects hasn't been measured yet.
 
 ## What unrot still can't do
 
@@ -114,7 +116,7 @@ The last test measured unrot after all of these. Since then, its 4 wrong failure
 - **Run commands in sentences and tables**, except some installs. It only leaves a note if the project's own program has no such command.
 - **Tell every time that a program refused the README's own command.** It asks the program only when that uses one of Python's usual command line libraries.
 - **See what an earlier excuse hides.** When a step can't be checked, a later error may come from that, so unrot doesn't blame it. In the last full test this hid
-  about 10 real problems.
+  14 real problems.
 - **Check steps that need Docker, a GPU, a screen or an account.**
 - **Run on Windows.** It was tried on one Mac, and never on Windows.
 
