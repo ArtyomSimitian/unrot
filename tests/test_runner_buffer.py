@@ -253,6 +253,12 @@ def test_what_counts_as_installing(command: str, installs: bool) -> None:
 
 def test_uv_run_has_installed_once_it_starts_the_program() -> None:
     assert not _installs_now(_told((50, 1, "uv run app "), (51, 50, "python app ")), {1})
+    for compiler in ("/root/.rustup/toolchains/x/bin/rustc --crate-name syn ", "rustc ",
+                     "/usr/libexec/cc1plus -quiet ", "/opt/go/pkg/tool/linux_amd64/compile -o a.a "):
+        assert _installs_now(_told((50, 1, "cargo build "), (51, 50, compiler)), {1}), compiler
+        assert not _installs_now(_told((50, 1, "cargo build "), (51, 50, compiler)), {1, 51})
+    for other in ("cargo run ", "target/release/rustc-demo ", "./compile ", "python rustc "):
+        assert not _installs_now(_told((50, 1, other)), {1}), other
     assert _installs_now(_told((50, 1, "uv sync "), (51, 50, "python build ")), {1})
 
 

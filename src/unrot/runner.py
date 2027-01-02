@@ -3714,16 +3714,21 @@ done; :"""
 _INTERPRETER = re.compile(r"(?:python[\d.]*|node|ruby|perl|(?:ba|da)?sh)$")
 # These install first, in their own process, and then start another.
 _INSTALLS_FIRST = re.compile(r"(?:uv (?:run|tool (?:run|uvx))|uvx|npx|npm exec)\b")
+# What cargo, Go and make start for each package that they build: `cargo build` of a new clone compiles all
+# that the project needs, as `cargo install` does.
+_COMPILES = re.compile(r"(?:\S*/)?(?:rustc|cc1(?:plus)?)$|\S+/tool/\w+/(?:compile|link)$")
 
 
 def _installs_now(told: str, before: Collection[int]) -> bool:
-    """From _COMMANDS: whether a process that wasn't there before installs something."""
+    """From _COMMANDS: whether a process that wasn't there before installs or compiles something."""
     found = re.findall(r"(?m)^(\d+) \(.{0,99}?\) \S (\d+) [^\t\n]*\t(.*)$", told)
     parents = {parent for _, parent, _ in found}
     for pid, _, command in found:
         words = command.split()
         if not words or int(pid) in before:
             continue
+        if _COMPILES.match(words[0]):
+            return True
         # `/usr/bin/python3 /usr/bin/pip install x` is `pip install x`.
         if (len(words) > 1 and _INTERPRETER.match(words[0].rsplit("/", 1)[-1])
                 and not words[1].startswith("-") and words[1].rsplit("/", 1)[-1] != "setup.py"):
