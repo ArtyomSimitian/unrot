@@ -3053,6 +3053,14 @@ def test_a_step_for_users_is_not_set_aside(md: str, verdict: str) -> None:
     assert _judged(md, GOOD, odd, GOOD).verdict == verdict
 
 
+def test_the_projects_program_in_a_step_for_contributors() -> None:
+    md = ("# Demo\n\n```sh\npip install demo\n{}\n```\n\n## Development\n\n```sh\ncd server\ndemo run\n"
+          "```\n")
+    odd = BlockResult(1, "odd\n", 1, 0.1)
+    for use, verdict in (("demo serve", "pass"), ("echo hi", "couldn't-verify")):
+        assert _judged(md.format(use), GOOD, odd).verdict == verdict, use
+
+
 def test_the_projects_own_name_is_no_placeholder() -> None:
     md = "# My app\n\n```sh\npip install my-app\npython -m my_app\n```\n"
     lacks = BlockResult(1, "/usr/bin/python: No module named my_app\n", 2, 0.1)

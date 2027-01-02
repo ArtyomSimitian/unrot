@@ -461,6 +461,27 @@ def test_a_long_line_or_many_empty_ones_take_no_time() -> None:
             not_activated("demo", f"{ran}{text}x\n", ran)
 
 
+@pytest.mark.parametrize(("text", "other"), [
+    ("| Windows | Supported |\n| Linux | Not supported |", True),
+    ("It needs a Mac. Linux isn't supported yet.", True),
+    ("## Requirements\n\n- macOS on Apple Silicon. It has code for more, but Linux is not tested.", True),
+    ("It is written on a Mac, and Linux is not tested.", False),  # it may work there
+    ("Linux is not supported in the GUI.\n\nOn Ubuntu, use the command line.", False),
+    ("| Windows | Not supported |\n| Linux | Supported |", False),
+    ("## Requirements\n\n- macOS for the GUI. The rest works everywhere.", False)])
+def test_a_project_that_is_not_for_linux(text: str, other: bool) -> None:
+    assert evidence._wants_other_system(f"# demo\n\n{text}\n") is other
+
+
+@pytest.mark.parametrize(("comment", "blamed"), [
+    ("", True), ("  # music", True), ("  # currently uninstallable, see its README", False),
+    ("  # doesn't install yet", False), ("  # still broken on PyPI", False),
+    ("  # works, even if others can't", True)])
+def test_a_command_that_the_readme_says_does_not_work(comment: str, blamed: bool) -> None:
+    said = ["ERROR: No matching distribution found for demo-hume"]
+    assert (clear_error(said, f"pip install demo-hume{comment}") is not None) == blamed
+
+
 def test_a_tool_with_its_address_behind_it() -> None:
     assert left_to_reader("hatch", "Install Hatch: https://hatch.pypa.io/latest/")
     assert not left_to_reader("hatch", "Install it with Hatch. See https://example.org")
@@ -1492,6 +1513,8 @@ def test_the_environment_of_another_program() -> None:
     for lead_in, clear in (("Activate the virtual environment of your Demo Server, then:", False),
                            ("Make sure you're in the virtual environment of your demo installation", False),
                            ("Activate the virtual environment of your Demo Suite, then:", False),
+                           ("Activate your Demo Suite virtualenv first, then:", False),
+                           ("Activate your Python virtual environment first:", True),
                            ("Activate the virtual environment of your Python, then:", True),
                            ("In the venv of your Project:", True),
                            ("In the venv of your Demo Project:", True),
@@ -1499,6 +1522,13 @@ def test_the_environment_of_another_program() -> None:
         assert (_kind_of(build, lead_in=lead_in) is not None) is clear, lead_in
     gone = "ERROR: No matching distribution found for x"
     assert _kind_of(gone, lead_in="Activate the virtual environment of your Demo Suite, then:")
+    assert clear_error([build], "pip install x", "# Activate your Demo Suite virtualenv first\n") is None
+
+
+def test_an_option_that_a_variable_stands_in_for() -> None:
+    said = ["Error: Missing option '--id' (env var: 'DEMO_PROCESS')."]
+    assert clear_error(said, "demo login", readme="Set `DEMO_PROCESS` first.") is None
+    assert clear_error(said, "demo login", readme="Set `DEMO_PROCESS_NAME` first.") is not None
 
 
 @pytest.mark.parametrize(("above", "command", "clear"), [

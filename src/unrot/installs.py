@@ -1480,6 +1480,11 @@ _ABOUT_CONTRIBUTING_ELSEWHERE = re.compile(
     r"|développement(?: local)?|contribuer|sviluppo(?: locale)?|contribuire"
     r"|(?:локальная )?разработка|участие в разработке"
     r"|работа над (?:исходным )?кодом|(?:本地)?開[發発]|貢獻|개발)\W*$", re.IGNORECASE)
+# "OpenAPI client regeneration", "Regenerating the bindings": what the project has in its repo already.
+_REGENERATES = re.compile(
+    r"^\W*(?:\d+\W+)?(?:(?:[\w.-]+ ){0,3}(?:client|sdk|code|bindings?|stubs?|protos?|schemas?)"
+    r" regeneration|(?:how to )?regenerat(?:e|ing)(?: (?:the )?(?:[\w.-]+ ){0,2}"
+    r"(?:clients?|sdks?|code|bindings?|stubs?|protos?|schemas?))?(?: locally)?)\W*$", re.IGNORECASE)
 # What a distribution does, with what the project publishes.
 _PACKAGING = re.compile(r"^\W*(?:\d+\W+)?build(?:ing)? (?:the )?(?:debian|deb|rpm) packages?\W*$",
                         re.IGNORECASE)
@@ -1497,6 +1502,7 @@ def for_contributors(headings: tuple[str, ...]) -> bool:
     Developers" are users."""
     return bool(headings) and (_ABOUT_CONTRIBUTING.search(headings[0][:200]) is not None or any(
         map(_ABOUT_CONTRIBUTING_ELSEWHERE.match, headings)) or any(
+        map(_REGENERATES.match, headings[1:])) or any(
         map(_PACKAGING.match, headings)) or any(
         _CONTRIBUTING.search(_READERS_WORK.sub("", _DEVELOPERS.sub("", h))) for h in headings[1:]))
 
@@ -1730,7 +1736,8 @@ def _releases_the_project(block: Block) -> bool:
 _TO_RUN_TESTS = re.compile(
     r"\W*(?:if you want )?to run (?:the |all |our )*(?:package'?s |unit |integration "
     r"|full )*(?:tests?|test suite)"
-    r"(?: locally)?(?:, (?:run|use|install)\b[^\n]{0,60})?\W*$", re.IGNORECASE)
+    r"(?: locally)?(?:, from [`'\"]?[\w./-]+[`'\"]?)?(?:,? (?:run|use|install)\b[^\n]{0,60})?\W*$",
+    re.IGNORECASE)
 _IT_IS_FOR = re.compile(
     r"\W*(?:to )?build(?:ing)? (?:the |html )*(?:docs"
     r"|documentation)(?: locally)?(?:, (?:run|use)\b[^\n]{0,60})?\W*$"
@@ -1739,7 +1746,7 @@ _IT_IS_FOR = re.compile(
 # Not `demo test`, with the README's own tool, on tests of the reader's.
 _COMMON = re.compile(
     r"(?:\w+=\S+ )*(?:\$ )?(?:pip3?|uv|poetry|hatch|pdm|\S*python[\d.]*|pytest|py\.test|tox|nox|coverage"
-    r"|cargo|npm|make|just|git|cd|mkdocs|sphinx-build|source|\.|(?:ba)?sh|\./\S+)(?=\s|$)")
+    r"|ctest|cargo|npm|make|just|git|cd|mkdocs|sphinx-build|source|\.|(?:ba)?sh|\./\S+)(?=\s|$)")
 # What the sections of a README about its own tests, checks and releases are called.
 _ITS_CHECKS = re.compile(
     r"^\W*(?:\d+\W+)?(?:(?:running|run|local|unit|integration|the|our|python|development|code|style) )*"

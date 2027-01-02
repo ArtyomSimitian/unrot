@@ -1600,10 +1600,13 @@ each `fail` says whether its error shows what's wrong with the README:
   names no version of it, a lockfile that is out
   of date. Also a program of the project's that stops and asks for a package (`X is not installed: pip install x`) which the README
   never names (not if it speaks of settings, optional dependencies or extras: there may be another way); a script that imports the folder it is in, where Python doesn't look
-  (not with `PYTHONPATH` or an editable install); a project that uv wants beside this one, and that the README doesn't get; a number or a date in the command that the program
+  (not with `PYTHONPATH` or an editable install); a script or a list of requirements that the project, cloned by the README, doesn't have
+  (`advice.lacks_what_it_runs`: in a folder that it has, or its `setup.py`; not with another branch, for a name such as `my_script.py`, for what its `.gitignore` is about, or if a line that names
+  the file speaks of making or getting it); a project that uv wants beside this one, and that the README doesn't get; a number or a date in the command that the program
   can't read; an argument that another package doesn't take any more; an `ssh://host:name` address; and a program that doesn't end but did nothing except crash, as a server that reloads its code does. Not where the README's "Requirements" list
-  macOS or Windows and it never names Linux, or it says "This package can only be installed on z/OS" (or "Requires Windows",
-  if that isn't about one feature), nor a build in "the virtual environment of your Demo Server", nor a `flask` command that isn't
+  macOS or Windows and it never names Linux, or only to say that it is not tested or supported there ("| Linux | Not supported |"), nor for a
+  command whose own comment says that it doesn't work ("# currently uninstallable"), nor where it says "This package can only be installed on z/OS" (or "Requires Windows",
+  if that isn't about one feature), nor a build in "the virtual environment of your Demo Server" or below "Activate your Demo Suite virtualenv first", nor a `flask` command that isn't
   there, if Flask found no app: an extension adds such a command to the reader's own one (but that is a failure if the README has the
   reader clone the app itself and not install it), nor a missing module whose extra a comment at the command
   names ("needs the [plot] extra"), nor one that an extra of the project's own may bring, if no command installed
@@ -1831,11 +1834,12 @@ otherwise `couldn't-verify` if any block couldn't be verified, otherwise
 `pass`. Steps for contributors (under "Development" or "Running tests", below a line
 like "For development:" or "To run tests:", a block that only runs the project's tests or
 checks or builds its documentation, one that installs `requirements-dev.txt` and does nothing for users in a section that isn't about installing or using it, or one with a command that publishes a release: the heading "Releases" alone isn't enough,
-but "Making a release" or "For maintainers" is, as is "Building documentation" for a block of the project's own tasks, unless the block runs the project's own command; one that only installs the released project by its name is always for users)
+but "Making a release", "Regenerating the client" or "For maintainers" is, as is "Building documentation" for a block of the project's own tasks, unless the block runs the project's own command; one that only installs the released project by its name is always for users)
 that couldn't be verified don't count if a step for users passed that installs or
 uses something, and all of those steps ran: the README can still pass, with a note
 that names those lines. One that fails still counts, and so does one that runs the
-project's own command, or stopped at a module of its own (`python -m demo`): `demo run` under "Running tests" may be what the project is
+project's own command, or stopped at a module of its own (`python -m demo`), unless a step for users that passed
+runs that command, too: `demo run` under "Running tests" may be what the project is
 for. So does a start command (`npm start`, `npm run dev`) that `package.json` doesn't have, if the repo publishes no
 package and the README shows its users no other way to start it: "Development" is then how everyone runs that app.
 A block for users that stopped where only the project's own tests, linters or build were left (`pip install -e .`,

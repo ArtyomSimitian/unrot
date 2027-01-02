@@ -329,6 +329,12 @@ _RUNS_UVX = re.compile(r"\b(?:uvx|uv tool run)\b")
 _UVX_TAKES = re.compile(r" by package `([^`\n]+)`\.$|^Package `([^`\n]+)`", re.MULTILINE)
 _UVX_FROM_FOLDER = re.compile(r"\s--from[= ][\"']?[.~/$]")
 # A mirror of the public one has no more than that, and PyTorch's has only what goes with it.
+# `pip install demo-x  # currently uninstallable, see its README`
+_KNOWN_NOT_TO_WORK = re.compile(
+    r"\s#[^\n]*\b(?:uninstallable|(?:currently|still) (?:broken|fails)"
+    r"|(?:does(?:n['\u2019]t| not)|won['\u2019]t|can(?:['\u2019]t| ?not)) (?:yet |currently )?"
+    r"(?:be installed|install|work))\b",
+    re.IGNORECASE)
 _PYPROJECT = re.compile(r"^ *ValueError: invalid pyproject\.toml config: `", re.MULTILINE)
 _POETRY_ROOT = re.compile(r"No file/folder found for package (\S+)$", re.MULTILINE)
 _PRIVATE = r"https?://(?!\S{0,500}?(?:\bpypi\.org|\bnpmjs\.org|\bdownload\.pytorch\.org|mirror|tuna))"
@@ -465,6 +471,8 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
     `ran`: the README's commands that worked before it. `start`: the README line of the block."""
     if _UNFILLED.search(command):
         return TEMPLATE
+    if _KNOWN_NOT_TO_WORK.search(command):
+        return None
     if any(map(_FROM_PIPX.match, output[-_NEAR_END:])):
         output = [_IN_PIPX.sub("", line) for line in output]
     output = _without_ignored(output)
@@ -565,7 +573,7 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
         return None
     if kind in (PACKAGE, BUILD, LIBRARY, IMPORT) and (
             _RESTRICTED.search(command) or _IN_YOUR_INSTALL.search(lead_in)
-            or kind is not PACKAGE and _IN_YOUR_PRODUCT.search(lead_in)):
+            or kind is not PACKAGE and _IN_YOUR_PRODUCT.search(f"{lead_in}\n{above}\n{command}")):
         return None
     if kind is NO_VENV and (_MAKES_A_VENV.search(readme) or pip_works(readme, own)):
         return None  # with plain pip a new user has it, and doesn't need uv
@@ -665,6 +673,9 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
             _names_option(o, readme) for o in re.findall(
                 r"(?<![\w-])--?[A-Za-z][\w-]*", "\n".join(_NEEDED_OPTION.findall(text)))[:20]):
         return None
+    if kind == NEEDS_OPTION and any(re.search(rf"(?<!\w){name}(?!\w)", readme)
+                                    for name in re.findall(r"env var: '(\w+)'", text)):
+        return None  # the README says to set it
     if kind is NEEDS_ARGUMENT and _shorthand(command, readme):
         return None
     if kind is NO_MAIN and (m := _MAIN_OF.search(text)) and (elsewhere or re.search(
@@ -730,7 +741,7 @@ def _only_their_channels(command: str) -> bool:
 
 # "- macOS 26.0+ (Sequoia or later)", in a list of what is needed.
 _OTHER_SYSTEM = re.compile(
-    r"(?![^\n]*(?:\boptional|\brecommended\b|(?<!required )(?<!needed )\bfor\b))"
+    r"(?!(?:[^\n.]|\.(?!\s))*(?:\boptional|\brecommended\b|(?<!required )(?<!needed )\bfor\b))"
     r"[ \t]*[-*+] +(?:\*\*)?(?:macOS|Mac OS X|Windows)(?: [\d.]+\+?)?(?:\*\*)?"
     r"(?: or (?:later|newer|higher)\b| with\b| on Apple\b| *\(|[ \t]*$)", re.IGNORECASE)
 # "**Note:** This package can only be installed and run on z/OS systems.", "Requires Windows 10 or later."
@@ -740,6 +751,10 @@ _ONLY_THERE = re.compile(
     r"(?:macOS|Mac OS X|Windows|z/OS|AIX)(?: systems?)?(?: [\d.]+\+?(?: (?:or|and) (?:later|newer|higher))?)?"
     r"(?:[.!](?=\s|\Z)|\s*(?:\n[ \t]*\n|\Z))"
     r"|^Requires (?:macOS|Mac OS X|Windows)\b(?![^.\n]* for\b)", re.MULTILINE)
+# "| Linux | Not supported |", "but Linux is not tested"
+_NO_LINUX = re.compile(r"\bLinux\b(?:\*\*)?(?: (?:is|was|has)(?: not|n['\u2019]t)| *\| *(?:\u274c *)?not"
+                       r"|:? (?:is )?(?=un)) *(?:yet |been |currently )?(?:un)?(?P<how>supported|tested)\b",
+                       re.IGNORECASE)
 _OF_ALL = re.compile(r"\b(?:install\w*|set ?up|getting started|quick ?start|platforms?|compatibility)\b",
                      re.IGNORECASE)
 # Beside those that `names_ours` knows. "Arch: arm64" isn't one.
@@ -1109,12 +1124,15 @@ def _set_up_in_text(readme: str, ran: str, own: Collection[str]) -> bool:
 
 @lru_cache(maxsize=4)  # asked for each failure
 def _wants_other_system(readme: str) -> bool:
-    """Whether the README lists macOS or Windows itself as what is needed, or
-    says so in a sentence, and never speaks of Linux."""
+    """Whether the README lists macOS or Windows itself as what is needed, or says so in a sentence,
+    and never speaks of Linux, or only to say that it isn't supported. That alone is enough, too."""
     text = _FENCED.sub("", readme)
+    never = any(m["how"].lower() == "supported" for m in _NO_LINUX.finditer(text))
+    readme = _NO_LINUX.sub("", readme)
     listed = any(map(_OTHER_SYSTEM.match, _what_is_needed(text))) or any(
         _about_all(text, m.start()) for m in _ONLY_THERE.finditer(text))
-    return listed and not (names_ours(readme.replace("z/OS UNIX", "")) or _OTHER_LINUX.search(readme))
+    return (listed or never) and not (
+        names_ours(readme.replace("z/OS UNIX", "")) or _OTHER_LINUX.search(readme))
 
 
 def _about_all(text: str, at: int) -> bool:
@@ -1390,7 +1408,10 @@ _IN_YOUR_INSTALL = re.compile(
 # "Activate the virtual environment of your Demo Suite, then:", so that is installed, and what it needs.
 _IN_YOUR_PRODUCT = re.compile(
     r"\b(?:venv|virtual ?env(?:ironment)?) of your (?!Python\b)[A-Z][\w-]*(?: [A-Z][\w-]*){0,2}"
-    r" (?!(?:Project|App|Application|Package|Repo|Repository|Choice|Environment)\b)[A-Z][\w-]*(?=[,.:;\n])")
+    r" (?!(?:Project|App|Application|Package|Repo|Repository|Choice|Environment)\b)[A-Z][\w-]*(?=[,.:;\n])"
+    # "Activate your Demo Suite virtualenv first"
+    r"|\b[Aa]ctivate your (?!(?:Python|Virtual|Conda|New|Own|Project)\b)[A-Z][\w-]*"
+    r"(?: [A-Z][\w-]*){0,2} (?:venv|virtual ?env(?:ironment)?)\b")
 _SAMPLE_OWNER = re.compile(
     r"https://github\.com/(?:(?:your|my|some|the|git|github)?[-_]?"
     r"(?:user(?:[-_]?(?:name|id))?|name|org|organi[sz]ation|account|company|team|owner)|you|me|foo|acme|x+"
