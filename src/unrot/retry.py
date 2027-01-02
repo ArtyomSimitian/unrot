@@ -362,7 +362,7 @@ _SAYS_ERROR = re.compile(r"^\W*(?:[\w./-]+: )?(?:error|fatal)\b", re.IGNORECASE)
 
 def _past_help(step: Step, result: BlockResult) -> tuple[str, int] | None:
     """What is left to run of a step, as from_failure has it, if the command that failed only printed its own
-    help: a program that has commands, called without one (`demo`, `demo tasks`). Whether that exits
+    help: a program that has commands, called without one (`demo`). Whether that exits
     with 0, 1 or 2 depends on the library and its version (click since 8.2), and a reader sees the same."""
     if (result.exit_code not in (1, 2) or result.timed_out or result.shell_exited
             or result.failed_line is None or result.earlier_error is not None or result.kept_terminal
@@ -388,7 +388,7 @@ def only_its_help(command: str, lines: list[str]) -> bool:
         args = args[next((n for n, a in enumerate(args) if not a.startswith("-")), len(args)) + 1:]
     lines = [line[:500] for line in lines]
     usage, rest = " ".join(lines[at:at + 2]), lines[at + 1:]
-    return (set(args) <= set(usage.split())  # a word that it knows as the name of a group
+    return (not args  # of `demo mcp` the README may say that it starts a server
             and (any(map(_ITS_COMMANDS.match, rest)) or _ONE_OF_THEM.search(
                 _OF_AN_OPTION.sub("", usage)) is not None)
             and not any(map(_SAYS_ERROR.match, rest)) and not went_wrong(lines[:at]) and not any(

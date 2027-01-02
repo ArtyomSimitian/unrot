@@ -16,7 +16,7 @@ from unrot.installs import NPM, PYPI, asked_for, block_for_contributors, without
 from unrot.parser import InlineCode
 from unrot.planner import OTHER_WAY, Step
 from unrot.published import Published
-from unrot.report import NEVER_WORKS, NO_PACKAGE, RunReport, commands_of, place_in, shown_below
+from unrot.report import CLOSED, NEVER_WORKS, NO_PACKAGE, RunReport, commands_of, place_in, shown_below
 from unrot.rules import for_other_os, is_blank, simple_commands
 from unrot.script import split_lines
 from unrot.usage import for_another_version
@@ -85,8 +85,10 @@ def packages(words: tuple[str, ...]) -> Iterator[tuple[Package, bool]]:
 
 
 def refused(words: tuple[str, ...]) -> str | None:
-    """Why uv never takes a command, whatever is in the folder."""
+    """Why a command never works, whatever is in the folder."""
     words = without_prefix(words)
+    if words[:1] in (("git",), ("pip",), ("uv",)) and any(map(CLOSED.match, words)):
+        return "GitHub no longer answers `git://` addresses"
     if words[:2] == ("uv", "install"):
         return "uv has no command `install`"
     given = [b if a == "--extra" else a[8:] for a, b in pairwise((*words, ""))

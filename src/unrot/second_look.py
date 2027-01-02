@@ -21,7 +21,10 @@ from typing import TYPE_CHECKING, Any
 
 from unrot.checkout import top_folder
 from unrot.files import REMOVED, ProjectFiles, holds_secrets, private_values, redact
+from unrot.installs import for_contributors
+from unrot.parser import inline_code
 from unrot.planner import Step
+from unrot.rules import simple_commands
 from unrot.script import from_prompts, split_lines, statements
 
 if TYPE_CHECKING:
@@ -414,9 +417,9 @@ def _checked(answer: dict[str, Any], markdown: str, blocks: list[BlockReport], o
              steps: list[Step], files: ProjectFiles) -> Look:
     if not answer["problem"]:
         return Look(NO_PROBLEM, reason=answer["reason"])
-    line = _users_command(answer["line"], blocks, steps)
+    line = _users_command(answer["line"], blocks, steps, markdown)
     if line is None:
-        return Look(NO_ANSWER, note="Claude named a problem, but not in a shell command for users, so unrot "
+        return Look(NO_ANSWER, note="Claude named a problem, but not in a command for users, so unrot "
                                     "dropped it")
     source = answer["source"].strip().removeprefix("./")
     texts = ([redact(markdown)] if source == README else outputs if source == OUTPUT
@@ -428,11 +431,16 @@ def _checked(answer: dict[str, Any], markdown: str, blocks: list[BlockReport], o
     return Look(PROBLEM, line=line, reason=answer["reason"], source=source, quote=quote)
 
 
-def _users_command(line: int, blocks: list[BlockReport], steps: list[Step]) -> int | None:
+def _users_command(line: int, blocks: list[BlockReport], steps: list[Step], markdown: str) -> int | None:
     """README line where the command starts that this line belongs to. None if
     it is no command for users: a comment, shown output, a file's text."""
     block = next((b for b in blocks if b.start_line <= line <= b.end_line), None)
-    if block is None or block.for_contributors or block.status == "skipped":
+    if block is None:  # a sentence or a table, with a command in it
+        return line if any(
+            code.line == line and not for_contributors(code.headings)
+            and any(re.fullmatch(r"[\w./-]+", c.name) and c.args() for c in simple_commands(code.text)[0])
+            for code in (*inline_code(markdown), *inline_code(markdown, tables=True))) else None
+    if block.for_contributors or block.status == "skipped":
         return None
     step = next(s for s in steps if s.block.index == block.index)
     if step.in_prose:

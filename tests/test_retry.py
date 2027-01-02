@@ -949,7 +949,6 @@ COMMANDS = "Commands:\n  lint  Lint it.\n  tasks  Show them."
 
 @pytest.mark.parametrize(("command", "said"), [
     ("demo", f"{HELP}{COMMANDS}"), ("uvx demo", f"{HELP}{COMMANDS}"), ("cd x && demo", f"{HELP}{COMMANDS}"),
-    ("demo tasks", f"{HELP.replace('demo', 'demo tasks')}{COMMANDS}"),
     ("demo", "usage: demo [-h] {lint,tasks} ...\n\npositional arguments:\n  {lint,tasks}"),
 ])
 def test_a_program_that_only_prints_its_help(command: str, said: str) -> None:
@@ -962,6 +961,8 @@ def test_a_program_that_only_prints_its_help(command: str, said: str) -> None:
     # It was told to do something, and says why it doesn't, or that it did not know it.
     ("demo data.csv", f"{HELP}{COMMANDS}", {}), ("demo | tee x", f"{HELP}{COMMANDS}", {}),
     ("demo > x", f"{HELP}{COMMANDS}", {}), ("demo tsks", f"{HELP}{COMMANDS}", {}),
+    # The README may say that it starts something.
+    ("demo tasks", f"{HELP.replace('demo', 'demo tasks')}{COMMANDS}", {}),
     ("demo", f"{HELP}{COMMANDS}\nError: no such folder: x", {}),
     ("demo", f"Error: no config\n{HELP}{COMMANDS}", {}),
     ("demo", "usage: demo [-h] {lint,tasks} ...\ndemo: error: the following arguments are required: cmd", {}),

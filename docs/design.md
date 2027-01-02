@@ -1035,7 +1035,7 @@ it is judged as ever, by its own output alone if it fails. The rule is narrow, a
 - Never for an install or a build, a server, a step that ran out of time or memory or ended the shell, exit codes 126, 127
   and 129 to 192 (no program, or a signal), an error of bash's own, or output that was cut off.
 
-**A program that only prints its help passes, too**: called without a command (`demo`, `demo tasks`), some exit with 1
+**A program that only prints its help passes, too**: called without a command (`demo`), some exit with 1
 or 2 where others exit with 0. If nothing else was asked of it, the output is its usage with the list of its commands,
 no error, and at most its name and version above that, the detail is `exit 2, but it only printed its help, as it got no command` (`retry.only_its_help`).
 
@@ -1248,7 +1248,7 @@ rules alone, and the AI's answer stands next to them, marked as AI.
   talks it into something gains nothing.
 - **What counts.** At most one finding, never more than "probably broken". It
   needs a README line, a reason and a quote as proof. unrot checks that the
-  line is a shell command for users, and that the quote stands in
+  line is a shell command for users (also one in a sentence or a table), and that the quote stands in
   the README, the output or the file it names. If not, the finding is dropped.
   Python and other code examples are left out: in a trial those findings
   often didn't come back when asked again.

@@ -64,10 +64,12 @@ def test_what_a_command_asks_for(command: str, asks: list[str]) -> None:
     ("uv pip install -r pyproject.toml --extra dev", False),
     ("uv pip install '.[dev]'", False),
     ("uv install demo", True),
+    ("pip install git+git://github.com/a/demo.git", True), ("git clone git://github.com/a/demo", True),
+    ("pip install git+https://github.com/a/demo.git", False), ("echo git://github.com/a/demo", False),
     ("pip install demo", False),
     ("sudo", False), ("A=1", False), ("", False),  # no command at all
 ])
-def test_what_uv_never_takes(command: str, never: bool) -> None:
+def test_what_never_works(command: str, never: bool) -> None:
     assert (refused(tuple(shlex.split(command))) is not None) == never
 
 
