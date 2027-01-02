@@ -11,6 +11,7 @@ import time
 from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from urllib.parse import urlsplit
 
 from unrot import processor, report
 from unrot.check import compare, fails_as_shown, is_installer, package_name
@@ -543,8 +544,36 @@ def _asked_why(shell: ShellSession, result: BlockResult, script: str, earlier: s
     if short := shorthand(command_at(script.split("\n"), result.failed_line)[1], output, 0):
         refused = [x.call for x in shell.refusals(short, REFUSED_TIMEOUT)]
         return replace(result, shorthand=refused == short[-1:])
+    for address in _looked_up(script, result.failed_line, earlier) if processor.not_there(output) else ():
+        if (full := shell.expanded(address)) and shell.turns_away(full):
+            return replace(result, turned_away=urlsplit(full).hostname or "a server")
     no_build, of = _for_others(shell, output, script, result.failed_line, earlier)
     return replace(result, no_build=no_build, no_build_of=of)
+
+
+# `v=$(curl -s https://api.github.com/repos/me/demo/releases/latest | grep tag_name)`
+_SETS = re.compile(r"(?:^|[;&|({\s])(\w+)=(?=([^\n]{0,1000}))")
+# No more of a variable than its name: `${x:=1}` would set it.
+_LOOKS_UP = re.compile(r"(?:\$\(|`)[^\n)`]{0,200}?\b(?:curl|wget)\b[^\n)`]{0,300}?"
+                       r"(https?://(?:[^\s\"'`\\()|;&<>${}]|\$\w+|\$\{\w+\})+)")
+_MOST_LOOKED_UP = 3
+
+
+def _looked_up(script: str, failed_line: int | None, earlier: str) -> list[str]:
+    """The addresses that a command asks, itself or by the variables in it, before it can tell what to
+    download: `curl -LO https://x.dev/demo-$v.tgz`, after a `v=$(curl ...)`."""
+    first, command = command_at(script.split("\n"), failed_line)
+    before = "\n".join([earlier, *script.split("\n")[:first]]).replace("\\\n", " ")
+    command = command.replace("\\\n", " ")
+    values = {m[1]: m[2] for m in _SETS.finditer(before)}  # the last one counts
+    asks, seen, todo = list[str](), set[str](), [command]
+    while todo:
+        text = todo.pop()
+        asks += (m[1] for m in _LOOKS_UP.finditer(text))
+        names = set(re.findall(r"\$\{?(\w+)", text)) & values.keys() - seen
+        seen |= names
+        todo += (values[n] for n in sorted(names))
+    return list(dict.fromkeys(asks))[:_MOST_LOOKED_UP]
 
 
 def _for_others(shell: ShellSession, output: str, script: str, failed_line: int | None,

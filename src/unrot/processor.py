@@ -123,10 +123,15 @@ _ADDRESS = re.compile(r"""(?<![^\s"'=])(["']?)(https?://(?:[^\s"'`\\()|;&<>$]"""
                       r"""\1(?=[\s|;&>)]|$)""")
 
 
+def not_there(output: str) -> bool:
+    """Whether curl, wget or pip says that a download isn't there (404)."""
+    return _NOT_THERE.search(output) is not None
+
+
 def asked_address(output: str, command: str, before: str) -> str | None:
     """The one address, as the README's command has it, of a download that isn't there (404), if it is put
     together from what the machine says of its processor: `https://x.dev/demo-$(uname -m).tgz`."""
-    if not _NOT_THERE.search(output) or not _ASKS.search(f"{before}\n{command}"):
+    if not not_there(output) or not _ASKS.search(f"{before}\n{command}"):
         return None
     found = [m[2] for m in _ADDRESS.finditer(command)]
     # In single quotes the shell leaves it as it is.

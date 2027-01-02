@@ -2597,6 +2597,17 @@ def test_whether_ubuntus_servers_answer(shell: ShellSession) -> None:
     assert shell.run("ls -A /var/lib/apt/lists\n").output == before
 
 
+@pytest.mark.parametrize(("code", "away"), [
+    (200, False), (404, False), (403, True), (429, True), (503, True)])
+def test_a_server_that_turns_us_away(shell: ShellSession, code: int, away: bool) -> None:
+    server = ("import http.server as h\nclass H(h.BaseHTTPRequestHandler):\n  def do_GET(self):\n"
+              f"    self.send_response({code}); self.end_headers()\n"
+              "h.HTTPServer(('127.0.0.1', 8123), H).serve_forever()")
+    assert shell.turns_away("http://127.0.0.1:8123/x")  # nobody is there
+    assert shell.run(f"cat > s.py <<'E'\n{server}\nE\npython3 s.py >/dev/null 2>&1 &\nsleep 1\n").ok
+    assert shell.turns_away("http://127.0.0.1:8123/x") is away
+
+
 def test_ubuntus_servers_are_down_whatever_a_slow_name_server_does(shell: ShellSession) -> None:
     names = "archive.ubuntu.com security.ubuntu.com ports.ubuntu.com"
     deaf = ("import socket, time; s = socket.socket(type=socket.SOCK_DGRAM); s.bind(('127.0.0.9', 53)); "

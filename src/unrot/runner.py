@@ -852,6 +852,10 @@ class BlockResult:
     """pip or apt found no such package, and no wonder: PyPI or Ubuntu's servers
     turn us away or have a bad day (ShellSession.on_pypi, apt_is_down)."""
 
+    turned_away: str = ""
+    """A download isn't there (404), and its address has in it what this server should have said, which
+    turns us away now ("api.github.com", which answers only so many questions an hour)."""
+
     on_index: bool = False
     """pip found no such package, but PyPI does have it, for this machine too."""
 
@@ -2478,6 +2482,17 @@ class ShellSession:
         except SessionError:
             return False
         return True
+
+    def turns_away(self, address: str) -> bool:
+        """Whether a server can't be reached, or won't answer now what anyone may ask it. Asked three times:
+        behind a proxy with many addresses, it may turn only some of them away."""
+        try:
+            told = self._docker("exec", self.container_id or "", "sh", "-c",
+                                "for i in 1 2 3; do curl -sL -o /dev/null -w '%{http_code}\\n' --max-time 5 "
+                                "-- \"$1\"; done; :", "sh", address, timeout=30)
+        except SessionError:
+            return False
+        return re.search(r"^(?:000|403|407|429|5\d\d)$", told, re.MULTILINE) is not None
 
     def ask_registries(self, questions: Collection[str]) -> str:
         """What PyPI and npm say of these packages (registry.py), "" if there is no answer in time."""
