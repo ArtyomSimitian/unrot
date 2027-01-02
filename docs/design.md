@@ -170,13 +170,22 @@ Rules run in order; the first match wins, and the match is the reason:
    with a program of the repo. If it isn't one, the block doesn't pass. The output isn't compared with
    what the command really prints. So is a line for a crontab (`0 3 * * * demo run`, `@daily demo run`).
    A shell-tagged block that is all lines of a Dockerfile, from its `FROM` on, of a crontab, or SQL with a `;`
-   after each statement is skipped as `not commands`; with any other line in it, it runs.
+   after each statement is skipped as `not commands`; with any other line in it, it runs. So is a block that is
+   Python as a whole (`ast` can read it, and it imports something or has a function or a class), a compiler's
+   `x.c:60:10: error`, and a drawing of letters. What no shell can take for a command is left out wherever it is:
+   a tag or the section of a settings file (`[run] x`, `[models]` with the `a = 1` below it; not `[uv] pip install x`),
+   `import x`, `from x import y` and `f(x)` with the Python right below them, and a first word with letters beyond
+   ASCII (`安装依赖：`; not `./启动.sh`, nor `安装: pip install x`, which has a command behind it). `KEY = value` on its own runs: that is a README's mistake.
 3. Prompt style: in `console` blocks or blocks where lines start with `$ ` or
    `% `, only prompt lines are commands; the other lines are the expected
    output shown in the README. In shell blocks, `> `, `➜ `, `❯ `, `λ ` and
-   `~ $ ` count too if the first line that isn't a comment has one. So does `sub$ make` or
-   `~/sub$ make` below `$ cd sub`. Below a prompt of another shell (`root@host:/# make`, `x$ make`) nothing is
-   compared, up to the next command.
+   `~ $ ` count too if the first line that isn't a comment has one, and so do `>> `, `$> ` and `(venv) > `. So does
+   `sub$ make` or `~/sub$ make` below `$ cd sub`. `(venv) pip install x`, always a syntax error in bash, is run
+   without the `(venv)`, if what follows is a known command and it stands where one starts. In a block with `$ `
+   lines it has to be the name of an environment, as `(1) pip install x` may be output; `(gpu)`, `(Windows)` and
+   `(dry-run)` never are one. `[me@host ~/dir]`
+   right above a `$ ` line is part of that prompt. Below a prompt of another shell (`root@host:/# make`,
+   `x$ make`) nothing is compared, up to the next command.
 4. Other OS: `brew`, `choco`, `winget`, `dnf`, `pacman`, PowerShell and the
    like, or a comment such as `# Windows`, drop the command. A label right
    before the block ("On macOS:", "For Python 3.13 on Windows, ..."), the `<summary>` of the `<details>` it
@@ -210,6 +219,9 @@ Rules run in order; the first match wins, and the match is the reason:
    Whatever the text says, a block is for another shell if all its commands are ones that only zsh has
    (`bindkey`, `zstyle`, `setopt`, `autoload`, ...), or if it begins with a pipe into a bare `source`, as in fish, it or
    the text above it names fish, and it names no other shell. Without fish that is a mistake, and runs.
+   A single line that loads what a program prints for another shell (`eval "$(demo completion zsh)"`, `demo
+   completion fish | source`), with nothing behind it, or only sets up zsh is left out as `other shell`, whatever is
+   around it.
    If the README's first sentence says the project itself is for another OS
    ("... on Apple silicon", "Arch Linux installer", "the Windows operating
    system"), every block is skipped. These don't say so: "Apple Silicon with a CPU fallback", "styled after a design
@@ -233,7 +245,8 @@ Rules run in order; the first match wins, and the match is the reason:
      `x==VERSION`; not a file `VERSION`, nor below `VERSION=1.2` in the same block, where only the `$` is forgotten), `DATA_PATH`, `[options]`, `...`, or a `$VAR` the README
      never sets above. Also `--model MODEL`, `[RUN_ID]`, `BVxxxxx`,
      `https://x.dev/USERNAME/` (not any word in capitals: `NVIDIA` is an owner), and a file in a
-     top folder Linux doesn't have (`/user/tf/example.tf`). Not in echoed text, quoted
+     top folder Linux doesn't have (`/user/tf/example.tf`). `/desired/path`, `caminho/para/x`, `192.168.x.x` and
+     `python3.x` are some, too. Not in echoed text, quoted
      prose, heredocs or comments, nor as the name of something being made
      (`mkdir your-app`), unless that is `/path/to/x`, which only root could
      make. `git clone https://github.com/your-username/demo` in demo's own README, other than for

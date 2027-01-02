@@ -15,13 +15,14 @@ from dataclasses import dataclass, replace
 from unrot.check import is_installer, package_name as _plain
 from unrot.checkout import without_blank
 from unrot.commands import (cannot_be_commands, is_folder_tree, is_menu, is_shown_output, is_table,
-                            looks_like_commands, printed_lines, readme_commands, typed_lines, usage_syntax)
+                            looks_like_commands, printed_lines, readme_commands, typed_lines, usage_syntax,
+                            without_env_name)
 from unrot.installs import (Candidate, LeftOut, alternatives, block_for_contributors, install_in_blocks,
                             install_in_prose, only_pip_installs, prose_block, slug, without)
 from unrot.parser import Block, first_heading, inline_code
 from unrot.rules import (OTHER_OS, OTHER_SHELL, OTHER_SHELL_LANGS, WINDOWS_LANGS, Exists, Rules, Simple,
                          as_on_unix, commands_by_line, for_other_os, for_other_shell, for_this_os,
-                         in_other_shell, project_for_other_os, split_by_os, unix_venvs)
+                         in_other_shell, project_for_other_os, sets_up_other_shell, split_by_os, unix_venvs)
 from unrot.script import (PROMPT_LANGS, SHELL_LANGS, Scanner, asks_for_input, fence_language, from_prompts,
                           language, prompt, shows_a_session, split_lines, statements, with_dollars)
 from unrot.shown import ShownFile
@@ -282,6 +283,7 @@ def prepare_all(blocks: list[Block], markdown: str, exists: Exists | None = None
              and (for_other_shell(s.block, above, title) or in_other_shell(
                  s.script, "\n".join([title, *s.block.headings, s.block.prose_before or ""]))) else s
              for above, s in zip([None, *blocks], steps, strict=False)]
+    steps = [_for_this_shell(s) for s in steps]
     steps = [_for_this_os(s) for s in _without_uninstalls(
         _without_alternatives(steps, exists, programs), own, programs)]
     lines_md = split_lines(markdown)
@@ -687,6 +689,23 @@ def _for_this_os(step: Step) -> Step:
     return _with_server(replace(_only(step, keep), left_out=step.left_out + left_out))
 
 
+def _for_this_shell(step: Step) -> Step:
+    """Without the commands that set up another shell, as in a block with a line for bash, zsh and fish."""
+    if step.script is None or step.forced:
+        return step
+    lines = split_lines(step.script)
+    spans = statements(step.script)
+    gone = {at: end for at, end in spans if sets_up_other_shell("\n".join(lines[at:end]))}
+    if not gone:
+        return step
+    if len(gone) == len(spans):
+        return Step(step.block, None, (), OTHER_SHELL)
+    without = {i for at, end in gone.items() for i in range(at, end)}
+    left_out = tuple((step.line_map[at], OTHER_SHELL) for at in gone)
+    return _with_server(replace(_only(step, [i for i in range(len(lines)) if i not in without]),
+                                left_out=step.left_out + left_out))
+
+
 # `/plugin install x`, `/claude-seo:audit`: typed in Claude Code and the
 # like. No program sits right in the root folder.
 _CHAT_COMMAND = re.compile(r"/[A-Za-z][\w-]*(?::[\w-]+)*")
@@ -887,7 +906,7 @@ def prepare(block: Block, names: frozenset[str] = frozenset(), programs: Collect
     text = block.text.replace("\r\n", "\n")
     lines = split_lines(text)
     if lang in SHELL_LANGS:
-        lines = with_dollars(lines)
+        lines = without_env_name(with_dollars(lines), {*names, *programs})
         if any(map(_ONLY_OR.match, lines)):  # not in a text in quotes or a heredoc
             alone = {start for start, end in statements("\n".join(lines)) if end == start + 1}
             lines = [f"# {ln.strip()}" if i in alone and _ONLY_OR.match(ln) else ln

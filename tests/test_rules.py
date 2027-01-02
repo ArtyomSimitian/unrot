@@ -153,7 +153,11 @@ def test_apple_silicon_beside_another_chip_drops_no_command() -> None:
     "x peers add --token-file <peer's token>", "mkdir -p /path/to/x", "x init /path/to/x",
     "x /path/of/your/repo", "x a /some/file",
     "x -r age1pq167[...]", "x -r age1pq167[…]", "x -k sk-ab12…9f", "echo a > /path/to/dir/a.txt",
-    "x --store /abs/path/x", "x --config CONFIG", "x --sheet-id=ID", "x show [RUN_ID]",
+    "x --store /abs/path/x", "cd /desired/path/", "x --to=/full/path/x", "x caminho/para/x.po",
+    "x ruta/al/x", "x chemin/vers/x", "x pfad/zur/x", "x --host 192.168.x.x a", "x 10.0.0.x:80",
+    "sudo apt install python3.x",
+    "x --repo username/my-demo", "x hf://datasets/owner/dataset@v1",
+    "x --config CONFIG", "x --sheet-id=ID", "x show [RUN_ID]",
     'x "https://x.dev/USERNAME/"', "x https://x.dev/@CHANNEL/videos", "x https://x.dev/v/VIDEO_ID?a=1",
     "git clone https://github.com/tu-usuario/x", "git clone https://github.com/seu_usuário/x",
     "git clone https://github.com/votre-utilisateur/x", "git clone https://github.com/DEIN-BENUTZERNAME/x",
@@ -200,6 +204,8 @@ def test_placeholders(command: str) -> None:
     "curl https://x.dev/releases/latest/a", "VERSION=1\ncurl https://x.dev/v${VERSION}/a$VERSION",
     'cargo binstall --pkg-url "https://x.dev/v{version}/a" x', "x tag --format 'v{version}'",
     "PY3_VERSION=3.11.4\nwget https://x.dev/$PY3_VERSION/x-$PY3_VERSION.tgz",
+    "x src/user/dataset.py", "x --in=a/owner/my-config.yaml", "x data/user/dataset", "npm i x@1.2.x",
+    "nvm install 18.x", "x 192.168.1.10", "x /full/pathology", "x /real/time/x", "x ruta/x",
     "k8s_VERSION=1\ncurl https://x.dev/v$k8s_VERSION/a",
     "go list -f '{{.Version}}' x", 'echo "https://x.dev/v{VERSION}/a"', "x a@latest", "grep VERSION a",
     "curl https://x.dev/CONVERSION/a", "git clone -b versions https://x.dev/y",
@@ -804,6 +810,27 @@ def test_what_no_bash_can_run_is_for_another_shell(code: str, skipped: bool) -> 
         f"<!-- unrot: run -->\n```sh\n{code}\n```\n")[0].reason == "directive: run"
 
 
+@pytest.mark.parametrize(("line", "left"), [
+    ('eval "$(demo completion zsh)"  # or bash', True), ("source <(demo completion zsh)", True),
+    ('eval "$(_DEMO_COMPLETE=zsh_source demo)"', True), ("eval (env _DEMO_COMPLETE=fish_source demo)", True),
+    ("demo completion fish | source  # ~/.config/fish/config.fish", True),
+    ("eval `demo init --shell=tcsh`", True),
+    ("autoload -U compinit && compinit", True),
+    ('eval "$(demo completion bash)"  # or zsh', False), ("demo completion zsh > _demo", False),
+    ("eval \"$(zsh -c 'demo env')\"", False), ('eval "$(demo env --for zsh-tools)"', False),
+    ('eval "$(demo init zsh)" && demo go', False), ("source <(demo init zsh); demo go", False),
+    ("source ~/.zsh/demo.sh", False), ("chsh -s $(which zsh)", False), ("demo init | source", False),
+])
+def test_a_line_that_only_another_shell_can_load(line: str, left: bool) -> None:
+    md = f"# Demo\n\nNow set it up.\n\n```sh\n./demo go\n{line}\nmake\n```\n"
+    [s] = _steps(md)
+    assert s.left_out == (((7, "other shell"),) if left else ())
+    assert s.script == ("./demo go\nmake\n" if left else f"./demo go\n{line}\nmake\n")
+    assert _steps(md.replace("```sh", "<!-- unrot: run -->\n```sh"))[0].left_out == ()
+    if left:
+        assert _one(line).reason == "other shell"
+
+
 @pytest.mark.parametrize("shell", ["Zsh", "Fish"])
 def test_what_a_heading_for_another_shell_covers(shell: str) -> None:
     def reasons(*parts: str) -> list[bool]:
@@ -1223,6 +1250,7 @@ def test_the_number_of_a_process_is_the_readers(command: str, why: str | None) -
 
 def test_django_makes_manage_py_for_each_project() -> None:
     assert _why("./manage.py doctor", set()) == "needs your file"
+    assert _why("manage.py doctor", set()) == "needs your file"
     assert _why("./manage.py doctor", {"./manage.py", "manage.py"}) is None
 
 

@@ -679,6 +679,27 @@ def in_other_shell(script: str, around: str = "") -> bool:
     return bool(names) and names <= _ZSH_COMMANDS
 
 
+# `eval "$(demo completion zsh)"`, `source <(demo completion zsh)`, fish's `eval (demo ...)`, and
+# `demo completion fish | source`. The shell is an argument there: not `eval "$(zsh -c x)"`.
+_LOADS = re.compile(r"(?:(?:eval|source|\.)\s+[\"']?[$<]?\(|eval\s+[\"']?`)(?P<code>.*)[)`][\"']?"
+                    r"[ \t]*(?:#[^\n]*)?$"
+                    r"|(?P<piped>[^\n|;&]*)\|\s*source\s*(?:#.*)?$", re.DOTALL)
+_THEN_MORE = re.compile(r"[)`][\"']?[ \t]*(?:;|&&|\|)")  # `eval "$(demo init zsh)" && demo run`
+_FOR_SHELL = re.compile(r"\S[^|;&]*[\s=](?:fish|elvish|nushell|xonsh|powershell|pwsh|t?csh|zsh)(?:_source)?"
+                        r"(?=[\s)\"'`]|$)")
+
+
+def sets_up_other_shell(command: str) -> bool:
+    """Whether a command loads what a program prints for another shell than bash, or does nothing but
+    set up zsh. Its readers use that shell; bash can't read it."""
+    m = _LOADS.match(command.strip())
+    code = re.sub(r"(?m)(?:^|\s)#.*", "", m["code"] or m["piped"] or "").strip() if m else ""
+    if _FOR_SHELL.match(code) and not _THEN_MORE.search(code):
+        return True
+    names = {c.name for c in simple_commands(command)[0]} - {""}
+    return bool(names) and names <= _ZSH_COMMANDS
+
+
 def brings_function(script: str, name: str) -> bool:
     """Whether a script loads a function of this name into fish: `curl ... | source && fisher install x`, or
     `curl https://x.dev/nvm.fish | source`. Not `demo completion fish | source`, which needs `demo` itself."""
@@ -825,9 +846,17 @@ _YOURS = re.compile(
     r"|^some-(?:[a-z]+-){0,3}(?:server|package|tool|app|project|repo|command|model|plugin|library)$"
     r"|(?<![a-z0-9])x{3,}(?![a-z0-9])|(?<=[a-wyz0-9])x{4,}(?![a-z0-9])"
     r"|^(?:--[\w-]+=)?/abs(?:olute)?[/_-]path/"
+    r"|^(?:--[\w-]+=)?/(?:desired|full|absolute|actual|correct|real|any)/(?:path|folder|dir(?:ectory)?)(?![\w-])"
+    # "path/to" in Portuguese, Spanish, French and German
+    r"|(?<![\w.-])(?:caminho/para|ruta/(?:a|al)|chemin/(?:vers|du|de)|pfad/zu[mr]?)/"
+    # 192.168.x.x, python3.x: not "1.2.x", which npm knows
+    r"|(?<![\w.])\d{1,3}\.(?:\d{1,3}\.\d{1,3}\.x|\d{1,3}\.x\.x|x\.x\.x)(?![\w.])"
+    r"|(?<![\w.-])(?:lib)?(?:python|pip)[@=]{0,2}3\.x{1,2}(?![a-z0-9])"
     r"|(?<![\w.])path\.to\.\w|://(?:user|username):\w+@(?:host|hostname)\b"
     r"|(?<![\w-])(?:user|username|me|root)@(?:host|hostname|server|remote|ip|your)\b"
     r"|(?<![\w-])(?:user|username|owner|org|organization)/(?:repo|repository|project|private-repo)\b"
+    # Not `src/user/dataset.py`, but `hf://datasets/owner/dataset`
+    r"|(?:(?<![\w./-])|(?<=://datasets/))(?:user|username|owner|org|organization)/(?:dataset|my-\w+)\b(?!\.\w)"
     # "your user", "your name" in Spanish, Portuguese, French, German and Italian
     r"|(?<![a-z])(?:tu|su|seu|votre|ton|dein|ihr|tuo)[-_]?"
     r"(?:usu[a\u00e1]rio|utilisateur|benutzer(?:name)?|utente|(?<=[-_])(?:nombre|nome|nom|name))(?![a-z])"
@@ -1959,7 +1988,7 @@ def _files(c: Simple) -> Iterator[str]:
             if m := _APP.match(a):
                 yield m.group(1).replace(".", "/") + ".py"
         return
-    if name == "./manage.py":
+    if name in ("./manage.py", "manage.py"):
         yield name  # Django makes it for each project
     if name in ("source", ".") and args[:1] and posixpath.basename(args[0]) == ".env":
         yield args[0]

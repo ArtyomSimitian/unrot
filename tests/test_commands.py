@@ -217,6 +217,11 @@ def test_directives_cannot_run_another_language_or_nothing() -> None:
     "Chatting with demo:latest\nType x", "Traceback (most recent call last):",
     "#!/usr/bin/env bats\n\n@test \"adds\" {\n  run x\n}", "\n#!/usr/bin/python3\nimport x\npip install x",
     "#!/usr/bin/env -S uv run --script\n# /// script\nprint(1)", "#! /usr/bin/env node\nls",
+    # Python that has a word of the shell's, or only a class with a decorator
+    "from demo import run\n\nfor x in 'ab':\n    run(x)",
+    "@demo.step('x')\nclass Step:\n    def run(self):\n        make = 1",
+    " _            _ _\n| |_ _ __ ___| (_)\n \\___| '_/ _ \\_|_|",
+    "基本释义 >>>\n  a [b]", "src/x.c:6:1: error: y.h\n  6 | #include",
     "%prep\n...\ndemo -a change", "(/home/me/x.py, line 15) :: elapsed 0.01 s", "%expert(Python)",
 ])
 def test_shell_tagged_but_not_commands(text: str) -> None:
@@ -239,6 +244,7 @@ def test_shell_tagged_but_not_commands(text: str) -> None:
     "#!/bin/bash -e\nx y", "#!/usr/bin/env -S A=1 zsh\nx y", "#!/usr/bin/env nix-shell\nx",
     "#!/usr/bin/env\nx",
     "#! x\nx y", "cat > x.py <<EOF\n#!/usr/bin/env python\nEOF",
+    "cat > x.py <<EOF\nimport demo\nEOF", "import demo.png\nmake",
     "demo --help\nUsage: demo.py [-h]\n\nOptions:\n  -h", "from demo import x\npip install demo",
 ])
 def test_shell_tagged_and_maybe_commands(text: str) -> None:
