@@ -471,6 +471,10 @@ def _unless_needs(r: BlockReport, result: BlockResult, before: str, lines: list[
     need = missing_need(output, "\n".join(lines))
     if need is None and result.index_down:
         need = NETWORK
+    if need is None and result.turned_away:
+        return replace(r, status=COULDNT_VERIFY, reason=NETWORK, detail=(
+            f"{NETWORK}: {result.turned_away} turned unrot away, and the address depends on its answer "
+            f"({r.detail})"))
     if need is None and result.no_build:
         return _no_build(r, result)
     if need is None and result.exit_code == 1 and (

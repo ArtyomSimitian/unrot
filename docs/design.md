@@ -1537,6 +1537,9 @@ More kinds of missing things are `couldn't-verify` (Dec 24):
   (`apt update` even exits 0), so unrot then asks PyPI or Ubuntu's servers itself, from the container, for 15 seconds at most, which
   the README's time doesn't pay for. If PyPI does have the package, for the Python that pip is for, the failure is
   unclear. It doesn't ask if something else failed after that. Known gap: of another index it says nothing.
+  A download that isn't there (404) may hang on another answer: `v=$(curl -s https://api.github.com/.../latest | grep tag_name)`
+  leaves `v` empty when GitHub turns the machine away, as it does after 60 questions in an hour. So unrot asks that address
+  again, up to three of them, and if it gets a 403, 407, 429, 5xx or nothing, the step is `no network`. A 404 there is the README's.
 - An option or a word that a program refuses, if it isn't in the README but came out of a `$(...)`: what a command
   prints there may be another thing in a terminal.
 - `no build for this machine`: PyPI has the package only for another processor or system, or a program is for

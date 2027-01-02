@@ -12,7 +12,7 @@ from unrot.parser import parse
 from unrot.planner import prepare_all
 from unrot.published import Published
 from unrot.refused import Call, Refusal
-from unrot.retry import Budget, Ran, _failed_later, run_step
+from unrot.retry import Budget, Ran, _failed_later, _looked_up, run_step
 from unrot.runner import BlockResult
 from unrot.usage import Extras
 
@@ -109,6 +109,11 @@ class FakeShell:
 
     def is_there(self, address: str) -> bool:
         return address == self.there
+
+    busy = ("https://api.x.dev/me/demo/latest",)
+
+    def turns_away(self, address: str) -> bool:
+        return address in self.busy
 
 
 OK = BlockResult(0, "fine\n", None, 0.1)
@@ -742,6 +747,45 @@ def test_a_program_that_rosetta_cannot_start(monkeypatch) -> None:
 
 _GONE = "curl: (22) The requested URL returned error: 404\n"
 _ONLY = "demo-aarch64.tgz is only there for another kind of processor (x86_64) than unrot's container (arm64)"
+
+
+_LATEST = "v=$(curl -s https://api.x.dev/me/demo/latest | grep tag | cut -d: -f2)"
+
+
+@pytest.mark.parametrize(("script", "asks"), [
+    (_LATEST + "\ncurl -fLO https://x.dev/$v/demo.tgz", True),
+    (_LATEST + "; curl -fLO https://x.dev/$v/demo.tgz", True),
+    ("v=`wget -qO- https://api.x.dev/me/demo/latest`\ncurl -fLO https://x.dev/$v/demo.tgz", True),
+    (_LATEST.replace(" |", " \\\n  |") + '\nbase="https://x.dev/v${v}"\ncurl -fLO ${base}/demo.tgz', True),
+    ("curl -fLO https://x.dev/$(curl -s https://api.x.dev/me/demo/latest)/demo.tgz", True),
+    (_LATEST + "\ncurl -fLO https://x.dev/v1/demo.tgz", False),  # the answer isn't in this address
+    (_LATEST + "\nv=v1\ncurl -fLO https://x.dev/$v/demo.tgz", False),
+    ("v=$(curl -s https://api.x.dev/other)\ncurl -fLO https://x.dev/$v/demo.tgz", False),  # it answers
+    ("v=$(cat VERSION)\ncurl -fLO https://x.dev/$v/demo.tgz", False)])
+def test_a_download_whose_address_hangs_on_a_server_that_turns_us_away(script: str, asks: bool) -> None:
+    last = script.count("\n") + 1
+    md = f"# T\n\n```sh\n{script}\n```\n"
+    steps = prepare_all(parse(md), md)
+    shell = FakeShell(BlockResult(22, _GONE, last, 0.1))
+    ran = run_step(shell, steps[0], steps, Budget(100, None), md, set())  # type: ignore[arg-type]
+    assert ran.result.turned_away == ("api.x.dev" if asks else "")
+    [b] = report.build("README.md", steps, {0: ran.result}, markdown=md).blocks
+    assert (b.status, b.reason) == (("couldn't-verify", "no network") if asks else ("fail", "exit code"))
+    assert ("api.x.dev turned unrot away" in b.detail) is asks
+
+
+def test_the_address_to_look_up_is_in_an_earlier_step(monkeypatch) -> None:
+    monkeypatch.setattr(FakeShell, "busy", ("https://api.x.dev/1.2",))
+    md = "# T\n\n```sh\nV=1.2\nn=$(curl -s https://api.x.dev/$V)\n```\n\n```sh\ncurl -fLO https://x.dev/$n\n```\n"
+    steps = prepare_all(parse(md), md)
+    shell = FakeShell(BlockResult(22, _GONE, 1, 0.1))
+    ran = run_step(shell, steps[1], steps, Budget(100, None), md, set())  # type: ignore[arg-type]
+    assert ran.result.turned_away == "api.x.dev"
+    assert _looked_up("a=$b\nb=$a\ncurl $a", 3, "") == []
+    for v in "$(rm x)", "${V:=1}", "`rm x`":
+        assert _looked_up(f"curl $(curl https://api.x.dev/{v})", 1, "") == ["https://api.x.dev/"]
+    with cpu_limit(5):
+        _looked_up("a=$(curl " * 7_000 + "\ncurl $a", 2, "a=" * 30_000)
 
 
 @pytest.mark.parametrize(("script", "build"), [
