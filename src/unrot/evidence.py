@@ -135,6 +135,9 @@ APART = _kind("installed only as a tool of its own, where Python doesn't find it
 NO_TARGET = _kind("the project that it clones has no such make target")
 NO_FOLDER = _kind("it writes into a folder that nobody has made")
 GO_GET = _kind("`go get` doesn't install programs any more, `go install` does, with a version", _TOOL)
+GO_REPLACES = _kind("Go installs no program this way whose go.mod has `replace` or `exclude` lines", _TOOL)
+GO_LACKS = _kind("the Go module has no such package", _TOOL)
+GO_RENAMED = _kind("the Go module has another name by now", _TOOL)
 CUT = _kind("a line break cuts the command in two")
 DASH = _kind("a long dash stands where an option needs `-` or `--`")
 NOTE = _kind("npm takes the note after `//` for a folder to install")
@@ -484,6 +487,8 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
         return DASH
     if _NO_GO_GET.search(text) and gets_program(command, readme):
         return GO_GET
+    if (by_go := _go_refuses(text, command)) is not None:
+        return by_go
     if _TESTS.search(not_installs(command)) and not (kind is SCRIPT and "npm" in command):
         return None  # a test that fails says something about the code
     if _CLONE.search(above) and _NOT_THERE.search("\n".join(output[-3:] if not text else [text])):
@@ -750,6 +755,27 @@ _NOT_FOUND = re.compile(r"^  - (?!https?://)(\S+)", re.MULTILINE)
 _FOR_LINUX = re.compile(r"^Platform: linux-64$", re.MULTILINE)  # there are fewer for ARM
 _SAMPLE_COMMAND = re.compile(r"\bNo such command '(?:SUB)?(?:COMMAND|CMD)'")
 _NO_GO_GET = re.compile(r"^\W*'?go get'? is no longer supported outside a module\b", re.MULTILINE)
+_GO_SAYS = (
+    (GO_REPLACES, re.compile(
+        r"^go: ([^\s@]+)@[^\s@]+ \(in \S+\):\s+The go\.mod file for the module providing named packages "
+        r"contains one or\s+more (?:replace|exclude) directives\b", re.MULTILINE)),
+    (GO_LACKS, re.compile(r"^(?:go: )?\S+: module \S+ found(?: \([^)\n]*\))?, "
+                          r"but does not contain package (\S+)$", re.MULTILINE)),
+    (GO_RENAMED, re.compile(r"^\s*module declares its path as: \S+\n\s*but was required as: (\S+)$",
+                            re.MULTILINE)))
+
+
+def _go_refuses(text: str, command: str) -> Kind | None:
+    """What is wrong with the path that a `go install x/demo@latest` names, which Go says to everybody.
+    Not if the line goes on with something else then (`|| make install`), which may be what failed."""
+    paths = [a.split("@")[0] for c in commands_in(command) if c.name == "go" and c.args()[:1] == ["install"]
+             for a in c.args()[1:] if "@" in a]
+    if not paths or "||" in command:
+        return None
+    return next((kind for kind, says in _GO_SAYS for path in says.findall(text)
+                 if any(f"{p}/".startswith(f"{path}/") for p in paths)), None)
+
+
 _NO_SUCH_PATH = re.compile(r"^Hint: It looks like a path\. File '\.\.?/[\w./-]*' does not exist\.$",
                            re.MULTILINE)
 _NO_FLASK_APP = re.compile(r"(?:Error: )?Could not locate a Flask application\.")

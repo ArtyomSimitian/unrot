@@ -1639,7 +1639,8 @@ _ERROR_LINE = re.compile(r"\W*(?:error|fatal)\b", re.IGNORECASE)
 _AT_PORTS = {"5432": "PostgreSQL", "3306": "MySQL", "6379": "Redis", "27017": "MongoDB", "5672": "RabbitMQ",
              "9200": "Elasticsearch", "6333": "Qdrant", "8123": "ClickHouse", "11434": "Ollama",
              "9092": "Kafka", "7687": "Neo4j", **{str(5900 + n): "VNC" for n in range(100)}}
-_ASKED_AT = re.compile(r"\b(?:localhost|127\.0\.0\.1|0\.0\.0\.0)\b(?:[:, '\")]|port[ =])*(\d{4,5})\b"
+_ASKED_AT = re.compile(r"(?:\b(?:localhost|127\.0\.0\.1|0\.0\.0\.0)|(?<![\w:])::1)\b"
+                       r"(?:[:, '\")]|port[ =])*(\d{4,5})\b"
                        r"|--port[= ](\d{4,5})\b")
 _NOBODY_THERE = re.compile(rf"{_NOBODY_ANSWERS.pattern}|\bconnect call failed\b|\bECONNREFUSED\b",
                            re.IGNORECASE)
@@ -1677,7 +1678,7 @@ def error_lines(lines: list[str]) -> list[str]:
     """The lines that say why the command failed."""
     start = next((i for i in reversed(range(len(lines))) if _TRACEBACK.match(lines[i])), None)
     if start is None:
-        return [line for line in lines if line.strip()][-_LAST_LINES:]
+        return _thrown(lines)
     # Below the header the frames are indented; the exception is not.
     error = next((i for i in range(start + 1, len(lines)) if lines[i][:1].strip()), len(lines))
     if start and any(ln.startswith("subprocess.CalledProcessError: ") for ln in lines[error:error + 1]):
@@ -1685,6 +1686,24 @@ def error_lines(lines: list[str]) -> list[str]:
     if not any("_execute_child" in line for line in lines[start:error]):  # subprocess: it is a command
         return [ln for ln in lines[error:error + _LAST_LINES] if not re.match(_NO_COMMAND, ln)]
     return lines[error:error + _LAST_LINES]
+
+
+_NODE_DIED = re.compile(r"Node\.js v\d+(?:\.\d+)+\s*\Z")
+_NODE_FRAME = re.compile(r"\s+at \S")
+
+
+def _thrown(lines: list[str]) -> list[str]:
+    """The last lines, and above them what a Node.js program threw, if its stack stands in between."""
+    written = [n for n, line in enumerate(lines) if line.strip()]
+    last = written[-_LAST_LINES:]
+    died = next((n for n in reversed(last) if _NODE_DIED.match(lines[n])), 0)
+    frame = next((n for n in range(died - 1, max(died - _LAST_LINES, 0), -1)
+                  if _NODE_FRAME.match(lines[n])), 0)
+    while frame and _NODE_FRAME.match(lines[frame - 1]):
+        frame -= 1
+    # A blank line stands between it and the place in the code.
+    said = list(takewhile(lambda n: lines[n].strip(), range(frame - 1, max(frame - 1 - _LAST_LINES, -1), -1)))
+    return [lines[n] for n in [*(n for n in reversed(said) if n < last[0]), *last]]
 
 
 # The choices with a default, and no answer: "Setup [local/cloud] (local): Setup cancelled."

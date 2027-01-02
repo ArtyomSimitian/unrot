@@ -10,6 +10,7 @@ from tests.timing import cpu_limit
 from unrot import report
 from unrot.cli import EXIT_FAIL, EXIT_PASS, main
 from unrot.needs import (absent_server, by_hand, doesnt_answer, ended_as_asked, enter_is_no,
+                         error_lines,
                          file_not_found, for_windows,
                          lacks_config, lacks_program, lacks_same_file, made_above, may_have_made,
                          missing_need, named_setting, needs_first_shell, not_set_up, only_given, own_output,
@@ -917,12 +918,35 @@ def test_a_long_row_is_read_fast() -> None:
         "sudo service redis start", "redis-server --daemonize yes")),
     ("demo ask", "Error: connect ECONNREFUSED 127.0.0.1:27017", "mongod --dbpath x &", None),
     ("demo ask", "Error: connect ECONNREFUSED 127.0.0.1:6379", "redis-cli ping\nalembic upgrade", "Redis"),
+    ("demo ask", "Error: connect ECONNREFUSED ::1:3306", "demo ask", "MySQL"),
+    ("demo ask", "Error: connect ECONNREFUSED 2001:db8::1:3306", "demo ask", None),
     ("demo ask", "Error: connect ECONNREFUSED 10.0.0.1:6379", "demo ask", None),
     ("demo ask", "Error: no answer in localhost:6379", "demo ask", None),
 ])
 def test_a_server_that_the_readme_does_not_start(
         command: str, output: str, commands: str, name: str | None) -> None:
     assert absent_server(command, [output], commands) == name
+
+
+def test_what_a_nodejs_program_threw_above_its_stack() -> None:
+    def died(frames: int, after: str = "") -> list[str]:
+        stack = "\n".join(f"    at step (/home/ubuntu/demo/index.js:{n}:23)" for n in range(frames))
+        return (f"Starting...\n/home/ubuntu/demo/promise.js:242\n  throw it;\n  ^\n\n"
+                f"Error: connect ECONNREFUSED 127.0.0.1:3306\nwith a second line\n{stack} {{\n"
+                f"  code: 'ECONNREFUSED'\n}}\n\nNode.js v26.15.1\n{after}").split("\n")
+
+    for frames in (1, 9, 13):
+        for after in ("", "npm error code 1"):
+            lines = error_lines(died(frames, after))
+            assert lines.count("Error: connect ECONNREFUSED 127.0.0.1:3306") == 1, frames
+            assert lines.count("with a second line") == 1
+            assert absent_server("npm run db", died(frames, after), "npm run db") == "MySQL"
+    assert error_lines(died(13))[:2] == ["Error: connect ECONNREFUSED 127.0.0.1:3306", "with a second line"]
+    # Nothing but a stack, no stack at all, or a version that a program only mentions.
+    assert len(error_lines(["    at x (y.js:1:1)"] * 30 + ["", "Node.js v26.15.1"])) == 15
+    assert error_lines(["Node.js v26.15.1"]) == ["Node.js v26.15.1"] and error_lines([]) == []
+    assert error_lines(["a", "", "Node.js v26.15.1", "b"]) == ["a", "Node.js v26.15.1", "b"]
+    assert "Starting..." not in error_lines(died(13))
 
 
 @pytest.mark.parametrize(("output", "program"), [
