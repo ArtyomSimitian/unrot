@@ -8,7 +8,7 @@ README doesn't work. For 143 it gave no answer (`couldn't-verify`).
 **It finds about half of what is broken, in this test fewer.** 61 of the READMEs have a command for users that doesn't work and that no
 note names. unrot called 23 of them broken and didn't report 38. In the five tests before, each with 300 other projects, it found 19 of 55, 34 of 60, 32 of 60,
 28 of 52 and 26 of 59. Together that is 162 of 347. What unrot learned between these tests helped with the projects that it was learned from, and can't be
-seen in the numbers of the next ones.
+seen in the numbers of the next ones. The real share is probably lower, because the judges overlook problems, too (see the AI check [below](#other-tests)).
 
 AI agents (Claude) judged the answers. No person checked them. 34 is also a small number: from this test
 alone, the share of its failures that are wrong could be anything from about 1 in 11 to more than 1 in 3. So look at a failure
@@ -31,6 +31,7 @@ January 2, 2027, the code after version 0.1.2 that comes with the next release, 
   Two are in another way to install that unrot left out, and one is a command that only a sentence names.
 - **Of the 143 without an answer**, 28 have a command that doesn't work and that unrot didn't report, and 2 have a problem that a note names.
   80 are READMEs that unrot could have answered, 28 failed only because of the test's own setup, for 3 nobody could tell, and in 2 only a Python example is wrong.
+  The 28 are too few: a later check of 40 of these READMEs found problems in 12 that the judges had let through.
 - **The last 8 of the 300** had nothing that unrot could run.
 - **Python examples** are counted apart, because they aren't commands that a reader has to run. unrot leaves a note when it sees that one
   can't work, and never blames a README for it.
@@ -79,6 +80,10 @@ says `couldn't-verify` or leaves a note where it used to say `broken`. So the la
 - **READMEs broken on purpose:** one ordinary change in each of 24 projects, such as a renamed command or function. unrot noticed 1, and
   1 more when the README's `pip install` got the changed code instead of the last release. Of the 22 others, 7 were in shell commands, and
   the rest mostly in Python examples or in the text.
+- **The AI check, `--ai`:** 104 READMEs that unrot gave no answer for, from the last two full tests (January 1 and 2, 2027). The 40 of the second test were picked at random.
+  Claude named a problem in 49: 38 are right, 8 are true but small or only for some readers, 3 can be argued either way, and none was wrong. It found none in 54, and
+  overlooked one in 4 of those. About 7 others the judges weren't sure. For 1 README it reached the spending limit. unrot's own check of the proof kept 44 of the 49. The average cost was 9 cents a README.
+  Other AI agents checked every answer, mostly by running the commands. No person did. Small and debatable ones aside, 10 of the 16 problems from the second test were new: the judges had read those READMEs and let them through.
 - **Other languages:** 100 popular JavaScript, Go and Rust projects (December 27, 2026). unrot gave no answer for 83. Of the other 17, it was wrong about 2.
   On January 2, 2027, it ran 150 others that nobody had looked at before, of which 147 finished. unrot answered 46 of them (31%): 18 of 50 for
   JavaScript, 14 of 50 for Go and 14 of 47 for Rust. 36 answers were right, 2 wrong (both let a README pass), 5 debatable, and 3 came only from the
