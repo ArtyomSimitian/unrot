@@ -32,6 +32,7 @@ DEVICE = "needs your device"
 GIT_REPO, YOUR_PROJECT = "needs your Git repository", "needs your project"
 YOUR_ENV = "needs your conda environment"
 PRODUCT, PYTHON_VERSION = "another product", "another Python version"
+NODE_VERSION = "another Node.js version"
 ALREADY_THERE = "folder already there"
 # A watcher, a full-screen program: it started, and its user ends it.
 STAYS = "runs until stopped"

@@ -19,6 +19,7 @@ from unrot.evidence import (bad_line, missing_extras, names_folder, pipx_extras,
 from unrot.installs import installs_into_active, own_programs
 from unrot.needs import (PROMPT, command_from, commands_in, enter_is_no, gets_input, missing_need,
                          needs_first_shell, only_reads, other_error, prepares, starts, went_wrong)
+from unrot.node import Repairs
 from unrot.planner import Step
 from unrot.published import Published
 from unrot.refused import TIMEOUT as REFUSED_TIMEOUT, shorthand
@@ -80,7 +81,7 @@ class Ran:
 
 
 def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget, markdown: str,
-             own: Collection[str], ours: Published | None = None) -> Ran:
+             own: Collection[str], ours: Published | None = None, node: Repairs | None = None) -> Ran:
     shell.begin_step()
     result = _run(shell, step, step.script or "", budget)
     lacked: list[BlockResult] = []
@@ -147,6 +148,10 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
             without_it, in_venv = without_it or result, (what, step.readme_line(rest[1] + 1))
             print(f"unrot: {report.clean(what)} needs a virtual environment; again, in one ...",
                   file=sys.stderr)
+        elif node is not None and (
+                mended := node.mend(shell, step, steps, result, budget, from_failure, _again)) is not None:
+            result, since = mended
+            continue
         elif _VENV_IS_THERE.search(result.output) and (rest := _keeps_venv(step, result)) is not None:
             print("unrot: that virtual environment is there already; again, with it ...", file=sys.stderr)
         elif new_terminal is None and (lack := _lacks(step, steps, result, markdown, own, True)) and (
@@ -242,6 +247,8 @@ def run_step(shell: ShellSession, step: Step, steps: list[Step], budget: Budget,
         got_to = statements(step.script or "")[-1][0] + 1  # bash names no line for its last command
     worked = tuple(step.readme_line(at + 1) for at, end in as_root if result.ok or got_to > end)
     shell.leave_venv()
+    if node is not None:
+        result = node.marked(step, result)
     return Ran(result, lacked, worked, since, new_terminal, without_it, in_venv)
 
 

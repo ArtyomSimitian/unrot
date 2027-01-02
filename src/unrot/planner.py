@@ -1042,7 +1042,7 @@ _OPAQUE = re.compile(
 _TO_BACKGROUND = re.compile(r"(?<![<>&|])&(?![>&])")
 
 
-def _to_background(lines: list[str]) -> bool:
+def to_background(lines: list[str]) -> bool:
     """Whether one of these commands goes to the background."""
     scan, commands = Scanner(), []
     for line in lines:
@@ -1061,7 +1061,7 @@ def _not_after_another(steps: list[Step]) -> list[Step]:
     out, unwatched = [], False
     for step in steps:
         lines = split_lines(step.script or "")
-        unwatched = unwatched or _to_background(lines[:step.server_line] if step.server_detached else lines)
+        unwatched = unwatched or to_background(lines[:step.server_line] if step.server_detached else lines)
         told = step.forced and (step.block.directive or "").strip().lower() == "background"
         if unwatched and step.server_detached and not told:
             step = replace(step, server_line=None, server_detached=False)

@@ -88,7 +88,8 @@ Exit code 2 means that unrot couldn't do its job, for example because Docker isn
 unrot presses Enter when a program such as an installer asks something, and keeps a
 web server running for the steps after it. If the README uses a tool such as uv or Poetry without
 saying how to get it or that it is needed, unrot installs the tool, goes on and leaves a note
-(with `--strict`, that is a failure). The same goes for a `!` in double quotes, which only a script can run (`echo "#!/bin/bash"`
+(with `--strict`, that is a failure). The same goes for the packages of a Node.js project that it never says
+to install, for an older Node.js that a command turns out to need, for a `!` in double quotes, which only a script can run (`echo "#!/bin/bash"`
 says "event not found" at a terminal), for a tool that is only there in a new terminal, if the README
 doesn't say to open one, for a virtual environment that uv needs and the README doesn't mention, and for a step that begins in another folder than where the last one ended, as if a `cd ..` was
 forgotten (with `--strict`, a failure unless a heading stands in between). `--json` prints everything for a script to read, and `unrot run --help`
