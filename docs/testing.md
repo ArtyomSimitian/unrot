@@ -79,7 +79,11 @@ says `couldn't-verify` or leaves a note where it used to say `broken`. So the la
 - **READMEs broken on purpose:** one ordinary change in each of 24 projects, such as a renamed command or function. unrot noticed 1, and
   1 more when the README's `pip install` got the changed code instead of the last release. Of the 22 others, 7 were in shell commands, and
   the rest mostly in Python examples or in the text.
-- **Other languages:** 100 popular JavaScript, Go and Rust projects. unrot gave no answer for 83. Of the other 17, it was wrong about 2.
+- **Other languages:** 100 popular JavaScript, Go and Rust projects (December 27, 2026). unrot gave no answer for 83. Of the other 17, it was wrong about 2.
+  On January 2, 2027, it ran 150 others that nobody had looked at before, of which 147 finished. unrot answered 46 of them (31%): 18 of 50 for
+  JavaScript, 14 of 50 for Go and 14 of 47 for Rust. 36 answers were right, 2 wrong (both let a README pass), 5 debatable, and 3 came only from the
+  test's network, which blocks some sites. It called 8 READMEs broken: 5 are, and the other 3 are those of the network. Of 36 random READMEs without an
+  answer, 24 could have had one, and 1 is broken. Some causes were repaired after the test, which these numbers don't show.
 - **Attacks:** AI agents wrote hostile projects to get out of the container or at an API key. They found no way when unrot is used as its README
   says. Through the GitHub Action they got out if the workflow set certain variables, such as `PYTHONPATH`. That was fixed. A README that is written to fool unrot can still fake a pass.
 - **unrot's own tests:** about 9,500, on Python 3.11 to 3.14, for every change.
