@@ -1425,7 +1425,8 @@ earlier commands may have been meant to make it (`demo init`, `./configure`), or
 the line that printed it, so if `python chat.py || true` says that a key is
 missing and a later line fails for another reason, without an error from
 bash, the block is `couldn't-verify: secret`; and of other test runners
-(`node --test`), only the last lines are read. Every failure left is reviewed
+(`node --test`), only the last lines are read. Of a Node.js program that died (`Node.js v26.1.0` stands below
+its stack), what it threw is read too, however long the stack is. Every failure left is reviewed
 before the study counts it (section 7).
 
 After a `couldn't-verify` block, whether the planner stopped it or a failed
@@ -1513,6 +1514,9 @@ More kinds of missing things are `couldn't-verify` (Dec 24):
   unless the README has its reader clone the project and go there, or runs it twice. The project's own `demo init`
   should cope with it. Nor is it a `go get x/demo` for a program: the README then runs `demo` below it, imports no such package,
   calls it no library there, and has no other way to get the program (`brew install demo`, a clone, a release). Go refuses that since 1.17, in any folder without a module, so it is a clear failure.
+- What Go says to everybody about a program that `go install x/demo@latest` names: its `go.mod` has `replace` or
+  `exclude` lines, its module has no such package, or has another name by now. Only if the message is about that path, nothing
+  stands behind a `||`, and, in a local folder, it isn't the project's own program: that may only not be released yet.
 - `other OS`, if the last thing that a command lacks is a module that only Windows has (`winreg`) and the README says
   that it only works there, or if pip has no `pywin32` and the README says so on a line that names it.
 - `another Python version`: `python3.10 -m venv x` says itself what it needs. If the Python that the README asks for

@@ -189,6 +189,45 @@ def test_a_missing_script_is_clear_for_npms_own_tests_only() -> None:
     assert _what(error, "pytest") is None and _what("npm error code 1", "npm test") is None
 
 
+_GO_INSTALL = "go install github.com/me/demo/cmd/demo@latest"
+_GO_SAYS = {
+    "replace": ("go: downloading github.com/me/demo v1.2.0\n"
+                "go: github.com/me/demo/cmd/demo@latest (in github.com/me/demo@v1.2.0):\n"
+                "\tThe go.mod file for the module providing named packages contains one or\n"
+                "\tmore replace directives. It must not contain directives that would cause\n"
+                "\tit to be interpreted differently than if it were the main module."),
+    "no such package": ("go: github.com/me/demo/cmd/demo@latest: module github.com/me/demo@latest found "
+                        "(v1.2.0), but does not contain package github.com/me/demo/cmd/demo"),
+    "another name": ("go: github.com/me/demo/cmd/demo@latest: version constraints conflict:\n"
+                     "\tgithub.com/me/demo@v1.2.0: parsing go.mod:\n"
+                     "\tmodule declares its path as: example.com/demo\n"
+                     "\t        but was required as: github.com/me/demo")}
+
+
+@pytest.mark.parametrize("what", _GO_SAYS)
+def test_what_go_refuses_to_install_for_everybody(what) -> None:
+    said = _GO_SAYS[what].replace("replace directives", "exclude directives") + "\nexit"
+    for output in (_GO_SAYS[what], said):
+        assert what in (_what(output, _GO_INSTALL) or "")
+    assert _what(_GO_SAYS[what], "go build ./...") is None  # of something that the project needs
+    assert _what(_GO_SAYS[what], "go install github.com/you/other@latest") is None
+    assert _what(_GO_SAYS[what], f"{_GO_INSTALL} || make install") is None  # which may be what failed
+    assert _what("go: " + "@" * 64_000, _GO_INSTALL) is None
+    offline = "dial tcp: lookup proxy.golang.org: Temporary failure in name resolution\n" + _GO_SAYS[what]
+    assert _what(offline, _GO_INSTALL) is None
+
+
+@pytest.mark.parametrize(("origin", "path", "status"), [
+    (None, "github.com/Me/demo", "fail"), ("you/other", "github.com/Me/demo", "fail"),
+    ("me/demo", "github.com/Me/demo", "couldn't-verify"), ("me/x", "example.com/demo", "couldn't-verify")])
+@pytest.mark.parametrize("what", _GO_SAYS)
+def test_what_go_refuses_of_a_program_that_may_not_be_released(what, origin, path, status) -> None:
+    failed = BlockResult(1, _GO_SAYS[what].replace("github.com/me/demo", path), 1, 0.1)
+    command = _GO_INSTALL.replace("github.com/me/demo", path)
+    b = _build(_sh(command), failed, copy=Copy(origin=origin)).blocks[0]
+    assert b.status == status and ("not yet" in b.detail) is (status != "fail"), b.detail
+
+
 def test_a_script_that_the_readme_has_its_reader_write() -> None:
     error, what = 'npm error Missing script: "odd"', "the project has no such script"
     for shown, blamed in (('{\n  "scripts": {\n    "odd": "node a.js"\n  }\n}', False),

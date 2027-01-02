@@ -23,6 +23,7 @@ from unrot.check import Mismatch, is_installer, no_manual, normalize, package_na
 from unrot.checkout import COPY, NEW_CLONE, Copy, blames_copy, clone_folder, github_slug, wants_branch
 from unrot.commands import KNOWN
 from unrot.evidence import (AT_IMPORT, BUILD, CLEAR, COMMAND, CONFLICT, CRASH, CUT, EXTRA, FLAG,
+                            GO_LACKS, GO_RENAMED, GO_REPLACES,
                             IMPORT, INSTALLED_CLASH, INSTALLED_IMPORT, LINK, MISSPELT, NEEDS_ARGUMENT,
                             NEEDS_OPTION, NEVER_STARTS, NOT_ACTIVATED, NOT_IN_PACKAGE, NOT_ON_PYPI,
                             NO_COMMAND, NO_FOLDER, NO_OPTION, NO_REPO, NO_TARGET, OLD_PYTHON, PACKAGE,
@@ -861,6 +862,12 @@ def build(readme: Path | str, steps: list[Step], results: dict[int, BlockResult]
                     wants_login(result.output, s.script or "") or "") == copy.origin:
                 b = replace(b, status=COULDNT_VERIFY, reason=UNCLEAR_ERROR, evidence=UNCLEAR,
                             detail=f"{UNCLEAR_ERROR}: {copy.origin} isn't on GitHub yet, or isn't public "
+                                   f"({b.detail})")
+            if copy.origin and kind in (GO_LACKS, GO_RENAMED, GO_REPLACES) and (
+                    f"/{copy.origin}" in (got_by := _failed_command(s, b)).lower()
+                    or "github.com/" not in got_by):
+                b = replace(b, status=COULDNT_VERIFY, reason=UNCLEAR_ERROR, evidence=UNCLEAR,
+                            detail=f"{UNCLEAR_ERROR}: {kind.what}, or not yet the one of this folder "
                                    f"({b.detail})")
             if kind is LINK and copy.origin and github_slug(repo_of_link(result.output) or "") == copy.origin:
                 b = replace(b, status=COULDNT_VERIFY, reason=UNCLEAR_ERROR, evidence=UNCLEAR,
