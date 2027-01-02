@@ -158,7 +158,18 @@ def test_a_proof_that_does_not_exist(ask: Ask, changes: dict[str, str]) -> None:
 @pytest.mark.parametrize("line", [0, -1, 1, 5, 7, 14, 999])
 def test_a_line_that_is_no_command_for_users(ask: Ask, line: int) -> None:
     found = ask(FakeClaude(answer(line=line)))
-    assert found.status == NO_ANSWER and "shell command for users" in found.note
+    assert found.status == NO_ANSWER and "in a command for users" in found.note
+
+
+@pytest.mark.parametrize("text, line, at", [
+    ("Run `demo --fast` once.", 8, 8), ("First:\n`$ demo --fast now`", 9, 9),
+    ("First:\n`demo --fast`", 8, None),
+    ("| a | b |\n|---|---|\n| x | `demo --fast` |", 10, 10),
+    ("Call `demo.fast()`, or `demo`.", 8, None), ("Run demo --fast.", 8, None),
+    ("x\n\n## Contributing\n\nRun `demo --fast`.", 12, None)])
+def test_a_command_in_a_sentence(ask: Ask, text: str, line: int, at: int | None) -> None:
+    readme = README.replace("```sh\ndemo --fast now\n```", f"\n{text}")
+    assert ask(FakeClaude(answer(line=line)), readme=readme).line == at
 
 
 @pytest.mark.parametrize("file", ["now", "YOUR_FILE"])

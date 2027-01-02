@@ -1349,7 +1349,7 @@ def commands_of(block: Block) -> Iterator[tuple[int, str, tuple[str, ...]]]:
 
 
 # GitHub closed it in 2022: https://github.blog/2021-09-01-improving-git-protocol-security-github/
-_CLOSED = re.compile(r"(?:git\+)?git://github\.com/")
+CLOSED = re.compile(r"(?:git\+)?git://github\.com/")
 
 
 _NOT_ANYWHERE = re.compile(
@@ -1385,7 +1385,7 @@ def _broken_ways(steps: list[Step], blocks: list[BlockReport],
         for at, folder, words in commands_of(s.block):
             if not whole and at not in part:
                 continue
-            if words[0] in ("git", "pip", "uv") and any(map(_CLOSED.match, words)):
+            if words[0] in ("git", "pip", "uv") and any(map(CLOSED.match, words)):
                 found.setdefault(at, "GitHub no longer answers `git://` addresses")
             elif same := failed.get((folder, words)):
                 found.setdefault(at, f"the same command fails at line {same}")

@@ -115,6 +115,9 @@ UVX_PROGRAM = _sure("the package that uvx takes has no program of that name", _P
 # A setup script or a list may bring Poetry 1.
 POETRY_SHELL = _kind("Poetry has no `shell` command since version 2, which the README doesn't say", _SETUP,
                      _LISTED)
+POETRY_ROOT = _kind("Poetry finds no code of the project under its name, so it doesn't install it", _SETUP,
+                    _LISTED)
+PYPROJECT = _kind("its pyproject.toml isn't valid, so it can't be installed", _PYTHON)
 NO_WINDOWS = _kind("opening a window needs GTK or Qt, which nothing here installs", _PYTHON, _PACKAGES,
                    _SYSTEM)
 COMMAND = _sure("the installed package has no command of that name", _VENV, _PACKAGES, _NODE, _SETUP, _SYSTEM)
@@ -148,6 +151,8 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = tuple((kind, re.compile("|".j
     (UVX_PROGRAM, (r"^An executable named `[^`\n]+` is not provided by package `[^`\n]+`\.$"
                    r"|^Package `[^`\n]+` does not provide any executables\.$",)),
     (POETRY_SHELL, (r"^Since Poetry \(2\.0\.0\), the shell command is not installed by default\.",)),
+    (POETRY_ROOT, (r"^Error: The current project could not be installed: "
+                   r"No file/folder found for package \S",)),
     # pywebview's, and not in a line that says how the program goes on.
     (NO_WINDOWS, (r"^(?:[\w.]+\.)?WebViewException: You must have either QT or GTK with Python "
                   r"extensions\b",)),
@@ -321,6 +326,8 @@ _RUNS_UVX = re.compile(r"\b(?:uvx|uv tool run)\b")
 _UVX_TAKES = re.compile(r" by package `([^`\n]+)`\.$|^Package `([^`\n]+)`", re.MULTILINE)
 _UVX_FROM_FOLDER = re.compile(r"\s--from[= ][\"']?[.~/$]")
 # A mirror of the public one has no more than that, and PyTorch's has only what goes with it.
+_PYPROJECT = re.compile(r"^ *ValueError: invalid pyproject\.toml config: `", re.MULTILINE)
+_POETRY_ROOT = re.compile(r"No file/folder found for package (\S+)$", re.MULTILINE)
 _PRIVATE = r"https?://(?!\S{0,500}?(?:\bpypi\.org|\bnpmjs\.org|\bdownload\.pytorch\.org|mirror|tuna))"
 _UV_INDEX = re.compile(r"\[\[(?:tool\.uv\.)?index\]\]"
                        r"|(?:\bUV_\w{0,20}INDEX\w*|--(?:\w+-)?index(?:-url)?)[= ][\"']?(?:\w+=)?"
@@ -381,6 +388,11 @@ _GO_PROGRAM = re.compile(r"^[ \t]*package main\b", re.MULTILINE)
 _WHILE_HANDLING = re.compile(
     r"^FileNotFoundError: \[Errno 2\] No such file or directory: '([^'\n]+)'\s*"
     r"^During handling of the above exception, another exception occurred:$", re.MULTILINE)
+
+# Said by Python's libraries of a site that can't be reached.
+_OFFLINE = re.compile(r"\bName or service not known\b|\bTemporary failure in name resolution\b"
+                      r"|\bNo route to host\b|\bNetwork is unreachable\b|\bProxyError\b"
+                      r"|\bMax retries exceeded with url: ")
 
 
 def _without_ignored(output: list[str]) -> list[str]:
@@ -455,6 +467,11 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
     output = _without_ignored(output)
     text = "\n".join(error_lines([line for line in output if not _NEWS.match(line)]))
     kind = next((kind for kind, pattern in _KINDS if pattern.search(text)), None)
+    first = "\n".join(output).rpartition("\nDuring handling of the above exception, another ")[0]
+    if kind is not None and _OFFLINE.search(first):
+        return None  # its code has a mistake that shows only without a connection
+    if kind in (None, BUILD) and _PYPROJECT.search("\n".join(output)):
+        kind = PYPROJECT  # what is wrong with it takes more lines than an error has
     if (m := _WHILE_HANDLING.search("\n".join(output))) and m[1] not in f"{ran}\n{above}" and any(
             m[1] in (a, a.rpartition("=")[2]) for _, line in commands_by_line(split_lines(command))
             for c in line for a in c.args()):
@@ -606,7 +623,10 @@ def clear_error(output: list[str], command: str, above: str = "", readme: str = 
         return None  # or it is for the reader's own package.json, as the README shows
     if kind is BUILD and _BUILDS_APTS.search(near) and _FROM_APT.search(readme):
         return None  # Ubuntu's own Python has a part ready-made that this one has to build
-    if kind is BUILD and "--no-build-isolation" in command:
+    if kind is POETRY_ROOT and ("--no-root" in readme or not any(
+            name == _plain(mine) for name in map(_plain, _POETRY_ROOT.findall(text)) for mine in own)):
+        return None  # the README knows, or it is the reader's own project, which has its code elsewhere
+    if kind in (BUILD, PYPROJECT) and "--no-build-isolation" in command:
         return None  # it needs what the README has the reader install first
     if kind is BUILD and _NOT_THE_PACKAGE.search(near):
         return None

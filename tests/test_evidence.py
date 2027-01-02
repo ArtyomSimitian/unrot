@@ -1802,6 +1802,39 @@ def test_mistakes_in_the_project_itself(output: list[str], what: str | None) -> 
     assert (kind.what if kind else None) == what
 
 
+@pytest.mark.parametrize(("first", "blamed"), [
+    ("httpx.ConnectError: [Errno -2] Name or service not known", False), ("KeyError: 'model'", True)])
+def test_a_mistake_in_what_handles_a_missing_connection(first: str, blamed: bool) -> None:
+    said = ["Traceback (most recent call last):", first, "", *["    x"] * 50,
+            "During handling of the above exception, another exception occurred:", "",
+            *_crash("TypeError: Console.print() got an unexpected keyword argument 'file'")]
+    assert (clear_error(said, "demo chat") is not None) == blamed
+
+
+@pytest.mark.parametrize(("readme", "own", "blamed"), [
+    ("", ["demo-tools"], True), ("", ["Demo_Tools"], True),
+    ("Run `poetry install --no-root`.", ["demo-tools"], False), ("", ["demo"], False)])
+def test_poetry_finds_no_code_of_the_project(readme: str, own: list[str], blamed: bool) -> None:
+    said = ["Installing the current project: demo-tools (2.0)", "",
+            "Error: The current project could not be installed: No file/folder found for package demo-tools",
+            "If you do not want to install the current project use --no-root."]
+    assert (clear_error(said, "poetry install", readme=readme, own=own) is not None) == blamed
+
+
+@pytest.mark.parametrize(("command", "blamed"), [
+    ("pip install -e .", True), ("pip install --no-build-isolation -e .", False)])
+def test_a_pyproject_that_setuptools_cannot_read(command: str, blamed: bool) -> None:
+    said = ["  error: subprocess-exited-with-error", "      Traceback (most recent call last):",
+            "      ValueError: invalid pyproject.toml config: `project.license`.",
+            "      configuration error: `project.license` must be valid exactly by one definition",
+            *["          - {type: string}"] * 20, "",
+            "error: subprocess-exited-with-error", "",
+            "\u00d7 Getting requirements to build editable did not run successfully."]
+    kind = clear_error(said, command)
+    assert (kind.what if kind else None) == (
+        "its pyproject.toml isn't valid, so it can't be installed" if blamed else None)
+
+
 def test_a_build_for_a_gpu_that_is_not_here() -> None:
     error = ["RuntimeError: hipcc was not found. Install ROCm/HIP to build demo.",
              "ERROR: Failed to build 'demo' when getting requirements to build wheel"]
