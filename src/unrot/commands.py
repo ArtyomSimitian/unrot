@@ -6,14 +6,17 @@ command's syntax."""
 
 from __future__ import annotations
 
+import ast
 import json
 import re
+import textwrap
 import unicodedata
+import warnings
 from collections import Counter
 from collections.abc import Collection, Iterable
 
 from unrot.check import is_installer
-from unrot.script import Scanner, prompt, split_lines
+from unrot.script import Scanner, from_prompts, prompt, split_lines, statements
 
 # Commands a README's reader types. macOS and Windows installers are here
 # too: they are commands, and the planner says why they don't run.
@@ -114,6 +117,43 @@ def looks_like_commands(lines: Iterable[str], names: Collection[str] = (),
     return found and not only_if and not (scan is not None and scan.needs_more())
 
 
+# The prompt of an activated environment, without the shell's own or with it: "(venv) pip install x",
+# "(venv) > pytest". Bash takes it for a subshell, and stops at the word after it. Not "(Windows) x", "(1) x"
+# or "(dry-run) make x", which a program may print.
+_IN_ENV = re.compile(r"(?P<indent>[ \t]*)"
+                     r"(?:\((?!(?i:win|mac|os ?x|linux|ubuntu|cmd|powershell|fish|zsh|[cg]pu|cuda|or\b|and\b"
+                     r"|dry|\w\)|\d+\)))"
+                     r"(?P<env>[\w.-]+)\)[ \t]+)+"
+                     r"(?:(?P<sym>[$%>])[ \t]+)?(?P<cmd>[\w./~].*)")
+
+
+def without_env_name(lines: list[str], names: Collection[str] = ()) -> list[str]:
+    """`source venv/bin/activate`, `(venv) pip install x`: without the `(venv)`, or with a prompt in its place
+    if the block's first command has one. Only before a command that we know, as "(optional) a name" may
+    be output, and only where a command starts."""
+    found = {i: m for i, line in enumerate(lines) if line.lstrip().startswith("(")
+             and (m := _IN_ENV.fullmatch(line)) and (m["sym"] in ("$", "%") or _is_command(m["cmd"], names))}
+    if any(map(prompt, lines)):  # then a line without one may be output
+        made = {*re.findall(r"activate[ ]+([\w.-]+)|([\w.-]+)/bin/activate", "\n".join(lines))}
+        made = {name for names in made for name in names}
+        found = {i: m for i, m in found.items() if m["sym"] or m["env"] in made
+                 or re.search(r"env|^base$", m["env"], re.IGNORECASE)}
+    if not found:
+        return lines
+    at = next(i for i, ln in enumerate(lines) if ln.strip() and not ln.lstrip().startswith("#"))
+    first = prompt(lines[at])
+    if at in found and found[at]["sym"] == ">":
+        put = "$ "
+    elif first and first["cmd"] and first["sym"] in "$%":
+        put = f"{first['sym']} "
+        typed = from_prompts(lines, 0)
+        found = {i: m for i, m in found.items() if typed is None or i not in typed.line_map}
+    else:
+        put = ""
+        found = {i: found[i] for i, _ in statements("\n".join(lines)) if i in found}
+    return [f"{found[i]['indent']}{put}{found[i]['cmd']}" if i in found else ln for i, ln in enumerate(lines)]
+
+
 # First lines no command has. A label or YAML key ("Passed Checks: 1"), a
 # folder in a file tree ("tests/"), a record ("@article{x",
 # 'requests{code="200"} 3'), and an image name on its own ("host/app:1.0").
@@ -123,13 +163,14 @@ def looks_like_commands(lines: Iterable[str], names: Collection[str] = (),
 # itself sets ('"$OSTYPE"'), and Python's imports and calls
 # ("f(x)"): not `import shot.png`, which takes a screenshot. An API's "GET /users".
 # A log's "(/home/me/x.py, line 3)", and a section of an RPM spec ("%prep"). "ext install
-# me.demo" is typed into VS Code.
+# me.demo" is typed into VS Code. A compiler's "src/x.c:60:10: error", and a drawing of letters.
 _NOT_A_COMMAND = re.compile(r"""
     [A-Za-z][\w()/-]*(?:[ ][\w()/]+){0,4}:(?:\s|$) | \w[\w.-]*/$ | @\w+\{ | \w+\{\w+=
     | \w[\w.-]*(?:/[\w.-]+)+:[\w.-]+$
     | [\w.-]+(?:\[[\w,.-]+\])?(?:==\d[\w.]*$|[ ]@[ ](?:\w+\+)?\w+://)
     | \"\$\{?(?:OSTYPE|HOSTTYPE|MACHTYPE|HOSTNAME|PWD|SECONDS|S?RANDOM|FUNCNAME|BASH_VERS\w+)
         (?:\[[@*\d]\])?\}?\"$
+    | [^\s:]+\.\w+:\d+(?::\d+)?:\s | (?=.{3})[_|/\\().,'`\s-]+$
     | (?:GET|POST|PUT|PATCH|DELETE)[ ]+/ | \(/\S+(?:,|\)[ ]?[\[:]) | %[a-z]+(?:\(|$)
     | ext[ ]install[ ][\w-]+\.[\w-]+$
     | import[ ]\w+$ | import[ ][\w.]+[ ]as[ ]\w+$ | from[ ][\w.]+[ ]import[ ] | \w+(?:\.\w+)*\([^\s)]
@@ -237,6 +278,26 @@ def _is_for_an_interpreter(first: str) -> bool:
     return bool(words) and not words[0].endswith(("sh", "shell"))
 
 
+def _is_python(lines: list[str]) -> bool:
+    """Whether a whole block is Python: it can be read as such, and imports something or has a function or
+    a class. Shell hardly ever can; `import shot.png`, which takes a screenshot, and `make` do."""
+    text = textwrap.dedent("\n".join(lines))
+    if not re.search(r"^(?:from|import|def|async def|class|@\w)", text, re.MULTILINE):
+        return False
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            body = ast.parse(text).body
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return False
+    # Python reads `cat > a.py <<EOF` and `make` as well, as a comparison and a name.
+    if any(isinstance(n, ast.Expr) and not isinstance(n.value, (ast.Call, ast.Await, ast.Constant))
+           for n in body):
+        return False
+    return len(body) > 1 and any(isinstance(n, (ast.Import, ast.ImportFrom)) for n in body) or any(
+        isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) for n in body)
+
+
 def cannot_be_commands(lines: Iterable[str]) -> bool:
     """Whether a shell-tagged block is something else: its first line can't
     be a command (output, a file tree, config, a list of options), and no
@@ -245,7 +306,8 @@ def cannot_be_commands(lines: Iterable[str]) -> bool:
     if _is_for_an_interpreter(next(filter(str.strip, lines), "")):
         return True
     lines = [ln for ln in lines if ln.strip() and not ln.lstrip().startswith("#")]
-    if _OUTPUT_START.match("\n".join(lines[:2])) or _is_help(lines) or _is_other_code(lines):
+    if _OUTPUT_START.match("\n".join(lines[:2])) or _is_help(lines) or _is_other_code(lines) or (
+            _is_python(lines)):
         return True
     first = True
     for line in lines:
@@ -257,7 +319,9 @@ def cannot_be_commands(lines: Iterable[str]) -> bool:
             if prompt(line) or word in KNOWN or (symbol and rest and _is_command(rest[0], ())):
                 return False  # also "% pip install x", "❯ pip install x"
             if not (symbol or word.startswith("-") or _NOT_A_COMMAND.match(text) or _is_prose(lines)):
-                return False
+                # A label in another language says nothing of the lines below it.
+                if not all(_is_never_typed(ln.strip(), ()) for ln in (lines if _is_label(text) else [text])):
+                    return False
         elif prompt(line) or _is_command(text, ()):
             return False
     return not first
@@ -268,9 +332,40 @@ def cannot_be_commands(lines: Iterable[str]) -> bool:
 # where a program has them (`Rscript run.R`).
 _PRINTED = re.compile(r"""
     \[?(?:INFO|WARN|WARNING|ERROR|DEBUG)\b[\]:]? \s | Traceback[ ]\(most
+    | [^\s:]+\.\w+:\d+(?::\d+)?:\s
     | [A-Za-z][\w-]*:(?:\s|$) | [A-Z][\w() /-]{0,40}:(?:\s\s|$)
     | [a-z]+[ ][a-z]+:$
     | [-=+|*_ ]{4,}$""", re.VERBOSE)
+# Below a command also "* Serving x" and "+ x", and below such a line "debug = true".
+_ITEM = re.compile(r"[-*+][ \t]+(\S.*)")
+_SETTING = re.compile(r"[A-Za-z_][\w.-]* = \S")
+# What no shell takes for a command, wherever it is: a tag or the section of a settings file ("[run] x",
+# "[models]"), and Python's imports and calls. Not "[uv] pip install x", nor `import shot.png`.
+_TAG = re.compile(r"\[{1,2}\w[^\s\[\]]*\]{1,2}(?:\s+(.*))?$")
+_IMPORTS = re.compile(r"import[ ][A-Za-z_]\w*(?:[ ]as[ ]\w+)?(?:,[ ].*)?$|from[ ][\w.]+[ ]import[ ]"
+                      r"|[A-Za-z_]\w*(?:\.\w+)*\([^\s)]")
+_LETTERS = re.compile(r"[^\W\d_]+")
+_LOOKS_LATIN = re.compile(r"[\u0370-\u03ff\u0400-\u04ff]")  # Greek and Cyrillic
+
+
+def _is_never_typed(text: str, names: Collection[str]) -> bool:
+    """Whether a line can't be a command in any shell, even at the top of a block: a tag, Python, or a first
+    word in other letters than those of English (`安装依赖：`), which no program's name has."""
+    if m := _TAG.match(text):
+        return not _is_command(m[1] or "", names)
+    word, *rest = re.split(r"[\s：]+", text, maxsplit=1)
+    if rest and _is_command(rest[0], names) or re.search(r"[a-zA-Z]", word) and _LOOKS_LATIN.search(word):
+        return False  # `安装: pip install x`, and a `pip` with a Cyrillic letter, which is a mistake
+    return _IMPORTS.match(text) is not None or not re.search(r"[/\\$=\"'`<>|;&]", word) and any(
+        not w.isascii() for w in _LETTERS.findall(word))
+
+
+def _is_label(text: str) -> bool:
+    """Whether a line that no shell knows is a title for what is below it: `安装依赖：`, not `[run] x`."""
+    return not _IMPORTS.match(text) and text[0] != "[" and (
+        text.endswith((":", "：")) or len(text.split()) == 1)
+
+
 _BEFORE_COMMAND = re.compile(r"(?!(?i:usage|example)s?:)(?:[A-Z][\w-]*:|[^\w\s$~\"'`/.({!\[\\-]+)\s+")
 _CAPITAL = re.compile(r"[A-Z][a-z]+[ ](?!-|\S*[/=]|\S*\.\w)[^\s|&;<>]+(?:\s|$)")
 _TELLS = re.compile(r"[A-Z][a-z]+(?:ing|ed|ly)\s")  # "Running it", "Verified OK"
@@ -346,6 +441,8 @@ def _is_printed(text: str, names: Collection[str], below: bool, after: str) -> b
         return False
     if not below and (m := _BEFORE_COMMAND.match(text)) and _is_command(text[m.end():], names):
         return False  # "Then: demo init": the reader is to run that
+    if (m := _ITEM.match(text)) and not _is_command(m[1], names) or below and _SETTING.match(text):
+        return True
     if _is_symbol(word[0]) or _PRINTED.match(text) or _is_value(text) or _heads_table(text, after) or (
             below and word[0] not in _PROMPT_SIGNS and _NO_NAME.match(text)):
         return True
@@ -379,10 +476,10 @@ def typed_lines(lines: list[str]) -> range:
 
 
 def printed_lines(lines: list[str], names: Collection[str] = ()) -> set[int]:
-    """The lines of a shell-tagged block without prompts that are what a command above them
-    prints: from one that no command looks like, up to what may be a command, a comment or a
-    blank line, or past that if what follows is indented more than the commands, as the
-    lines below a label ("Options:") are. Or lines for a crontab."""
+    """The lines of a shell-tagged block without prompts that no shell knows (Python, settings), or that
+    are what a command above them prints: from one that no command looks like, up to what may be a
+    command, a comment or a blank line, or past that if what follows is indented more than the
+    commands, as the lines below a label ("Options:") are. Or lines for a crontab."""
     found: set[int] = set()
     scan: Scanner | None = None
     indent: int | None = None
@@ -407,8 +504,12 @@ def printed_lines(lines: list[str], names: Collection[str] = ()) -> set[int]:
             continue
         if text.startswith("#") or _is_command(text, names):
             printing = False
-        elif indent is not None and (
-                printing and by > indent and (rows or not _MAY_RUN.match(text)) or _is_printed(
+        elif _is_never_typed(text, names):
+            printing = not _is_label(text)
+            found.add(i)
+            continue
+        elif (indent is not None or printing) and (
+                printing and by > (indent or 0) and (rows or not _MAY_RUN.match(text)) or _is_printed(
                     text, names, printing, "".join(lines[i + 1:i + 2]).strip())):
             rows = printing and rows or _HAS_ROWS.match(text) is not None
             printing = True
@@ -456,7 +557,7 @@ def is_shown_output(lines: Iterable[str], lead_in: str, commands: Collection[str
             prompt(ln) or _is_command(ln.strip(), commands) or _is_call(ln) for ln in lines):
         return True
     words = next((ln.split() for ln in lines if ln.strip()), [])
-    return bool(_SAYS_OUTPUT.search(lead_in)) and len(words) > 2 and (
+    return bool(_SAYS_OUTPUT.search(lead_in)) and len(words) > 2 - bool(_ONLY_OUTPUT.fullmatch(lead_in)) and (
         re.fullmatch(r"[A-Z][a-z]+", words[0]) is not None
         and re.search(r"^-|[/=]|\.\w", words[1]) is None)
 

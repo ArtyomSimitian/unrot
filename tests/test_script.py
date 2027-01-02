@@ -67,11 +67,41 @@ def test_a_prompt_that_bash_would_take_for_a_redirection() -> None:
 
 @pytest.mark.parametrize(("first", "script"), [
     ("➜ x a", "x a\nx b\n"), ("❯ x a", "x a\nx b\n"), ("λ x a", "x a\nx b\n"), ("~ $ x a", "x a\nx b\n"),
-    ("➜  ~ x a", "x a\nx b\n"),
+    ("➜  ~ x a", "x a\nx b\n"), (">> x a", "x a\nx b\n"), ("$> x a", "x a\nx b\n"),
+    ("$> ./x a", "./x a\n./x b\n"),
+    ("me@pc~$ x a", "x a\nx b\n"), ("(venv) > make a", "make a\nmake b\n"),
     ("➜  web x a", None),  # in a folder `web`
 ])
 def test_other_prompts(first: str, script: str | None) -> None:
     md = f"```bash\n{first}\nshown\n{first[:-1]}b\n```\n"
+    assert prepare_all(parse(md), md)[0].script == script
+
+
+@pytest.mark.parametrize("where", ["[me@mac ~/src/demo]", "me@pc MINGW64 ~/src/demo (main)", "me@pc ~/demo"])
+@pytest.mark.parametrize("info", ["bash", "console"])
+def test_a_prompt_of_two_lines(where: str, info: str) -> None:
+    md = f"```{info}\n{where}\n$ demo a\nshown\n\n{where}\n$ demo b\n```\n"
+    [step] = prepare_all(parse(md), md)
+    assert step.script == "demo a\ndemo b\n" and step.line_map == (3, 7)
+    assert step.expected == ((4, "shown"), (5, ""))
+    # Without a prompt below it, it is a line like any other.
+    md = f"```console\n$ demo a\n{where}\nshown\n```\n"
+    assert prepare_all(parse(md), md)[0].expected[0] == (3, where)
+
+
+@pytest.mark.parametrize(("text", "script"), [
+    ("source venv/bin/activate\n(venv) pip install x\n(venv) $ tool go", "source venv/bin/activate\n"
+     "pip install x\ntool go\n"),
+    ("$ source venv/bin/activate\n(venv) pip install x\nDone", "source venv/bin/activate\npip install x\n"),
+    ("pip install x\n(optional) pip install y", "pip install x\npip install y\n"),
+    # A subshell, a pattern, a text, another system, and what may be output.
+    *((text, f"{text}\n") for text in (
+        "(make) > log.txt", "(make) | tee x", "(cd x) && make", "case 1 in\n  (a) make ;;\nesac",
+        "cat > x <<EOF\n(a) make it\nEOF", "echo '\n(a) make it\n'", "pip install x\n(Windows) python x.py",
+        "make\n(float) the sum")),
+])
+def test_the_prompt_of_an_environment(text: str, script: str) -> None:
+    md = f"```sh\n{text}\n```\n"
     assert prepare_all(parse(md), md)[0].script == script
 
 

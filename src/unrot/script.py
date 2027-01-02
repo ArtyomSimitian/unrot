@@ -32,14 +32,14 @@ _NO_RUN = re.compile(r"(?:^|[\s,{])\.?(?:no[_-]?run|ignore)(?=$|[\s,}])", re.IGN
 _QUOTED = re.compile(r"\"[^\"]*\"?|'[^']*'?")
 
 # A prompt, at the start of a line: "$ cmd" or "% cmd" (zsh), optionally
-# after "(venv) " groups and who/where the shell is: "user@host:~/dir",
+# after "(venv) " groups and who/where the shell is: "user@host:~/dir", "user@host~",
 # macOS's "user@host ~", "[user@host ~]" (Fedora), "[folder]$", "bash-5.2". The space
 # (or tab) after the symbol is required, so "$HOME/bin" is not a prompt.
 # "#" (root) counts only after a user@host part: alone it is a comment.
 _PROMPT = re.compile(
     r"^(?P<indent>[ \t]*)(?:\([\w.-]+\)[ \t]*)*"
     r"(?:(?P<who>\[[\w.-]+@[\w.-]+(?:[ \t:][^\]]*)?\]|\[[\w./~-]+\](?=\$ )"
-    r"|[\w.-]+@[\w.-]+(?:[: \t][^\s$%#]*)?|bash-\d+(?:\.\d+)*)"
+    r"|[\w.-]+@[\w.-]+(?:[: \t~][^\s$%#]*)?|bash-\d+(?:\.\d+)*)"
     r"[ \t]?)?"
     r"(?P<sym>[$%#])(?:[ \t](?P<cmd>.*))?$"
 )
@@ -127,15 +127,23 @@ def language(info: str) -> str:
     return fence_language(info)[0]
 
 
-# fish's `> `, themes' `❯ ` and `λ `, a folder before the `$`. After `➜` and
+# fish's `> `, `>> `, `$> `, themes' `❯ ` and `λ `, a folder before the `$`. After `➜` and
 # two spaces zsh names the folder, of which only `~` can't be a command.
-_OTHER_PROMPT = re.compile(r"[ \t]*(?:> (?=[A-Za-z#]\S* )|(?:(?:~ )?[➜❯λ] |➜  ~ |~ ?\$ )(?=[A-Za-z#]))")
+_OTHER_PROMPT = re.compile(
+    r"[ \t]*(?:> (?=[A-Za-z#]\S* )|>> (?=[A-Za-z#][\w-]* )|\$> (?=[\w./~#])"
+    r"|(?:(?:~ )?[➜❯λ] |➜  ~ |~ ?\$ )(?=[A-Za-z#]))")
+# A prompt of two lines: "[user@host ~/dir]" or Git Bash's "user@host MINGW64 ~/dir (main)" above "$ make".
+_ABOVE_PROMPT = re.compile(
+    r"[ \t]*(?:\[[\w.-]+@[\w.-]+[ \t:][^\]]*\]"
+    r"|[\w.-]+@[\w.-]+[ \t:]+(?:\w+ )?[~/]\S*(?: \([^\s()]+\))?)[ \t]*")
 
 
 def with_dollars(lines: list[str]) -> list[str]:
     """`> pip install x`: some READMEs use another prompt, which bash would
     take for a command, or for writing to a file `pip`. Only if the first line
-    that isn't a comment has it."""
+    that isn't a comment has it. The upper line of a prompt of two lines is made a comment."""
+    lines = ["#" if _ABOVE_PROMPT.fullmatch(line) and re.match(r"[ \t]*[$%] \S", below) else line
+             for line, below in zip(lines, [*lines[1:], ""], strict=True)]
     m = _OTHER_PROMPT.match(next((line for line in lines if line.strip() and not line.startswith("#")), ""))
     if m is None:
         return lines

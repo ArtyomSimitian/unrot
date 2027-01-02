@@ -847,6 +847,33 @@ def test_what_a_command_prints_below_it_does_not_run() -> None:
     assert left("demo run\nUploading x\n\nother go")[0] == "demo run\n\nother go\n"
 
 
+@pytest.mark.parametrize("text", [
+    "[run] with args: ['a'], x: 1\n=== done ===", "[settings]\ndebug = true\nfolder = \"a\"",
+    "from demo import run",
+    "import demo as d\nres = d.run([\"a\"])\nprint(res.code, res.log)  # 0", "import demo, sys",
+    "demo.run(x)",
+    " * Serving x (lazy loading)\n * Mode: y", "+ 'A' (date)\n- 'B' 1",
+    "安装依赖：", "输出版本，检查更新",
+    "src/x.c:60:10: fatal error: y.h"])
+def test_what_no_shell_knows_does_not_run(text: str) -> None:
+    [s] = _plan(f"```sh\ntool go\n{text}\ntool go on\n```\n")
+    assert s.script == "tool go\ntool go on\n" and {why for _, why in s.left_out} == {"not a command"}
+    if text[0] not in " +s":  # also at the top of a block
+        [s] = _plan(f"```sh\n# A\n{text}\n\npip install x\n```\n")
+        assert s.script == "# A\n\npip install x\n"
+
+
+@pytest.mark.parametrize("line", [
+    "KEY = value", "[uv] pip install x", "import shot.png", "import -window root x.png", "* pip install y",
+    "- pip install y", "./启动.sh", "python 脚本.py", "  --jobs auto", "安装: pip install y",
+    "安装：pip install y",
+    "\u0440ip install y"])
+def test_what_looks_like_it_but_is_the_readmes(line: str) -> None:
+    """A mistake of the README's among them, which bash then tells."""
+    [s] = _plan(f"```sh\npip install x\n{line}\n```\n")
+    assert s.left_out == () and (s.unverified or s.script == f"pip install x\n{line}\n")
+
+
 @pytest.mark.parametrize("value", [
     "42", "-1.5", "97%", "1.2.3", "[10, 20]", "[]", '{"a": [1, {"b": null}]}', "['a', 'b c']",
     "[[1, 2], [3]]",
@@ -987,3 +1014,17 @@ def test_the_reason_when_only_the_way_for_windows_is_left() -> None:
 def test_lines_for_a_list_of_requirements(md: str, runs: bool) -> None:
     step, = prepare_all(parse(md), md)
     assert (step.script is not None) == runs
+
+
+@pytest.mark.parametrize("lines", [
+    ["$ demo plan", "(1) pip install x"], ["$ demo up --dry-run", "(dry-run) make up"],
+    ["(gpu) pip install x[gpu]"],
+    ["(Win) pip install x"]])
+def test_words_in_brackets_that_are_no_environment(lines: list[str]) -> None:
+    [s] = _plan("```sh\n" + "\n".join(lines) + "\n```\n")
+    assert "pip install x" not in (s.script or "").split("\n") and "make up" not in (s.script or "")
+
+
+def test_a_label_in_another_language_hides_no_command() -> None:
+    [s] = _plan("```sh\n示例：\nmytool run\n```\n")
+    assert s.script == "mytool run\n"
